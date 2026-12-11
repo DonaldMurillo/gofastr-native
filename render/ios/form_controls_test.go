@@ -3,6 +3,8 @@ package ios
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,24 +34,22 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 		cmd.Version = nativeui.ProtocolVersion
 		return rt.Handle(ctx, cmd)
 	}
-	hello := send(nativeui.Command{
-		Kind: "hello",
-		Hello: &nativeui.Hello{
-			Minimum:  1,
-			Maximum:  1,
-			Renderer: "uikit",
-			Capabilities: map[nativeui.Capability]nativeui.Support{
-				nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
-				nativeui.CapabilityEditor:          nativeui.SupportAvailable,
-				nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
-				nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
-				nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
-				nativeui.CapabilitySlider:          nativeui.SupportAvailable,
-				nativeui.CapabilityProgress:        nativeui.SupportAvailable,
-				nativeui.CapabilityAnnouncement:    nativeui.SupportAvailable,
-			},
+	advertised := nativeui.Hello{
+		Minimum:  1,
+		Maximum:  1,
+		Renderer: "uikit",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:          nativeui.SupportAvailable,
+			nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
+			nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
+			nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
+			nativeui.CapabilitySlider:          nativeui.SupportAvailable,
+			nativeui.CapabilityProgress:        nativeui.SupportAvailable,
+			nativeui.CapabilityAnnouncement:    nativeui.SupportAvailable,
 		},
-	})
+	}
+	hello := send(nativeui.Command{Kind: "hello", Hello: &advertised})
 	if hello.Error != nil || hello.Connection == "" {
 		t.Fatalf("uikit hello failed: %+v", hello)
 	}
@@ -91,8 +91,27 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 		t.Fatalf("complete advance failed: %+v", completed)
 	}
 	progressAdvanced := openRoute("/gallery/progress")
+	progressRender, err := app.RenderJSON(ctx, "/gallery/progress", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requirements := progressAdvanced.Screen.Requires; len(requirements) != 1 || requirements[0].Capability != nativeui.CapabilityProgress {
+		t.Fatalf("progress route requirements = %+v, want only progress/v1", requirements)
+	}
+	retry := advertised
+	retry.Capabilities = maps.Clone(advertised.Capabilities)
+	delete(retry.Capabilities, nativeui.CapabilityProgress)
+	downgradedHello := send(nativeui.Command{Kind: "hello", Hello: &retry})
+	if downgradedHello.Error != nil || downgradedHello.Connection == "" {
+		t.Fatalf("uikit hello retry failed: %+v", downgradedHello)
+	}
+	refused := send(nativeui.Command{Kind: "open", Connection: downgradedHello.Connection, Route: "/gallery/progress"})
+	if refused.Error == nil || refused.Error.Code != "unsupported" || refused.Instance != "" {
+		t.Fatalf("Go admitted progress after hello downgrade: %+v", refused)
+	}
 
 	// Verify read-only and disabled secure text fields through real Go runtime marshaling.
+	var submittedTokens []string
 	customApp, err := nativeui.New("/secure", nativeui.Route{
 		Path: "/secure",
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -104,14 +123,15 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 						{Key: "token", Label: "Token", Kind: nativeui.FieldSecureText, Required: true},
 						{Key: "readonly", Label: "Read-only token", Kind: nativeui.FieldSecureText, ReadOnly: true},
 						{Key: "disabled", Label: "Disabled token", Kind: nativeui.FieldSecureText, Disabled: true},
-						{Key: "note", Label: "Note", Kind: "text", Value: "Initial"},
+						{Key: "note", Label: "Note", Kind: "text", Value: "Initial", Required: true},
 					},
 				},
 			}, nil
 		},
 		Actions: map[string]nativeui.Handle{
-			"submit": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-				return nativeui.Result{Announcement: "Accepted."}, nil
+			"submit": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+				submittedTokens = append(submittedTokens, request.Values["token"])
+				return nativeui.Result{}, errors.New("commit acknowledgement lost")
 			},
 		},
 	})
@@ -130,6 +150,7 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 			Capabilities: map[nativeui.Capability]nativeui.Support{
 				nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
 				nativeui.CapabilityEditor:          nativeui.SupportAvailable,
+				nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
 				nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
 				nativeui.CapabilityAnnouncement:    nativeui.SupportAvailable,
 			},
@@ -148,21 +169,45 @@ func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
 		t.Fatalf("custom secure open failed: %+v", customSecure)
 	}
 
+	secureAction := nativeui.Command{
+		Version: nativeui.ProtocolVersion, Kind: "action", Connection: customHello.Connection,
+		Instance: customSecure.Instance, Revision: customSecure.Revision,
+		RequestID: "validate", Action: "submit", Values: map[string]string{"token": "e\u0301", "note": ""},
+	}
+	validation := customRT.Handle(ctx, secureAction)
+	if validation.Error == nil || validation.Error.Code != "validation" || validation.Response != nil || len(submittedTokens) != 0 {
+		t.Fatalf("pre-admission validation = %+v, handler calls = %d", validation, len(submittedTokens))
+	}
+	rejectedComplete := customRT.Handle(ctx, nativeui.Command{
+		Version: nativeui.ProtocolVersion, Kind: "complete", Connection: customHello.Connection,
+		Instance: customSecure.Instance, Revision: customSecure.Revision, RequestID: secureAction.RequestID,
+	})
+	if rejectedComplete.Error == nil || rejectedComplete.Error.Code != "pending" || rejectedComplete.Response != nil {
+		t.Fatalf("completion of unadmitted action = %+v", rejectedComplete)
+	}
+	secureAction.RequestID = "uncertain"
+	secureAction.Values["note"] = "Initial"
+	unknownAction := customRT.Handle(ctx, secureAction)
+	if unknownAction.Error == nil || unknownAction.Error.Code != "unknown" || unknownAction.Response == nil ||
+		len(submittedTokens) != 1 || submittedTokens[0] != "e\u0301" {
+		t.Fatalf("admitted unknown action = %+v, handler calls = %d", unknownAction, len(submittedTokens))
+	}
+	unknownComplete := customRT.Handle(ctx, nativeui.Command{
+		Version: nativeui.ProtocolVersion, Kind: "complete", Connection: customHello.Connection,
+		Instance: customSecure.Instance, Revision: customSecure.Revision, RequestID: secureAction.RequestID,
+	})
+	if unknownComplete.Error == nil || unknownComplete.Error.Code != "unknown" || unknownComplete.Response == nil ||
+		unknownComplete.Editor == nil || !unknownComplete.Editor.Unknown || len(submittedTokens) != 1 {
+		t.Fatalf("admitted unknown completion = %+v, handler calls = %d", unknownComplete, len(submittedTokens))
+	}
+
 	directory := t.TempDir()
-	fixtures, err := json.Marshal(struct {
-		Number           nativeui.Reply `json:"number"`
-		Secure           nativeui.Reply `json:"secure"`
-		CustomSecure     nativeui.Reply `json:"customSecure"`
-		Slider           nativeui.Reply `json:"slider"`
-		ProgressInitial  nativeui.Reply `json:"progressInitial"`
-		ProgressAdvanced nativeui.Reply `json:"progressAdvanced"`
-	}{
-		Number:           numberReply,
-		Secure:           secureReply,
-		CustomSecure:     customSecure,
-		Slider:           sliderReply,
-		ProgressInitial:  progressInitial,
-		ProgressAdvanced: progressAdvanced,
+	fixtures, err := json.Marshal(map[string]any{
+		"number": numberReply, "secure": secureReply, "customSecure": customSecure, "slider": sliderReply,
+		"progressInitial": progressInitial, "progressAdvanced": progressAdvanced, "progressRender": progressRender,
+		"hello": hello, "downgradedHello": downgradedHello, "helloWithoutDrafts": customHello,
+		"validation": validation, "rejectedComplete": rejectedComplete,
+		"unknownAction": unknownAction, "unknownComplete": unknownComplete, "successfulAction": advance,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -199,6 +244,11 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`"number-field/v1": "available"`, `"secure-text-field/v1": "available"`, `"slider/v1": "available"`, `"progress/v1": "available"`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
 			`next.downgradeForInvalidCommand()`, `next.downgradeForErrorMessage(message)`,
+			`reply.acceptedCapabilities(negotiation)`, `routeCapabilities = capabilities`,
+			`routeCapabilities ?? advertisedCapabilities`,
+			`MobileResponse.routeScreen(from: encoded, capabilities: capabilities)`,
+			`guard let target = host.routeScreen(route)`,
+			`if let target = route { _ = openLocalRoute(target) }`,
 			`var progress: MobileProgress?`,
 			`retainedScreens.forEach { $0.remaskSecureFields() }`,
 			`clearSecureFields()`, `remaskSecureFields()`, `clearAcceptedSecureFields(secureSnapshot)`,
@@ -207,12 +257,13 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`let secureSnapshot = secureStore.snapshotForAction()`,
 			`let submissionValues = secureStore.actionValues(merging: values, snapshot: secureSnapshot)`,
 			`send("action", extra: ["requestId": request, "action": action, "values": submissionValues])`,
+			`if reply.acceptsSecureSubmission`,
+			`self.complete(request, secureSnapshot: secureSnapshot)`,
+			`if let secureSnapshot, reply.acceptsSecureSubmission`,
 			`MobileNumberTextField(field`, `MobileSecureTextControl(field)`, `MobileSliderControl(field)`, `MobileProgressView()`,
 			`slider.configure(field, enabled: field.disabled != true && !modalOrBusy)`,
 			`else if self.screen.progress != nil { self.refreshProgress() }`,
 			`progressView?.update(model.progress, animated: true)`,
-			`reply.error == nil || reply.response != nil`,
-			`host.negotiatedCapabilities ?? Set`,
 		},
 		"GofastrFormControls.swift": {
 			`final class MobileNumberTextField: UITextField`,
@@ -267,8 +318,10 @@ func exerciseUIKitFormAndProgressControls() throws {
     progressView.update(MobileProgress(label: "Files copied", value: 2, max: 4), animated: false)
     precondition(progressView.accessibilityLabel == "Files copied")
     precondition(progressView.accessibilityValue == "50%, 2 of 4")
+    progressView.update(MobileProgress(label: "Files copied", value: 4, max: 4), animated: false)
+    precondition(progressView.accessibilityValue == "100%, 4 of 4")
     progressView.update(nil, animated: false)
-    precondition(progressView.isHidden)
+    precondition(progressView.isHidden && progressView.accessibilityValue == nil)
 }
 `
 
@@ -280,6 +333,15 @@ struct FormControlFixtures: Decodable {
     let slider: MobileReply
     let progressInitial: MobileReply
     let progressAdvanced: MobileReply
+    let progressRender: String
+    let hello: MobileReply
+    let downgradedHello: MobileReply
+    let helloWithoutDrafts: MobileReply
+    let validation: MobileReply
+    let rejectedComplete: MobileReply
+    let unknownAction: MobileReply
+    let unknownComplete: MobileReply
+    let successfulAction: MobileReply
 }
 
 @main
@@ -367,13 +429,45 @@ enum FormControlsChecks {
         precondition(secureStore.clearAccepted(firstSnapshot).isEmpty)
         precondition(secureStore.value(for: "token") == "second secret")
 
-        let composed = "\u{00E9}", decomposed = "e\u{0301}"
-        secureStore.setValue(composed, for: "token")
-        let composedSnapshot = secureStore.snapshotForAction()
+        let precomposed = "\u{00E9}"
+        let decomposed = "e\u{0301}"
+        precondition(precomposed == decomposed && !precomposed.utf8.elementsEqual(decomposed.utf8))
+        secureStore.setValue(precomposed, for: "token")
+        let older = secureStore.snapshotForAction()
         secureStore.setValue(decomposed, for: "token")
-        let decomposedInput = secureStore.actionValues(merging: [:], snapshot: secureStore.snapshotForAction())
-        precondition(Array(decomposedInput["token"]!.utf8) == Array(decomposed.utf8))
-        precondition(secureStore.clearAccepted(composedSnapshot).isEmpty)
+        let current = secureStore.snapshotForAction()
+        let submittedBytes = secureStore.actionValues(merging: [:], snapshot: current)["token"]!.utf8
+        precondition(submittedBytes.elementsEqual(decomposed.utf8), "the action must receive the precise bytes last entered")
+        precondition(secureStore.clearAccepted(older).isEmpty, "accepting older bytes must preserve the newer edit")
+        var mismatched = current
+        mismatched["token"]?.value = precomposed
+        precondition(secureStore.clearAccepted(mismatched).isEmpty, "matching revisions must still compare bytes")
+
+        // Go rejects the action before admission when the ordinary note is missing.
+        for reply in [fixtures.validation, fixtures.rejectedComplete] where reply.acceptsSecureSubmission {
+            _ = secureStore.clearAccepted(current)
+        }
+        precondition(secureStore.value(for: "token").utf8.elementsEqual(decomposed.utf8),
+                     "validation rejection must preserve the entered secret")
+
+        // The unknown outcome confirms admission in both the action reply and
+        // read-only completion, including when the action acknowledgement was lost.
+        for reply in [fixtures.unknownAction, fixtures.unknownComplete] {
+            precondition(reply.acceptsSecureSubmission, "an admitted unknown outcome consumes the submitted secret")
+            var unchanged = secureStore
+            _ = unchanged.toggleMask(for: "token")
+            precondition(unchanged.clearAccepted(current) == ["token"])
+            precondition(unchanged.value(for: "token").isEmpty && unchanged.isMasked(for: "token"))
+            precondition(unchanged.clearAccepted(current).isEmpty, "completion must tolerate prior clearing")
+
+            var edited = secureStore
+            edited.setValue(precomposed, for: "token")
+            precondition(edited.clearAccepted(current).isEmpty)
+            precondition(edited.value(for: "token").utf8.elementsEqual(precomposed.utf8))
+        }
+        let unconfirmed = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"error":{"code":"unknown","message":"Unconfirmed"}}"#.utf8))
+        precondition(!unconfirmed.acceptsSecureSubmission)
+        precondition(fixtures.successfulAction.acceptsSecureSubmission)
 
         // Screen leave/unmount clears all volatile secrets and re-masks
         _ = secureStore.toggleMask(for: "token")
@@ -417,7 +511,7 @@ enum FormControlsChecks {
         precondition(wideRange.incremented(from: -32768) == 32767)
         precondition(wideRange.decremented(from: 32767) == -32768)
 
-        // 4. Real Go-marshaled Gallery progress screen + clamping
+        // 4. Real Go-marshaled determinate Gallery progress and display bounds.
         let initialProgress = fixtures.progressInitial.screen!.progress!
         let advancedProgress = fixtures.progressAdvanced.screen!.progress!
         precondition(initialProgress == MobileProgress(label: "Files copied", value: 0, max: 4))
@@ -430,6 +524,8 @@ enum FormControlsChecks {
         precondition(belowZero.clampedValue == 0 && belowZero.clampedFraction == 0.0)
         let aboveMax = MobileProgress(label: "Copy", value: 9, max: 4)
         precondition(aboveMax.clampedValue == 4 && aboveMax.clampedFraction == 1.0 && aboveMax.percentage == 100)
+        let extraFlag = try decoder.decode(MobileProgress.self, from: Data(#"{"label":"Copy","value":2,"max":4,"indeterminate":true}"#.utf8))
+        precondition(extraFlag.accessibilityValueText == "50%, 2 of 4", "an extra wire key must not activate a spinner")
 
         // 5. Legacy hello capability downgrade
         let baseCaps = [
@@ -444,6 +540,9 @@ enum FormControlsChecks {
         ]
         var negotiation = MobileHelloNegotiation(capabilities: baseCaps, operations: ["network/v1": ["status"]])
         precondition(negotiation.helloPayload()["operations"] != nil)
+        precondition(MobileResponse.routeScreen(from: fixtures.progressRender,
+                                                capabilities: fixtures.hello.acceptedCapabilities(negotiation)!) != nil)
+        precondition(fixtures.helloWithoutDrafts.acceptedCapabilities(negotiation)?["drafts/v1"] == "unavailable")
         for rejected in ["number-field/v1", "secure-text-field/v1", "slider/v1", "progress/v1", "lifecycle/v1"] {
             precondition(negotiation.downgradeForErrorMessage("nativeui: invalid capability \"\(rejected)\""), "should downgrade \(rejected)")
             precondition(negotiation.capabilities[rejected] == nil)
@@ -451,6 +550,16 @@ enum FormControlsChecks {
         }
         precondition(negotiation.capabilities["navigation/v1"] == "available" && negotiation.capabilities["editor/v1"] == "available")
         precondition(!negotiation.downgradeForErrorMessage("nativeui: invalid capability \"navigation/v1\""), "must never downgrade required capabilities")
+
+        var progressDowngrade = MobileHelloNegotiation(capabilities: baseCaps, operations: [:])
+        precondition(progressDowngrade.downgradeForErrorMessage("nativeui: invalid capability \"progress/v1\""))
+        let accepted = fixtures.downgradedHello.acceptedCapabilities(progressDowngrade)!
+        precondition(accepted["slider/v1"] == "available", "unrelated capabilities survive the retry")
+        precondition(MobileResponse.routeScreen(from: fixtures.progressRender, capabilities: accepted) == nil,
+                     "preflight must refuse the route that Go refuses after hello drops progress/v1")
+        let legacyHello = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"connection":"legacy"}"#.utf8))
+        let legacyAccepted = legacyHello.acceptedCapabilities(progressDowngrade)!
+        precondition(MobileResponse.routeScreen(from: fixtures.progressRender, capabilities: legacyAccepted) == nil)
 
         var legacyCommand = MobileHelloNegotiation(capabilities: baseCaps, operations: ["network/v1": ["status"]])
         precondition(legacyCommand.downgradeForInvalidCommand())
@@ -468,23 +577,32 @@ func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
 import UIKit
 
 private final class FormBackend {
-    let rejectsAction: Bool
+    enum Outcome: CaseIterable {
+        case rejected, unknown, edited, lostReply
+    }
+
+    let outcome: Outcome
     private let lock = NSLock()
+    private let actionReply = DispatchSemaphore(value: 0)
     private var submitted: String?
     private var completed = false
 
-    init(rejectsAction: Bool) { self.rejectsAction = rejectsAction }
+    init(_ outcome: Outcome) { self.outcome = outcome }
     var token: String? { lock.withLock { submitted } }
     var readOutcome: Bool { lock.withLock { completed } }
+
+    func finishAction() { actionReply.signal() }
 
     func command(_ wire: String) throws -> String {
         let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
         switch request["kind"] as? String {
         case "action":
             lock.withLock { submitted = (request["values"] as? [String: String])?["token"] }
-            if rejectsAction {
+            precondition(actionReply.wait(timeout: .now() + 5) == .success)
+            if outcome == .rejected {
                 return #"{"version":1,"error":{"code":"validation","message":"Choose an allowed value."}}"#
             }
+            if outcome == .lostReply { throw URLError(.networkConnectionLost) }
             return #"{"version":1,"response":{"version":1},"error":{"code":"unknown","message":"The outcome is unconfirmed."}}"#
         case "complete":
             lock.withLock { completed = true }
@@ -508,9 +626,17 @@ enum FormSettlementChecks {
         return view.subviews.lazy.compactMap { secureControl(in: $0) }.first
     }
 
+    static func enter(_ value: String, in control: MobileSecureTextControl) {
+        control.inputField.text = value
+        // This test runs without UIApplicationMain. Invoke the registered
+        // control target directly to deliver the editing event.
+        let action = control.inputField.actions(forTarget: control, forControlEvent: .editingChanged)!.first!
+        _ = control.perform(NSSelectorFromString(action))
+    }
+
     static func main() throws {
-        for rejects in [false, true] {
-            let wire = FormBackend(rejectsAction: rejects)
+        for outcome in FormBackend.Outcome.allCases {
+            let wire = FormBackend(outcome)
             let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/editor" },
                 render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
                 command: wire.command))
@@ -522,43 +648,53 @@ enum FormSettlementChecks {
             let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
             controller.loadViewIfNeeded()
             let control = secureControl(in: controller.view)!
-            let secret = "typed-token"
-            control.inputField.text = secret
-            // Inject the edit through the controller's registered field callback.
-            // A standalone Catalyst view does not deliver keyboard events.
-            precondition(control.changed != nil)
-            control.changed?(secret)
+            let secret = "e\u{0301}"
+            enter(secret, in: control)
             controller.perform("save")
-            wait("Action did not send the entered bytes") { wire.token?.utf8.elementsEqual(secret.utf8) == true }
-            if rejects {
+            wait("Action did not reach the backend") { wire.token != nil }
+            precondition(wire.token?.utf8.elementsEqual(secret.utf8) == true, "Action did not send the entered bytes")
+            let laterEdit = "\u{00E9}"
+            if outcome == .edited { enter(laterEdit, in: control) }
+            wire.finishAction()
+            if outcome == .rejected {
                 wait("A rejected action did not return to editing") { !controller.navigationBlocked }
                 precondition(control.inputField.text?.utf8.elementsEqual(secret.utf8) == true)
                 precondition(!wire.readOutcome)
             } else {
-                wait("An admitted unknown outcome did not clear the secret") {
-                    wire.readOutcome && control.inputField.text?.isEmpty == true
+                wait("An admitted unknown outcome did not settle") {
+                    wire.readOutcome && controller.hasUncertainEditor
                 }
+                let expected = outcome == .edited ? laterEdit : ""
+                precondition(control.inputField.text?.utf8.elementsEqual(expected.utf8) == true,
+                             "Settlement must clear the submitted revision and keep later edits")
             }
         }
 
-        let target = #"{"version":1,"screen":{"route":"/progress","title":"Progress","requires":[{"capability":"progress/v1"}]}}"#
         let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
-            render: { _, _ in target }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
+            render: { route, _ in
+                if route == "/draft" {
+                    return #"{"version":1,"screen":{"route":"/draft","title":"Draft","requires":[{"capability":"drafts/v1"}]}}"#
+                }
+                return #"{"version":1,"screen":{"route":"/progress","title":"Progress","requires":[{"capability":"progress/v1"}]}}"#
+            }, dispatch: { _, _, _ in preconditionFailure() }, command: { wire in
                 let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
                 let hello = request["hello"] as! [String: Any]
                 let capabilities = hello["capabilities"] as! [String: String]
                 if capabilities["progress/v1"] != nil {
                     return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid capability \"progress/v1\""}}"#
                 }
-                return #"{"version":1,"connection":"accepted"}"#
+                precondition(capabilities["drafts/v1"] == "available")
+                return #"{"version":1,"connection":"accepted","contract":{"capabilities":{"navigation/v1":"available","editor/v1":"available","drafts/v1":"unavailable"}}}"#
             }))
+        precondition(host.routeScreen("/progress") != nil)
+        precondition(host.routeScreen("/draft") != nil)
         var connected = false
         host.connect { result in
             if case .success(let reply) = result, reply.connection == "accepted" { connected = true }
         }
         wait("Legacy hello did not settle") { connected }
-        precondition(MobileResponse.routeScreen(from: target, available: ["progress/v1"]) != nil)
-        precondition(MobileResponse.routeScreen(from: target, available: host.negotiatedCapabilities!) == nil)
+        precondition(host.routeScreen("/progress") == nil)
+        precondition(host.routeScreen("/draft") == nil)
     }
 }
 `)

@@ -118,6 +118,10 @@ struct MobileFailure: Decodable, LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct MobileContract: Decodable {
+    let capabilities: [String: String]
+}
+
 struct MobileReply: Decodable {
     let version: Int
     let connection: String?
@@ -134,13 +138,27 @@ struct MobileReply: Decodable {
     let dataVersion: String?
     let changed: Bool?
     let appEvents: Bool?
+    let contract: MobileContract?
+
+    var acceptsSecureSubmission: Bool {
+        // A response confirms admission even when the commit outcome is unknown.
+        response != nil && (error == nil || error?.code == "unknown")
+    }
+
+    func acceptedCapabilities(_ negotiation: MobileHelloNegotiation) -> [String: String]? {
+        guard error == nil, let connection, !connection.isEmpty else { return nil }
+        return contract?.capabilities ?? negotiation.capabilities
+    }
 }
 extension MobileResponse {
-    static func routeScreen(from encoded: String, available: Set<String>) -> MobileScreen? {
+    static func routeScreen(from encoded: String, capabilities: [String: String]) -> MobileScreen? {
         guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
               response.version == 1, let screen = response.screen, response.navigation == nil,
               response.presentation == nil, response.files == nil, response.service == nil, response.share == nil,
-              (screen.requires ?? []).allSatisfy({ available.contains($0.capability) }) else { return nil }
+              (screen.requires ?? []).allSatisfy({ requirement in
+                  let support = capabilities[requirement.capability]
+                  return support == "available" || (support == "fallback" && requirement.allowFallback == true)
+              }) else { return nil }
         return screen
     }
 
@@ -176,8 +194,8 @@ final class MobileHost {
         return workers
     }()
     private var connection = ""
+    private var routeCapabilities: [String: String]?
     private var appEvents = false
-    private(set) var negotiatedCapabilities: Set<String>?
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -253,13 +271,8 @@ final class MobileHost {
         return operation
     }
 
-    func connect(completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.connect(completion: completion) }
-            return
-        }
-        if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
-        let capabilities = [
+    private var advertisedCapabilities: [String: String] {
+        [
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "number-field/v1": "available", "secure-text-field/v1": "available", "slider/v1": "available", "progress/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
@@ -269,13 +282,23 @@ final class MobileHost {
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
-        let accept: (Result<MobileReply, Error>) -> Void = { result in
-            if case .success(let reply) = result {
-                self.connection = reply.connection ?? ""
-                self.appEvents = reply.appEvents == true
-            }
-            completion(result)
+    }
+
+    func routeScreen(_ route: String) -> MobileScreen? {
+        let capabilities = routeCapabilities ?? advertisedCapabilities
+        return queue.sync {
+            guard let encoded = try? backend.render(route, "{}") else { return nil }
+            return MobileResponse.routeScreen(from: encoded, capabilities: capabilities)
         }
+    }
+
+    func connect(completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.connect(completion: completion) }
+            return
+        }
+        if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
+        let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
@@ -285,11 +308,9 @@ final class MobileHost {
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
-        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
-        let advertised = hello.merging(["operations": operations]) { _, details in details }
-        command(["kind": "hello", "hello": advertised]) { result in
-            self.finishHello(result, negotiation: negotiation, completion: accept)
+        command(["kind": "hello", "hello": negotiation.helloPayload()]) { result in
+            self.finishHello(result, negotiation: negotiation, completion: completion)
         }
     }
 
@@ -307,8 +328,10 @@ final class MobileHost {
                 self.finishHello(retry, negotiation: next, completion: completion)
             }
         } else {
-            if case .success(let reply) = result, reply.error == nil, let connection = reply.connection, !connection.isEmpty {
-                negotiatedCapabilities = Set(negotiation.capabilities.filter { $0.value == "available" }.keys)
+            if case .success(let reply) = result, let capabilities = reply.acceptedCapabilities(negotiation) {
+                connection = reply.connection ?? ""
+                appEvents = reply.appEvents == true
+                routeCapabilities = capabilities
             }
             completion(result)
         }
@@ -472,20 +495,7 @@ public final class GofastrNativeRenderer {
                       !screen.navigationBlocked, screen.presentedViewController == nil else { return false }
             } else { return false }
         }
-        let extensionCapabilities = MobileFileExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-            + MobileComponentExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-            + MobileServiceExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-        let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
-        let available = host.negotiatedCapabilities ?? Set([
-            "navigation/v1", "editor/v1", "drafts/v1", "number-field/v1", "secure-text-field/v1",
-            "slider/v1", "progress/v1", "share/v1", "haptics/v1", "sheets/v1",
-            "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1",
-        ] + services + extensionCapabilities)
-        let target = host.queue.sync { () -> MobileScreen? in
-            guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
-            return MobileResponse.routeScreen(from: encoded, available: available)
-        }
-        guard let target else { return false }
+        guard let target = host.routeScreen(route) else { return false }
         if starting { queuedRoutes.append(route) }
         else { openRoute(route, draftKey: target.form?.draft?.key) }
         return true
@@ -2178,17 +2188,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             let request = UUID().uuidString
             send("action", extra: ["requestId": request, "action": action, "values": submissionValues]) { [weak self] result in
                 guard let self else { return }
-                if case .success(let reply) = result, let error = reply.error, reply.response == nil {
+                guard case .success(let reply) = result else {
+                    self.complete(request, secureSnapshot: secureSnapshot)
+                    return
+                }
+                if let error = reply.error, reply.response == nil {
                     self.editor = reply.editor ?? self.editor
                     self.setBusy(false)
                     self.actionValues = [:]
                     self.report(error, editor: reply.editor)
                     return
                 }
-                if case .success(let reply) = result, reply.error == nil || reply.response != nil {
+                if reply.acceptsSecureSubmission {
                     self.clearAcceptedSecureFields(secureSnapshot)
                 }
-                self.complete(request, secureSnapshot: secureSnapshot)
+                self.complete(request)
             }
             return
         }
@@ -2315,8 +2329,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1,
-                          secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil) {
+    private func complete(_ request: String, foregroundID: String? = nil,
+                          secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil, remainingReads: Int = 1) {
         checkpointDeferral.begin()
         send("complete", extra: ["requestId": request]) { [weak self] result in
             guard let self else { return }
@@ -2328,9 +2342,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
-            if reply.response != nil, let secureSnapshot {
-                self.clearAcceptedSecureFields(secureSnapshot)
-            }
             if reply.error?.code == "stale" || (reply.error == nil && reply.revision != self.bufferRevision) {
                 guard remainingReads > 0 else {
                     self.finishForeground(foregroundID) {
@@ -2340,9 +2351,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     }
                     return
                 }
-                self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1,
-                              secureSnapshot: secureSnapshot)
+                self.complete(request, foregroundID: foregroundID, secureSnapshot: secureSnapshot, remainingReads: remainingReads - 1)
                 return
+            }
+            if let secureSnapshot, reply.acceptsSecureSubmission {
+                self.clearAcceptedSecureFields(secureSnapshot)
             }
             self.editor = reply.editor
             if reply.error == nil { self.operationUnconfirmed = reply.editor?.unknown == true || reply.editor?.pending == true }
