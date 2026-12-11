@@ -42,6 +42,7 @@ type uriLaunchInput struct {
 // so policy, validation, cancellation and settlement run in tests on every OS.
 type linuxServiceBackend interface {
 	owner() uintptr
+	hasBoundedClipboardRead() bool
 	writeClipboard(owner uintptr, text string) bool
 	startClipboardRead(owner uintptr, done func(clipboardReadInput)) (cancel func(), err error)
 	hasURILauncher() bool
@@ -181,11 +182,15 @@ func newServiceManager(backend linuxServiceBackend) *serviceManager {
 // desktopServices exposes the GTK renderer's supported desktop services:
 // clipboard/v1 (read, write) and open-url/v1 (open).
 func (m *serviceManager) desktopServices() nativeframe.DesktopServices {
-	return nativeframe.DesktopServices{
-		ReadClipboardAsync: m.readClipboard,
-		WriteClipboard:     m.writeClipboard,
-		OpenURLAsync:       m.openURL,
+	services := nativeframe.DesktopServices{
+		WriteClipboard: m.writeClipboard,
+		OpenURLAsync:   m.openURL,
+		CancelPending:  func() { m.cancelOwner(m.backend.owner()) },
 	}
+	if m.backend.hasBoundedClipboardRead() {
+		services.ReadClipboardAsync = m.readClipboard
+	}
+	return services
 }
 
 func (m *serviceManager) isClosed() bool {

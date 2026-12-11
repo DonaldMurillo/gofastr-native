@@ -22,29 +22,30 @@ import (
 )
 
 type fakeServiceBackend struct {
-	mu               sync.Mutex
-	activeOwner      uintptr
-	clipboardText    string
-	clipboardWrites  []string
-	writeResult      bool
-	hasLauncher      bool
-	readStarts       int
-	readCancelCount  int
-	readDone         func(clipboardReadInput)
-	readStartErr     error
-	launchStarts     int
-	launchCancelCnt  int
-	launchOwner      uintptr
-	launchURL        string
-	launchDone       func(uriLaunchInput)
-	launchStartErr   error
-	xdgCalls         int
-	xdgURL           string
-	xdgFn            func(ctx context.Context, target string) nativeui.ServiceResult
-	postFn           func(fn func())
-	lastWriteOwner   uintptr
-	lastReadOwner    uintptr
-	clipboardTouched bool
+	mu                       sync.Mutex
+	activeOwner              uintptr
+	clipboardText            string
+	clipboardWrites          []string
+	writeResult              bool
+	hasLauncher              bool
+	readStarts               int
+	readCancelCount          int
+	readDone                 func(clipboardReadInput)
+	readStartErr             error
+	launchStarts             int
+	launchCancelCnt          int
+	launchOwner              uintptr
+	launchURL                string
+	launchDone               func(uriLaunchInput)
+	launchStartErr           error
+	xdgCalls                 int
+	xdgURL                   string
+	xdgFn                    func(ctx context.Context, target string) nativeui.ServiceResult
+	postFn                   func(fn func())
+	lastWriteOwner           uintptr
+	lastReadOwner            uintptr
+	clipboardTouched         bool
+	clipboardReadUnavailable bool
 }
 
 func newFakeServiceBackend() *fakeServiceBackend {
@@ -59,6 +60,27 @@ func (b *fakeServiceBackend) owner() uintptr {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.activeOwner
+}
+
+func (b *fakeServiceBackend) hasBoundedClipboardRead() bool {
+	return !b.clipboardReadUnavailable
+}
+
+func TestGTKClipboardReadRequiresBoundedDisplay(t *testing.T) {
+	backend := newFakeServiceBackend()
+	backend.clipboardReadUnavailable = true
+	services := newServiceManager(backend).desktopServices()
+	if services.ReadClipboardAsync != nil || services.WriteClipboard == nil || services.OpenURLAsync == nil {
+		t.Fatal("an unbounded clipboard display must keep writes and URL handoff only")
+	}
+	previous := gTypeNameFromInstance
+	t.Cleanup(func() { gTypeNameFromInstance = previous })
+	for _, backend := range []string{"GdkX11Display", "GdkWaylandDisplay", "GdkBroadwayDisplay"} {
+		gTypeNameFromInstance = func(uintptr) string { return backend }
+		if isBoundedClipboardDisplay(1) != (backend == "GdkWaylandDisplay") || isBoundedClipboardDisplay(0) {
+			t.Fatalf("incorrect clipboard operation support on %s", backend)
+		}
+	}
 }
 
 func (b *fakeServiceBackend) writeClipboard(owner uintptr, text string) bool {
@@ -842,7 +864,7 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 	if !c.Busy() || backend.lastReadOwner != sheetWin {
 		t.Fatalf("sheet read did not start on sheet window: busy=%v owner=%x", c.Busy(), backend.lastReadOwner)
 	}
-	manager.cancelOwner(sheetWin)
+	c.CloseSheet()
 	if c.Busy() || len(calls) != 6 || calls[5].Outcome.Status != nativeui.EffectCancelled {
 		t.Fatalf("sheet read cancel: busy=%v calls=%+v", c.Busy(), calls)
 	}
@@ -855,6 +877,26 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 	afterSheet, _ := c.State(sheetLevel)
 	if afterSheet.Instance != initialSheet.Instance || !afterSheet.Dirty || afterSheet.Values["body"] != "sheet draft text" {
 		t.Fatalf("sheet draft lost across services: %+v", afterSheet)
+	}
+	if surf.asked != 1 || backend.readCancelCount != 1 {
+		t.Fatalf("sheet close must cancel once and ask about its draft: questions=%d, cancellations=%d", surf.asked, backend.readCancelCount)
+	}
+	surf.keep = "discard"
+	c.Action(sheetLevel, "open")
+	c.CloseSheet()
+	if c.Frame(false).Sheet != nil || backend.launchCancelCnt != 1 || len(calls) != 7 || calls[6].Outcome.Status != nativeui.EffectCancelled {
+		t.Fatalf("sheet close did not settle its pending URL and resume: calls=%d, cancels=%d", len(calls), backend.launchCancelCnt)
+	}
+	backend.launchDone(uriLaunchInput{ok: true})
+	if len(calls) != 7 {
+		t.Fatal("late sheet URL result settled twice")
+	}
+	backend.activeOwner = mainWin
+	c.Action(0, "open")
+	closed := false
+	c.Close(func() { closed = true })
+	if !closed || surf.asked != 3 || backend.launchCancelCnt != 2 || len(calls) != 8 || calls[7].Outcome.Status != nativeui.EffectCancelled {
+		t.Fatalf("window close did not settle its pending URL and check drafts: closed=%v, questions=%d, cancels=%d", closed, surf.asked, backend.launchCancelCnt)
 	}
 }
 

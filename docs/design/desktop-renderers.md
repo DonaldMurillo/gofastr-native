@@ -335,7 +335,7 @@ dynamically and is not redistributed.
 | `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
-| Desktop services | `clipboard/v1` (`read`, `write`) over `GdkClipboard`, and `open-url/v1` (`open`) over GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback |
+| Desktop services | `clipboard/v1` write over `GdkClipboard` and read on Wayland, plus `open-url/v1` open through GTK 4 `GtkUriLauncher` or `xdg-open` |
 
 The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
 `dlopen` at startup and binds the functions it calls. Signal handlers
@@ -351,8 +351,8 @@ main window and modal sheets:
 - **Clipboard (`clipboard/v1`)**: `write` validates UTF-8 text without NUL
   bytes up to 64 KiB before touching `GdkClipboard` (an empty write clears
   the clipboard with `gdk_clipboard_set_content(clipboard, NULL)`).
-  An explicit screen action can read up to 64 KiB through an asynchronous
-  GDK text stream. The renderer reads at most one extra byte to detect
+  On Wayland, an explicit screen action can read up to 64 KiB through an
+  asynchronous GDK text stream. The renderer reads at most one extra byte to detect
   oversized transfers and cancels the stream at five seconds or when the
   owning window or sheet closes.
 - **External URLs (`open-url/v1`)**: URLs are validated against
@@ -360,7 +360,9 @@ main window and modal sheets:
   without credentials) before invoking any launcher. When GTK 4.10+
   `GtkUriLauncher` symbols resolve via `dlsym`, the renderer uses
   `gtk_uri_launcher_launch` with the active window or sheet as transient
-  parent and a `GCancellable`. When `GtkUriLauncher` symbols are absent or
+  parent, a `GCancellable`, and a 10 s deadline. Window and sheet close
+  cancel active reads and handoffs, then run the usual draft checks.
+  When `GtkUriLauncher` symbols are absent or
   return `G_IO_ERROR_NOT_SUPPORTED`, it falls back to direct `xdg-open`
   execution (one validated URL argument, no shell, and a 10 s timeout).
   If neither launcher is available, the service

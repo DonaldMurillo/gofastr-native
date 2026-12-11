@@ -265,14 +265,14 @@ window and modal sheets:
   most 64 KiB) before touching `GdkClipboard`, leaving the clipboard
   untouched on invalid input and clearing it via
   `gdk_clipboard_set_content(clipboard, NULL)` on an empty write.
-- `clipboard/v1` `read` takes a GDK text stream and reads at most 64 KiB
+- On Wayland, `clipboard/v1` `read` takes a GDK text stream and reads at most 64 KiB
   plus one byte, with a five-second deadline and cancellation on window or
   sheet close and shutdown. Clipboard reads and URL opens require an
   explicit screen action.
 - `open-url/v1` `open` validates absolute `http://` and `https://` URLs
   with `device/links.Open.Validate()` before invoking a launcher. It
   prefers optional GTK 4.10+ `GtkUriLauncher` symbols looked up via
-  `dlsym` and falls back to bounded `xdg-open <url>` execution (no
+  `dlsym` with a 10 s deadline, and falls back to bounded `xdg-open <url>` execution (no
   shell, 10 s timeout, cancelled on owner close and shutdown) when
   `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
 

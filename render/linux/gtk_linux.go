@@ -279,6 +279,7 @@ var (
 	gtkWidgetInsertActionGroup       func(widget uintptr, name string, group uintptr)
 	gtkWidgetGetDisplay              func(widget uintptr) uintptr
 	gdkDisplayGetClipboard           func(display uintptr) uintptr
+	gTypeNameFromInstance            func(instance uintptr) string
 	gdkClipboardSetText              func(clipboard uintptr, text string)
 	gdkClipboardSetContent           func(clipboard, provider uintptr) bool
 	gdkClipboardReadAsync            func(clipboard, mimeTypes uintptr, priority int32, cancellable, callback, data uintptr)
@@ -520,6 +521,7 @@ func loadGTK() error {
 		{&gtkWidgetInsertActionGroup, "gtk_widget_insert_action_group"},
 		{&gtkWidgetGetDisplay, "gtk_widget_get_display"},
 		{&gdkDisplayGetClipboard, "gdk_display_get_clipboard"},
+		{&gTypeNameFromInstance, "g_type_name_from_instance"},
 		{&gdkClipboardSetText, "gdk_clipboard_set_text"},
 		{&gdkClipboardSetContent, "gdk_clipboard_set_content"},
 		{&gdkClipboardReadAsync, "gdk_clipboard_read_async"},

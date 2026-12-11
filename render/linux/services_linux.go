@@ -25,6 +25,7 @@ const clipboardReadTimeout = 5 * time.Second
 
 type gtkURILaunchOp struct {
 	cancellable uintptr
+	stopTimeout func()
 	done        func(uriLaunchInput)
 }
 
@@ -46,6 +47,19 @@ func (b *gtkServiceBackend) owner() uintptr {
 		return 0
 	}
 	return b.w.top()
+}
+
+func (b *gtkServiceBackend) hasBoundedClipboardRead() bool {
+	owner := b.owner()
+	if owner == 0 {
+		return false
+	}
+	return isBoundedClipboardDisplay(gtkWidgetGetDisplay(owner))
+}
+
+func isBoundedClipboardDisplay(display uintptr) bool {
+	// GDK's X11 selection stream can buffer data before the bounded GIO read.
+	return display != 0 && gTypeNameFromInstance(display) == "GdkWaylandDisplay"
 }
 
 func (b *gtkServiceBackend) writeClipboard(owner uintptr, text string) bool {
@@ -72,7 +86,7 @@ func (b *gtkServiceBackend) startClipboardRead(owner uintptr, done func(clipboar
 		return nil, errClipboardOwnerUnavailable
 	}
 	display := gtkWidgetGetDisplay(owner)
-	if display == 0 {
+	if !isBoundedClipboardDisplay(display) {
 		return nil, errClipboardOwnerUnavailable
 	}
 	clipboard := gdkDisplayGetClipboard(display)
@@ -132,20 +146,24 @@ func (b *gtkServiceBackend) startURILaunch(owner uintptr, uri string, done func(
 	}
 	b.w.nextServiceOp++
 	id := b.w.nextServiceOp
-	b.w.uriLaunches[id] = &gtkURILaunchOp{cancellable: cancellable, done: done}
+	op := &gtkURILaunchOp{cancellable: cancellable, done: done}
+	b.w.uriLaunches[id] = op
+	cancel := func() {
+		if b.w.uriLaunches[id] == nil {
+			return
+		}
+		delete(b.w.uriLaunches, id)
+		op.stopTimeout()
+		gCancellableCancel(op.cancellable)
+		gObjectUnref(op.cancellable)
+	}
+	op.stopTimeout = b.w.After(xdgOpenTimeout, func() {
+		cancel()
+		done(uriLaunchInput{err: errors.New("linux: URI launch timed out")})
+	})
 	gtkURILauncherLaunch(launcher, owner, cancellable, onURILaunched, id)
 	// GTK's async task holds its own reference until the callback finishes.
 	gObjectUnref(launcher)
-	cancel := func() {
-		if op, ok := b.w.uriLaunches[id]; ok {
-			delete(b.w.uriLaunches, id)
-			if op.cancellable != 0 {
-				gCancellableCancel(op.cancellable)
-				gObjectUnref(op.cancellable)
-				op.cancellable = 0
-			}
-		}
-	}
 	return cancel, nil
 }
 
@@ -264,9 +282,7 @@ func handleURILaunchedCallback(launcher, result, data uintptr) {
 		return
 	}
 	delete(w.uriLaunches, data)
-	if op.cancellable != 0 {
-		gObjectUnref(op.cancellable)
-		op.cancellable = 0
-	}
+	op.stopTimeout()
+	gObjectUnref(op.cancellable)
 	op.done(input)
 }
