@@ -23,9 +23,12 @@ func (events *AppEvents) SubscribeAudioRoute() (<-chan audio.Route, func()) {
 	}
 }
 
-// SubscribeAudioInterruptions receives foreground audio focus interruptions
-// while a supporting native Android renderer is in the foreground. Cancel
-// discards pending events and closes the channel. Cancel is safe to call twice.
+// SubscribeAudioInterruptions requests foreground media audio focus on a
+// supporting native Android renderer and reports focus interruption transitions
+// while subscribed and resumed. On Android, requesting AUDIOFOCUS_GAIN stops
+// other apps' media playback; subscribe only while this app is actively playing
+// audio and cancel as soon as playback stops. Cancel discards pending events,
+// abandons audio focus, and closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeAudioInterruptions() (<-chan audio.Interruption, func()) {
 	events.mu.Lock()
 	defer events.mu.Unlock()
