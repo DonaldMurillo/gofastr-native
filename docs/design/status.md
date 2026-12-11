@@ -1220,7 +1220,7 @@ checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
 
 ### Sliders
 
-Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+Win32, Windows GPU, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. Win32 uses a native
 trackbar with a UI Automation provider that reports the range in app units.
 Windows GPU uses its existing slider and exposes the same value and step
@@ -1231,12 +1231,43 @@ keyboard messages and used a UI Automation client to read the label, bounds,
 step, and value and to set the gain. The GPU fixture exercised keyboard input
 and the RangeValue provider without opening a window. Both restored a draft
 and saved the current value through the Gallery action. Shared tests checked
-validation and refusal of fallback support. The two Windows synthetic
-profiles opened the slider. Other profiles refused it. Headless WebView
-Gallery refused the page in both phone layouts. The in-process Gallery test
-also checked the legacy POST refusal.
+validation and refusal of fallback support. The Win32, Windows GPU, and WebView
+synthetic profiles open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
+
+### WebView form controls, progress, and rich text
+
+`render/webview` advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, `progress/v1`, and `rich-text/v1` in its `hello` handshake, with a
+single retry omitting those capabilities if an older Go runtime rejects them as
+invalid capabilities.
+
+- `number-field/v1` renders `<input type="text">` with `inputmode="decimal"`
+  (or `numeric` for a non-negative single-integer range), preserving partial
+  edits and trailing zeros across Go validation and drafts.
+- `secure-text-field/v1` renders `<input type="password" autocomplete="off"
+  spellcheck="false">` with an accessible Show/Hide toggle (`aria-pressed`,
+  `"Show <label>"` / `"Hide <label>"`), re-masks on `visibilitychange`,
+  `pagehide`, and navigation, excludes values from `sessionStorage` drafts,
+  checkpoints, non-action commands, and HTML validation responses, and clears
+  and re-masks when an action succeeds or ends with an unknown outcome.
+- `slider/v1` renders `<input type="range">` with `min`, `max`, `step`,
+  clamping and snapping, a live `<output>` readout, `aria-label` and
+  `aria-valuetext`, and disabled/busy gating during in-flight actions.
+- `progress/v1` renders a semantic `<progress>` bar (determinate with clamped
+  `value`/`max` and summary text, or indeterminate with `value` omitted per the
+  HTML specification) that updates in place across action refreshes.
+- `rich-text/v1` renders coalesced literal text nodes and `<strong>` runs via
+  DOM APIs without `innerHTML`, skips malformed span entries, and preserves
+  existing DOM nodes and selection on unchanged refreshes.
+
+Node unit tests in `render/webview/form_controls_richtext.test.cjs`, Go
+HTTP/runtime Gallery integration tests in `render/webview/rendering_test.go`
+and `render/webview/webview_test.go`, and synthetic profile alignment checks in
+`cmd/gofastr-native` cover these behaviors. Interactive browser, WebView2,
+WKWebView, Android WebView visual checks, and screen-reader checks are
+**NOT RUN**.
 
 ### List reordering
 

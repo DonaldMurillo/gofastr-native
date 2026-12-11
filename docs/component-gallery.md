@@ -69,13 +69,13 @@ The root has four tabs.
 | Route | Shows | Requires |
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
-| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
-| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
-| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (Win32 and Windows GPU) |
+| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32, Windows GPU, and WebView) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32, Windows GPU, and WebView) |
+| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (Win32, Windows GPU, and WebView) |
 | `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (Win32 and Windows GPU) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
-| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (Win32 and Windows GPU) |
-| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32 and Windows GPU) |
+| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (Win32, Windows GPU, and WebView) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32, Windows GPU, and WebView) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -115,11 +115,12 @@ row's **Actions for Review budget** menu.
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
-`/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
-`/gallery/slider`, `/lists/sections`, `/gallery/progress`, `/lists/reorder` and
-`/gallery/table` are refused for privacy, clipboard, sharing, number fields,
-sliders, sectioned lists, progress, list reordering and tables.
-`TestInspectGalleryUnderSyntheticProfiles` checks this.
+`/device/protected`, `/device/clipboard`, `/device/share-text`, `/lists/sections`,
+`/lists/reorder` and `/gallery/table` are refused for privacy, clipboard,
+sharing, sectioned lists, list reordering and tables, while `/gallery/number`,
+`/gallery/slider`, `/gallery/secure-text`, `/gallery/progress` and
+`/gallery/rich-text` open. `TestInspectGalleryUnderSyntheticProfiles` checks
+this.
 
 ## Tests
 

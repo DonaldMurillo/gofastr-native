@@ -121,6 +121,10 @@ func retainFields(screen *nativeui.Screen, values map[string]string) {
 	form := *screen.Form
 	form.Fields = append([]nativeui.Field(nil), form.Fields...)
 	for index := range form.Fields {
+		if form.Fields[index].Kind == nativeui.FieldSecureText {
+			form.Fields[index].Value = ""
+			continue
+		}
 		if value, present := values[form.Fields[index].Key]; present && !form.Fields[index].Disabled {
 			form.Fields[index].Value = value
 		}

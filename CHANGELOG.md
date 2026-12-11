@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- WebView screens now advertise and render `number-field/v1`,
+  `secure-text-field/v1`, `slider/v1`, `progress/v1`, and `rich-text/v1` with
+  legacy-hello compatibility for older Go runtimes. Numeric fields preserve
+  exact decimal strings; secure text fields stay volatile with an accessible
+  Show/Hide toggle that re-masks on hide, leave, or action completion; sliders
+  clamp and snap stepped values with a live `<output>` readout; progress renders
+  semantic `<progress>` bars; and rich text renders coalesced literal text and
+  `<strong>` DOM nodes without `innerHTML`.
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).

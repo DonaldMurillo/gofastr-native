@@ -112,7 +112,8 @@ func inspectProfiles() []inspectProfile {
 	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
-	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live")
+	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live",
+		"number-field", "secure-text-field", "slider", "progress", "rich-text")
 	setSupport(webview, "fallback", "files", "share", "sheets")
 	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
 	profiles := []inspectProfile{

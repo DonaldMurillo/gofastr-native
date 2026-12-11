@@ -110,6 +110,90 @@
       entries.clear();
     } };
   };
-  window.__gofastr_rendering = { capabilities, create };
+  const normalizeRichText = spans => {
+    if (!Array.isArray(spans)) return [];
+    const runs = [];
+    for (const span of spans) {
+      if (!span || typeof span !== 'object' || typeof span.text !== 'string' || span.text.length === 0) continue;
+      const bold = span.bold === true;
+      const previous = runs[runs.length - 1];
+      if (previous && previous.bold === bold) previous.text += span.text;
+      else runs.push({ text: span.text, bold });
+    }
+    return runs;
+  };
+  const renderRichText = (container, spans) => {
+    if (!container) return false;
+    const runs = normalizeRichText(spans);
+    const signature = JSON.stringify(runs);
+    if (container.dataset.gfwRichTextSignature === signature) return false;
+    const nodes = [];
+    for (const run of runs) {
+      if (run.bold) {
+        const strong = document.createElement('strong');
+        strong.append(document.createTextNode(run.text));
+        nodes.push(strong);
+      } else {
+        nodes.push(document.createTextNode(run.text));
+      }
+    }
+    container.replaceChildren(...nodes);
+    container.dataset.gfwRichTextSignature = signature;
+    return true;
+  };
+  const renderProgress = (container, progress) => {
+    if (!container) return false;
+    if (!progress || typeof progress !== 'object') {
+      container.hidden = true;
+      return false;
+    }
+    const label = typeof progress.label === 'string' && progress.label.trim() ? progress.label : 'Progress';
+    let labelNode = container.querySelector('[data-gfw-progress-label]');
+    let statusNode = container.querySelector('[data-gfw-progress-status]');
+    let bar = container.querySelector('progress[data-gfw-progress-bar], progress');
+    if (!labelNode || !statusNode || !bar) {
+      const header = document.createElement('div');
+      header.className = 'gfw-progress-header';
+      labelNode = document.createElement('span');
+      labelNode.className = 'gfw-progress-label';
+      labelNode.setAttribute('id', 'gfw-progress-label');
+      labelNode.setAttribute('data-gfw-progress-label', '');
+      statusNode = document.createElement('span');
+      statusNode.className = 'gfw-progress-status';
+      statusNode.setAttribute('data-gfw-progress-status', '');
+      header.append(labelNode, statusNode);
+      bar = document.createElement('progress');
+      bar.className = 'gfw-progress-bar';
+      bar.setAttribute('data-gfw-progress-bar', '');
+      container.replaceChildren(header, bar);
+    }
+    const labelId = labelNode.getAttribute('id') || 'gfw-progress-label';
+    if (!labelNode.getAttribute('id')) labelNode.setAttribute('id', labelId);
+    container.hidden = false;
+    container.setAttribute('aria-label', label);
+    labelNode.textContent = label;
+    bar.setAttribute('aria-labelledby', labelId);
+    bar.setAttribute('aria-label', label);
+    const max = Number(progress.max);
+    const hasValue = progress.value !== null && progress.value !== undefined && progress.value !== '' && Number.isFinite(Number(progress.value));
+    const determinate = !progress.indeterminate && Number.isFinite(max) && max > 0 && hasValue;
+    if (determinate) {
+      const clamped = Math.min(max, Math.max(0, Number(progress.value)));
+      const percent = Math.round((clamped / max) * 100);
+      const summary = `${clamped} of ${max} (${percent}%)`;
+      bar.setAttribute('max', String(max));
+      bar.setAttribute('value', String(clamped));
+      bar.setAttribute('aria-valuetext', summary);
+      statusNode.textContent = summary;
+    } else {
+      bar.removeAttribute('value');
+      bar.removeAttribute('max');
+      const status = typeof progress.status === 'string' && progress.status.trim() ? progress.status : 'In progress';
+      bar.setAttribute('aria-valuetext', status);
+      statusNode.textContent = status;
+    }
+    return true;
+  };
+  window.__gofastr_rendering = { capabilities, create, normalizeRichText, renderRichText, renderProgress };
   if (window.__gofastr) (window.__gofastr.loadedModules ||= {})['gfm-webview-rendering'] = true;
 })();

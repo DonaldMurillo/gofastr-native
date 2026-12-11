@@ -87,7 +87,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 			t.Fatal(err)
 		}
 		for _, row := range rendered.List.Rows {
-			if row.Destination == "/device/protected" || row.Destination == "/gallery/number" || row.Destination == "/gallery/progress" || row.Destination == "/gallery/secure-text" || row.Destination == "/gallery/slider" || row.Destination == "/lists/sections" || row.Destination == "/lists/reorder" || row.Destination == "/gallery/rich-text" {
+			if row.Destination == "/device/protected" || row.Destination == "/lists/sections" || row.Destination == "/lists/reorder" {
 				continue
 			}
 			run("row "+row.Destination, screen(row.Destination))
@@ -99,14 +99,11 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("save fields", setMobileField(`[name="name"]`, "Ada"), clickMobileAction("Save"), bodyHas("Saved in memory."))
 	run("unknown save", screen("/gallery/unknown"), clickMobileAction("Save"), bodyHas("The save outcome is unknown"))
 	run("protected refuses", chromedp.Navigate(origin+"/device/protected"), bodyHas("privacy/v1"))
-	run("number field refuses", chromedp.Navigate(origin+"/gallery/number"), bodyHas("Screen unavailable"),
-		bodyHas("Open it in the Windows native or GPU renderer."))
-	run("progress refuses", chromedp.Navigate(origin+"/gallery/progress"), bodyHas("progress/v1"))
-	run("rich text refuses", chromedp.Navigate(origin+"/gallery/rich-text"), bodyHas("Screen unavailable"),
-		bodyHas("This screen needs rich text."))
-	run("secure text field refuses", chromedp.Navigate(origin+"/gallery/secure-text"), bodyHas("Screen unavailable"),
-		bodyHas("This screen needs a secure text field."))
-	run("slider refuses", chromedp.Navigate(origin+"/gallery/slider"), bodyHas("Screen unavailable"), bodyHas("This screen needs a slider."))
+	run("number field saves", screen("/gallery/number"), setMobileField(`[name="offset"]`, "2.5"), clickMobileAction("Save"), bodyHas("Offset saved in memory."))
+	run("progress advances", screen("/gallery/progress"), bodyHas("0 of 4 (0%)"), clickMobileAction("Advance"), bodyHas("1 of 4 (25%)"))
+	run("rich text switches", screen("/gallery/rich-text"), bodyHas("10 a.m. to 4 p.m."), clickMobileAction("Switch hours"), bodyHas("Noon to 6 p.m."))
+	run("secure text submits", screen("/gallery/secure-text"), setMobileField(`[name="sample"]`, "blue kite"), clickMobileAction("Submit"), bodyHas("Sample received."))
+	run("slider saves", screen("/gallery/slider"), clickMobileAction("Save"), bodyHas("Gain saved in memory."))
 	run("list reorder refuses", chromedp.Navigate(origin+"/lists/reorder"), bodyHas("Screen unavailable"),
 		bodyHas("List reordering is available in the Windows native and GPU renderers."))
 	run("sectioned list refuses", chromedp.Navigate(origin+"/lists/sections"), bodyHas("This screen needs a sectioned list."))
