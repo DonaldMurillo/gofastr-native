@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -146,6 +151,7 @@ class NfcLegacyHelloChecks {
         JSONObject hello = request.getJSONObject("hello");
         if (mode == 3 && hello.has("operations")) throw new Exception("nativeui: invalid command");
         JSONObject caps = hello.getJSONObject("capabilities");
+        if (mode == 4 && caps.has("lifecycle/v1")) return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"lifecycle/v1\""));
         if (mode == 2) return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"nfc/v1\""));
         if (mode == 1 && caps.has("nfc/v1")) return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"nfc/v1\""));
         return hello;
@@ -178,8 +184,224 @@ class NfcLegacyHelloChecks {
         if (oldest.calls != 2 || minimal.getJSONObject("capabilities").has("nfc/v1") || minimal.has("operations")) {
             throw new AssertionError("oldest fallback kept nfc/v1 or operations: " + minimal);
         }
+
+        // Runtime rejecting lifecycle/v1 omits nfc/v1 from both capabilities and operations.
+        NfcLegacyHelloChecks preLifecycle = new NfcLegacyHelloChecks(4);
+        JSONObject downgraded = preLifecycle.connect(
+                Map.of("navigation/v1", "available", "lifecycle/v1", "available", "nfc/v1", "available"),
+                Map.of("nfc/v1", List.of("read-ndef"), "deviceinfo/v1", List.of("info", "battery", "locale")));
+        if (preLifecycle.calls != 2 || downgraded.getJSONObject("capabilities").has("nfc/v1") || downgraded.getJSONObject("operations").has("nfc/v1")) {
+            throw new AssertionError("lifecycle fallback kept nfc/v1: " + downgraded);
+        }
     }
     `+connect+"\n}")
+}
+
+func TestAndroidNFCHelloOperationAdvertisement(t *testing.T) {
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("Java runtime unavailable")
+	}
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	helloBuild := androidJavaSection(t, string(activity), "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
+	source := `import java.util.*;
+
+class NfcHelloAdvertisementChecks {
+    static class android {
+        static class speech {
+            static class SpeechRecognizer {
+                static boolean isRecognitionAvailable(Object ctx) { return false; }
+            }
+        }
+    }
+    static class AppSettings {
+        static final String OPEN_APP = "open-app";
+        static boolean available(Object host) { return true; }
+    }
+    static class Browser { static boolean available(Object host) { return false; } }
+    static class StatusBar {
+        static final String CAPABILITY = "status-bar/v1";
+        static List<String> operations() { return List.of("light-icons", "dark-icons", "reset"); }
+    }
+    static class StoreReview {
+        static final String CAPABILITY = "store-review/v1";
+        static boolean available(Object host) { return false; }
+        static List<String> operations() { return List.of("request"); }
+    }
+    static class Speech { static boolean canSpeak(Object host) { return false; } }
+    static class OAuthLogin {
+        static final String CAPABILITY = "oauth-web-login/v1";
+        static final String OPERATION = "login";
+    }
+    static class ScreenOrientation {
+        static final String CAPABILITY = "screen-orientation/v1";
+        static List<String> operations() { return List.of("portrait", "landscape", "reset"); }
+    }
+    static class Push { static boolean available() { return false; } }
+    static class Contacts { static List<String> modes(Object host) { return Collections.emptyList(); } }
+    static class MotionSensors {
+        static final String CAPABILITY = "motion/v1";
+        static List<String> available(Object host) { return Collections.emptyList(); }
+    }
+    static class SystemHandoff {
+        static final String CAPABILITY = "system-handoff/v1";
+        static List<String> operations(Object host) { return Collections.emptyList(); }
+    }
+    static class Extensions {
+        static boolean seedStaleNfcOp;
+        static Map<String,String> capabilities(Object host) { return Collections.emptyMap(); }
+        static Map<String,List<String>> supportedOperations(Object host) {
+            Map<String,List<String>> ops = new LinkedHashMap<>();
+            if (seedStaleNfcOp) ops.put(NfcReader.CAPABILITY, List.of(NfcReader.READ_NDEF));
+            return ops;
+        }
+    }
+    static class BluetoothLE {
+        static final String CAPABILITY = "bluetooth-le/v1";
+        static final String SCAN = "scan";
+        static boolean available(Object host) { return false; }
+    }
+    static class NfcReader {
+        static final String CAPABILITY = "nfc/v1";
+        static final String READ_NDEF = "read-ndef";
+        static boolean hardwareAvailable;
+        static boolean available(Object host) { return hardwareAvailable; }
+    }
+    static class ThermalStatus { static boolean available(Object host) { return false; } }
+    static class WindowBrightness {
+        static final String CAPABILITY = "window-brightness/v1";
+        static final String SET = "set", RESET = "reset";
+    }
+    static class ServicesStub {
+        boolean supportsOAuth() { return false; }
+        List<String> iapOperations() { return Collections.emptyList(); }
+        List<String> clipboardOperations() { return List.of("read", "write"); }
+        boolean supportsFileStreams() { return false; }
+        boolean supportsDocumentScan() { return false; }
+    }
+
+    final ServicesStub services = new ServicesStub();
+    boolean microphoneEnabled() { return false; }
+    boolean incomingSharesEnabled() { return false; }
+    boolean locationEnabled() { return false; }
+    boolean secureStorageEnabled() { return false; }
+    boolean networkStatusEnabled() { return false; }
+    boolean widgetsEnabled() { return false; }
+    boolean backgroundRefreshEnabled() { return false; }
+    Map<String,Integer> backgroundJobIDs() { return Collections.emptyMap(); }
+    boolean calendarProviderEnabled() { return false; }
+
+    String buildHelloJson(boolean nfcAvailable, boolean seedStaleNfcOp) {
+        NfcReader.hardwareAvailable = nfcAvailable;
+        Extensions.seedStaleNfcOp = seedStaleNfcOp;
+        ` + helloBuild + `
+        if (nfcAvailable) {
+            if (!"available".equals(caps.get(NfcReader.CAPABILITY))) {
+                throw new AssertionError("expected nfc/v1 available, got " + caps.get(NfcReader.CAPABILITY));
+            }
+            if (!List.of(NfcReader.READ_NDEF).equals(operations.get(NfcReader.CAPABILITY))) {
+                throw new AssertionError("expected nfc/v1 read-ndef op, got " + operations.get(NfcReader.CAPABILITY));
+            }
+        } else {
+            if (!"unavailable".equals(caps.get(NfcReader.CAPABILITY))) {
+                throw new AssertionError("expected nfc/v1 unavailable, got " + caps.get(NfcReader.CAPABILITY));
+            }
+            if (operations.containsKey(NfcReader.CAPABILITY)) {
+                throw new AssertionError("unavailable nfc/v1 must not advertise operations: " + operations.get(NfcReader.CAPABILITY));
+            }
+        }
+        return toJson(caps, operations);
+    }
+
+    private static String quote(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static String toJson(Map<String,String> caps, Map<String,List<String>> operations) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"minimum\":1,\"maximum\":1,\"renderer\":\"android\",\"capabilities\":{");
+        boolean first = true;
+        for (Map.Entry<String,String> e : caps.entrySet()) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(quote(e.getKey())).append(':').append(quote(e.getValue()));
+        }
+        sb.append("},\"operations\":{");
+        first = true;
+        for (Map.Entry<String,List<String>> e : operations.entrySet()) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(quote(e.getKey())).append(":[");
+            boolean firstOp = true;
+            for (String op : e.getValue()) {
+                if (!firstOp) sb.append(',');
+                firstOp = false;
+                sb.append(quote(op));
+            }
+            sb.append(']');
+        }
+        sb.append("}}");
+        return sb.toString();
+    }
+
+    public static void main(String[] args) {
+        NfcHelloAdvertisementChecks host = new NfcHelloAdvertisementChecks();
+        System.out.println(host.buildHelloJson(false, false));
+        System.out.println(host.buildHelloJson(false, true));
+        System.out.println(host.buildHelloJson(true, false));
+    }
+}
+`
+	path := filepath.Join(t.TempDir(), "NfcHelloAdvertisementChecks.java")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command(java, path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Java fixture NfcHelloAdvertisementChecks: %v\n%s", err, output)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 hello payloads, got %d:\n%s", len(lines), output)
+	}
+	for i, tc := range []struct {
+		name      string
+		available bool
+	}{
+		{"unavailable", false},
+		{"unavailable with pre-seeded extension op", false},
+		{"available", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hello nativeui.Hello
+			if err := json.Unmarshal([]byte(lines[i]), &hello); err != nil {
+				t.Fatalf("unmarshal hello: %v\n%s", err, lines[i])
+			}
+			contract, err := nativeui.Negotiate(hello)
+			if err != nil {
+				t.Fatalf("nativeui.Negotiate rejected Android hello: %v\n%s", err, lines[i])
+			}
+			ops, hasKey := hello.Operations[nativeui.CapabilityNFC]
+			if tc.available {
+				if contract.Capabilities[nativeui.CapabilityNFC] != nativeui.SupportAvailable {
+					t.Fatalf("expected nfc/v1 available, got %q", contract.Capabilities[nativeui.CapabilityNFC])
+				}
+				if !hasKey || !slices.Equal(ops, []string{nfc.ReadNDEF}) || contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF) != nativeui.SupportAvailable {
+					t.Fatalf("expected nfc/v1 read-ndef operation, got key=%t ops=%v", hasKey, ops)
+				}
+			} else {
+				if contract.Capabilities[nativeui.CapabilityNFC] != nativeui.SupportUnavailable {
+					t.Fatalf("expected nfc/v1 unavailable, got %q", contract.Capabilities[nativeui.CapabilityNFC])
+				}
+				if hasKey || contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF) != nativeui.SupportUnavailable {
+					t.Fatalf("unavailable nfc/v1 must not advertise operations: key=%t ops=%v", hasKey, ops)
+				}
+			}
+		})
+	}
 }
 
 func TestAndroidNFCProvider(t *testing.T) {
