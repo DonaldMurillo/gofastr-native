@@ -10,7 +10,12 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private weak var presenter: UIViewController?
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
+    private let admittedAction: Bool
     private let queue = DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
+    private lazy var clipboardAdapter = MobileClipboardAdapter(
+        pasteboard: GofastrSystemPasteboard(),
+        isForeground: { [weak self] in self?.isForegroundActive ?? false }
+    )
     private var settlement = MobileServiceSettlement()
     private var completion: ((String) -> Void)?
     private var controller: UIViewController?
@@ -35,13 +40,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool) {
-        self.init(presenter: presenter, openRoute: openRoute, nativeServices: false)
+        self.init(presenter: presenter, openRoute: openRoute, nativeServices: false, admittedAction: false)
     }
 
-    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool) {
+    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false) {
         self.presenter = presenter
         self.openRoute = openRoute
         self.nativeServices = nativeServices
+        self.admittedAction = admittedAction
         super.init()
         MobileNotificationRouter.shared.install(openRoute)
     }
@@ -242,8 +248,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let notification = request.notification { performNotification(notification, token: token); return }
         if let clipboard = request.clipboard {
-            UIPasteboard.general.string = clipboard.text
-            finish(token, MobileServiceResult(status: "completed"))
+            performClipboard(clipboard, token: token)
             return
         }
         if let request = request.openURL {
@@ -320,6 +325,29 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             }
             authentication = task
             task.start(signIn)
+        }
+    }
+
+    private var isForegroundActive: Bool {
+        guard let presenter, let window = presenter.viewIfLoaded?.window,
+              presenter.presentedViewController == nil else { return false }
+        if let scene = window.windowScene {
+            return scene.activationState == .foregroundActive
+        }
+        return UIApplication.shared.applicationState == .active
+    }
+
+    private func performClipboard(_ clipboard: MobileClipboardRequest, token: UUID) {
+        clipboardAdapter.perform(
+            clipboard,
+            admittedAction: admittedAction,
+            allowImage: nativeServices,
+            isActive: { [weak self] in self?.settlement.active == token },
+            offMain: { [queue] work in queue.async(execute: work) },
+            onMain: { work in DispatchQueue.main.async(execute: work) }
+        ) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.finish(token, result)
         }
     }
 
@@ -607,6 +635,28 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 recording?.shutdown()
                 MobileForegroundDismissal.dismiss(presented) {}
             }
+        }
+    }
+}
+
+private final class GofastrSystemPasteboard: MobilePasteboard {
+    func hasType(_ type: String) -> Bool {
+        UIPasteboard.general.types.contains(type)
+    }
+
+    func data(forPasteboardType type: String) -> Data? {
+        UIPasteboard.general.data(forPasteboardType: type)
+    }
+
+    func setData(_ data: Data, forPasteboardType type: String) {
+        UIPasteboard.general.items = [[type: data]]
+    }
+
+    func setString(_ text: String) {
+        if text.isEmpty {
+            UIPasteboard.general.items = []
+        } else {
+            UIPasteboard.general.string = text
         }
     }
 }

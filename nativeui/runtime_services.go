@@ -140,6 +140,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
+		if clipboard.Operation == sharing.ClipboardReadImage && (record.resolves != "" || record.dropRevision != nil) {
+			reply.Error = commandFailure("invalid_request", "Clipboard image reads require an explicit screen action.")
+			return
+		}
 		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			// Older hosts treat every clipboard request as a text write.
 			message := "This window cannot read the clipboard."
@@ -148,6 +152,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 				message = "This window cannot read clipboard images."
 			case sharing.ClipboardWriteImage:
 				message = "This window cannot copy images to the clipboard."
+				clipboard.Image = nil
 			}
 			reply.Error = commandFailure("unsupported", message)
 			return
@@ -202,8 +207,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
-		// The active task owns the document bytes until it settles.
+	if definition.Print != nil ||
+		definition.Clipboard != nil && definition.Clipboard.Image != nil ||
+		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
+		// The active task owns the document or image bytes until it settles.
 		record.response.Service = nil
 	}
 }
@@ -252,7 +259,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			reply.Error = commandFailure("pending", "This service result is already running.")
 		} else {
 			response := previous.response
-			response.Service = cloneService(response.Service)
+			response.Service = actionService(response.Service, session.contract.Renderer)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -365,7 +372,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		return reply
 	}
 	result := record.response
-	result.Service = cloneService(result.Service)
+	result.Service = actionService(result.Service, session.contract.Renderer)
 	reply.Response, reply.Error, reply.Editor = &result, record.failure, runtime.editorState(session)
 	return reply
 }

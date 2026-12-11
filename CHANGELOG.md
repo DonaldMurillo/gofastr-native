@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native iOS UIKit screens can explicitly read and copy bounded PNG clipboard
+  images (up to 1 MiB and 2048 pixels per side) through `clipboard/v1`
+  operations `read-image` and `write-image` using strict `public.png`
+  pasteboard access, foreground active-scene and admitted-action gating, and
+  selective legacy `hello` downgrade. Plain-text `read` remains unadvertised on
+  UIKit and iOS WKWebView hosts remain text-write-only. See
+  [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images)
+  and [UIKit services](render/ios/docs/services.md#sharing-and-clipboard).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
