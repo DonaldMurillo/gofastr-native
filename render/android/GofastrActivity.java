@@ -126,6 +126,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("repeating-notifications/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put(StatusBar.CAPABILITY, "available");
+                caps.put(Grids.CAPABILITY, "available");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -444,6 +445,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, Grids.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
@@ -453,6 +455,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitWindowBrightness(hello);
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
+                    advertised.remove(Grids.CAPABILITY);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -462,6 +465,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             // Older Go runtimes reject the extra field before opening a connection.
             if (!"nativeui: invalid command".equals(e.getMessage())) throw e;
             advertised.remove("lifecycle/v1");
+            advertised.remove(Grids.CAPABILITY);
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
             advertised.remove("background-jobs/v1");
@@ -734,6 +738,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         open(f.screen.optString("route"),new LinkedHashMap<>(f.values),"refresh",f);
     }
+    private boolean interactionsAllowed(Frame f) {
+        return !destroyed && f == current && !f.retired && !f.busy && !f.settling
+            && !f.uncertain && !navigationPending && presentation == null && !services.busy();
+    }
     private void action(Frame f,String action,Map<String,String> extra) {
         if(f!=current || f.busy || f.uncertain || navigationPending || presentation!=null || services.busy())return;
         JSONObject extras=JSON.object("action",action);
@@ -1000,11 +1008,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String,ComponentSlot> components=new LinkedHashMap<>();
         MediaContent legacy;
         SwipeRow revealedRow;
-        View retainedFocus;int caretStart,caretEnd;boolean retainedKeyboard;
+        final Grids.State gridState=new Grids.State();
+        View retainedFocus;String retainedFocusTag="";int caretStart,caretEnd;boolean retainedKeyboard;
         final Runnable checkpointTask=()->checkpoint(this,null);
         Runnable searchTask;
-        void rememberFocus(){retainedFocus=scroll.findFocus();android.graphics.Rect visible=new android.graphics.Rect();scroll.getWindowVisibleDisplayFrame(visible);retainedKeyboard=scroll.getRootView().getHeight()-visible.bottom>dp(180);if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
-        void restoreFocus(){if(retainedFocus==null || !retainedFocus.isEnabled())return;retainedFocus.requestFocus();if(retainedFocus instanceof EditText){EditText input=(EditText)retainedFocus;int size=input.length();input.setSelection(Math.max(0,Math.min(caretStart,size)),Math.max(0,Math.min(caretEnd,size)));if(retainedKeyboard)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}}
+        void rememberFocus(){retainedFocus=scroll.findFocus();retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();scroll.getWindowVisibleDisplayFrame(visible);retainedKeyboard=scroll.getRootView().getHeight()-visible.bottom>dp(180);if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
+        void restoreFocus(){if(retainedFocus!=null && retainedFocus.isAttachedToWindow() && retainedFocus.isEnabled()){retainedFocus.requestFocus();if(retainedFocus instanceof EditText){EditText input=(EditText)retainedFocus;int size=input.length();input.setSelection(Math.max(0,Math.min(caretStart,size)),Math.max(0,Math.min(caretEnd,size)));if(retainedKeyboard)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}return;}if(!retainedFocusTag.isEmpty())gridState.restoreFocus(retainedFocusTag);}
         void status(String message) { if(status!=null){status.setText(message); status.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);} }
         void build() {
             scroll=new ScrollView(GofastrActivity.this); scroll.setFillViewport(true); identify(scroll,"native.screen");
@@ -1036,7 +1045,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 LinearLayout tools=row();tools.setPadding(0,dp(8),0,dp(8));
                 if(filters.length()>0){Button filtersButton=button("Filters","native.filters",v->{filterControls.setVisibility(filterControls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure((Button)v,"Filters",filterControls.getVisibility()==View.VISIBLE);});disclosure(filtersButton,"Filters",false);tools.addView(filtersButton);}
                 tools.addView(new View(GofastrActivity.this),new LinearLayout.LayoutParams(0,1,1));
-                if(list.has("selection"))tools.addView(button("Select","native.select",v->{selectionMode=!selectionMode;((Button)v).setText(selectionMode?"Done":"Select");if(!selectionMode){values.put(list.optJSONObject("selection").optString("key"),"[]");revision++;}update();}));
+                if(list.has("selection"))tools.addView(button("Select","native.select",v->{if(!interactionsAllowed(this))return;selectionMode=!selectionMode;((Button)v).setText(selectionMode?"Done":"Select");if(!selectionMode){values.put(list.optJSONObject("selection").optString("key"),"[]");revision++;}update();}));
                 if(list.optBoolean("refreshable"))tools.addView(button("Refresh","native.refresh",v->{recovered=false;refresh(this);}));content.addView(tools);
                 filterControls.setPadding(dp(16),dp(8),dp(16),dp(12));appearance.apply(filterControls,Appearance.Tone.SURFACE);filterControls.setVisibility(View.GONE);content.addView(filterControls);
             }
@@ -1111,10 +1120,49 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 updating=false;
             }
         }
+        private Grids.Host gridHost() {
+            return new Grids.Host() {
+                @Override public android.content.Context context() { return GofastrActivity.this; }
+                @Override public int dp(int value) { return GofastrActivity.this.dp(value); }
+                @Override public float density() { return getResources().getDisplayMetrics().density; }
+                @Override public int availableWidthPx() { return Math.max(0, getResources().getDisplayMetrics().widthPixels - GofastrActivity.this.dp(40)); }
+                @Override public boolean interactionsAllowed() { return GofastrActivity.this.interactionsAllowed(Frame.this); }
+                @Override public void post(Runnable work) { main.post(work); }
+                @Override public void onSelectionChanged() { revision++; }
+                @Override public void status(String message) { Frame.this.status(message); }
+                @Override public void navigate(String destination) { GofastrActivity.this.navigate(destination); }
+                @Override public void performRowAction(String rowId, String actionId) { action(Frame.this, actionId, Collections.singletonMap("row", rowId)); }
+                @Override public void showActionMenu(View anchor, List<JSONObject> actions, BooleanSupplier enabled, Consumer<JSONObject> onSelect) { GofastrActivity.this.showActionMenu(anchor, actions, enabled, onSelect); }
+                @Override public void identify(View view, String id) { GofastrActivity.identify(view, id); }
+                @Override public void styleHeader(TextView view) { appearance.typography(view, Appearance.Tone.SECTION); view.setPadding(GofastrActivity.this.dp(4), GofastrActivity.this.dp(12), GofastrActivity.this.dp(4), GofastrActivity.this.dp(12)); if (android.os.Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true); }
+                @Override public void styleFooter(TextView view) { view.setTextSize(12); appearance.apply(view, Appearance.Tone.SECONDARY); view.setPadding(GofastrActivity.this.dp(4), GofastrActivity.this.dp(16), GofastrActivity.this.dp(4), GofastrActivity.this.dp(8)); }
+                @Override public void styleEmptyContainer(LinearLayout container) { appearance.apply(container, Appearance.Tone.SURFACE); container.setPadding(GofastrActivity.this.dp(24), GofastrActivity.this.dp(36), GofastrActivity.this.dp(24), GofastrActivity.this.dp(36)); }
+                @Override public void styleEmptyTitle(TextView view) { view.setTextSize(18); view.setTypeface(null, Typeface.BOLD); appearance.apply(view, Appearance.Tone.BODY); }
+                @Override public void styleEmptyHint(TextView view) { view.setTextSize(14); appearance.apply(view, Appearance.Tone.SECONDARY); }
+                @Override public void styleTile(LinearLayout tile, boolean selected, boolean disabled) {
+                    if (selected) tile.setBackground(appearance.ripple(dark() ? 0xff3b311f : 0xfff8eedb, 18, accent()));
+                    else if (disabled) tile.setBackground(appearance.shape(appearance.subtle(), 18, 0));
+                    else tile.setBackground(appearance.ripple(appearance.surface(), 18, appearance.border()));
+                }
+                @Override public void styleTitle(TextView view, boolean disabled) { view.setTextSize(16); appearance.apply(view, disabled ? Appearance.Tone.SECONDARY : Appearance.Tone.BODY); }
+                @Override public void styleSubtitle(TextView view, boolean disabled) { view.setTextSize(13); appearance.apply(view, Appearance.Tone.SECONDARY); }
+                @Override public void styleMetadata(TextView view, boolean disabled) { view.setTextSize(12); appearance.apply(view, Appearance.Tone.SECONDARY); view.setPadding(GofastrActivity.this.dp(6), GofastrActivity.this.dp(2), GofastrActivity.this.dp(6), GofastrActivity.this.dp(2)); view.setBackground(appearance.shape(appearance.subtle(), 10, 0)); }
+                @Override public void styleCheckBox(CheckBox box) { appearance.apply(box, Appearance.Tone.BODY); }
+                @Override public void styleIcon(TextView view, String iconName, boolean disabled) { view.setCompoundDrawables(appearance.icon(iconName, disabled ? muted() : accent(), 22), null, null, null); }
+                @Override public Button createActionButton(String label, String viewId, View.OnClickListener listener) { return iconButton(label, "more", viewId, listener); }
+            };
+        }
         void update() {
             revealedRow=null;
-            rows.removeAllViews();JSONObject list=screen.optJSONObject("list");
-            if(list!=null) {
+            JSONObject list=screen.optJSONObject("list");
+            if(list!=null && list.optJSONObject("grid")!=null) {
+                Grids.render(gridHost(),rows,list,values,selectionMode,gridState);
+                JSONObject paging=list.optJSONObject("paging");
+                if(paging!=null && !paging.optString("next").isEmpty())rows.addView(button(paging.optString("label"),"native.paging",v->{if(!interactionsAllowed(this))return;values.put(paging.optString("key"),paging.optString("next"));revision++;refresh(this);}));
+            } else {
+                gridState.clear();
+                rows.removeAllViews();
+                if(list!=null) {
                 if(!list.optString("header").isEmpty()){TextView header=sectionLabel(list.optString("header"));header.setPadding(dp(4),dp(12),dp(4),dp(12));rows.addView(header);}
                 JSONArray items=JSON.array(list,"rows"); JSONObject selection=list.optJSONObject("selection");LinkedHashSet<String> selected=new LinkedHashSet<>();
                 if(selection!=null){JSONArray ids=JSON.array(selection,"selected");try{String saved=values.get(selection.optString("key"));if(saved!=null)ids=new JSONArray(saved);}catch(Exception ignored){}for(int i=0;i<ids.length();i++)selected.add(ids.optString(i));}
@@ -1167,6 +1215,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 if(!list.optString("footer").isEmpty()){TextView footer=text(list.optString("footer"),12);appearance.apply(footer,Appearance.Tone.SECONDARY);footer.setPadding(dp(4),dp(16),dp(4),dp(8));rows.addView(footer);}
                 JSONObject paging=list.optJSONObject("paging");if(paging!=null && !paging.optString("next").isEmpty())rows.addView(button(paging.optString("label"),"native.paging",v->{values.put(paging.optString("key"),paging.optString("next"));revision++;refresh(this);}));
+                }
             }
             if(!screen.optString("text").isEmpty()) {TextView body=text(screen.optString("text"),18);body.setTextIsSelectable(true);rows.addView(body);}
             reconcileComponents();
@@ -1214,7 +1263,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             for(ComponentSlot slot:components.values())slot.component.resume();
         }
         void suspend() { componentsVisible=false;if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { keepAwake.release(this);services.ownerLost(this);componentsVisible=false;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

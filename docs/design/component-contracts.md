@@ -26,8 +26,9 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 - `nativeui.List.Sections []ListSection` groups rows in slice order. Each
   section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
 - `nativeui.List.Grid *GridLayout` draws the rows as tiles with up to
-  `Columns` columns and requires `grid/v1`. See
-  [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids).
+  `Columns` columns and requires `grid/v1`. Native Android, Win32, and Windows
+  GPU advertise `grid/v1`. See [collection grids](../android.md#collection-grids)
+  and [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids).
 - `nativeui.Selection` already served presentations. Its existing
   `Options`/`Selected`/`Multiple`/`Min`/`Max` API remains intact. Additive
   collection-only fields are `Key string` and `Maximum int`. Use only

@@ -12,6 +12,10 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android renders shared collection grids (`grid/v1`, `List.Grid`) with
+  responsive column counts, single/multi selection, tile activation, explicit
+  tile actions, empty states, and focus/selection preservation across refreshes
+  and width reflows. See [collection grids](docs/android.md#collection-grids).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
