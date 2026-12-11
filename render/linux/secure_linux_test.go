@@ -88,6 +88,13 @@ func TestGTKSecureField(t *testing.T) {
 	if err := bus.AddMatchSignal(dbus.WithMatchInterface("org.a11y.atspi.Event.Object"), dbus.WithMatchMember("TextChanged")); err != nil {
 		t.Fatal(err)
 	}
+	registry := bus.Object("org.a11y.atspi.Registry", "/org/a11y/atspi/registry")
+	if err := registry.CallWithContext(ctx, "org.a11y.atspi.Registry.RegisterEvent", 0, "object:text-changed").Err; err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = registry.Call("org.a11y.atspi.Registry.DeregisterEvent", 0, "object:text-changed").Err
+	}()
 
 	p := &pane{form: &formWidgets{}}
 	w := &window{main: p, controller: &nativeframe.Controller{}, win: newWindow()}
