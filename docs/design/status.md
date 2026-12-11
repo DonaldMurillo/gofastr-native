@@ -38,15 +38,18 @@ Peers use opaque process-scoped `peer-...` identifiers without exposing raw
 MAC addresses or unvalidated hostnames, TXT attributes are bounded and
 sanitized. Explicit actions on the current foreground screen own discovery and
 advertising. Screen departure and foreground loss trigger teardown. An
-advertisement stop reports success after Android confirms unregistration. See
+advertisement stop reports success after Android confirms unregistration.
+If Android reports an asynchronous unregistration failure, the stop fails and
+the adapter releases the unusable listener so later screens can advertise. See
 [nearby peer discovery](../nearby-peers.md).
 
 Go tests verify `extensiontest.Check`, `extensionlint`, request and result
 bounds, cross-operation field rejection, duplicate peer rejection, and
 end-to-end `nativeui.NewWithExtensions` admission. JVM checks exercise the
 policy and Android adapter with controlled callbacks, including stale dialog
-cancellation, screen departure, late registration, unregistration retry, and
-service loss before teardown. `GofastrNearby.java` and `NearbyPolicy.java`
+cancellation, screen departure, late registration, unregistration retry,
+recovery after Android removes a teardown listener, and service loss before
+teardown. `GofastrNearby.java` and `NearbyPolicy.java`
 compile against the Android SDK (`android.jar`) and renderer via `javac --release 11` and pass
 `gofastr-native extension check --pkg ./extension/nearby --java`. Android
 emulator runtime checks, physical-device Wi-Fi/LAN mDNS discovery and

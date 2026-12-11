@@ -61,7 +61,7 @@ func TestAndroidNearbyAdapterJVM(t *testing.T) {
 	if output, err := exec.Command(javac, append(args, stubs...)...).CombinedOutput(); err != nil {
 		t.Fatalf("compile nearby adapter JVM fixture: %v\n%s", err, output)
 	}
-	for _, name := range []string{"queued-cancel", "stop-confirmation", "async-stop-failure", "late-registration",
+	for _, name := range []string{"queued-cancel", "stop-confirmation", "async-stop-failure", "discovery-stop-failure", "late-registration",
 		"lost-service", "subscription-retry", "expired-action", "screen-departure"} {
 		t.Run(name, func(t *testing.T) {
 			if output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrNearbyTest", name).CombinedOutput(); err != nil {

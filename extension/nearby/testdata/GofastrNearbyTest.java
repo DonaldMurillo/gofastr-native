@@ -22,6 +22,7 @@ public final class GofastrNearbyTest {
             case "queued-cancel": queuedCancel(); break;
             case "stop-confirmation": stopConfirmation(); break;
             case "async-stop-failure": asyncStopFailure(); break;
+            case "discovery-stop-failure": discoveryStopFailure(); break;
             case "late-registration": lateRegistration(); break;
             case "lost-service": lostService(); break;
             case "subscription-retry": subscriptionRetry(); break;
@@ -63,7 +64,7 @@ public final class GofastrNearbyTest {
         String id = register(adapter, host, owner);
         List<JSONObject> stop = perform(adapter, host, owner, stop(id));
         check(stop.isEmpty(), "stop reported success before Android confirmed");
-        host.nsd().registration.onServiceUnregistered(null);
+        host.nsd().completeUnregistration();
         host.drain();
         status(stop, "completed");
         check(Boolean.TRUE.equals(result(stop).opt("stopped")), "confirmed stop must report stopped=true");
@@ -76,16 +77,38 @@ public final class GofastrNearbyTest {
         Object owner = newScope();
         String id = register(adapter, host, owner);
         List<JSONObject> stop = perform(adapter, host, owner, stop(id));
-        host.nsd().registration.onUnregistrationFailed(null, 0);
+        host.nsd().failUnregistration();
         host.drain();
         status(stop, "failed");
+        check(result(stop) == null, "unconfirmed teardown must not report a completed stop");
 
-        List<JSONObject> retry = perform(adapter, host, owner, stop(id));
-        check(host.nsd().unregistrations == 2 && retry.isEmpty(), "retry lost the original registration");
-        host.nsd().registration.onServiceUnregistered(null);
+        endScope(owner);
+        Object incoming = newScope();
+        String replacementId = register(adapter, host, incoming);
+        check(!id.equals(replacementId), "new screen must have a fresh registration");
+        List<JSONObject> oldStop = perform(adapter, host, incoming, stop(id));
+        status(oldStop, "completed");
+        check(Boolean.FALSE.equals(result(oldStop).opt("stopped")), "old ID must not stop the new advertisement");
+        check(host.nsd().unregistrations == 1 && host.timers.isEmpty(), "removed listener must not be retried");
+    }
+
+    private static void discoveryStopFailure() throws Exception {
+        GofastrNearby adapter = new GofastrNearby();
+        Host host = new Host();
+        Object outgoing = newScope();
+        List<JSONObject> scan = perform(adapter, host, outgoing, discover());
+        endScope(outgoing);
+        status(scan, "cancelled");
+        check(host.nsd().discoveryStops == 1, "screen departure must request discovery stop");
+        host.nsd().failStopDiscovery(TYPE);
         host.drain();
-        status(retry, "completed");
-        check(Boolean.TRUE.equals(result(retry).opt("stopped")), "retry must report confirmed stop");
+        status(scan, "cancelled");
+        check(host.timers.isEmpty(), "removed discovery listener must not be retried");
+
+        List<JSONObject> next = perform(adapter, host, newScope(), discover());
+        check(host.nsd().discoveryStarts == 2 && next.isEmpty(), "new screen must be able to scan");
+        host.activity.dialog.deliverCancel();
+        status(next, "cancelled");
     }
 
     private static void lateRegistration() throws Exception {
@@ -103,7 +126,7 @@ public final class GofastrNearbyTest {
         host.drain();
         check(host.nsd().unregistrations == 2, "late registration did not retry the same listener");
         status(cancelled, "failed");
-        host.nsd().registration.onServiceUnregistered(null);
+        host.nsd().completeUnregistration();
         host.drain();
         status(ad, "cancelled");
         status(cancelled, "failed");
@@ -163,20 +186,15 @@ public final class GofastrNearbyTest {
         check(host.nsd().discoveryStops == 1, "screen departure left discovery running");
         status(scan, "cancelled");
 
-        host.nsd().registration.onUnregistrationFailed(null, 0);
-        host.drain();
-        host.fireTimer(250);
-        check(host.nsd().unregistrations == 2, "teardown must retry after the screen has left");
-
         Object incoming = newScope();
         List<JSONObject> ad = perform(adapter, host, incoming, advertise());
         check(ad.isEmpty() && host.nsd().registrationStarts == 1, "replacement must wait for the old advertisement to stop");
-        host.nsd().registration.onServiceUnregistered(null);
+        host.nsd().failUnregistration();
         host.drain();
-        check(host.nsd().registrationStarts == 2, "new screen must be able to advertise after teardown");
-        host.nsd().registration.onServiceRegistered(service());
-        host.drain();
-        status(ad, "completed");
+        status(ad, "failed");
+        register(adapter, host, incoming);
+        check(host.nsd().registrationStarts == 2, "new screen must be able to advertise after the failure");
+        check(host.nsd().unregistrations == 1 && host.timers.isEmpty(), "removed listener must not be retried");
     }
 
     // Use the original entry point when running these cases against an older renderer.
