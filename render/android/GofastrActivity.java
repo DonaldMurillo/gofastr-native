@@ -52,6 +52,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean locationEnabled() { return false; }
     protected boolean bluetoothLEEnabled() { return false; }
     protected boolean calendarProviderEnabled() { return false; }
+    protected boolean contactsProviderEnabled() { return false; }
     @Override public boolean canUseLocation() { return locationEnabled(); }
     protected boolean secureStorageEnabled() { return false; }
     protected boolean networkStatusEnabled() { return false; }
@@ -144,7 +145,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("push/v1", Push.available() ? "available" : "unavailable");
                 List<String> clipboardModes = services.clipboardOperations();
                 caps.put("clipboard/v1", clipboardModes.isEmpty() ? "unavailable" : "available");
-                List<String> contactModes = Contacts.modes(this);
+                List<String> contactModes = Contacts.modes(this, contactsProviderEnabled());
                 List<String> motionSensors = MotionSensors.available(this);
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
                 List<String> handoffs = SystemHandoff.operations(this);
@@ -346,6 +347,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(current!=null && current.retired) {
             services.cancelOAuth();
             services.cancelDocumentScan();
+            services.cancelContacts();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -438,6 +440,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         try {
+            boolean downgradedContacts = false;
             for (;;) {
                 JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
                 JSONObject error = result.optJSONObject("error");
@@ -454,6 +457,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
+                if (("nativeui: invalid operation for capability \"contacts/v1\"".equals(message)
+                        || "nativeui: invalid operations for capability \"contacts/v1\"".equals(message))
+                        && hello.getJSONObject("operations").has("contacts/v1")) {
+                    List<String> original = operations.get("contacts/v1");
+                    List<String> legacy = legacyContactOperations(original);
+                    if (!downgradedContacts && !legacy.isEmpty() && original != null && legacy.size() < original.size()) {
+                        downgradedContacts = true;
+                        hello.getJSONObject("operations").put("contacts/v1", new JSONArray(legacy));
+                    } else {
+                        hello.getJSONObject("operations").remove("contacts/v1");
+                    }
+                    continue;
+                }
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -507,6 +523,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitWindowBrightness(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(WindowBrightness.CAPABILITY);
         hello.getJSONObject("operations").remove(WindowBrightness.CAPABILITY);
+    }
+    private static List<String> legacyContactOperations(List<String> advertised) {
+        if (advertised == null) return Collections.emptyList();
+        List<String> legacy = new ArrayList<>();
+        for (String op : advertised) {
+            if ("single-phone".equals(op) || "single-email".equals(op) || "single-postal".equals(op) || "session".equals(op)) {
+                legacy.add(op);
+            }
+        }
+        return legacy;
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));

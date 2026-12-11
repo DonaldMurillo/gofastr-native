@@ -20,6 +20,7 @@ type buildFlags struct {
 	locationUsage *string
 	calendar      *bool
 	calendarUsage *string
+	contacts      *bool
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
@@ -52,6 +53,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		locationUsage:       fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
 		calendar:            fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
 		calendarUsage:       fs.String("calendar-usage", "Read and manage calendar events when you use calendar features.", "calendar permission purpose text"),
+		contacts:            fs.Bool("contacts", false, "enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection on native Android"),
 		platform:            fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
 		pkg:                 fs.String("pkg", "", "bind package"),
 		id:                  fs.String("id", "", "bundle / application id"),
@@ -132,6 +134,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-document-scan") {
 			fmt.Fprintln(stderr, "--android-document-scan applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("contacts") {
+			fmt.Fprintln(stderr, "--contacts applies only to build, run, and dev")
 			return 2
 		}
 		if f.given("play-billing-config") || f.given("play-billing-libraries") {
@@ -301,6 +307,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	if a.Calendar {
 		a.CalendarUsage = strings.TrimSpace(*f.calendarUsage)
 	}
+	a.Contacts = *f.contacts
 	a.HostTemplate = *f.hostTemplate
 	a.Icon = *f.icon
 	a.NotificationAreaIcon = *f.notifyIcon

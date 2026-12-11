@@ -81,6 +81,7 @@ Flags (build, run):
   --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
   --receive-shares  accept shared text and files into the app's private inbox
   --calendar        enable iOS calendar events and Android calendar provider access
+  --contacts        enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection (native Android)
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
   --bluetooth-le    enable foreground Bluetooth LE discovery on native Android 12+

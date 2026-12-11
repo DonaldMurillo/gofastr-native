@@ -87,6 +87,7 @@ type app struct {
 	BluetoothLE     bool
 	Calendar        bool
 	CalendarUsage   string
+	Contacts        bool
 	BiometricUsage  string
 	Location        bool
 	LocationUsage   string

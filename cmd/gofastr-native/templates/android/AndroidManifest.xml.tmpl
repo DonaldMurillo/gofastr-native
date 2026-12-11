@@ -19,6 +19,7 @@
 {{if eq .Renderer "native"}}
 {{if .Calendar}}    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />{{end}}
+{{if .Contacts}}    <uses-permission android:name="android.permission.READ_CONTACTS" />{{end}}
 {{if .MicrophoneUsage}}    <uses-permission android:name="android.permission.RECORD_AUDIO" />{{end}}
 {{if .BluetoothLE}}    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />{{end}}
@@ -35,6 +36,11 @@
     <queries>
 {{if eq .Renderer "native"}}
 {{if .Calendar}}        <provider android:authorities="com.android.calendar" />
+{{end}}{{if .Contacts}}        <provider android:authorities="com.android.contacts" />
+        <intent>
+            <action android:name="android.intent.action.PICK" />
+            <data android:mimeType="vnd.android.cursor.dir/contact" />
+        </intent>
 {{end}}
 {{if .ARCoreAAR}}        <package android:name="com.google.ar.core" />
         <intent><action android:name="com.google.android.play.core.install.BIND_INSTALL_SERVICE" /></intent>
