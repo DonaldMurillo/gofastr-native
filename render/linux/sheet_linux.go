@@ -33,6 +33,9 @@ func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
 			w.sheet = nil
+			if w.services != nil {
+				w.services.cancelOwner(ws.win)
+			}
 			gtkWindowDestroy(ws.win)
 			gtkWindowPresent(w.win)
 		}

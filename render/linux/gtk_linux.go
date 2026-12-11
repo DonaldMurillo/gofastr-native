@@ -24,26 +24,30 @@ const minimumMinor = 12
 
 // GTK and GLib constants.
 const (
-	orientationHorizontal = 0
-	orientationVertical   = 1
-	alignStart            = 1
-	alignEnd              = 2
-	alignCenter           = 3
-	policyNever           = 2
-	policyAutomatic       = 1
-	ellipsizeEnd          = 3
-	phaseCapture          = 1
-	accessibleDescription = 1          // GTK_ACCESSIBLE_PROPERTY_DESCRIPTION
-	accessibleLabel       = 4          // GTK_ACCESSIBLE_PROPERTY_LABEL
-	accessibleModal       = 6          // GTK_ACCESSIBLE_PROPERTY_MODAL
-	accessibleMultiSelect = 8          // GTK_ACCESSIBLE_PROPERTY_MULTI_SELECTABLE
-	accessibleRequired    = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
-	accessibleInvalid     = 5          // GTK_ACCESSIBLE_STATE_INVALID
-	wrapWordChar          = 3          // GTK_WRAP_WORD_CHAR
-	invalidListPosition   = 0xffffffff // GTK_INVALID_LIST_POSITION
-	listScrollNone        = 0          // GTK_LIST_SCROLL_NONE
-	listScrollFocus       = 1          // GTK_LIST_SCROLL_FOCUS
-	sourceRemove          = 0          // G_SOURCE_REMOVE
+	orientationHorizontal   = 0
+	orientationVertical     = 1
+	alignStart              = 1
+	alignEnd                = 2
+	alignCenter             = 3
+	policyNever             = 2
+	policyAutomatic         = 1
+	ellipsizeEnd            = 3
+	phaseCapture            = 1
+	accessibleDescription   = 1          // GTK_ACCESSIBLE_PROPERTY_DESCRIPTION
+	accessibleLabel         = 4          // GTK_ACCESSIBLE_PROPERTY_LABEL
+	accessibleModal         = 6          // GTK_ACCESSIBLE_PROPERTY_MODAL
+	accessibleMultiSelect   = 8          // GTK_ACCESSIBLE_PROPERTY_MULTI_SELECTABLE
+	accessibleRequired      = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
+	accessibleInvalid       = 5          // GTK_ACCESSIBLE_STATE_INVALID
+	wrapWordChar            = 3          // GTK_WRAP_WORD_CHAR
+	invalidListPosition     = 0xffffffff // GTK_INVALID_LIST_POSITION
+	listScrollNone          = 0          // GTK_LIST_SCROLL_NONE
+	listScrollFocus         = 1          // GTK_LIST_SCROLL_FOCUS
+	sourceRemove            = 0          // G_SOURCE_REMOVE
+	gIOErrorNotSupported    = 15
+	gIOErrorCancelled       = 19
+	gtkDialogErrorCancelled = 1
+	gtkDialogErrorDismissed = 2
 )
 
 var (
@@ -62,6 +66,10 @@ var (
 	gTimeoutAdd              func(interval uint32, function, data uintptr) uint32
 	gSourceRemove            func(id uint32) bool
 	gErrorFree               func(err uintptr)
+	gErrorMatches            func(err uintptr, domain uint32, code int32) bool
+	gIOErrorQuark            func() uint32
+	gCancellableNew          func() uintptr
+	gCancellableCancel       func(cancellable uintptr)
 
 	gSimpleActionNew        func(name string, parameterType uintptr) uintptr
 	gSimpleActionSetEnabled func(action uintptr, enabled bool)
@@ -269,6 +277,19 @@ var (
 	gtkHeaderBarSetShowTitleButtons  func(bar uintptr, show bool)
 	gSimpleActionGroupNew            func() uintptr
 	gtkWidgetInsertActionGroup       func(widget uintptr, name string, group uintptr)
+	gtkWidgetGetDisplay              func(widget uintptr) uintptr
+	gdkDisplayGetClipboard           func(display uintptr) uintptr
+	gdkClipboardSetText              func(clipboard uintptr, text string)
+	gdkClipboardSetContent           func(clipboard, provider uintptr) bool
+	gdkClipboardReadTextAsync        func(clipboard, cancellable, callback, data uintptr)
+	gdkClipboardReadTextFinish       func(clipboard, result, err uintptr) unsafe.Pointer
+
+	// Optional GTK 4.10+ URI launcher symbols; nil when unavailable so
+	// open-url/v1 falls back to xdg-open.
+	gtkURILauncherNew          func(uri string) uintptr
+	gtkURILauncherLaunch       func(launcher, parent, cancellable, callback, data uintptr)
+	gtkURILauncherLaunchFinish func(launcher, result, err uintptr) bool
+	gtkDialogErrorQuark        func() uint32
 )
 
 // loadGTK opens GTK 4 and binds every function the window calls. It
@@ -296,6 +317,10 @@ func loadGTK() error {
 		{&gTimeoutAdd, "g_timeout_add"},
 		{&gSourceRemove, "g_source_remove"},
 		{&gErrorFree, "g_error_free"},
+		{&gErrorMatches, "g_error_matches"},
+		{&gIOErrorQuark, "g_io_error_quark"},
+		{&gCancellableNew, "g_cancellable_new"},
+		{&gCancellableCancel, "g_cancellable_cancel"},
 		{&gSimpleActionNew, "g_simple_action_new"},
 		{&gSimpleActionSetEnabled, "g_simple_action_set_enabled"},
 		{&gActionMapAddAction, "g_action_map_add_action"},
@@ -489,6 +514,12 @@ func loadGTK() error {
 		{&gtkHeaderBarSetShowTitleButtons, "gtk_header_bar_set_show_title_buttons"},
 		{&gSimpleActionGroupNew, "g_simple_action_group_new"},
 		{&gtkWidgetInsertActionGroup, "gtk_widget_insert_action_group"},
+		{&gtkWidgetGetDisplay, "gtk_widget_get_display"},
+		{&gdkDisplayGetClipboard, "gdk_display_get_clipboard"},
+		{&gdkClipboardSetText, "gdk_clipboard_set_text"},
+		{&gdkClipboardSetContent, "gdk_clipboard_set_content"},
+		{&gdkClipboardReadTextAsync, "gdk_clipboard_read_text_async"},
+		{&gdkClipboardReadTextFinish, "gdk_clipboard_read_text_finish"},
 	}
 	// Check the version before binding the newer functions, so an old
 	// GTK gets a clear message rather than a missing symbol.
@@ -505,6 +536,7 @@ func loadGTK() error {
 			return err
 		}
 	}
+	bindOptionalURILauncher(lib)
 	return nil
 }
 
@@ -515,6 +547,31 @@ func bind(lib uintptr, fn any, name string) error {
 	}
 	purego.RegisterFunc(fn, address)
 	return nil
+}
+
+func bindOptional(lib uintptr, fn any, name string) bool {
+	address, err := purego.Dlsym(lib, name)
+	if err != nil {
+		return false
+	}
+	purego.RegisterFunc(fn, address)
+	return true
+}
+
+func bindOptionalURILauncher(lib uintptr) {
+	gtkURILauncherNew = nil
+	gtkURILauncherLaunch = nil
+	gtkURILauncherLaunchFinish = nil
+	gtkDialogErrorQuark = nil
+	if bindOptional(lib, &gtkURILauncherNew, "gtk_uri_launcher_new") &&
+		bindOptional(lib, &gtkURILauncherLaunch, "gtk_uri_launcher_launch") &&
+		bindOptional(lib, &gtkURILauncherLaunchFinish, "gtk_uri_launcher_launch_finish") {
+		bindOptional(lib, &gtkDialogErrorQuark, "gtk_dialog_error_quark")
+		return
+	}
+	gtkURILauncherNew = nil
+	gtkURILauncherLaunch = nil
+	gtkURILauncherLaunchFinish = nil
 }
 
 // cString returns s as a NUL-terminated C string in Go memory, for an
@@ -593,6 +650,22 @@ func takeString(p unsafe.Pointer) string {
 	s := string(unsafe.Slice((*byte)(p), n))
 	gFree(p)
 	return s
+}
+
+// takeBoundedString copies at most limit bytes of a NUL-terminated C string
+// GLib allocated and frees it. If the string exceeds limit bytes, tooLong is
+// true and no copy is allocated.
+func takeBoundedString(p unsafe.Pointer, limit int) (text string, tooLong bool, ok bool) {
+	if p == nil {
+		return "", false, false
+	}
+	defer gFree(p)
+	for n := 0; n <= limit; n++ {
+		if *(*byte)(unsafe.Add(p, n)) == 0 {
+			return string(unsafe.Slice((*byte)(p), n)), false, true
+		}
+	}
+	return "", true, true
 }
 
 // connect connects handler to signal on instance with data.

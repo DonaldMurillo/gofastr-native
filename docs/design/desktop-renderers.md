@@ -333,6 +333,7 @@ dynamically and is not redistributed.
 | `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
+| Desktop services | `clipboard/v1` (`read`, `write`) over `GdkClipboard`, and `open-url/v1` (`open`) over GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback |
 
 The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
 `dlopen` at startup and binds the functions it calls. Signal handlers
@@ -340,6 +341,28 @@ are `purego` callbacks, made once for each kind of handler because
 `purego` can make only a fixed number. `GtkStackSidebar` rather than
 `GtkStackSwitcher` holds the tabs: a switcher would take the header bar's
 title and fits only a few short labels.
+
+`render/linux` wires `nativeframe.DesktopServices` to advertise
+`clipboard/v1` (`read`, `write`) and `open-url/v1` (`open`) on both the
+main window and modal sheets:
+
+- **Clipboard (`clipboard/v1`)**: `write` validates UTF-8 text without NUL
+  bytes up to 64 KiB before touching `GdkClipboard` (an empty write clears
+  the clipboard with `gdk_clipboard_set_content(clipboard, NULL)`).
+  `read` runs asynchronously through `gdk_clipboard_read_text_async` /
+  `gdk_clipboard_read_text_finish` with a `GCancellable` cancelled on
+  owning window or sheet close and shutdown, scanning at most 64 KiB
+  before copying.
+- **External URLs (`open-url/v1`)**: URLs are validated against
+  `device/links.Open.Validate()` (absolute `http://` and `https://` URLs
+  without credentials) before invoking any launcher. When GTK 4.10+
+  `GtkUriLauncher` symbols resolve via `dlsym`, the renderer uses
+  `gtk_uri_launcher_launch` with the active window or sheet as transient
+  parent and a `GCancellable`. When `GtkUriLauncher` symbols are absent or
+  return `G_IO_ERROR_NOT_SUPPORTED`, it falls back to direct `xdg-open`
+  execution (`exec.CommandContext` with no shell, explicit `--` separator,
+  and a 10 s timeout). If neither launcher is available, the service
+  settles as `unsupported`.
 
 `build` makes the executable from a generated main package placed
 through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any

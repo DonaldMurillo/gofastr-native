@@ -40,7 +40,17 @@ func Run(app App) error {
 		return fmt.Errorf("linux: %w", err)
 	}
 	handlersOnce.Do(makeHandlers)
-	w := &window{app: app, dir: dir, wantTab: -1, timers: map[uintptr]uint32{}, afterRuns: map[uintptr]func(){}, dialogs: map[uintptr]func(int){}}
+	w := &window{
+		app:            app,
+		dir:            dir,
+		wantTab:        -1,
+		timers:         map[uintptr]uint32{},
+		afterRuns:      map[uintptr]func(){},
+		dialogs:        map[uintptr]func(int){},
+		clipboardReads: map[uintptr]*gtkClipboardReadOp{},
+		uriLaunches:    map[uintptr]*gtkURILaunchOp{},
+	}
+	w.services = newServiceManager(&gtkServiceBackend{w: w})
 	w.controller = nativeframe.NewController(renderer, app, w, runner)
 	current = w
 	// An ID GApplication accepts makes the app single-instance: a second
@@ -53,6 +63,8 @@ func Run(app App) error {
 	runtime.KeepAlive(id)
 	connect(w.gapp, "activate", onActivate, 0)
 	status := gApplicationRun(w.gapp, 0, 0)
+	w.closing = true
+	w.services.shutdown()
 	gObjectUnref(w.gapp)
 	err = w.controller.Shutdown()
 	current = nil

@@ -175,7 +175,29 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
 	maps.Copy(windowsGPUOperations, windowsOperations)
-	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations}
+	gtkServicesBlock := block(read("render/linux/services_policy.go"), "return nativeframe.DesktopServices{", "}")
+	gtkOperations := make(map[string][]string)
+	gtkFieldToOp := map[string][2]string{
+		"ReadClipboard":       {"clipboard/v1", "read"},
+		"ReadClipboardAsync":  {"clipboard/v1", "read"},
+		"WriteClipboard":      {"clipboard/v1", "write"},
+		"ReadClipboardImage":  {"clipboard/v1", "read-image"},
+		"WriteClipboardImage": {"clipboard/v1", "write-image"},
+		"OpenURL":             {"open-url/v1", "open"},
+		"OpenURLAsync":        {"open-url/v1", "open"},
+		"ShareText":           {"sharing/v1", "text"},
+		"ShareFiles":          {"sharing/v1", "files"},
+		"PrintPDF":            {"print/v1", "pdf"},
+		"NetworkStatus":       {"network/v1", "status"},
+	}
+	for _, match := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(gtkServicesBlock, -1) {
+		mapping, ok := gtkFieldToOp[match[1]]
+		if !ok {
+			t.Fatalf("unmapped GTK DesktopServices field %q", match[1])
+		}
+		gtkOperations[mapping[0]] = append(gtkOperations[mapping[0]], mapping[1])
+	}
+	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations, "gtk": gtkOperations}
 	for renderer, operations := range desktopOperations {
 		for capability := range operations {
 			declarations[renderer][capability] = "available"

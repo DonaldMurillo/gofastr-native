@@ -19,11 +19,15 @@ type ServiceSurface interface {
 // DesktopServices performs admitted device requests on the window thread.
 // A nil handler means the window cannot perform that operation.
 type DesktopServices struct {
-	ReadClipboard       func() nativeui.ServiceResult
+	ReadClipboard func() nativeui.ServiceResult
+	// ReadClipboardAsync reads clipboard text and answers once on the controller's thread.
+	ReadClipboardAsync  func(answer func(nativeui.ServiceResult))
 	WriteClipboard      func(text string) bool
 	ReadClipboardImage  func() nativeui.ServiceResult
 	WriteClipboardImage func(image sharing.ClipboardImage) nativeui.ServiceResult
 	OpenURL             func(url string) bool
+	// OpenURLAsync hands off a validated URL and answers once on the controller's thread.
+	OpenURLAsync func(url string, answer func(nativeui.ServiceResult))
 	// ShareText answers on the controller's thread. Completed means the system
 	// received the content for its chooser.
 	ShareText func(title, text string, answer func(nativeui.EffectStatus))
@@ -50,7 +54,7 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 		hello.Capabilities[capability] = nativeui.SupportAvailable
 		hello.Operations[capability] = append(hello.Operations[capability], operation)
 	}
-	if services.ReadClipboard != nil {
+	if services.ReadClipboard != nil || services.ReadClipboardAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardRead)
 	}
 	if services.WriteClipboard != nil {
@@ -62,7 +66,7 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.WriteClipboardImage != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWriteImage)
 	}
-	if services.OpenURL != nil {
+	if services.OpenURL != nil || services.OpenURLAsync != nil {
 		add(nativeui.CapabilityOpenURL, links.OpenOperation)
 	}
 	if services.ShareText != nil {
@@ -95,6 +99,12 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		}
 		services.PrintPDF(*request.Print, func(status nativeui.EffectStatus) { answer(printResult(status)) })
 	case request.Clipboard != nil:
+		if request.Clipboard.Operation == sharing.ClipboardRead && services.ReadClipboardAsync != nil {
+			services.ReadClipboardAsync(func(outcome nativeui.ServiceResult) {
+				answer(clipboardReadResult(*request.Clipboard, outcome, "The clipboard returned invalid text."))
+			})
+			return
+		}
 		answer(services.clipboard(*request.Clipboard))
 	case request.Share != nil:
 		share := request.Share
@@ -110,6 +120,10 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		default:
 			services.ShareText(share.Title, share.Text, settle)
 		}
+	case request.OpenURL != nil && services.OpenURLAsync != nil:
+		services.OpenURLAsync(request.OpenURL.URL, func(outcome nativeui.ServiceResult) {
+			answer(openURLResult(outcome))
+		})
 	case request.OpenURL != nil && services.OpenURL != nil:
 		if !services.OpenURL(request.OpenURL.URL) {
 			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand off the link."})
@@ -174,6 +188,21 @@ func clipboardReadResult(request sharing.Clipboard, outcome nativeui.ServiceResu
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: invalid}
 	}
 	return outcome
+}
+
+func openURLResult(outcome nativeui.ServiceResult) nativeui.ServiceResult {
+	switch outcome.Status {
+	case nativeui.EffectCompleted:
+		return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: firstNonEmpty(outcome.Message, "Link handed to the system.")}
+	case nativeui.EffectCancelled:
+		return nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: firstNonEmpty(outcome.Message, "Opening the link was cancelled.")}
+	case nativeui.EffectUnsupported:
+		return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: firstNonEmpty(outcome.Message, "Opening external links is unavailable in this window.")}
+	case nativeui.EffectDenied:
+		return nativeui.ServiceResult{Status: nativeui.EffectDenied, Message: firstNonEmpty(outcome.Message, "Opening external links was denied.")}
+	default:
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: firstNonEmpty(outcome.Message, "Could not hand off the link.")}
+	}
 }
 
 func shareResult(status nativeui.EffectStatus, withFiles bool) nativeui.ServiceResult {

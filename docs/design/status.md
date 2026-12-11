@@ -226,11 +226,51 @@ The window, following the GNOME HIG:
   `XDG_DATA_HOME` is unset or relative.
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
-announcements, sheets and presentations. Alerts and the leave prompt use
+announcements, sheets, presentations, live updates, `clipboard/v1`
+(`read`, `write`), and `open-url/v1` (`open`). Alerts and the leave prompt use
 `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
 their own window (see below).
+
+### Clipboard and external URLs
+
+`render/linux` implements `nativeframe.ServiceSurface` to advertise
+`clipboard/v1` (`read`, `write`) and `open-url/v1` (`open`) on the main
+window and modal sheets:
+
+- `clipboard/v1` `write` validates text (valid UTF-8, no NUL bytes, at
+  most 64 KiB) before touching `GdkClipboard`, leaving the clipboard
+  untouched on invalid input and clearing it via
+  `gdk_clipboard_set_content(clipboard, NULL)` on an empty write.
+- `clipboard/v1` `read` uses `gdk_clipboard_read_text_async` /
+  `gdk_clipboard_read_text_finish` with a `GCancellable`, bounded 64 KiB
+  C-string scanning, single-settlement tracking, and cancellation on
+  owning window/sheet close and shutdown.
+- `open-url/v1` `open` validates absolute `http://` and `https://` URLs
+  with `device/links.Open.Validate()` before invoking a launcher. It
+  prefers optional GTK 4.10+ `GtkUriLauncher` symbols looked up via
+  `dlsym` and falls back to bounded `xdg-open -- <url>` execution (no
+  shell, 10 s timeout, cancelled on owner close and shutdown) when
+  `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
+
+Portable Go tests in `render/linux` and `render/nativeframe` cover the
+`gtk` `hello` handshake, clipboard write/read bounds and error mapping,
+external URL validation, `GtkUriLauncher` and `xdg-open` selection and
+fallback, cancellation on window/sheet close without double settlement,
+and draft preservation across main windows and modal sheets. `inspect`
+profile tests verify the synthetic `gtk` profile matches `render/linux`.
+`go vet` for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`) and
+cross-compiling the `render/linux` test binary (`GOOS=linux GOARCH=amd64
+CGO_ENABLED=0`) passed.
+
+NOT RUN for Linux GTK 4 clipboard and external URLs:
+
+- Live Linux Wayland and X11 GTK 4 desktop runs (copy/paste clipboard
+  interoperability across applications, `GtkUriLauncher` portal/browser
+  handoff, and `xdg-open` browser launch).
+- Orca screen-reader checks for service status announcements and modal
+  sheet focus restoration.
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
