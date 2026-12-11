@@ -112,10 +112,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	photoLibrarySave := regexp.MustCompile(`static final String SAVE = "([a-z-]+)"`).FindStringSubmatch(photoLibrary)
 	if len(photoLibraryCapability) != 2 || len(photoLibrarySave) != 2 ||
 		!strings.Contains(androidHello, `caps.put(PhotoLibrary.CAPABILITY, "available")`) ||
-		!strings.Contains(activity, `operations.put(PhotoLibrary.CAPABILITY, PhotoLibrary.mergeOperations(`) {
+		!strings.Contains(activity, `PhotoLibrary.mergeOperations(`) {
 		t.Fatal("could not find the Android photo-library save capability declaration")
 	}
 	android[photoLibraryCapability[1]] = "available"
+	storeReview := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/StoreReview.java"))
+	if len(storeReview) != 2 || !strings.Contains(androidHello, "caps.put(StoreReview.CAPABILITY,") {
+		t.Fatal("could not find the Android store-review capability declaration")
+	}
+	android[storeReview[1]] = "unavailable" // The baseline profile assumes no optional store app is installed.
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")

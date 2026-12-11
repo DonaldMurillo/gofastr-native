@@ -16,6 +16,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/extension"
+	extphotos "github.com/DonaldMurillo/gofastr-native/extension/photos"
 )
 
 func TestPhotosThroughCommandBoundary(t *testing.T) {
@@ -274,10 +276,24 @@ func TestSavePhotoNegotiationAdmissionAndSettlement(t *testing.T) {
 				if admitted.Error == nil || admitted.Error.Code != "unsupported" || admitted.ServiceID != "" || admitted.Response.Service != nil || continuations != 0 {
 					t.Fatalf("unsupported save was admitted: %+v", admitted)
 				}
+				session := runtime.sessions[opened.Instance]
+				session.mu.Lock()
+				retained := session.actions["save-1"].response.Service
+				session.mu.Unlock()
+				if retained != nil {
+					t.Fatalf("refused save action record retained SavePhoto payload: %+v", retained)
+				}
 				return
 			}
 			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil || admitted.Response.Service.SavePhoto == nil {
 				t.Fatalf("save was not admitted: %+v", admitted)
+			}
+			session := runtime.sessions[opened.Instance]
+			session.mu.Lock()
+			retainedAfterAdmit := session.actions["save-1"].response.Service
+			session.mu.Unlock()
+			if retainedAfterAdmit != nil {
+				t.Fatalf("admitted save action record retained SavePhoto payload: %+v", retainedAfterAdmit)
 			}
 			if !bytes.Equal(admitted.Response.Service.SavePhoto.Data, pngBytes) {
 				t.Fatal("admitted SavePhoto data did not match")
@@ -475,4 +491,146 @@ func TestSavePhotoRequiresExplicitNonCommittingActionAndRefusesContinuations(t *
 			t.Fatalf("SavePhoto continuation was allowed to clear draft: %+v", reply)
 		}
 	})
+}
+
+func TestPhotoPickOperationGating(t *testing.T) {
+	ctx := t.Context()
+	jpegBytes := testPhotoBytes(t, false)
+
+	for _, tc := range []struct {
+		name       string
+		renderer   string
+		support    Support
+		operations []string
+		wantPick   bool
+		wantSave   bool
+	}{
+		{"android save-only refuses pick and admits save", "android", SupportAvailable, []string{photos.Save}, false, true},
+		{"android library+save admits both", "android", SupportAvailable, []string{photos.PickLibrary, photos.Save}, true, true},
+		{"android library-only admits pick and refuses save", "android", SupportAvailable, []string{photos.PickLibrary}, true, false},
+		{"legacy available without operations admits pick only", "uikit", SupportAvailable, nil, true, false},
+		{"legacy fallback without operations admits pick only", "webview", SupportFallback, nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := NewWithExtensions("/photos", []extension.Definition{extphotos.Definition()}, Route{
+				Path: "/photos",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{
+						Title: "Photos",
+						Text:  "Pick or save",
+						Actions: []Action{
+							{ID: "pick-photo", Label: "Choose photo"},
+							{ID: "pick-ext", Label: "Choose photo via extension"},
+							{ID: "save-photo", Label: "Save photo"},
+						},
+					}, nil
+				},
+				Actions: map[string]Handle{
+					"pick-photo": func(context.Context, Request) (Result, error) {
+						return Result{Files: &FileRequest{
+							ID:    "photo",
+							Photo: &photos.Request{Title: "Choose", Source: photos.Library, MaxBytes: files.MaxBytes, MaxDimension: 16},
+						}}, nil
+					},
+					"pick-ext": func(context.Context, Request) (Result, error) {
+						op, err := extphotos.Acquire(photos.Request{Title: "Choose", Source: photos.Library, MaxBytes: files.MaxBytes, MaxDimension: 16})
+						if err != nil {
+							return Result{}, err
+						}
+						return Result{Files: &FileRequest{ID: "photo", Extension: op}}, nil
+					},
+					"save-photo": func(context.Context, Request) (Result, error) {
+						return Result{Service: &ServiceRequest{
+							ID:        "save-photo",
+							SavePhoto: &photos.SaveRequest{Name: "shot.jpg", MediaType: "image/jpeg", Data: bytes.Clone(jpegBytes)},
+						}}, nil
+					},
+				},
+				Files: map[string]FileRespond{
+					"photo": func(context.Context, Request, FileResult) (Result, error) {
+						return Result{Announcement: "Attached"}, nil
+					},
+				},
+				Services: map[string]ServiceRespond{
+					"save-photo": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{Announcement: "Saved"}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := &Hello{
+				Minimum: 1, Maximum: 1, Renderer: tc.renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable,
+					CapabilityEditor:     SupportAvailable,
+					CapabilityPhotos:     tc.support,
+				},
+			}
+			if len(tc.operations) > 0 {
+				hello.Operations = map[Capability][]string{CapabilityPhotos: tc.operations}
+			}
+			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
+			if connected.Error != nil {
+				t.Fatalf("hello failed: %+v", connected.Error)
+			}
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/photos"})
+			if opened.Error != nil {
+				t.Fatalf("open failed: %+v", opened.Error)
+			}
+
+			for _, actionID := range []string{"pick-photo", "pick-ext"} {
+				reqID := actionID + "-1"
+				cmd := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: reqID, Action: actionID, Revision: opened.Revision}
+				if reply := serviceCommand(t, ctx, runtime, cmd); reply.Error != nil {
+					t.Fatalf("%s action failed: %+v", actionID, reply.Error)
+				}
+				cmd.Kind = "complete"
+				completed := serviceCommand(t, ctx, runtime, cmd)
+				if !tc.wantPick {
+					if completed.Error == nil || completed.Error.Code != "unsupported" || completed.FileID != "" ||
+						(completed.Response != nil && completed.Response.Files != nil) {
+						t.Fatalf("%s was not refused up front as unsupported: %+v", actionID, completed)
+					}
+					continue
+				}
+				if completed.Error != nil || completed.FileID == "" || completed.Response == nil || completed.Response.Files == nil {
+					t.Fatalf("%s was not admitted: %+v", actionID, completed)
+				}
+				// Cancel the admitted file task so the next action can run.
+				cancel := Command{
+					Kind: "file-result", Connection: connected.Connection, Instance: opened.Instance,
+					RequestID: actionID + "-cancel", FileID: completed.FileID, Revision: completed.Revision,
+					FileResult: &FileResult{Status: EffectCancelled},
+				}
+				if reply := serviceCommand(t, ctx, runtime, cancel); reply.Error != nil {
+					t.Fatalf("%s cancel failed: %+v", actionID, reply.Error)
+				}
+				cancel.Kind = "complete"
+				if reply := serviceCommand(t, ctx, runtime, cancel); reply.Error != nil {
+					t.Fatalf("%s cancel complete failed: %+v", actionID, reply.Error)
+				}
+				opened.Revision = cancel.Revision
+			}
+
+			saveCmd := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "save-1", Action: "save-photo", Revision: opened.Revision}
+			if reply := serviceCommand(t, ctx, runtime, saveCmd); reply.Error != nil {
+				t.Fatalf("save action failed: %+v", reply.Error)
+			}
+			saveCmd.Kind = "complete"
+			saveCompleted := serviceCommand(t, ctx, runtime, saveCmd)
+			if !tc.wantSave {
+				if saveCompleted.Error == nil || saveCompleted.Error.Code != "unsupported" || saveCompleted.ServiceID != "" {
+					t.Fatalf("save was not refused as unsupported: %+v", saveCompleted)
+				}
+			} else if saveCompleted.Error != nil || saveCompleted.ServiceID == "" || saveCompleted.Response == nil || saveCompleted.Response.Service == nil || saveCompleted.Response.Service.SavePhoto == nil {
+				t.Fatalf("save was not admitted: %+v", saveCompleted)
+			}
+		})
+	}
 }

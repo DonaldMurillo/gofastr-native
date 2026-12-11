@@ -57,9 +57,8 @@ independent one-shot or periodic Go handlers. Declare their names with
   and reencodes a JPEG without source metadata. Camera access can be disabled with
   `--camera-usage ''`. On Android 10+ (API 29+), the native renderer also
   advertises `save` under `photos/v1` for [explicit scoped photo-library
-  writes](#saving-to-the-photo-library) without broad storage permissions.
-
-  `--camera-usage ''`.
+  writes](#saving-to-the-photo-library) without broad storage permissions, and
+  adds `library` under `photos/v1` when the compiled photo extension is installed.
 - [Document scanning](#document-scanning) is opt-in via `--android-document-scan`
   (requires enabled camera access). It captures up to 8 pages through the
   installed camera app and streams one bounded PDF back to Go through the
@@ -101,6 +100,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Go has an active subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
+- [Store review requests](store-review.md) (`store-review/v1`) hand off the
+  running app's own store listing to an installed app store after an explicit,
+  non-committing foreground screen action. No build flag or Play Core library
+  is required.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
@@ -352,8 +355,11 @@ In native Android Gallery, open **Device**, then **Window brightness**. Choose
 
 Native Android 10 and later (API 29+) advertises `photos.Save` (`save`) under
 `nativeui.CapabilityPhotos` (`photos/v1`) without any build flag or manifest
-storage permission. Android 9 and earlier (API 24–28) omits `save` and returns
-`unsupported` if invoked. Check
+storage permission. When the compiled photo extension (`extension/photos`) is
+also installed, Android advertises `photos.PickLibrary` (`library`) alongside
+`save`; without the extension, `photos/v1` lists only `["save"]` and Go refuses
+photo-library selection up front with `unsupported`. Android 9 and earlier
+(API 24–28) omits `save` and returns `unsupported` if invoked. Check
 `contract.OperationSupport(nativeui.CapabilityPhotos, photos.Save)` for
 `nativeui.SupportAvailable` before offering the action. Discovery does not
 query `MediaStore` or prompt for permission.
@@ -598,7 +604,8 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 
 `open-url/v1` is the external handoff. Use the separate
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
-flows with a registered callback.
+flows with a registered callback, and [store review requests](store-review.md)
+(`store-review/v1`) for handing off the running app's own store listing.
 
 ## Composers and dialer
 

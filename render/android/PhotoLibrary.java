@@ -27,6 +27,7 @@ import org.json.JSONObject;
 /** Scoped MediaStore photo-library save on Android 10+ (API 29+) without broad storage permission. */
 final class PhotoLibrary {
     static final String CAPABILITY = "photos/v1";
+    static final String LIBRARY = "library";
     static final String SAVE = "save";
     static final int MAX_BYTES = 1 << 20;
     static final int MAX_DIMENSION = 2048;
@@ -49,9 +50,10 @@ final class PhotoLibrary {
         return Build.VERSION.SDK_INT >= 29;
     }
 
-    static List<String> mergeOperations(List<String> existing) {
+    static List<String> mergeOperations(List<String> existing, boolean includeLibrary, boolean includeSave) {
         List<String> merged = existing == null ? new ArrayList<>() : new ArrayList<>(existing);
-        if (!merged.contains(SAVE)) merged.add(SAVE);
+        if (includeLibrary && !merged.contains(LIBRARY)) merged.add(LIBRARY);
+        if (includeSave && !merged.contains(SAVE)) merged.add(SAVE);
         return merged;
     }
 
@@ -64,6 +66,7 @@ final class PhotoLibrary {
             callback.accept(Services.outcome("cancelled", "Photo save cancelled."));
             return;
         }
+        // Activity teardown owns disposal; omit late settlement once disposed.
         if (disposed.get()) return;
         if (request == null) {
             callback.accept(Services.outcome("failed", "The photo save request is invalid."));

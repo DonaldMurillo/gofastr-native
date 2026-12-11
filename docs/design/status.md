@@ -30,24 +30,51 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 Native Android 10+ (API 29+) advertises `save` under `photos/v1` for explicit,
 bounded JPEG and PNG writes into the device photo library through scoped
 `MediaStore` (`IS_PENDING = 1` -> stream -> `IS_PENDING = 0`) with no broad
-storage permission. Android API 28 and earlier omits `save` and settles as
-`unsupported`. See [saving to the photo library](../photos-services.md#saving-to-the-photo-library)
+storage permission. When the compiled photo extension is installed, Android
+advertises `library` alongside `save` under `photos/v1`; without the extension,
+Go refuses photo-library selection (`FileRequest.Photo` or `extension/photos`)
+up front with `unsupported`. Android API 28 and earlier omits `save` and
+settles as `unsupported`. See
+[saving to the photo library](../photos-services.md#saving-to-the-photo-library)
 and [Android photo-library save](../android.md#saving-to-the-photo-library).
 
 Go tests cover `device/photos.SaveRequest` validation (JPEG/PNG decode, byte
 and dimension bounds, filename sanitization, MIME/extension matching) and
 `SaveResult` acceptance, plus `nativeui` capability/operation negotiation,
-non-committing action gating, continuation refusal (`invalid_request`),
-unsupported renderer refusal, settlement validation, and trace/error payload
-redaction. Controlled JDK 17 JVM fixture tests cover API 29+ vs API 28
-discovery, atomic `IS_PENDING` write/publish, partial-write and publish-failure
-deletion of pending rows, `admittedAction && foreground` gating, corrupt image
-rejection, `Services.run` dispatch, activity `dispose()` cleanup, and
-`GofastrActivity.connect` legacy-hello compatibility. The native Android
-renderer compiled against the Android SDK and generated Go bindings, and the
-synthetic inspect profiles match the renderer declarations. Android emulator
-runtime checks, physical Android gallery verification, and TalkBack checks are
-**NOT RUN**.
+operation-gated photo-pick refusal vs admission, non-committing action gating,
+continuation refusal (`invalid_request`), unsupported renderer refusal,
+settlement validation, settled-record byte clearing, and trace/error payload
+redaction. Controlled JVM fixture tests cover API 29+ vs API 28 discovery,
+atomic `IS_PENDING` write/publish, partial-write and publish-failure deletion
+of pending rows, pre-decode bounds rejection, `admittedAction && foreground`
+gating, corrupt image rejection, `Services.run` dispatch, activity `dispose()`
+cleanup, and `GofastrActivity.connect` legacy-hello compatibility. Synthetic inspect profiles match renderer declarations.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed on a local
+Windows host with an Android SDK and JDK installed (CI hosts do not install an
+Android SDK and skip that check). Android emulator runtime checks, physical
+Android gallery verification, and TalkBack checks are **NOT RUN**.
+
+## Android store review handoff
+
+Native Android screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). Availability checks `PackageManager` for an
+installed, enabled, exported store handler resolving `market://details?id=<own
+package>` without prompting, and advertises `unavailable` with no operations
+when no store handler is present. Admission requires a direct, non-committing
+screen action (`Commit: false`) and refuses continuations. A completed outcome
+reports `{ "handedOff": true }`, which confirms only that Android accepted the
+store handoff and never proves prompt display or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action and continuation refusal, renderer
+gating, sensitive/extra result rejection, and settlement/replay. Controlled
+JVM checks cover `StoreReview.java` availability, own-package-only resolution,
+`admittedAction && foreground` gating, launch failure handling, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello fallback. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime,
+Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
 ## Android multi-page document scanning
 
@@ -2205,6 +2232,22 @@ unsaved edit in the editor. The saved file matched all 58 expected
 UTF-8 bytes, including the edit. The desktop regression also checks
 that a lost acknowledgement after import causes a completion read
 without re-running the continuation.
+
+Windows GPU advertises `multi-import` under `files/v1` when the Windows
+chooser and window subclassing are available, with the same limits as
+Win32. The Windows Open dialog, owned by the GPU window, returns paths to
+the host, which copies them on a worker under the window's cancellable copy
+dialog and reports ordered private handles after the full selection
+succeeds. Destroying the window revokes an unsettled selection, and a later
+pick from the window revokes an earlier unsettled one. Go tests on Windows
+10 used a native window on a private desktop with controlled picker results.
+They checked the order and bytes, draft and focus retention, dismissed Open,
+copy cancellation, cleanup after a later file failed, and revocation when the
+window was destroyed during Open, after the copy and before settlement.
+Portable tests check chooser and subclass advertisement, owner-ticket
+replacement and destruction, ordered copies, scratch cleanup after a later
+file fails, and revocation during Open and after the copy. Manual multi-file
+Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:

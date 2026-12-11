@@ -27,10 +27,12 @@ func TestAndroidPhotoSaveWiringAndManifest(t *testing.T) {
 	activity := read("GofastrActivity.java")
 	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
 	for _, want := range []string{
+		`boolean pickPhotos = "available".equals(extensionCaps.get(PhotoLibrary.CAPABILITY))`,
 		`boolean savePhotos = PhotoLibrary.saveAvailable();`,
 		`if (savePhotos) caps.put(PhotoLibrary.CAPABILITY, "available");`,
 		`else if (!caps.containsKey(PhotoLibrary.CAPABILITY)) caps.put(PhotoLibrary.CAPABILITY, "unavailable");`,
-		`if (savePhotos) operations.put(PhotoLibrary.CAPABILITY, PhotoLibrary.mergeOperations(operations.get(PhotoLibrary.CAPABILITY)));`,
+		`List<String> photoOperations = PhotoLibrary.mergeOperations(`,
+		`if (!photoOperations.isEmpty()) operations.put(PhotoLibrary.CAPABILITY, photoOperations);`,
 	} {
 		if !strings.Contains(hello, want) {
 			t.Errorf("GofastrActivity hello is missing %q", want)
@@ -189,6 +191,7 @@ import java.awt.image.BufferedImage;
 public class BitmapFactory {
     public static boolean forceOversized;
     public static boolean forceCorruptFullDecode;
+    public static int fullDecodeCalls;
     public static class Options {
         public boolean inJustDecodeBounds;
         public int outWidth;
@@ -196,11 +199,12 @@ public class BitmapFactory {
         public String outMimeType;
     }
     public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options opts) {
+        if (!opts.inJustDecodeBounds) fullDecodeCalls++;
         if (forceOversized) {
             opts.outWidth = 4096;
             opts.outHeight = 4096;
             opts.outMimeType = "image/jpeg";
-            return null;
+            return opts.inJustDecodeBounds ? null : new Bitmap(16, 12);
         }
         try {
             BufferedImage img = ImageIO.read(new ByteArrayInputStream(data, offset, length));
@@ -221,7 +225,10 @@ public class BitmapFactory {
         }
     }
     public static Bitmap decodeByteArray(byte[] data, int offset, int length) {
-        if (forceCorruptFullDecode) return null;
+        if (forceCorruptFullDecode) {
+            fullDecodeCalls++;
+            return null;
+        }
         Options opts = new Options();
         return decodeByteArray(data, offset, length, opts);
     }
@@ -295,7 +302,12 @@ class PhotoSaveHelloChecks {
     static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+    static class PhotoLibrary {
+        static final String CAPABILITY = "photos/v1";
+        static final String LIBRARY = "library";
+    }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -350,12 +362,21 @@ class PhotoSaveHelloChecks {
             throw new AssertionError("mid hello failed: " + midAccepted);
         }
 
-        // Legacy pre-operations runtime drops operations and retains photos/v1 capability.
+        // Legacy pre-operations runtime drops operations and downgrades save-only photos/v1 to unavailable.
         PhotoSaveHelloChecks legacy = new PhotoSaveHelloChecks(0);
         JSONObject legacyAccepted = legacy.connect(caps, ops);
         if (legacy.calls != 2 || legacyAccepted.has("operations")
-                || !"available".equals(legacyAccepted.getJSONObject("capabilities").get("photos/v1"))) {
-            throw new AssertionError("legacy hello failed: " + legacyAccepted);
+                || !"unavailable".equals(legacyAccepted.getJSONObject("capabilities").get("photos/v1"))) {
+            throw new AssertionError("legacy save-only hello failed: " + legacyAccepted);
+        }
+
+        // Legacy pre-operations runtime retains photos/v1 when library pick is also supported.
+        Map<String, List<String>> opsWithPick = Map.of("photos/v1", List.of("library", "save"), "deviceinfo/v1", List.of("info", "battery"));
+        PhotoSaveHelloChecks legacyWithPick = new PhotoSaveHelloChecks(0);
+        JSONObject legacyPickAccepted = legacyWithPick.connect(caps, opsWithPick);
+        if (legacyWithPick.calls != 2 || legacyPickAccepted.has("operations")
+                || !"available".equals(legacyPickAccepted.getJSONObject("capabilities").get("photos/v1"))) {
+            throw new AssertionError("legacy library+save hello failed: " + legacyPickAccepted);
         }
     }
     `+connect+"\n}")
@@ -515,9 +536,11 @@ public class PhotoSaveChecks {
         // 1. Discovery API 29+ vs API 28.
         Build.VERSION.SDK_INT = 29;
         check(PhotoLibrary.saveAvailable(), "API 29 must advertise save");
-        check(PhotoLibrary.mergeOperations(null).equals(List.of("save")), "mergeOperations(null)");
-        check(PhotoLibrary.mergeOperations(List.of("library")).equals(List.of("library", "save")), "mergeOperations(existing)");
-        check(PhotoLibrary.mergeOperations(List.of("save")).equals(List.of("save")), "mergeOperations deduplicates");
+        check(PhotoLibrary.mergeOperations(null, false, true).equals(List.of("save")), "mergeOperations(save-only)");
+        check(PhotoLibrary.mergeOperations(null, true, true).equals(List.of("library", "save")), "mergeOperations(library+save)");
+        check(PhotoLibrary.mergeOperations(null, true, false).equals(List.of("library")), "mergeOperations(library-only)");
+        check(PhotoLibrary.mergeOperations(null, false, false).isEmpty(), "mergeOperations(none)");
+        check(PhotoLibrary.mergeOperations(List.of("save"), false, true).equals(List.of("save")), "mergeOperations deduplicates");
 
         Build.VERSION.SDK_INT = 28;
         check(!PhotoLibrary.saveAvailable(), "API 28 must not advertise save");
@@ -599,10 +622,12 @@ public class PhotoSaveChecks {
                 JSONObject res = h.dispatch(invalid, true);
                 check("failed".equals(res.optString("status")), "invalid input was accepted: " + invalid + " -> " + res);
             }
+            BitmapFactory.fullDecodeCalls = 0;
             BitmapFactory.forceOversized = true;
             try {
                 JSONObject oversized = h.dispatch(jpegReq, true);
                 check("failed".equals(oversized.optString("status")), "oversized image was accepted");
+                check(BitmapFactory.fullDecodeCalls == 0, "oversized image must be rejected before full bitmap decode");
             } finally {
                 BitmapFactory.forceOversized = false;
             }

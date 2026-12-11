@@ -44,11 +44,29 @@ It does not require the unrelated `files/v1` capability to acquire a photo.
 
 ## Capabilities, permission, and settlement
 
-- `photos/v1` describes library selection; `camera/v1` describes capture.
-  Their availability is independent. A camera-less simulator can select a
-  library photo without pretending it can capture one.
+- `photos/v1` covers photo-library operations: library selection
+  (`photos.PickLibrary` / `"library"`) and explicit saving (`photos.Save` /
+  `"save"`). `camera/v1` describes capture independently. A camera-less
+  simulator can select a library photo without pretending it can capture one.
   UIKit simulator builds explicitly disable capture, even if the simulated
   platform advertises camera availability.
+- When a renderer advertises `operations["photos/v1"]` (for example, base
+  native Android 10+ advertises `["save"]` without the compiled photo
+  extension, and `["library", "save"]` with `extension/photos`), Go refuses
+  photo-library selection (`FileRequest.Photo` or `extension/photos` library
+  requests) up front with `unsupported` unless `photos.PickLibrary`
+  (`"library"`) is listed. Renderers that advertise `photos/v1` without an
+  operations list (such as UIKit and WebView) continue to admit library
+  selection for backward compatibility. Check
+  `contract.OperationSupport(nativeui.CapabilityPhotos, photos.PickLibrary)`
+  when `len(contract.Operations[nativeui.CapabilityPhotos]) > 0` (and
+  `contract.Capabilities[nativeui.CapabilityPhotos]` otherwise) before offering
+  a **Choose photo** action. Note that `Requirement{Capability:
+  nativeui.CapabilityPhotos}` checks only capability presence (`available`),
+  not a specific operation; on base Android 10+ (and in `inspect`'s synthetic
+  `android` profile), `photos/v1` is `available` with operations `["save"]`,
+  so saving is available while library selection requires the compiled photo
+  extension.
 - A capability is not a permission grant. Camera authorization is checked and,
   if needed, requested only after the user invokes capture. There is no prompt
   at startup. The library picker does not request broad photo-library access.
