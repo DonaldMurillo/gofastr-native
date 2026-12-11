@@ -9,6 +9,7 @@
   let current;
   let sequence = 0;
   let discovered;
+  let discoveredValue;
   const element = (tag, text, attributes) => window.__gofastr_components.element(tag, text, attributes);
   const bridge = () => {
     const injected = window.__gofastrDeviceServices;
@@ -16,7 +17,7 @@
     const handler = window.webkit?.messageHandlers?.gofastrServices;
     if (typeof handler?.postMessage === 'function') return {
       capabilities: () => handler.postMessage({ kind: 'capabilities' }),
-      perform: request => handler.postMessage({ kind: 'perform', request }),
+      perform: (request, serviceId) => handler.postMessage({ kind: 'perform', serviceId, request }),
     };
     return null;
   };
@@ -30,6 +31,27 @@
     status: 'reminder-status', schedule: 'reminder-schedule', cancel: 'reminder-cancel',
   } };
   const reminderLabels = { status: 'Check reminder status', schedule: 'Schedule reminder', cancel: 'Cancel reminder' };
+  const calendarLabels = {
+    status: 'Check calendar access', add: 'Add calendar event', read: 'Read calendar events',
+    edit: 'Open calendar editor', calendars: 'List calendars', update: 'Update calendar event', delete: 'Delete calendar event',
+  };
+  const locationLabels = {
+    status: 'Check location status', authorize: 'Allow location access',
+    current: 'Read current location', track: 'Track location',
+  };
+  const hostOperationCatalog = {
+    'notifications/v1': ['status', 'schedule', 'cancel'],
+    'sharing/v1': ['text', 'files'],
+    'clipboard/v1': ['write'],
+    'contacts/v1': ['single-phone', 'single-email', 'single-postal', 'session'],
+    'browser/v1': ['open'],
+    'calendar/v1': ['status', 'add', 'read', 'edit', 'calendars', 'update', 'delete'],
+    'location/v1': ['status', 'authorize', 'current', 'track'],
+    'network/v1': ['status'],
+    'deviceinfo/v1': ['info', 'battery'],
+  };
+  const operationGatedCapabilities = ['browser/v1', 'calendar/v1', 'location/v1', 'network/v1', 'deviceinfo/v1'];
+  const legacyCapabilities = ['notifications/v1', 'sharing/v1', 'clipboard/v1', 'audio/v1', 'contacts/v1'];
   let snapshotSequence = 0;
   let snapshotPending;
   let snapshotDiscovery;
@@ -148,8 +170,10 @@
     finally { clearTimeout(timer); }
   })();
   const operations = async () => {
-    const [snapshots, scanner] = await Promise.all([snapshotOperations(), discoverScanner()]);
-    return scanner ? { ...snapshots, [scannerCapability]: [...scanner.modes] } : snapshots;
+    const [host, snapshots, scanner] = await Promise.all([discoverHost(), snapshotOperations(), discoverScanner()]);
+    const merged = { ...host.operations, ...snapshots };
+    if (scanner) merged[scannerCapability] = [...scanner.modes];
+    return merged;
   };
   const audioType = () => {
     if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== 'function' ||
@@ -184,29 +208,63 @@
     return facts;
   };
   const negotiate = async () => {
-    const [core, discoveredOperations] = await Promise.all([coreCapabilities(), operations()]);
-    const result = { ...extensionCapabilities(), ...core, [scannerCapability]: 'unavailable' };
+    const [host, snapshots, scanner] = await Promise.all([discoverHost(), snapshotOperations(), discoverScanner()]);
+    const discoveredOperations = { ...host.operations, ...snapshots };
+    if (scanner) discoveredOperations[scannerCapability] = [...scanner.modes];
+    const result = { ...extensionCapabilities(), ...host.capabilities, [scannerCapability]: 'unavailable' };
     for (const { capability } of Object.values(snapshotKinds)) delete result[capability];
     if (snapshotChannel) result[reminders.capability] = 'unavailable';
-    for (const capability of Object.keys(discoveredOperations)) result[capability] = 'available';
+    for (const capability of Object.keys(discoveredOperations)) {
+      result[capability] = host.capabilities[capability] === 'fallback' ? 'fallback' : 'available';
+    }
     return { capabilities: result, operations: discoveredOperations };
   };
   const capabilities = async () => (await negotiate()).capabilities;
-  const coreCapabilities = () => discovered ||= (async () => {
+  const discoverHost = () => discovered ||= (async () => {
     const host = bridge();
-    if (!host) return fallbackCapabilities();
-    let facts;
-    let timer;
-    try { facts = await Promise.race([host.capabilities(), new Promise(resolve => { timer = setTimeout(resolve, 2000); })]); } catch (_) {}
-    finally { clearTimeout(timer); }
-    const result = { 'live/v1': 'available', 'browser/v1': 'unavailable', 'iap/v1': 'unavailable', 'calendar/v1': 'unavailable' };
-    for (const capability of ['notifications/v1', 'sharing/v1', 'clipboard/v1', 'audio/v1', 'contacts/v1']) {
-      result[capability] = ['available', 'fallback', 'unavailable'].includes(facts?.[capability]) ? facts[capability] : 'unavailable';
+    if (!host) {
+      discoveredValue = { capabilities: fallbackCapabilities(), operations: {} };
+      return discoveredValue;
     }
-    return result;
+    let facts;
+    let hostOps;
+    let timer;
+    try {
+      const queries = [host.capabilities()];
+      if (typeof host.operations === 'function') queries.push(Promise.resolve().then(() => host.operations()).catch(() => undefined));
+      const settled = await Promise.race([
+        Promise.all(queries),
+        new Promise(resolve => { timer = setTimeout(resolve, 2000); }),
+      ]);
+      if (Array.isArray(settled)) [facts, hostOps] = settled;
+    } catch (_) {}
+    finally { clearTimeout(timer); }
+    const rawCaps = facts && typeof facts === 'object' && !Array.isArray(facts)
+      ? (facts.capabilities && typeof facts.capabilities === 'object' && !Array.isArray(facts.capabilities) ? facts.capabilities : facts)
+      : {};
+    const rawOps = hostOps && typeof hostOps === 'object' && !Array.isArray(hostOps)
+      ? hostOps
+      : (facts?.operations && typeof facts.operations === 'object' && !Array.isArray(facts.operations) ? facts.operations : {});
+    const caps = { 'live/v1': 'available', 'browser/v1': 'unavailable', 'iap/v1': 'unavailable', 'calendar/v1': 'unavailable', 'location/v1': 'unavailable' };
+    for (const capability of legacyCapabilities) {
+      caps[capability] = ['available', 'fallback', 'unavailable'].includes(rawCaps?.[capability]) ? rawCaps[capability] : 'unavailable';
+    }
+    const ops = {};
+    for (const [capability, allowed] of Object.entries(hostOperationCatalog)) {
+      const reported = rawOps?.[capability];
+      if (!Array.isArray(reported)) continue;
+      const support = ['available', 'fallback'].includes(rawCaps?.[capability]) ? rawCaps[capability] : '';
+      if (!support) continue;
+      const supported = allowed.filter(operation => reported.includes(operation));
+      if (!supported.length) continue;
+      ops[capability] = supported;
+      if (operationGatedCapabilities.includes(capability)) caps[capability] = support;
+    }
+    discoveredValue = { capabilities: caps, operations: ops };
+    return discoveredValue;
   })();
   const kindOf = request => {
-    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'deviceInfo', 'network', 'scan', 'extension'].filter(key => request?.[key] != null);
+    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'location', 'deviceInfo', 'network', 'scan', 'extension'].filter(key => request?.[key] != null);
     if (kinds.includes('extension') && (typeof request.extension.name !== 'string' || typeof request.extension.payload !== 'string')) throw new Error('Invalid service extension request.');
     for (const kind of kinds) {
       if (Object.hasOwn(snapshotKinds, kind) && (!Object.hasOwn(snapshotKinds[kind].operations, request[kind].operation) ||
@@ -332,6 +390,24 @@
       if (view.kind !== 'contacts' || result.status !== 'completed') throw new Error('Unexpected contact payload.');
       outcome.contacts = result.contacts;
     }
+    if (result.calendar != null) {
+      if (view.kind !== 'calendar' || result.status !== 'completed' || typeof result.calendar !== 'object' || Array.isArray(result.calendar)) {
+        throw new Error('Unexpected calendar payload.');
+      }
+      outcome.calendar = result.calendar;
+    }
+    if (view.kind === 'calendar' && result.status === 'completed' && !outcome.calendar && view.request.calendar.operation !== 'edit') {
+      throw new Error('The device host returned an invalid calendar result.');
+    }
+    if (result.location != null) {
+      if (view.kind !== 'location' || result.status !== 'completed' || typeof result.location !== 'object' || Array.isArray(result.location)) {
+        throw new Error('Unexpected location payload.');
+      }
+      outcome.location = result.location;
+    }
+    if (view.kind === 'location' && result.status === 'completed' && !outcome.location) {
+      throw new Error('The device host returned an invalid location result.');
+    }
     for (const kind of Object.keys(snapshotKinds)) {
       if (result[kind] != null) {
         if (view.kind !== kind || result.status !== 'completed') throw new Error('Unexpected snapshot payload.');
@@ -352,7 +428,7 @@
     view.started = true;
     view.hostPending = true;
     lock(view, true);
-    try { await settle(view, hostResult(view, await view.host.perform(view.request))); }
+    try { await settle(view, hostResult(view, await view.host.perform(view.request, view.serviceId))); }
     catch (error) { await settle(view, { status: 'failed', message: 'The device outcome could not be confirmed. It was not retried. ' + (error.message || '') }); }
     finally { view.hostPending = false; if (current === view) lock(view, false); }
   };
@@ -753,7 +829,7 @@
     const prefix = 'gfw-service-' + ++sequence;
     const dialog = element('dialog', '', { 'data-gfw-service': kind, 'data-gfw-service-id': serviceId, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': prefix + '-title', 'aria-describedby': prefix + '-status' });
     const snapshot = Object.hasOwn(snapshotKinds, kind) ? snapshotKinds[kind] : null;
-    const heading = element('h2', request[kind].title || snapshot?.label || { extension: 'Device service', browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', scan: 'Scan barcode' }[kind], { id: prefix + '-title', tabindex: '-1' });
+    const heading = element('h2', request[kind].title || snapshot?.label || { extension: 'Device service', browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', calendar: 'Calendar', location: 'Location', scan: 'Scan barcode' }[kind], { id: prefix + '-title', tabindex: '-1' });
     const view = { root, request: JSON.parse(JSON.stringify(request)), kind, dialog, heading, opener, respond, serviceId, host: bridge(), downloadURLs: new Set(), chunks: [] };
     window.__gofastr_foreground?.claim(view);
     issued.add(serviceId);
@@ -775,28 +851,109 @@
       } else if (snapshot) {
         const operation = request[kind].operation;
         const message = kind === 'deviceInfo' ? 'Device snapshots are unavailable on this renderer.' : 'Network status is unavailable on this renderer.';
+        const nativeHost = view.host;
         view.host = { perform: async () => {
-          if (!(await snapshotOperations())[snapshot.capability]?.includes(operation)) return { status: 'unsupported', message };
+          if (!(await operations())[snapshot.capability]?.includes(operation)) return { status: 'unsupported', message };
           if (current !== view || document.hidden) return { status: 'cancelled' };
+          if (nativeHost && (await discoverHost()).operations[snapshot.capability]?.includes(operation)) return nativeHost.perform(view.request, serviceId);
           return snapshotRequest(snapshot.operations[operation], serviceId);
         } };
         const control = button(view, 'Read snapshot', 'data-gfw-service-perform', () => void performHost(view));
-        void snapshotOperations().then(facts => {
-          if (!facts[snapshot.capability]?.includes(operation)) {
-            feedback(view, message);
-            control.textContent = 'Continue';
-          }
-        });
+        if (discoveredValue && !snapshotChannel && !discoveredValue.operations[snapshot.capability]?.includes(operation)) {
+          feedback(view, message);
+          control.textContent = 'Continue';
+        } else {
+          void operations().then(facts => {
+            if (current === view && !facts[snapshot.capability]?.includes(operation)) {
+              feedback(view, message);
+              control.textContent = 'Continue';
+            }
+          });
+        }
       } else if (kind === 'calendar') {
-        feedback(view, 'Calendar events are unavailable in this renderer. No event was added or opened.');
-        button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'Calendar events require a supported native renderer. No event was added or opened.' }));
+        const operation = request.calendar?.operation;
+        const unavailable = 'Calendar events are unavailable in this renderer. No event was added or opened.';
+        const unsupportedMessage = 'Calendar events require a supported native renderer. No event was added or opened.';
+        const nativeHost = view.host;
+        if (!nativeHost) {
+          feedback(view, unavailable);
+          button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: unsupportedMessage }));
+        } else {
+          const supported = async () => typeof operation === 'string' && (await discoverHost()).operations['calendar/v1']?.includes(operation) === true;
+          view.host = { perform: async () => {
+            if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
+            if (current !== view || document.hidden) return { status: 'cancelled' };
+            return nativeHost.perform(view.request, serviceId);
+          } };
+          const knownUnavailable = !!discoveredValue && !(typeof operation === 'string' && discoveredValue.operations['calendar/v1']?.includes(operation));
+          if (knownUnavailable) feedback(view, unavailable);
+          const control = button(view, knownUnavailable || !Object.hasOwn(calendarLabels, operation) ? 'Continue' : calendarLabels[operation], 'data-gfw-service-perform', () => void performHost(view));
+          if (!knownUnavailable) {
+            void supported().then(available => {
+              if (!available && current === view) {
+                feedback(view, unavailable);
+                control.textContent = 'Continue';
+              }
+            });
+          }
+        }
+      } else if (kind === 'location') {
+        const operation = request.location?.operation;
+        const unavailable = 'Location services are unavailable in this renderer.';
+        const unsupportedMessage = 'Location services require a supported native renderer.';
+        const nativeHost = view.host;
+        if (!nativeHost) {
+          feedback(view, unavailable);
+          button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: unsupportedMessage }));
+        } else {
+          const supported = async () => typeof operation === 'string' && (await discoverHost()).operations['location/v1']?.includes(operation) === true;
+          view.host = { perform: async () => {
+            if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
+            if (current !== view || document.hidden) return { status: 'cancelled' };
+            return nativeHost.perform(view.request, serviceId);
+          } };
+          const knownUnavailable = !!discoveredValue && !(typeof operation === 'string' && discoveredValue.operations['location/v1']?.includes(operation));
+          if (knownUnavailable) feedback(view, unavailable);
+          const control = button(view, knownUnavailable || !Object.hasOwn(locationLabels, operation) ? 'Continue' : locationLabels[operation], 'data-gfw-service-perform', () => void performHost(view));
+          if (!knownUnavailable) {
+            void supported().then(available => {
+              if (!available && current === view) {
+                feedback(view, unavailable);
+                control.textContent = 'Continue';
+              }
+            });
+          }
+        }
       } else if (kind === 'iap') {
         const message = 'In-app purchases require the native iOS renderer.';
         feedback(view, message);
         button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message }));
       } else if (kind === 'browser') {
-        feedback(view, 'The in-app browser is unavailable in this renderer. No page was opened.');
-        button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'The in-app browser requires a supported native renderer. No page was opened.' }));
+        const unavailable = 'The in-app browser is unavailable in this renderer. No page was opened.';
+        const unsupportedMessage = 'The in-app browser requires a supported native renderer. No page was opened.';
+        const nativeHost = view.host;
+        if (!nativeHost) {
+          feedback(view, unavailable);
+          button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: unsupportedMessage }));
+        } else {
+          const supported = async () => (await discoverHost()).operations['browser/v1']?.includes('open') === true;
+          view.host = { perform: async () => {
+            if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
+            if (current !== view || document.hidden) return { status: 'cancelled' };
+            return nativeHost.perform(view.request, serviceId);
+          } };
+          const knownUnavailable = !!discoveredValue && !discoveredValue.operations['browser/v1']?.includes('open');
+          if (knownUnavailable) feedback(view, unavailable);
+          const control = button(view, knownUnavailable ? 'Continue' : 'Open browser…', 'data-gfw-service-perform', () => void performHost(view));
+          if (!knownUnavailable) {
+            void supported().then(available => {
+              if (!available && current === view) {
+                feedback(view, unavailable);
+                control.textContent = 'Continue';
+              }
+            });
+          }
+        }
       } else if (kind === 'notification' && snapshotChannel) {
         const operation = request.notification.operation;
         const supported = async () => (await snapshotOperations())[reminders.capability]?.includes(operation);
@@ -815,7 +972,29 @@
             control.textContent = 'Continue';
           }
         });
-      } else if (view.host) button(view, { notification: reminderLabels[request.notification?.operation] || reminderLabels.status, share: 'Share…', clipboard: 'Copy text', contacts: 'Pick contact…', audio: 'Record audio…' }[kind], 'data-gfw-service-perform', () => void performHost(view));
+      } else if (view.host) {
+        const nativeHost = view.host;
+        if (kind === 'notification') {
+          const operation = request.notification?.operation;
+          view.host = { perform: async () => {
+            if (request.notification?.repeat) return { status: 'unsupported', message: 'Repeating reminders are unavailable on this renderer.' };
+            const advertised = (await discoverHost()).operations['notifications/v1'];
+            if (Array.isArray(advertised) && !advertised.includes(operation)) {
+              return { status: 'unsupported', message: 'This device cannot perform the requested reminder action.' };
+            }
+            if (current !== view || document.hidden) return { status: 'cancelled' };
+            return nativeHost.perform(view.request, serviceId);
+          } };
+        } else if (kind === 'clipboard') {
+          view.host = { perform: async () => {
+            if (request.clipboard?.operation && request.clipboard.operation !== 'write') {
+              return { status: 'unsupported', message: 'This WebView supports explicit clipboard text writes only.' };
+            }
+            return nativeHost.perform(view.request, serviceId);
+          } };
+        }
+        button(view, { notification: reminderLabels[request.notification?.operation] || reminderLabels.status, share: 'Share…', clipboard: 'Copy text', contacts: 'Pick contact…', audio: 'Record audio…' }[kind], 'data-gfw-service-perform', () => void performHost(view));
+      }
       else if (kind === 'contacts' && snapshotChannel) {
         const { multiple, fields } = view.request.contacts;
         const singlePhone = multiple !== true && Array.isArray(fields) && fields.length === 1 && fields[0] === 'phone';
@@ -937,7 +1116,7 @@
     }
   });
   window.addEventListener('pagehide', () => {
-    if (current?.androidService) close(current.root, false);
+    if (current?.androidService || current?.host) close(current.root, false);
     interrupt(true);
   });
   window.addEventListener('pageshow', resumePlayback);
