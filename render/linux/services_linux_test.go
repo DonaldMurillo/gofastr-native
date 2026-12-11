@@ -14,6 +14,17 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func TestGTKBoundedClipboardDisplayType(t *testing.T) {
+	previous := gTypeNameFromInstance
+	t.Cleanup(func() { gTypeNameFromInstance = previous })
+	for _, backend := range []string{"GdkX11Display", "GdkWaylandDisplay", "GdkBroadwayDisplay"} {
+		gTypeNameFromInstance = func(uintptr) string { return backend }
+		if isBoundedClipboardDisplay(1) != (backend == "GdkWaylandDisplay") || isBoundedClipboardDisplay(0) {
+			t.Fatalf("incorrect clipboard operation support on %s", backend)
+		}
+	}
+}
+
 func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 	lib, err := purego.Dlopen("libgio-2.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {

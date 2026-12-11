@@ -73,14 +73,7 @@ func TestGTKClipboardReadRequiresBoundedDisplay(t *testing.T) {
 	if services.ReadClipboardAsync != nil || services.WriteClipboard == nil || services.OpenURLAsync == nil {
 		t.Fatal("an unbounded clipboard display must keep writes and URL handoff only")
 	}
-	previous := gTypeNameFromInstance
-	t.Cleanup(func() { gTypeNameFromInstance = previous })
-	for _, backend := range []string{"GdkX11Display", "GdkWaylandDisplay", "GdkBroadwayDisplay"} {
-		gTypeNameFromInstance = func(uintptr) string { return backend }
-		if isBoundedClipboardDisplay(1) != (backend == "GdkWaylandDisplay") || isBoundedClipboardDisplay(0) {
-			t.Fatalf("incorrect clipboard operation support on %s", backend)
-		}
-	}
+
 }
 
 func (b *fakeServiceBackend) writeClipboard(owner uintptr, text string) bool {
