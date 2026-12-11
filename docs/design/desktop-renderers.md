@@ -211,6 +211,10 @@ renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
 documents and single-file streams. The active window or sheet owns the
 Windows Open or Save As dialog and the stream's cancellable copy dialog.
+Both Win32 and Windows GPU also advertise `network/v1` with the one-shot
+`status` operation backed by the Windows Network List Manager and default
+route table (see [network status](../network-status.md)); macOS and Linux
+desktop renderers leave `network/v1` unavailable.
 The renderer keeps each screen's buffer and revision, checkpoints 250 ms
 after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
