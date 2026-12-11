@@ -34,6 +34,72 @@ func TestAndroidNearbyPolicyJVM(t *testing.T) {
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
+func TestAndroidNearbyAdapterJVM(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	classes := t.TempDir()
+	extensions, err := renderandroid.Sources.ReadFile("Extensions.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extensionsFile := filepath.Join(classes, "Extensions.java")
+	if err := os.WriteFile(extensionsFile, extensions, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubs, err := filepath.Glob(filepath.Join("testdata", "android", "*.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--release", "11", "-encoding", "UTF-8", "-d", classes,
+		"GofastrNearby.java", "NearbyPolicy.java", extensionsFile, filepath.Join("testdata", "GofastrNearbyTest.java")}
+	if output, err := exec.Command(javac, append(args, stubs...)...).CombinedOutput(); err != nil {
+		t.Fatalf("compile nearby adapter JVM fixture: %v\n%s", err, output)
+	}
+	for _, name := range []string{"queued-cancel", "stop-confirmation", "async-stop-failure", "late-registration",
+		"lost-service", "subscription-retry", "expired-action", "screen-departure"} {
+		t.Run(name, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrNearbyTest", name).CombinedOutput(); err != nil {
+				t.Fatalf("run nearby adapter JVM fixture: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestAndroidNearbyForegroundScopeWiring(t *testing.T) {
+	for source, checks := range map[string][]string{
+		"Services.java": {
+			"admittedAction && foreground ? host.foregroundExtensionScope(owner) : null",
+			`new JSONObject(operation.optString("payload")),extensionScope,taskCallback`,
+		},
+		"GofastrActivity.java": {
+			"owner != current || current.retired || !orientationForeground(current)",
+			"if(current != frame) endForegroundScreen();",
+			"if (!topResumed) endForegroundScreen();",
+			"foreground=false;\n        endForegroundScreen();",
+			"destroyed=true; stopWatch();\n        endForegroundScreen();",
+			"if (previous != null) previous.end();",
+			"apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE",
+			"boolean admittedAction = f==current && actionGeneration==foregroundGeneration;",
+		},
+	} {
+		body, err := renderandroid.Sources.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range checks {
+			if !strings.Contains(strings.ReplaceAll(string(body), "\r\n", "\n"), check) {
+				t.Errorf("%s missing foreground scope wiring %q", source, check)
+			}
+		}
+	}
+}
+
 func TestAndroidNearbyCompilesAgainstSDK(t *testing.T) {
 	javac, err := exec.LookPath("javac")
 	if err != nil {

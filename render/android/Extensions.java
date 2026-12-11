@@ -1,7 +1,9 @@
 package dev.gofastr.nativeui;
 
+import android.util.Log;
 import android.view.View;
 import org.json.JSONObject;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,6 +61,42 @@ public final class Extensions {
         /** Optional operation names for capabilities this factory provides. Never checks or requests a grant. */
         default Map<String,List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+
+        /** A named extension receives the scope of its current foreground screen action, if any. */
+        default void perform(ExtensionHost host, JSONObject request, ForegroundScope scope,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, result);
+        }
+    }
+
+    /** Foreground ownership of one screen. All methods run on main. */
+    public static final class ForegroundScope {
+        private final List<Runnable> listeners = new ArrayList<>();
+        private boolean active = true;
+
+        ForegroundScope() {}
+
+        public boolean isActive() { return active; }
+
+        /** Runs on screen departure or backgrounding. Returns a function that removes the listener. */
+        public Runnable onLost(Runnable listener) {
+            if (!active) {
+                listener.run();
+                return () -> {};
+            }
+            listeners.add(listener);
+            return () -> listeners.remove(listener);
+        }
+
+        void end() {
+            active = false;
+            List<Runnable> pending = new ArrayList<>(listeners);
+            listeners.clear();
+            for (Runnable listener : pending) {
+                try { listener.run(); }
+                catch (RuntimeException error) { Log.w("gofastr-native", "Extension foreground cleanup failed", error); }
+            }
+        }
     }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
     public static synchronized void install(String name, Factory factory) { factories.put(name, factory); }

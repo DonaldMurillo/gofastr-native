@@ -74,13 +74,22 @@ if res.Status == nativeui.EffectCompleted {
   `gofastr.nearby/v1` without starting network discovery or advertising.
 - **Resolution compatibility**: uses `NsdManager.registerServiceInfoCallback` /
   `unregisterServiceInfoCallback` on Android 14+ (API 34+) and falls back to
-  serialized `NsdManager.resolveService` on API 24–33.
-- **Foreground-only teardown**: discovery stops immediately on timer expiry,
-  when `MaxPeers` peers are collected, on cancellation, or on activity pause,
-  stop, owner loss, or disposal. Active advertisements are unregistered on
-  `stop-advertise`, activity pause, stop, owner loss, or disposal so background
-  mDNS announcements never remain active. Late `NsdManager` callbacks after
-  settlement or teardown are ignored.
+  serialized `NsdManager.resolveService` on API 24 through 33. Service loss
+  can precede a later update. The scan retains the subscription until Android
+  confirms unregistration or reports that registration failed.
+- **Foreground ownership**. Start operations from an explicit action on the
+  current foreground screen. An action deferred across a pause returns
+  `cancelled`. Leaving the screen, losing the foreground, or destroying the
+  activity cancels its scan and requests advertisement teardown. Timer expiry,
+  reaching `MaxPeers`, and Cancel also end the scan. Each dialog can cancel
+  only its own scan.
+- **Advertisement teardown**. `stop-advertise` reports `Stopped: true` after
+  Android confirms unregistration. A missing or mismatched registration or a
+  confirmed registration failure returns `Stopped: false`. An unregistration
+  failure or timeout returns `failed`.
+  The adapter keeps the registration for cleanup and retries platform failures.
+  A replacement advertisement waits for confirmation that the previous one
+  ended.
 
 ## Verification
 
@@ -88,12 +97,10 @@ if res.Status == nativeui.EffectCompleted {
   `extensionlint`, defaults, request and result bounds for all three operations,
   unknown/cross-operation fields, duplicate peer IDs, and end-to-end
   `nativeui.NewWithExtensions` admission and unsupported-renderer settlement.
-- Controlled JVM tests (`extension/nearby/testdata/NearbyPolicyTest.java` via
-  `extension/nearby/android_test.go`) compile and execute unmodified
-  `NearbyPolicy.java` across service-type validation and normalization, opaque
-  ID generation, peer deduplication and `MaxPeers` capping, TXT sanitization,
-  timeout settlement, advertise/stop-advertise lifecycle, pause/stop/owner-loss/dispose
-  teardown, in-flight teardown races, and late callback suppression.
+- JVM tests run `NearbyPolicy.java` and `GofastrNearby.java` with controlled
+  platform callbacks. They cover scan bounds, queued dialog cancellation,
+  expired authority, same-activity screen departure, late registration,
+  unregistration failures and retries, and service loss before teardown.
 - SDK compilation tests (`TestAndroidNearbyCompilesAgainstSDK` and
   `gofastr-native extension check --pkg ./extension/nearby --java`) compile
   unmodified `GofastrNearby.java` and `NearbyPolicy.java` against the bundled

@@ -150,6 +150,16 @@ starting with a letter and containing only letters, digits and hyphens. Keep
 permission checks in the service request flow. The default method reports no
 details.
 
+Named Android services that need foreground ownership can override
+`perform(host, request, scope, result)` with an `Extensions.ForegroundScope`.
+The renderer supplies an active scope for an explicit action that still belongs
+to the current foreground screen. Other calls receive `null`. Use
+`scope.onLost(cleanup)` to end work when the screen changes, the activity loses
+the foreground, or the activity is destroyed. The scope can outlive the service
+result and is shared by actions on the same screen while it stays foreground.
+The returned function removes the cleanup callback. The default overload calls
+the existing three-argument method.
+
 `ExtensionHost` provides:
 
 | Method | Use |

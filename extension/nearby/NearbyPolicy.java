@@ -354,21 +354,21 @@ final class NearbyPolicy {
     }
 
     interface DiscoverySink {
-        void onDiscoveryStarted();
         void onPeerResolved(String serviceName, String serviceType, int port, Map<String, byte[]> rawAttributes);
         void onDiscoveryFailed(String message);
-        void onDiscoveryStopped();
+        void onCancelled();
     }
 
     interface RegistrationSink {
         void onRegistered(String assignedName);
         void onRegistrationFailed(String message);
         void onUnregistered();
+        void onUnregistrationFailed();
     }
 
     interface Platform {
         boolean isAvailable();
-        boolean isForeground();
+        boolean isForeground(Object owner);
         Runnable scheduleTimeout(Runnable task, long delayMillis);
         DiscoveryHandle startDiscovery(String serviceType, DiscoverySink sink);
         RegistrationHandle registerService(String serviceType, String name, int port,
@@ -383,19 +383,11 @@ final class NearbyPolicy {
         private final IdGenerator ids;
         private DiscoverySession activeDiscovery;
         private AdvertisementSession activeAdvertisement;
-        private boolean disposed;
+        private StopRequest pendingStop;
 
         Controller(Platform platform, IdGenerator ids) {
             this.platform = platform;
             this.ids = ids;
-        }
-
-        boolean isAvailable() {
-            return !disposed && platform.isAvailable();
-        }
-
-        boolean isDisposed() {
-            return disposed;
         }
 
         boolean hasActiveDiscovery() {
@@ -406,21 +398,17 @@ final class NearbyPolicy {
             return activeAdvertisement != null;
         }
 
-        String activeRegistrationId() {
-            return activeAdvertisement == null ? "" : activeAdvertisement.registrationId;
-        }
-
         void perform(Request request, Object owner, Consumer<Outcome> callback) {
-            if (disposed) {
-                callback.accept(Outcome.error("cancelled", "Nearby service is no longer active."));
-                return;
-            }
             if (!platform.isAvailable()) {
                 callback.accept(Outcome.error("unsupported", "Nearby peer discovery is unavailable on this device."));
                 return;
             }
             if (request == null) {
                 callback.accept(Outcome.error("failed", "The nearby request is invalid."));
+                return;
+            }
+            if (owner == null || !platform.isForeground(owner)) {
+                callback.accept(Outcome.error("cancelled", "Nearby operations require a current foreground screen action."));
                 return;
             }
             switch (request.operation) {
@@ -431,7 +419,7 @@ final class NearbyPolicy {
                     startAdvertise(request, owner, callback);
                     break;
                 case OP_STOP_ADVERTISE:
-                    performStopAdvertise(request, callback);
+                    performStopAdvertise(request, owner, callback);
                     break;
                 default:
                     callback.accept(Outcome.error("failed", "Unsupported nearby operation."));
@@ -440,10 +428,6 @@ final class NearbyPolicy {
         }
 
         private void startDiscover(Request request, Object owner, Consumer<Outcome> callback) {
-            if (owner == null || !platform.isForeground()) {
-                callback.accept(Outcome.error("cancelled", "Nearby discovery requires the app in the foreground."));
-                return;
-            }
             if (activeDiscovery != null) {
                 callback.accept(Outcome.error("failed", "A nearby discovery scan is already running."));
                 return;
@@ -452,12 +436,6 @@ final class NearbyPolicy {
             activeDiscovery = session;
             session.cancelTimeout = platform.scheduleTimeout(() -> completeDiscovery(session), request.durationMillis);
             DiscoverySink sink = new DiscoverySink() {
-                @Override public void onDiscoveryStarted() {
-                    if (activeDiscovery != session || session.settled || disposed) {
-                        session.stopHandleOnce();
-                    }
-                }
-
                 @Override public void onPeerResolved(String serviceName, String serviceType, int port, Map<String, byte[]> rawAttributes) {
                     observePeer(session, serviceName, serviceType, port, rawAttributes);
                 }
@@ -467,8 +445,8 @@ final class NearbyPolicy {
                         message == null || message.isEmpty() ? "Nearby discovery failed." : message));
                 }
 
-                @Override public void onDiscoveryStopped() {
-                    session.stopped = true;
+                @Override public void onCancelled() {
+                    settleDiscovery(session, Outcome.error("cancelled", "Nearby discovery cancelled."));
                 }
             };
             try {
@@ -483,7 +461,7 @@ final class NearbyPolicy {
 
         private void observePeer(DiscoverySession session, String rawName, String rawServiceType,
                                  int port, Map<String, byte[]> rawAttributes) {
-            if (activeDiscovery != session || session.settled || disposed) return;
+            if (activeDiscovery != session || session.settled) return;
             String canonicalType = canonicalServiceType(rawServiceType);
             if (!session.request.serviceType.equals(canonicalType)) return;
             String cleanName = sanitizeObservedName(rawName);
@@ -514,139 +492,126 @@ final class NearbyPolicy {
         }
 
         private void startAdvertise(Request request, Object owner, Consumer<Outcome> callback) {
-            if (owner == null || !platform.isForeground()) {
-                callback.accept(Outcome.error("cancelled", "Nearby advertising requires the app in the foreground."));
-                return;
-            }
-            if (activeAdvertisement != null) {
-                if (!activeAdvertisement.settled) {
+            AdvertisementSession previous = activeAdvertisement;
+            if (previous != null) {
+                if (previous.callback != null) {
                     callback.accept(Outcome.error("failed", "A nearby advertisement is already starting."));
                     return;
                 }
-                teardownAdvertisement(activeAdvertisement, false);
+                stopAdvertisement(previous, owner, outcome -> {
+                    if ("completed".equals(outcome.status)) perform(request, owner, callback);
+                    else callback.accept(outcome);
+                });
+                return;
             }
-            String registrationId = ids.registrationId();
-            AdvertisementSession session = new AdvertisementSession(registrationId, request, owner, callback);
+
+            AdvertisementSession session = new AdvertisementSession(ids.registrationId(), owner, callback);
             activeAdvertisement = session;
-            session.cancelTimeout = platform.scheduleTimeout(() -> failAdvertisement(session,
+            session.cancelTimeout = platform.scheduleTimeout(() -> teardownAdvertisement(session,
                 Outcome.error("failed", "Nearby advertisement timed out.")), REGISTER_TIMEOUT_MILLIS);
             RegistrationSink sink = new RegistrationSink() {
                 @Override public void onRegistered(String assignedName) {
-                    if (disposed || activeAdvertisement != session) {
-                        session.unregisterHandleOnce();
-                        return;
-                    }
-                    if (session.settled) {
-                        return;
-                    }
-                    session.settled = true;
-                    session.registered = true;
-                    session.cancelTimeoutOnce();
+                    if (activeAdvertisement != session || session.stopping) return;
                     String cleanName = sanitizeObservedName(assignedName);
-                    if (cleanName == null) cleanName = request.name;
-                    session.assignedName = cleanName;
-                    Consumer<Outcome> cb = session.callback;
-                    session.callback = null;
-                    if (cb != null) cb.accept(Outcome.completedAdvertise(session.registrationId, cleanName));
+                    settleAdvertisementStart(session, Outcome.completedAdvertise(session.registrationId,
+                        cleanName == null ? request.name : cleanName));
                 }
 
                 @Override public void onRegistrationFailed(String message) {
-                    failAdvertisement(session, Outcome.error("failed",
-                        message == null || message.isEmpty() ? "Nearby advertisement failed." : message));
+                    finishAdvertisement(session, false, Outcome.error("failed", message));
                 }
 
                 @Override public void onUnregistered() {
-                    session.unregistered = true;
-                    if (activeAdvertisement == session && session.settled) {
-                        activeAdvertisement = null;
+                    finishAdvertisement(session, true, Outcome.error("cancelled", "Nearby advertisement stopped."));
+                }
+
+                @Override public void onUnregistrationFailed() {
+                    if (activeAdvertisement == session) {
+                        settleStop(Outcome.error("failed", "Android could not stop the nearby advertisement."));
                     }
                 }
             };
             try {
-                RegistrationHandle handle = platform.registerService(
+                session.handle = platform.registerService(
                     request.serviceType, request.name, request.port, request.attributes, sink);
-                session.attachHandle(handle);
             } catch (SecurityException denied) {
-                failAdvertisement(session, Outcome.error("denied", "Local network access was denied."));
+                finishAdvertisement(session, false, Outcome.error("denied", "Local network access was denied."));
+                return;
             } catch (RuntimeException error) {
-                failAdvertisement(session, Outcome.error("failed", "Nearby advertisement could not start."));
+                finishAdvertisement(session, false, Outcome.error("failed", "Nearby advertisement could not start."));
+                return;
             }
+            if (activeAdvertisement == session && session.stopping) session.handle.unregister();
         }
 
-        private void failAdvertisement(AdvertisementSession session, Outcome outcome) {
-            if (activeAdvertisement != session || session.settled) return;
-            session.settled = true;
-            activeAdvertisement = null;
-            session.cancelTimeoutOnce();
-            session.unregisterHandleOnce();
-            Consumer<Outcome> cb = session.callback;
-            session.callback = null;
-            if (cb != null) cb.accept(outcome);
-        }
-
-        private void performStopAdvertise(Request request, Consumer<Outcome> callback) {
+        private void performStopAdvertise(Request request, Object owner, Consumer<Outcome> callback) {
             AdvertisementSession current = activeAdvertisement;
-            if (current == null) {
+            if (current == null || (!request.registrationId.isEmpty() && !request.registrationId.equals(current.registrationId))) {
                 callback.accept(Outcome.completedStopAdvertise(false, request.registrationId));
                 return;
             }
-            if (!request.registrationId.isEmpty() && !request.registrationId.equals(current.registrationId)) {
-                callback.accept(Outcome.completedStopAdvertise(false, request.registrationId));
-                return;
-            }
-            String stoppedId = current.registrationId;
-            teardownAdvertisement(current, true);
-            callback.accept(Outcome.completedStopAdvertise(true, stoppedId));
+            stopAdvertisement(current, owner, callback);
         }
 
-        private void teardownAdvertisement(AdvertisementSession session, boolean cancelPending) {
-            if (activeAdvertisement == session) {
-                activeAdvertisement = null;
+        private void stopAdvertisement(AdvertisementSession session, Object owner, Consumer<Outcome> callback) {
+            if (pendingStop != null) {
+                callback.accept(Outcome.error("failed", "A nearby advertisement is already stopping."));
+                return;
             }
-            boolean wasSettled = session.settled;
-            session.settled = true;
-            session.cancelTimeoutOnce();
-            session.unregisterHandleOnce();
-            Consumer<Outcome> cb = session.callback;
+            StopRequest stop = new StopRequest(owner, callback);
+            pendingStop = stop;
+            stop.cancelTimeout = platform.scheduleTimeout(() -> {
+                if (pendingStop == stop) settleStop(Outcome.error("failed", "Stopping the nearby advertisement timed out."));
+            }, REGISTER_TIMEOUT_MILLIS);
+            teardownAdvertisement(session, Outcome.error("cancelled", "Nearby advertisement cancelled."));
+        }
+
+        private void teardownAdvertisement(AdvertisementSession session, Outcome outcome) {
+            if (activeAdvertisement != session) return;
+            session.stopping = true;
+            settleAdvertisementStart(session, outcome);
+            if (session.handle != null) session.handle.unregister();
+        }
+
+        private void finishAdvertisement(AdvertisementSession session, boolean stopped, Outcome outcome) {
+            if (activeAdvertisement != session) return;
+            StopRequest stop = takePendingStop();
+            activeAdvertisement = null;
+            settleAdvertisementStart(session, outcome);
+            if (stop != null) stop.callback.accept(Outcome.completedStopAdvertise(stopped, session.registrationId));
+        }
+
+        private void settleAdvertisementStart(AdvertisementSession session, Outcome outcome) {
+            Runnable cancel = session.cancelTimeout;
+            session.cancelTimeout = null;
+            if (cancel != null) cancel.run();
+            Consumer<Outcome> callback = session.callback;
             session.callback = null;
-            if (!wasSettled && cancelPending && cb != null) {
-                cb.accept(Outcome.error("cancelled", "Nearby advertisement cancelled."));
-            }
+            if (callback != null) callback.accept(outcome);
         }
 
-        boolean cancelDiscovery() {
-            if (activeDiscovery == null) return false;
-            settleDiscovery(activeDiscovery, Outcome.error("cancelled", "Nearby discovery cancelled."));
-            return true;
+        private StopRequest takePendingStop() {
+            StopRequest stop = pendingStop;
+            pendingStop = null;
+            if (stop != null) stop.cancelTimeout.run();
+            return stop;
         }
 
-        void onPause() {
-            cancelDiscovery();
-            if (activeAdvertisement != null) {
-                teardownAdvertisement(activeAdvertisement, true);
-            }
-        }
-
-        void onStop() {
-            onPause();
+        private void settleStop(Outcome outcome) {
+            StopRequest stop = takePendingStop();
+            if (stop != null) stop.callback.accept(outcome);
         }
 
         void onOwnerLost(Object owner) {
             if (owner == null) return;
-            if (activeDiscovery != null && owner.equals(activeDiscovery.owner)) {
-                cancelDiscovery();
+            if (activeDiscovery != null && owner == activeDiscovery.owner) {
+                settleDiscovery(activeDiscovery, Outcome.error("cancelled", "Nearby discovery cancelled."));
             }
-            if (activeAdvertisement != null && owner.equals(activeAdvertisement.owner)) {
-                teardownAdvertisement(activeAdvertisement, true);
+            if (pendingStop != null && owner == pendingStop.owner) {
+                settleStop(Outcome.error("cancelled", "Nearby advertisement stop cancelled."));
             }
-        }
-
-        void dispose() {
-            if (disposed) return;
-            disposed = true;
-            cancelDiscovery();
-            if (activeAdvertisement != null) {
-                teardownAdvertisement(activeAdvertisement, true);
+            if (activeAdvertisement != null && owner == activeAdvertisement.owner) {
+                teardownAdvertisement(activeAdvertisement, Outcome.error("cancelled", "Nearby advertisement cancelled."));
             }
         }
 
@@ -658,7 +623,6 @@ final class NearbyPolicy {
             Runnable cancelTimeout;
             DiscoveryHandle handle;
             boolean settled;
-            boolean stopped;
 
             DiscoverySession(Request request, Object owner, Consumer<Outcome> callback) {
                 this.request = request;
@@ -668,7 +632,7 @@ final class NearbyPolicy {
 
             void attachHandle(DiscoveryHandle handle) {
                 this.handle = handle;
-                if (settled && !stopped) {
+                if (settled) {
                     stopHandleOnce();
                 }
             }
@@ -682,8 +646,6 @@ final class NearbyPolicy {
             }
 
             void stopHandleOnce() {
-                if (stopped) return;
-                stopped = true;
                 DiscoveryHandle current = handle;
                 handle = null;
                 if (current != null) {
@@ -694,47 +656,27 @@ final class NearbyPolicy {
 
         private static final class AdvertisementSession {
             final String registrationId;
-            final Request request;
             final Object owner;
             Consumer<Outcome> callback;
             Runnable cancelTimeout;
             RegistrationHandle handle;
-            String assignedName;
-            boolean settled;
-            boolean registered;
-            boolean unregistered;
+            boolean stopping;
 
-            AdvertisementSession(String registrationId, Request request, Object owner, Consumer<Outcome> callback) {
+            AdvertisementSession(String registrationId, Object owner, Consumer<Outcome> callback) {
                 this.registrationId = registrationId;
-                this.request = request;
                 this.owner = owner;
                 this.callback = callback;
             }
+        }
 
-            void attachHandle(RegistrationHandle handle) {
-                this.handle = handle;
-                if (unregistered || (settled && !registered)) {
-                    unregistered = false;
-                    unregisterHandleOnce();
-                }
-            }
+        private static final class StopRequest {
+            final Object owner;
+            final Consumer<Outcome> callback;
+            Runnable cancelTimeout;
 
-            void cancelTimeoutOnce() {
-                Runnable cancel = cancelTimeout;
-                cancelTimeout = null;
-                if (cancel != null) {
-                    try { cancel.run(); } catch (RuntimeException ignored) {}
-                }
-            }
-
-            void unregisterHandleOnce() {
-                if (unregistered) return;
-                unregistered = true;
-                RegistrationHandle current = handle;
-                handle = null;
-                if (current != null) {
-                    try { current.unregister(); } catch (RuntimeException ignored) {}
-                }
+            StopRequest(Object owner, Consumer<Outcome> callback) {
+                this.owner = owner;
+                this.callback = callback;
             }
         }
     }
