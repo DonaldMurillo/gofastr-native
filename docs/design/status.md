@@ -2824,6 +2824,22 @@ also use shared Go requests with Android and iOS adapters. The Go-only
 Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
+[Interactive home-screen widget actions](../widgets.md#interactive-widget-actions-and-capability-gating)
+extend `widgets.Snapshot` with up to three bounded `widgets.Action` buttons
+(`MaxActions = 3`) gated on `widget-actions/v1` alongside `widgets/v1`. Plain
+snapshots without actions remain compatible with `widgets/v1` alone. Native
+Android (`--widgets --url-scheme`) renders up to three explicit-component
+`PendingIntent` buttons in `@layout/gofastr_widget`, hides unused slots, clears
+all buttons on `clear`, re-validates action intents on cold and warm launch
+through the guarded Go route entry, and downgrades cleanly against older Go
+runtimes during `hello`. iOS supports plain widget snapshots (`widgets/v1`)
+only; desktop renderers and WebView do not implement widgets or widget actions.
+Go tests, JDK 17 JVM fixtures running unmodified `HomeWidget.java` and
+extracted `GofastrActivity` routing/handshake logic, Android SDK compilation,
+and `aapt2` widget layout linking pass. Android emulator runs, physical-device
+home-screen widget pinning and cold-launch taps, and TalkBack checks are
+**NOT RUN**.
+
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
 requests on native Android and UIKit without permissions or opt-in flags. The
 devicefeatures demo displays both snapshots. WebView reports unsupported.

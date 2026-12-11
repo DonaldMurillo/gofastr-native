@@ -113,6 +113,7 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		CapabilityStatusBar,
 		CapabilityTextToSpeech,
 		CapabilityWidgets,
+		CapabilityWidgetActions,
 	} {
 		if !knownCapability(capability) {
 			t.Fatalf("%s is not known", capability)

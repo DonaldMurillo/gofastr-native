@@ -23,6 +23,9 @@ nativeui.ServiceRequest{
             Items: []widgets.Item{
                 {ID: "shopping", Title: "Shopping", Subtitle: "Milk and bread"},
             },
+            Actions: []widgets.Action{
+                {ID: "new-note", Label: "New note", Route: "/notes/new"},
+            },
         },
     },
 }
@@ -36,13 +39,35 @@ does not report installed widget count or prove that the launcher has refreshed.
 Publishing does not add a widget to the user's home screen. The user adds it
 through the system widget picker.
 
-The contract allows four items. Titles are at most 200 UTF-8 bytes, summary text
-2,048 bytes, item subtitles 512 bytes, and the whole snapshot 16 KiB of JSON.
-Item IDs are unique tokens of at most 64 ASCII characters. The snapshot has one
-local route of at most 2,048 bytes. Both platforms open that route when tapped.
-Items are summary text, with no separate actions. Normal Go navigation and
-authorization rules still apply when the app opens. Publish again when the app
-changes the data, or clear the snapshot when the user signs out.
+The contract allows four items and up to three interactive actions
+(`widgets.MaxActions = 3`). Titles are at most 200 UTF-8 bytes, summary text
+2,048 bytes, item subtitles 512 bytes, action labels non-blank plain text of at
+most 64 bytes, and the whole snapshot 16 KiB of JSON. Item IDs and action IDs
+are unique tokens of at most 64 ASCII characters within their respective lists.
+The snapshot route and every action route must be local routes of at most 2,048
+bytes and must resolve to registered routes in `nativeui.App`. Items are summary
+text; actions are optional buttons that open their own validated local route
+when tapped. Normal Go navigation, departure guards, and authorization rules
+still apply when the app opens. Publish again when the app changes the data, or
+clear the snapshot when the user signs out.
+
+### Interactive widget actions and capability gating
+
+Plain snapshots without `Actions` continue to require only `widgets/v1`.
+Publishing a snapshot with one to three `Actions` requires both `widgets/v1`
+and `widget-actions/v1` (`nativeui.CapabilityWidgetActions`) to be
+`SupportAvailable` in the negotiated contract, and must be initiated by an
+explicit non-committing screen action (service, file, and presentation
+continuations are refused with `invalid_request`).
+
+Platform support for `widget-actions/v1`:
+
+- **Native Android** (`--widgets --url-scheme`): supported, up to 3 action
+  buttons (`MaxActions = 3`).
+- **Native iOS**: plain snapshots (`widgets/v1`) only; `widget-actions/v1` is
+  not implemented.
+- **Desktop (`appkit`, `win32`, `gtk`, `gpu`) and WebView**: widgets and widget
+  actions are unavailable.
 
 Widget content can be visible outside the app. Do not include passwords,
 tokens, private attachment bytes, or text that requires biometric authentication.
@@ -55,8 +80,13 @@ can redact it, but that is not a promise that the summary is hidden everywhere.
 JSON in private app preferences, redraws installed widgets after publish/clear,
 and restores their summary when the launcher requests an update. A background
 worker performs storage, and the service completes once on the main thread.
-The bundled RemoteViews layout displays the title and a multiline summary.
-Available height limits visible lines. Resize requests redraw the summary.
+The bundled RemoteViews layout displays the title, a multiline summary, and a
+horizontal action row holding up to three bounded `Button` slots
+(`gofastr_widget_action_1` through `gofastr_widget_action_3`). Unused slots and
+the action row itself stay `GONE` when fewer than three (or zero) actions are
+published, and `widgets.Clear` clears all button labels, content descriptions,
+and click intents. Available height limits visible summary lines. Resize
+requests redraw the summary and buttons.
 
 Packaging includes a receiver only when enabled, with an `APPWIDGET_UPDATE`
 intent filter and `android.appwidget.provider` metadata pointing at
@@ -64,8 +94,15 @@ intent filter and `android.appwidget.provider` metadata pointing at
 `@layout/gofastr_widget`, enables horizontal and vertical resizing,
 and sets `updatePeriodMillis="0"`. The application metadata
 `dev.gofastr.nativeui.widgetScheme` supplies the configured URL scheme.
-Immutable pending intents explicitly launch the containing app with
-`scheme:/local/route`. The renderer applies its normal departure guard.
+Immutable pending intents (`FLAG_UPDATE_CURRENT | FLAG_IMMUTABLE`) explicitly
+target the containing app's launcher component with `scheme:/local/route`: the
+widget body uses request code `0`, and each action slot uses a distinct stable
+request code (`1` through `3`) carrying `gofastr.widget.actionId`. Both cold
+launches (`onCreate`) and warm launches (`onNewIntent`) re-validate the scheme,
+action ID, and local route before handing the route to Go's normal route
+resolution, departure guard, and protected-screen locking. Older Go runtimes
+that reject `widget-actions/v1` during `hello` downgrade cleanly to `widgets/v1`
+alone.
 
 ## iOS adapter
 
@@ -92,20 +129,31 @@ contract.
 
 ## Validation
 
-`go test ./device/widgets ./render/ios` checks the Go validators. On macOS,
+`go test ./device/widgets ./nativeui ./render/ios` checks the Go validators,
+capability gating, registered-route resolution, and explicit non-committing
+action admission. Controlled JDK 17 JVM fixture tests in
+`cmd/gofastr-native/android_widget_actions_test.go` compile unmodified
+`HomeWidget.java` and extracted `GofastrActivity` routing/handshake logic
+against stubbed Android APIs to verify 1-to-3 action rendering, hidden unused
+slots, invalid-publish state preservation, clear behavior, cold/warm route
+extraction, untrusted-intent rejection, and legacy-hello downgrade. On macOS,
 `TestWidgetSwiftContract` compiles and executes the actual Foundation DTOs against
 Go-produced JSON, including false state values, duplicate IDs, unsafe routes,
-and encoded path traversal. Android SDK compilation is part of
-`go test ./cmd/gofastr-native`.
+and encoded path traversal. Android SDK compilation and `aapt2` widget resource
+linking are part of `go test ./cmd/gofastr-native`.
 
-Android 14 x86-64 acceptance uses a separate AppWidgetHost to render the real
-RemoteViews, follow its tap into the declared Go route, and observe clearing.
-The host test caught that `TwoLineListItem` cannot be inflated by RemoteViews;
-the bundled layout uses supported `LinearLayout` and `TextView` controls.
+Android 14 x86-64 acceptance previously exercised plain snapshots with a
+separate AppWidgetHost to render the real RemoteViews, follow its tap into the
+declared Go route, and observe clearing. The host test caught that
+`TwoLineListItem` cannot be inflated by RemoteViews; the bundled layout uses
+supported `LinearLayout`, `TextView`, and `Button` controls.
 
-Windows cannot compile WidgetKit or run an iOS widget. Launcher/gallery
-installation and resizing, protected-device behavior, other Android versions,
-physical devices, and WidgetKit refresh timing still need platform acceptance.
+For interactive widget actions on Android: Android emulator runs, physical-device
+home-screen widget pinning, cold-launch and warm-launch button taps, and TalkBack
+acceptance are **NOT RUN**. Windows cannot compile WidgetKit or run an iOS
+widget. Launcher/gallery installation and resizing, protected-device behavior,
+other Android versions, physical devices, and WidgetKit refresh timing still
+need platform acceptance.
 
 Platform references: [Android app widgets](https://developer.android.com/develop/ui/views/appwidgets/overview),
 [creating a WidgetKit extension](https://developer.apple.com/documentation/widgetkit/creating-a-widget-extension),
