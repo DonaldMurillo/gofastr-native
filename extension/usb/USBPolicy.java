@@ -342,14 +342,16 @@ final class USBPolicy {
         }
     }
 
+    private enum OpenPhase { CHECKING_PERMISSION, WAITING_FOR_PERMISSION, WAITING_FOR_RESUME, OPENING }
+
     private static final class OpenTask {
         final String deviceID;
         final String systemKey;
         final int interfaceIndex;
         final int timeoutMillis;
         final OneShot sink;
-        boolean waitingForPermission;
-        boolean cancelled;
+        OpenPhase phase = OpenPhase.CHECKING_PERMISSION;
+        volatile boolean cancelled;
         Runnable timeout;
 
         OpenTask(String deviceID, String systemKey, int interfaceIndex, int timeoutMillis, OneShot sink) {
@@ -397,6 +399,7 @@ final class USBPolicy {
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private OpenTask activeOpen;
     private boolean detachMonitoringActive;
+    private boolean foreground = true;
     private boolean disposed;
 
     USBPolicy(Transport transport) {
@@ -497,6 +500,10 @@ final class USBPolicy {
     }
 
     private void performOpen(Request request, OneShot sink) {
+        if (!foreground) {
+            sink.settle(Outcome.cancelled("Return to the app to open the USB device."));
+            return;
+        }
         if (activeOpen != null) {
             sink.settle(Outcome.failed("Another USB device open request is already in progress."));
             return;
@@ -529,36 +536,25 @@ final class USBPolicy {
             return;
         }
 
-        task.waitingForPermission = true;
+        task.phase = OpenPhase.WAITING_FOR_PERMISSION;
         task.timeout = () -> {
-            if (activeOpen != task || task.cancelled) return;
-            task.cancelled = true;
-            transport.cancelPermissionRequest();
-            clearOpenTask(task);
-            task.sink.settle(Outcome.failed("USB permission request timed out."));
+            if (activeOpen != task || task.phase != OpenPhase.WAITING_FOR_PERMISSION) return;
+            cancelOpenTask(task, Outcome.failed("USB permission request timed out."));
         };
         transport.scheduleTimeout(task.timeout, task.timeoutMillis);
 
         try {
             transport.requestPermission(systemKey, granted -> transport.runMain(() -> onPermissionDecision(task, Boolean.TRUE.equals(granted))));
         } catch (SecurityException error) {
-            task.cancelled = true;
-            clearOpenTask(task);
-            sink.settle(Outcome.denied("USB device permission was denied."));
+            cancelOpenTask(task, Outcome.denied("USB device permission was denied."));
         } catch (RuntimeException error) {
-            task.cancelled = true;
-            clearOpenTask(task);
-            sink.settle(Outcome.failed("Unable to request USB device permission."));
+            cancelOpenTask(task, Outcome.failed("Unable to request USB device permission."));
         }
     }
 
     private void onPermissionDecision(OpenTask task, boolean granted) {
-        if (activeOpen != task || task.cancelled || disposed) return;
-        task.waitingForPermission = false;
-        if (task.timeout != null) {
-            transport.cancelTimeout(task.timeout);
-            task.timeout = null;
-        }
+        if (activeOpen != task || task.phase != OpenPhase.WAITING_FOR_PERMISSION) return;
+        cancelPermissionTimeout(task);
         if (!granted) {
             clearOpenTask(task);
             task.sink.settle(Outcome.denied("USB device permission was denied."));
@@ -574,11 +570,17 @@ final class USBPolicy {
             task.sink.settle(Outcome.failed("Maximum number of concurrent USB sessions reached."));
             return;
         }
-        beginOpenConnection(task);
+        if (foreground) {
+            beginOpenConnection(task);
+        } else {
+            task.phase = OpenPhase.WAITING_FOR_RESUME;
+        }
     }
 
     private void beginOpenConnection(OpenTask task) {
+        task.phase = OpenPhase.OPENING;
         transport.runBackground(() -> {
+            if (task.cancelled) return;
             ConnectionHandle handle = null;
             EndpointInfo endpoints = null;
             String errorStatus = null;
@@ -760,13 +762,7 @@ final class USBPolicy {
         }
 
         if (activeOpen != null && systemKey.equals(activeOpen.systemKey)) {
-            OpenTask task = activeOpen;
-            task.cancelled = true;
-            if (task.waitingForPermission) {
-                transport.cancelPermissionRequest();
-            }
-            clearOpenTask(task);
-            task.sink.settle(Outcome.failed("USB device was detached."));
+            cancelOpenTask(activeOpen, Outcome.failed("USB device was detached."));
         }
 
         List<Session> detached = new ArrayList<>();
@@ -787,21 +783,34 @@ final class USBPolicy {
     /**
      * Called on main when the hosting activity pauses.
      *
-     * <p>Android's system USB permission dialog pauses the hosting activity, so
-     * an active permission prompt is preserved across {@code onPause} and only
-     * torn down on {@link #onStop()} or {@link #dispose()}.
+     * <p>Android's USB permission dialog can pause the activity. End established
+     * sessions and retain the permission request so it can finish after resume.
      */
     void onPause() {
         if (disposed) return;
-        if (activeOpen != null && activeOpen.waitingForPermission) {
-            return;
+        foreground = false;
+        Outcome reason = Outcome.cancelled("USB accessory session ended because the app left the foreground.");
+        if (activeOpen != null && activeOpen.phase != OpenPhase.WAITING_FOR_PERMISSION
+                && activeOpen.phase != OpenPhase.WAITING_FOR_RESUME) {
+            cancelOpenTask(activeOpen, reason);
         }
-        cancelAll(Outcome.cancelled("USB accessory session ended because the app left the foreground."));
+        closeSessions(reason);
+        updateDetachMonitoring();
+    }
+
+    /** Called on main when the activity that requested permission resumes. */
+    void onResume() {
+        if (disposed) return;
+        foreground = true;
+        if (activeOpen != null && activeOpen.phase == OpenPhase.WAITING_FOR_RESUME) {
+            beginOpenConnection(activeOpen);
+        }
     }
 
     /** Called on main when the hosting activity stops or loses foreground ownership. */
     void onStop() {
         if (disposed) return;
+        foreground = false;
         cancelAll(Outcome.cancelled("USB accessory session ended because the app left the foreground."));
     }
 
@@ -815,14 +824,22 @@ final class USBPolicy {
 
     private void cancelAll(Outcome reason) {
         if (activeOpen != null) {
-            OpenTask task = activeOpen;
-            task.cancelled = true;
-            if (task.waitingForPermission) {
-                transport.cancelPermissionRequest();
-            }
-            clearOpenTask(task);
-            task.sink.settle(reason);
+            cancelOpenTask(activeOpen, reason);
         }
+        closeSessions(reason);
+        updateDetachMonitoring();
+    }
+
+    private void cancelOpenTask(OpenTask task, Outcome reason) {
+        task.cancelled = true;
+        if (task.phase == OpenPhase.WAITING_FOR_PERMISSION) {
+            transport.cancelPermissionRequest();
+        }
+        clearOpenTask(task);
+        task.sink.settle(reason);
+    }
+
+    private void closeSessions(Outcome reason) {
         if (!sessions.isEmpty()) {
             List<Session> open = new ArrayList<>(sessions.values());
             sessions.clear();
@@ -830,18 +847,21 @@ final class USBPolicy {
                 closeSession(session, reason);
             }
         }
-        updateDetachMonitoring();
     }
 
     private void clearOpenTask(OpenTask task) {
-        if (task.timeout != null) {
-            transport.cancelTimeout(task.timeout);
-            task.timeout = null;
-        }
+        cancelPermissionTimeout(task);
         if (activeOpen == task) {
             activeOpen = null;
         }
         updateDetachMonitoring();
+    }
+
+    private void cancelPermissionTimeout(OpenTask task) {
+        if (task.timeout != null) {
+            transport.cancelTimeout(task.timeout);
+            task.timeout = null;
+        }
     }
 
     private void updateDetachMonitoring() {

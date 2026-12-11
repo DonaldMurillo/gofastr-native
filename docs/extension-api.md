@@ -150,6 +150,12 @@ starting with a letter and containing only letters, digits and hyphens. Keep
 permission checks in the service request flow. The default method reports no
 details.
 
+Android service factories can override
+`perform(host, request, boolean admittedAction, result)` for operations that
+require a current foreground screen action. The renderer supplies admission
+for generic extension service requests. By default, the overload calls the
+three-argument method. Core capability replacements keep using that method.
+
 `ExtensionHost` provides:
 
 | Method | Use |

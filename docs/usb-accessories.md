@@ -2,9 +2,7 @@
 
 `extension/usb` (`gofastr.usb/v1`) is a compiled `service` extension (adapter API 2)
 for bounded foreground USB host discovery and bulk IN/OUT transfers on native
-Android. Core renderer packages (`nativeui`, `render/android`, `render/ios`,
-`render/windows`, `render/macos`, `render/linux`) are unchanged; applications
-opt in explicitly by registering `usb.Definition()` with
+Android. Applications opt in by registering `usb.Definition()` with
 `nativeui.NewWithExtensions`.
 
 ## Registration and usage
@@ -38,6 +36,10 @@ In the route's `Services` continuation, decode completed outcomes with
 `cancelled`, `unsupported`, `failed`) arrive with an optional plain status
 message and carry no extension payload.
 
+Offer a separate screen action to open a discovered device. An `open` request
+needs a current foreground action even if Android already granted USB
+permission. An open replayed after a pause settles as `cancelled`.
+
 ## Operations and bounds
 
 | Operation | Purpose | Bounds |
@@ -54,19 +56,20 @@ message and carry no extension payload.
   (`^usb-[0-9a-f]{32}$`), and opened sessions receive random opaque IDs
   (`^usbs-[0-9a-f]{32}$`). Raw USB serial numbers and `/dev/bus/usb/...` system
   device paths never cross into Go.
-- **No manifest permissions**: Android `UsbManager` uses per-device runtime
-  permission dialogs via an explicit package-scoped `PendingIntent`
-  (`FLAG_UPDATE_CURRENT | FLAG_MUTABLE` on API 31+), with `BroadcastReceiver`
-  instances registered using `Context.RECEIVER_NOT_EXPORTED` on API 33+.
+- **USB permission**: Each open that needs permission has its own package-scoped,
+  one-shot `PendingIntent`. The receiver accepts a reply for the active
+  request and matching device, then checks the grant with `UsbManager`.
+  API 33 and later use a non-exported receiver. On API 24 through 32, the
+  generated app's signature permission limits who can send the callback.
 - **Capability discovery**: checks `PackageManager.FEATURE_USB_HOST` and
   `Context.USB_SERVICE` without prompting or reading serial numbers, advertising
   `gofastr.usb/v1` (`discover`, `open`, `write`, `read`, `close`) when USB host
   mode is present and `unavailable` otherwise.
-- **Detach and foreground cleanup**: `ACTION_USB_DEVICE_DETACHED` monitoring is
-  active only while an open request or session exists. Detach, explicit `close`,
-  activity pause (when not showing the system permission prompt), activity stop,
-  and activity destruction release claimed interfaces, close connections,
-  unregister receivers, and settle in-flight tasks at most once.
+- **Detach and foreground cleanup**: The bound Activity monitors USB detach
+  while an open request or session exists. Pause releases all established
+  sessions, including while the USB permission dialog is up. A permission
+  grant received during pause waits for the same Activity to resume before
+  opening and claiming the interface. Stop and destruction cancel pending opens.
 
 ## Verification
 
@@ -74,12 +77,11 @@ message and carry no extension payload.
   `extensiontest.Check`, `extensionlint.Static`, request/result bounds, unknown
   and forbidden fields, opaque ID validation, non-sensitive error checks, and
   end-to-end `nativeui.NewWithExtensions` admission via `nativeuitest`.
-- Controlled JVM tests (`extension/usb/testdata/USBPolicyTest.java`): run
-  unmodified `USBPolicy.java` covering filter matching, 16-device cap, 128-byte
-  UTF-8 product name sanitization, opaque ID generation, 4-session cap,
-  `discover -> open -> write -> read -> close`, permission denial and timeout,
-  single-settlement, detach teardown, pause/stop/dispose cleanup, and late
-  worker handle closure.
+- Controlled JVM tests run the policy and adapter with fake USB devices,
+  permission replies, and Activity callbacks. They cover operation bounds,
+  permission reply matching and teardown, queued detach across rebinding,
+  pause cleanup, waiting for the Activity to resume, and stale action
+  admission with and without an existing USB grant.
 - Android SDK compilation (`javac --release 11` against `android.jar` and
   `gofastr-native extension check --pkg ./extension/usb --java`): verifies
   unmodified `GofastrUSB.java` and `USBPolicy.java` compile cleanly against

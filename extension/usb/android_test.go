@@ -4,12 +4,88 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
+
+func TestAndroidUSBAdapterJVM(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	read := func(name string) string {
+		t.Helper()
+		data, err := renderandroid.Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
+	}
+	section := func(source, start, end string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(source, start)
+		if !ok {
+			t.Fatalf("missing Java section start %q", start)
+		}
+		body, _, ok := strings.Cut(rest, end)
+		if !ok {
+			t.Fatalf("missing Java section end %q", end)
+		}
+		return start + body
+	}
+	services, activity := read("Services.java"), read("GofastrActivity.java")
+	dispatch := section(services, `else if(request.has("extension")) {`, `else if(request.has("scan"))`)
+	deferred := section(activity, "private void applyDeferred(Frame frame)", "    private void apply(Frame f,")
+	admission := section(activity, "boolean admittedAction =", "\n")
+	fixture, err := os.ReadFile(filepath.Join("testdata", "USBAdapterTest.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureSource := strings.NewReplacer(
+		"// Extension service dispatch", "if (false) {} "+dispatch,
+		"// Deferred activity dispatch", deferred,
+		"// Activity action admission", admission,
+	).Replace(string(fixture))
+	// Resolve Android and JSON imports to the fixture classes while compiling
+	// the real adapter, host interface, factory registry and policy together.
+	platformImports := regexp.MustCompile(`(?m)^import (android\.|org\.json\.).*;\r?\n`)
+	adapter, err := os.ReadFile("GofastrUSB.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	args := []string{"--release", "11", "-encoding", "UTF-8", "-d", dir, "USBPolicy.java"}
+	for _, source := range []struct{ name, content string }{
+		{"GofastrUSB.java", string(adapter)},
+		{"ExtensionHost.java", read("ExtensionHost.java")},
+		{"Extensions.java", read("Extensions.java")},
+		{"USBAdapterTest.java", fixtureSource},
+	} {
+		path := filepath.Join(dir, source.name)
+		if err := os.WriteFile(path, []byte(platformImports.ReplaceAllString(source.content, "")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, path)
+	}
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile USB adapter fixture: %v\n%s", err, output)
+	}
+	for _, name := range []string{"stalePermission", "deviceExtra", "verifiedGrant", "receiverProtection", "pendingIntentCleanup", "detachRebind", "grantWaitsForOwner", "staleAdmission", "staleAdmissionWithGrant"} {
+		t.Run(name, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.USBAdapterTest", name).CombinedOutput(); err != nil {
+				t.Fatalf("USB adapter fixture: %v\n%s", err, output)
+			}
+		})
+	}
+}
 
 func TestAndroidUSBPolicyJVM(t *testing.T) {
 	javac, err := exec.LookPath("javac")
@@ -26,11 +102,17 @@ func TestAndroidUSBPolicyJVM(t *testing.T) {
 	).CombinedOutput(); err != nil {
 		t.Fatalf("compile USBPolicy and JVM fixture: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.USBPolicyTest").CombinedOutput()
-	if err != nil {
-		t.Fatalf("run USBPolicyTest: %v\n%s", err, output)
+	for _, name := range []string{"policy", "pauseClosesSessions", "grantWaitsForResume", "cancelledWorker"} {
+		t.Run(name, func(t *testing.T) {
+			args := []string{"-cp", classes, "dev.gofastr.nativeui.USBPolicyTest"}
+			if name != "policy" {
+				args = append(args, name)
+			}
+			if output, err := exec.Command(java, args...).CombinedOutput(); err != nil {
+				t.Fatalf("run USBPolicyTest: %v\n%s", err, output)
+			}
+		})
 	}
-	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
 func TestAndroidUSBCompileAgainstSDK(t *testing.T) {

@@ -28,24 +28,26 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 ## Android USB and serial accessories extension
 
 Apps can opt into `extension/usb` (`gofastr.usb/v1`, adapter API 2) through
-`nativeui.NewWithExtensions` without modifying core renderer packages. The
+`nativeui.NewWithExtensions`. The
 Android `UsbManager` adapter (`GofastrUSB.java` and `USBPolicy.java`) checks
 `FEATURE_USB_HOST` without prompting during discovery and exposes `discover`,
 `open`, `write`, `read`, and `close`. Attached devices and open sessions use
 opaque process-scoped identifiers (`usb-` and `usbs-`) rather than raw USB
 serial numbers or system device paths, with bounded filters (1 to 8), devices
 (up to 16), concurrent sessions (up to 4), bulk transfers (1 to 4096 bytes),
-and timeouts (1 to 5000 ms, default 2000 ms). See
+and timeouts (1 to 5000 ms, default 2000 ms). Opening requires a current
+foreground action. Permission replies are tied to one request and device.
+Pause closes established sessions, and a grant received while paused waits for
+the requesting Activity to resume. See
 [USB and serial accessories](../usb-accessories.md).
 
 Go tests verify the extension contract (`extensiontest.Check`,
 `extensionlint.Static`), request/result validation bounds, unknown and
 forbidden field rejection, and end-to-end `nativeui` admission through
-`nativeuitest`. Controlled JVM tests execute unmodified `USBPolicy.java` across
-filter matching, sanitization, opaque IDs, 4-session caps, permission denial
-and timeout, detach teardown, pause/stop/dispose cleanup, and single-settlement
-guards. Unmodified `GofastrUSB.java` and `USBPolicy.java` compile against the
-Android SDK (`javac --release 11`) and pass `extension check --pkg ./extension/usb --java`.
+`nativeuitest`. Controlled JVM tests cover the policy, permission replies and
+receiver cleanup, detach delivery across rebinding, pause and resume, and
+stale extension dispatch. Both adapter sources compile against the Android SDK
+(`javac --release 11`) and pass `extension check --pkg ./extension/usb --java`.
 Android emulator runs, physical USB OTG / serial accessory transfers, OS
 permission dialogs, physical detach events, and TalkBack checks are **NOT RUN**.
 ## Android store review handoff
