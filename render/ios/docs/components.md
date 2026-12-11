@@ -8,9 +8,23 @@ are embedded unchanged by `sources.go`; no production dependencies are added.
 ## Controls and list state
 
 `GofastrComponents.swift` contains binding-independent component DTOs, stable-ID
-selection state, strict local-route normalization, date/time formatting, and
-bounded navigation metadata. `GofastrFieldControl.swift` supplies `UISwitch`,
-`UIMenu` selection with disabled options, and native compact `UIDatePicker`s.
+selection state, strict local-route normalization, date/time formatting,
+numeric/slider range and progress helpers, volatile secure-field state, legacy
+`hello` capability downgrade logic, and bounded navigation metadata.
+`GofastrFieldControl.swift` supplies `UISwitch`, `UIMenu` selection with
+disabled options, and native compact `UIDatePicker`s.
+`GofastrFormControls.swift` supplies native UIKit controls for `number-field/v1`
+(`UITextField` with range-aware `decimalPad`, `numberPad`, or
+`numbersAndPunctuation` keyboard), `secure-text-field/v1` (masked `UITextField`
+with autocorrection/smart-punctuation disabled, copy/cut blocked, optional
+Show/Hide toggle, volatile-only memory excluded from drafts and checkpoints,
+automatic re-masking on resign-active/background/leave, clearing on accepted
+action or leave/unmount, and nil accessibility value/hint), `slider/v1`
+(stepped `UISlider` with exact integer snapping, live value readout, VoiceOver
+increment/decrement by `step`, and disabled/busy/modal gating), and
+`progress/v1` (`UIProgressView` clamped `0.0...1.0` and `UIActivityIndicatorView`
+for indeterminate state, updated in place across refreshes without rebuilding
+unchanged navigation actions or leaking spinner animations on unmount).
 Date/time use a POSIX locale, Gregorian calendar, and fixed GMT formatter solely
 to encode calendar strings (`yyyy-MM-dd` / `HH:mm`), not timestamps, timezones,
 or notifications. Empty dates/times have explicit Set and optional Clear buttons;
@@ -138,9 +152,12 @@ contract, and limits in [native reliability](reliability.md).
 
 ## Accessibility identifiers
 
-- `native.field.<key>`: actual text view/text field/switch/select/date/time input.
+- `native.field.<key>`: actual text view/text field/number field/secure field/slider/switch/select/date/time input.
+- `native.field.<key>.toggle`: Show/Hide visibility toggle for an editable secure text field (`Show <label>` / `Hide <label>`).
+- `native.field.<key>.value`: visual value readout beside a slider (excluded from VoiceOver duplication because the slider exposes `accessibilityValue`).
 - `native.field.<key>.error`: inline field validation label.
 - `native.field.<key>.set` / `.clear`: explicit date/time value controls.
+- `native.progress`: read-only progress indicator container carrying task label and status/percentage value.
 - `native.tab.<id>`: tab bar item.
 - `native.row.<row>`: stable record cell; `native.select.<row>`: selection checkbox.
 - `native.selection-mode`: Select/Done toolbar button.
@@ -174,7 +191,12 @@ tree because the empty message is a real cell; background/zero-row footer labels
 did not suffice. Public compose/share tab symbols now map to actual SF Symbols.
 See [measured acceptance and limits](../../../docs/design/mobile-components.md#verification).
 Actual native swipes, cold/warm URL delivery past the OS confirmation, VoiceOver,
-physical devices, IME, and rotation remain unverified. Native Android is deferred.
+physical devices, IME, and rotation remain unverified. For `number-field/v1`,
+`secure-text-field/v1`, `slider/v1`, and `progress/v1`, `form_controls_test.go`
+exercises Go-marshaled Gallery screens in executable Foundation Swift checks
+and compiles/links all UIKit controls against the iOS Simulator SDK; interactive
+iOS Simulator UI runs, physical iOS device runs, and VoiceOver acceptance are
+**NOT RUN**. Native Android is deferred.
 
 ### 2026-11-05 — component and restoration maintenance
 - Scope: UIKit components/navigation.

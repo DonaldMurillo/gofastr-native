@@ -102,7 +102,7 @@ func inspectProfiles() []inspectProfile {
 		return caps
 	}
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
-	uikit := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "live", "privacy", "lifecycle",
+	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "live", "privacy", "lifecycle",
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.

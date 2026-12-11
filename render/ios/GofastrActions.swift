@@ -1,6 +1,6 @@
 import Foundation
 
-struct MobileAction: Decodable {
+struct MobileAction: Decodable, Equatable {
     let id: String
     let label: String
     let icon: String?
