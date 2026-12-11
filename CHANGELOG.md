@@ -21,6 +21,9 @@ This repository holds two Go modules, tagged separately:
   thermal reads remain unadvertised on Windows. See
   [device information](docs/deviceinfo.md) and
   [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
+- Native Android screens can prefill the system email composer, SMS composer,
+  or dialer. Go apps can discover each operation through `system-handoff/v1`. See
+  [composers and dialer](docs/android.md#composers-and-dialer).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned
@@ -89,6 +92,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps built with `--calendar` can update and delete eligible
   nonrecurring events with provider confirmation. Updates keep the event's
   current calendar. See [calendar events](docs/calendar-events.md).
+- Native Android screens can open their app's system settings with
+  `settings.OpenApp` through `app-settings/v1`. See [app settings](docs/android.md#app-settings).
 - Native Android maps can display regions and selectable pins using an
   explicitly configured HTTPS raster provider. Builds with `--location`
   can offer a foreground position indicator. See [maps](docs/maps.md).
