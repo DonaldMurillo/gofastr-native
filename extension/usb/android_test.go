@@ -78,7 +78,7 @@ func TestAndroidUSBAdapterJVM(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile USB adapter fixture: %v\n%s", err, output)
 	}
-	for _, name := range []string{"stalePermission", "deviceExtra", "verifiedGrant", "receiverProtection", "pendingIntentCleanup", "detachRebind", "grantWaitsForOwner", "staleAdmission", "staleAdmissionWithGrant"} {
+	for _, name := range []string{"stalePermission", "deviceExtra", "verifiedGrant", "receiverProtection", "pendingIntentCleanup", "detachRebind", "grantWaitsForOwner", "pauseDuringOpen", "staleAdmission", "staleAdmissionWithGrant"} {
 		t.Run(name, func(t *testing.T) {
 			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.USBAdapterTest", name).CombinedOutput(); err != nil {
 				t.Fatalf("USB adapter fixture: %v\n%s", err, output)

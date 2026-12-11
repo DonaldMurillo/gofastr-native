@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -304,7 +305,7 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
             }
         }
 
-        @Override public USBPolicy.ConnectionHandle openConnection(String systemKey, int interfaceIndex) throws Exception {
+        @Override public USBPolicy.ConnectionHandle openConnection(String systemKey, int interfaceIndex, BooleanSupplier cancelled) throws Exception {
             UsbDevice device = findDevice(systemKey);
             if (device == null) {
                 throw new IOException("USB device is no longer attached");
@@ -337,6 +338,7 @@ public final class GofastrUSB implements Extensions.ServiceFactory {
             }
             boolean claimed = false;
             try {
+                if (cancelled.getAsBoolean()) return null;
                 claimed = connection.claimInterface(usbInterface, true);
                 if (!claimed) throw new IOException("Unable to claim USB interface");
                 return new AndroidConnectionHandle(connection, usbInterface, bulkIn, bulkOut, info);

@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** Runs the Android adapter and extension dispatch with controlled platform callbacks. */
@@ -20,6 +22,7 @@ public final class USBAdapterTest {
             case "receiverProtection": receiverProtection(); break;
             case "pendingIntentCleanup": pendingIntentCleanup(); break;
             case "detachRebind": detachRebind(); break;
+            case "pauseDuringOpen": pauseDuringOpen(); break;
             case "grantWaitsForOwner": grantWaitsForOwner(); break;
             case "staleAdmission": staleAdmission(false); break;
             case "staleAdmissionWithGrant": staleAdmission(true); break;
@@ -166,6 +169,41 @@ public final class USBAdapterTest {
         status(fresh, "completed");
     }
 
+    private static void pauseDuringOpen() throws Exception {
+        Host host = new Host();
+        host.usb.permitted = true;
+        CountDownLatch entering = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        host.usb.beforeOpenReturns = () -> {
+            entering.countDown();
+            try {
+                check(release.await(3, TimeUnit.SECONDS), "open was never released");
+            } catch (InterruptedException error) {
+                throw new AssertionError(error);
+            }
+        };
+        List<JSONObject> results = new ArrayList<>();
+        JSONObject open = discoverOpen(host);
+        host.background = work -> {
+            host.worker = new Thread(work);
+            host.worker.start();
+        };
+        host.run(open, true, results::add);
+        try {
+            check(entering.await(3, TimeUnit.SECONDS), "worker did not reach openDevice");
+            host.app.callbacks.onActivityPaused(host);
+            status(results, "cancelled");
+        } finally {
+            release.countDown();
+            host.worker.join(3000);
+        }
+        check(!host.worker.isAlive(), "open worker did not finish");
+        host.drain();
+        status(results, "cancelled");
+        check(host.usb.connection.claims == 0, "worker claimed the interface after pause");
+        check(host.usb.connection.closes == 1, "the late device handle was not closed");
+    }
+
     private static void grantWaitsForOwner() throws Exception {
         Host owner = new Host();
         List<JSONObject> results = new ArrayList<>();
@@ -212,6 +250,8 @@ public final class USBAdapterTest {
         boolean foreground = true;
         Consumer<JSONObject> result;
         Runnable delayed;
+        Consumer<Runnable> background = Runnable::run;
+        Thread worker;
 
         static { Extensions.install(USBPolicy.CAPABILITY, new GofastrUSB()); }
 
@@ -245,7 +285,7 @@ public final class USBAdapterTest {
         void timeout() { delayed.run(); drain(); }
 
         @Override public Activity activity() { return this; }
-        @Override public void execute(Runnable work) { work.run(); }
+        @Override public void execute(Runnable work) { background.accept(work); }
         @Override public void post(Runnable work) { posted.add(work); }
         @Override public void postDelayed(Runnable work, long delay) { delayed = work; }
         @Override public void removeCallbacks(Runnable work) { if (delayed == work) delayed = null; }
@@ -380,6 +420,8 @@ class UsbManager {
     PendingIntent pending;
     boolean permitted, requestError;
     int opens;
+    Runnable beforeOpenReturns = () -> {};
+    UsbDeviceConnection connection;
     HashMap<String, UsbDevice> getDeviceList() {
         return new HashMap<>(Collections.singletonMap(device.getDeviceName(), device));
     }
@@ -388,7 +430,12 @@ class UsbManager {
         pending = request;
         if (requestError) throw new IllegalStateException("request failed");
     }
-    UsbDeviceConnection openDevice(UsbDevice device) { opens++; return new UsbDeviceConnection(); }
+    UsbDeviceConnection openDevice(UsbDevice device) {
+        opens++;
+        connection = new UsbDeviceConnection();
+        beforeOpenReturns.run();
+        return connection;
+    }
 }
 class UsbDevice {
     final String name;
@@ -420,9 +467,10 @@ class UsbEndpoint {
     int getMaxPacketSize() { return 64; }
 }
 class UsbDeviceConnection {
-    boolean claimInterface(UsbInterface usbInterface, boolean force) { return true; }
+    int claims, closes;
+    boolean claimInterface(UsbInterface usbInterface, boolean force) { claims++; return true; }
     void releaseInterface(UsbInterface usbInterface) {}
-    void close() {}
+    void close() { closes++; }
     int bulkTransfer(UsbEndpoint endpoint, byte[] data, int length, int timeout) { return length; }
 }
 

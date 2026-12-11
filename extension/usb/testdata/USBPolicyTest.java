@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -140,7 +141,7 @@ public final class USBPolicyTest {
             detachToggleCount++;
         }
 
-        @Override public USBPolicy.ConnectionHandle openConnection(String systemKey, int interfaceIndex) {
+        @Override public USBPolicy.ConnectionHandle openConnection(String systemKey, int interfaceIndex, BooleanSupplier cancelled) {
             FakeConnection conn = nextConnections.remove(systemKey);
             if (conn == null) conn = new FakeConnection(64, 64);
             openedConnections.add(conn);
