@@ -113,6 +113,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
 	}
+	storeReview := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/StoreReview.java"))
+	if len(storeReview) != 2 || !strings.Contains(androidHello, "caps.put(StoreReview.CAPABILITY,") {
+		t.Fatal("could not find the Android store-review capability declaration")
+	}
+	android[storeReview[1]] = "unavailable" // The baseline profile assumes no optional store app is installed.
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
