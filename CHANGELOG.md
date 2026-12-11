@@ -213,9 +213,10 @@ This repository holds two Go modules, tagged separately:
 - AppKit synchronizes `Screen.AppMenu` groups into `NSApp.mainMenu` alongside
   the standard App, Edit, Go and Window menus and binds
   `nativeui.Action.Shortcut` to macOS Command / Command+Shift key equivalents
-  on the active pane or sheet, preserving standard text-editing shortcuts and
-  blocking execution during busy commands, sheets, modal prompts, IME
-  composition, or after navigation and window close. See
+  on the focused pane or active sheet, preserving standard text-editing
+  shortcuts. Main-menu key equivalents follow pane focus, and an explicit
+  menu selection acts on the top screen. Busy commands, modal prompts, IME
+  composition, navigation, and window close guard action dispatch. See
   [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for

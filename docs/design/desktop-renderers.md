@@ -275,6 +275,11 @@ and popup controls take precedence. Invoking a shortcut uses the same
 action handler, form values and pending-action guards as the button.
 Bindings live inside the app window.
 
+On AppKit, the main menu shows the top screen's shortcuts. Pressing
+one of those chords still follows pane focus and ignores key repeat.
+Explicitly choosing an enabled menu entry invokes the top screen's
+action regardless of pane focus.
+
 ### Opt-in collection grids
 
 Win32 and Windows GPU advertise `grid/v1`. Set
