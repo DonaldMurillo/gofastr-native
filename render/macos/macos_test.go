@@ -201,7 +201,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + sectionedListChecks + `
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
@@ -209,6 +209,10 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+let sectionedFixtureDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["GOFASTR_SECTIONED_FIXTURE_DIR"]!, isDirectory: true)
+try checkSectionedLists(in: sectionedFixtureDir)
+try checkListReordering(in: sectionedFixtureDir)
+try checkSectionedAndReorderRendererWiring(in: filesTemp)
 print("ok")
 `
 
@@ -247,10 +251,18 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
+	fixtureDir := filepath.Join(dir, "sectioned-fixtures")
+	if err := os.MkdirAll(fixtureDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rt, conn, reorderInstance := prepareSectionedListFixtures(t, fixtureDir)
+	cmd := exec.CommandContext(ctx, exe)
+	cmd.Env = append(os.Environ(), "GOFASTR_SECTIONED_FIXTURE_DIR="+fixtureDir)
+	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "ok" {
 		t.Fatalf("check: %v\n%s", err, out)
 	}
+	verifyEmittedReorders(t, fixtureDir, rt, conn, reorderInstance)
 }
 
 func targetTriple() string {

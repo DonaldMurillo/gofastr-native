@@ -662,11 +662,14 @@ master-detail in a wide window.
 
 ### Sectioned lists
 
-Win32 and Windows GPU advertise `sectioned-list/v1`. Win32 uses native
+AppKit, Win32 and Windows GPU advertise `sectioned-list/v1`. AppKit renders
+non-selectable `NSTableView` group headers, omits empty sections, and preserves
+selection and keyboard focus by stable row ID across section reorders and
+cross-section moves. Win32 uses native
 list-view groups. Windows GPU exposes read-only heading nodes and scrolls
-the keyed row controls with their headers. Both keep selection and focus on
-the same row when sections reorder. Win32 offers row actions in a context
-menu. Windows GPU offers them next to the row. See the
+the keyed row controls with their headers. All three keep selection and focus on
+the same row when sections reorder. AppKit and Win32 offer row actions in a
+context menu. Windows GPU offers them next to the row. See the
 [sectioned list contract](component-contracts.md#sectioned-lists) and the
 Gallery's **Sectioned list**.
 
@@ -677,12 +680,17 @@ reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
 Controller tests cover pending opens, duplicate destinations, modal guards,
 and an unsaved detail that stays open when a row action moves its row.
-The all-profile inspection opened the Gallery demo under Win32 and Windows
-GPU and refused it under the other seven profiles. The WebView Gallery
+Compiled AppKit checks decode Go-marshaled Gallery sectioned lists and verify
+section header ordering, empty-section omission, empty-list display,
+non-selectable headers, selection and focus preservation across section
+reorders and cross-section moves, and pruning of removed or disabled IDs.
+The all-profile inspection opened the Gallery demo under AppKit, Win32 and
+Windows GPU and refused it under the other six profiles. The WebView Gallery
 confirmed the refusal in both phone shapes.
 
-Interactive Gallery runs, end-to-end UI Automation, and screen readers are
-**NOT RUN** for sectioned lists.
+Interactive Gallery runs (including interactive macOS AppKit Gallery runs),
+end-to-end UI Automation, VoiceOver checks, Intel Mac runtime checks, and
+other screen readers are **NOT RUN** for sectioned lists.
 
 ### Live updates
 
@@ -1279,7 +1287,7 @@ and screen-reader speech are **NOT RUN**.
 
 ### List reordering
 
-Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
+AppKit, Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
 list sends adjacent moves through a registered Go action. It keeps the
 moved row selected by ID and restores focus to that row. An open detail
 keeps its draft. While an action or presentation runs, a leave question
@@ -1292,9 +1300,14 @@ and the move announcement, and verified that the original detail session
 kept its edits. Win32 tests checked button text, disabled state, Enter
 activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
 checked the button and row semantics, and verified stable row identity
-and focus return after a move. Manual keyboard and pointer
-checks, external UI Automation clients and screen-reader speech are
-**NOT RUN**.
+and focus return after a move. Compiled AppKit checks decode Go-marshaled
+Gallery reorder lists, verify Move Up / Move Down button states and VoiceOver
+labels, boundary and disabled-neighbor disabling, Option+Up / Option+Down
+shortcuts, busy and modal gating, focus return to the moved row after refresh,
+and dispatch the emitted `row`/`moveBefore`/`moveAfter` payloads back into the
+Go Gallery reorder handler. Manual keyboard and pointer checks, interactive
+macOS AppKit Gallery runs, VoiceOver checks, Intel Mac runtime checks, external
+UI Automation clients and screen-reader speech are **NOT RUN**.
 
 ### Live updates
 
@@ -1435,6 +1448,21 @@ provider handoff, cancellation or failure through the typed continuation.
 Outcome-only responses leave the draft, selection and focus in place.
 See [AppKit text sharing](device-services.md#appkit-text-sharing) and
 [AppKit file sharing](device-services.md#appkit-file-sharing).
+
+AppKit advertises `sectioned-list/v1` and `list-reorder/v1`. Sectioned lists
+render non-selectable `NSTableView` group headers in declared order, omit empty
+sections, display the list's empty message when every section is empty, and
+keep row selection and keyboard focus on the same stable row ID across section
+reorders and cross-section moves while pruning removed or disabled IDs.
+Reorderable lists show accessible Move Up and Move Down row buttons (with
+VoiceOver labels naming the row and direction), matching context-menu items,
+and Option+Up / Option+Down keyboard shortcuts. Moves disable at boundaries and
+beside disabled rows, respect busy and modal/sheet guards, submit `row` with
+`moveBefore` or `moveAfter`, and return focus to the moved row after refresh.
+Compiled AppKit tests cover real Go-marshaled Gallery sectioned and reorderable
+list screens and round-trip reorder payloads through the Go Gallery handler;
+interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
+checks are **NOT RUN**.
 
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
