@@ -790,6 +790,20 @@ sheet. The Go service continuation receives the outcome and current
 editor values. A successful URL result reports that Windows accepted
 the handoff.
 
+Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+operation when Windows COM is available (no `observe` subscription). Each
+snapshot queries the Windows Network List Manager (`INetworkListManager` and
+`INetworkCostManager`) and the default-route interface (`GetBestInterfaceEx`
+and `GetIfEntry2Ex`) off the window thread with a 5-second timeout and settles
+once on the controller's thread without disturbing an open editor draft.
+Portable tests cover raw flag and transport mapping, timeout and error
+forwarding, `nativeui` admission, `nativeframe` settlement, late answers after
+close, lost-settlement recovery, and GPU screen dispatch. Windows tests read
+live snapshots from the local Windows Network List Manager (including from an
+STA thread) and exercised the hidden Win32 window fixture. Manual Wi-Fi or
+Ethernet toggling, metered network checks, and accessibility checks for Windows
+network status: **NOT RUN**. See [network status](../network-status.md).
+
 Win32 and Windows GPU also advertise `read-image` and `write-image` for
 `clipboard/v1`. Explicit actions use the foreground window or Win32 sheet to
 read or copy the registered Windows `PNG` format, up to 1 MiB and 2048 pixels
@@ -1995,6 +2009,12 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   of the open draft. Live clipboard access, browser handoff, hardware
   acceptance and screen-reader checks for these actions: NOT RUN. The
   macOS and Linux GPU hosts leave these typed operations unavailable.
+- On Windows, the GPU window also advertises `network/v1` (`status`) through
+  the same Network List Manager adapter as Win32; portable GPU screen tests
+  checked discovery, connected, disconnected, failure, draft preservation, and
+  shutdown teardown. Manual Wi-Fi or Ethernet toggling, metered networks, and
+  accessibility checks: **NOT RUN**. macOS and Linux GPU hosts leave
+  `network/v1` unavailable.
 - The GPU window draws `Screen.Attachments`, `Screen.Images`,
   `Screen.FilePreview` and the `gofastr.media/v1` component used in Notes.
   Cards show the filename, file type and size. Click, Enter, Space and
@@ -3308,6 +3328,23 @@ verified the original phone picker, Back cancellation and reopening.
 Updated runtime and provider acceptance are NOT RUN. The Android 14 emulator
 exited before coming online, and no Android 17 system image was installed.
 Physical device and accessibility acceptance are NOT RUN.
+
+## Android composers and dialer
+
+Native Android advertises installed handlers individually as `mail`, `sms`,
+and `dial` under `system-handoff/v1`. An explicit Go screen action opens
+the corresponding system app with bounded prefill. The renderer settles
+the launch once with the Go service ID. `completed` records Android accepting
+the launch. Sending, placing a call, and dismissing the system app remain
+outside the reported outcome.
+
+Go tests cover validation, owner and draft settlement, and stale results.
+Controlled JVM tests cover intent encoding, foreground changes, duplicate
+replies, missing providers, and denied launches. Manifest tests verify the narrow visibility
+queries and absence of call and SMS permissions. The renderer compiles against
+the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
+because the Android 14 emulator exited before coming online. Installed
+provider, physical-device, and accessibility acceptance are NOT RUN.
 
 ## Android WebView reminders
 
