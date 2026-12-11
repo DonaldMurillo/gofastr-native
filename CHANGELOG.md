@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Opt-in compiled service extension `extension/usb` (`gofastr.usb/v1`, adapter
+  API 2) for bounded foreground USB and serial accessory discovery and bulk
+  IN/OUT I/O on native Android via `UsbManager` (`GofastrUSB.java` and
+  `USBPolicy.java`). Discovery matches 1 to 8 unique filters without requesting
+  permission, assigns opaque process-scoped `usb-` device and `usbs-` session
+  IDs without exposing raw USB serial numbers or device paths, caps open
+  sessions at 4 and transfers at 4096 bytes / 5000 ms, and cleans up interfaces,
+  connections, and receivers on close, detach, pause, stop, and disposal. See
+  [USB and serial accessories](docs/usb-accessories.md).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
