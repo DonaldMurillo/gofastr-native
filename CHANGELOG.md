@@ -93,8 +93,12 @@ This repository holds two Go modules, tagged separately:
   and pass `--play-billing-config` and `--play-billing-libraries` when building.
   See [in-app purchases](docs/iap.md).
 - Native Android apps can opt in to named one-shot and periodic jobs with
-  independent schedule status and cancellation. Jobs can require a network
-  connection, an unmetered connection, or charging. See
+  independent schedule status, cancellation, persisted lifecycle phase, bounded
+  progress (`jobs.UpdateProgress`), run metadata (`LastRunAtMillis`,
+  `AttemptCount`), sanitized error codes (`jobs.WithErrorCode`), and honest
+  boot-persistence reporting (`Persisted`), with process-restart and reboot
+  reconciliation. Jobs can require a network connection, an unmetered
+  connection, or charging. See
   [named background jobs](docs/background-refresh.md#named-jobs-on-android).
 - Native Android apps built with `--bluetooth-le` can use
   `device/bluetoothle` and `bluetooth-le/v1` to scan on Android 12 or later.

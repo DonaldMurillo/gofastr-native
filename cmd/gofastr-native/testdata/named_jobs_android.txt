@@ -1,5 +1,18 @@
 Stand-ins for the named jobs JVM fixture. Android SDK signatures are checked separately.
 
+--- android/Manifest.java
+package android;
+public final class Manifest {
+    public static final class permission {
+        public static final String RECEIVE_BOOT_COMPLETED = "android.permission.RECEIVE_BOOT_COMPLETED";
+    }
+}
+--- android/content/pm/PackageManager.java
+package android.content.pm;
+public final class PackageManager {
+    public static final int PERMISSION_GRANTED = 0;
+    public static final int PERMISSION_DENIED = -1;
+}
 --- android/app/ActivityManager.java
 package android.app;
 public class ActivityManager {
@@ -8,17 +21,30 @@ public class ActivityManager {
 }
 --- android/content/Context.java
 package android.content;
+import android.Manifest;
 import android.app.ActivityManager;
 import android.app.job.JobScheduler;
+import android.content.pm.PackageManager;
 import java.io.File;
 public class Context {
     public static final String JOB_SCHEDULER_SERVICE = "jobs", ACTIVITY_SERVICE = "activity";
     public static JobScheduler jobs = new JobScheduler();
     public static final ActivityManager activity = new ActivityManager();
+    public static File filesDir = new File(System.getProperty("gofastr.test.filesDir", "."));
+    public static boolean bootPermission = true;
+    private File customFilesDir;
+    public Context() {}
+    public Context(File dir) { this.customFilesDir = dir; }
     public Object getSystemService(String name) { return name.equals(JOB_SCHEDULER_SERVICE) ? jobs : activity; }
     public String getPackageName() { return "fixture"; }
-    public File getFilesDir() { return new File("."); }
+    public File getFilesDir() { return customFilesDir != null ? customFilesDir : filesDir; }
     public Object getMainLooper() { return this; }
+    public int checkSelfPermission(String permission) {
+        if (Manifest.permission.RECEIVE_BOOT_COMPLETED.equals(permission)) {
+            return bootPermission ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED;
+        }
+        return PackageManager.PERMISSION_DENIED;
+    }
 }
 --- android/content/ComponentName.java
 package android.content;
@@ -82,6 +108,7 @@ public class JobInfo {
     public ComponentName getService() { return service; }
     public PersistableBundle getExtras() { return extras; }
     public boolean isPeriodic() { return interval != 0; }
+    public boolean isPersisted() { return persisted; }
     public static class Builder {
         private final JobInfo job;
         public Builder(int id, ComponentName component) { job = new JobInfo(id, component); }
@@ -112,12 +139,16 @@ import java.util.Map;
 public class JobScheduler {
     public static final int RESULT_SUCCESS = 1;
     public boolean reject;
+    public boolean rejectPersisted;
     public int writes;
     private final Map<Integer,JobInfo> pending = new HashMap<>();
     public synchronized JobInfo getPendingJob(int id) { return pending.get(id); }
     public synchronized List<JobInfo> getAllPendingJobs() { return new ArrayList<>(pending.values()); }
     public synchronized int schedule(JobInfo job) {
         writes++;
+        if (rejectPersisted && job.isPersisted()) {
+            throw new IllegalArgumentException("persisted job rejected");
+        }
         if (reject) return 0;
         pending.put(job.getId(), job);
         return RESULT_SUCCESS;
@@ -157,7 +188,13 @@ import java.util.Map;
 public class JSONObject {
     private final Map<String,Object> values = new LinkedHashMap<>();
     public JSONObject() {}
-    public JSONObject(String json) { throw new UnsupportedOperationException(); }
+    public JSONObject(String json) {
+        Parser parser = new Parser(json);
+        JSONObject parsed = parser.parseObject();
+        parser.skipWhitespace();
+        if (!parser.eof()) throw new IllegalArgumentException("trailing JSON");
+        values.putAll(parsed.values);
+    }
     public JSONObject(Map<String,String> strings) { values.putAll(strings); }
     public JSONObject put(String key, Object value) { values.put(key, value); return this; }
     public boolean has(String key) { return values.containsKey(key); }
@@ -166,12 +203,154 @@ public class JSONObject {
         return values.get(key);
     }
     public JSONObject getJSONObject(String key) { return (JSONObject) get(key); }
+    public JSONObject optJSONObject(String key) {
+        Object value = values.get(key);
+        return value instanceof JSONObject ? (JSONObject) value : null;
+    }
     public String getString(String key) { return (String) get(key); }
-    public long optLong(String key, long fallback) { return has(key) ? (long) get(key) : fallback; }
+    public long getLong(String key) { return ((Number) get(key)).longValue(); }
+    public int getInt(String key) { return ((Number) get(key)).intValue(); }
+    public long optLong(String key, long fallback) {
+        Object value = values.get(key);
+        return value instanceof Number ? ((Number) value).longValue() : fallback;
+    }
+    public int optInt(String key, int fallback) {
+        Object value = values.get(key);
+        return value instanceof Number ? ((Number) value).intValue() : fallback;
+    }
     public boolean getBoolean(String key) { return (boolean) get(key); }
-    public String optString(String key) { return (String) values.getOrDefault(key, ""); }
+    public boolean optBoolean(String key, boolean fallback) {
+        Object value = values.get(key);
+        return value instanceof Boolean ? (Boolean) value : fallback;
+    }
+    public String optString(String key) {
+        Object value = values.get(key);
+        return value instanceof String ? (String) value : "";
+    }
     public JSONArray optJSONArray(String key) { return (JSONArray) values.get(key); }
     public Iterator<String> keys() { return values.keySet().iterator(); }
+
+    @Override public String toString() {
+        StringBuilder out = new StringBuilder();
+        out.append('{');
+        boolean first = true;
+        for (Map.Entry<String,Object> entry : values.entrySet()) {
+            if (!first) out.append(',');
+            first = false;
+            appendString(out, entry.getKey());
+            out.append(':');
+            appendValue(out, entry.getValue());
+        }
+        out.append('}');
+        return out.toString();
+    }
+
+    private static void appendValue(StringBuilder out, Object value) {
+        if (value == null) out.append("null");
+        else if (value instanceof String) appendString(out, (String) value);
+        else if (value instanceof Boolean || value instanceof Number || value instanceof JSONObject) out.append(value.toString());
+        else throw new IllegalArgumentException("unsupported JSON value: " + value);
+    }
+
+    private static void appendString(StringBuilder out, String text) {
+        out.append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\b': out.append("\\b"); break;
+                case '\f': out.append("\\f"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                default:
+                    if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
+                    else out.append(c);
+            }
+        }
+        out.append('"');
+    }
+
+    private static final class Parser {
+        private final String input;
+        private int pos;
+        Parser(String input) { this.input = input == null ? "" : input; }
+        boolean eof() { return pos >= input.length(); }
+        void skipWhitespace() {
+            while (!eof() && Character.isWhitespace(input.charAt(pos))) pos++;
+        }
+        char expect(char expected) {
+            skipWhitespace();
+            if (eof() || input.charAt(pos) != expected) throw new IllegalArgumentException("expected " + expected);
+            return input.charAt(pos++);
+        }
+        JSONObject parseObject() {
+            expect('{');
+            JSONObject obj = new JSONObject();
+            skipWhitespace();
+            if (!eof() && input.charAt(pos) == '}') { pos++; return obj; }
+            for (;;) {
+                String key = parseString();
+                expect(':');
+                obj.put(key, parseValue());
+                skipWhitespace();
+                if (!eof() && input.charAt(pos) == ',') { pos++; continue; }
+                expect('}');
+                return obj;
+            }
+        }
+        Object parseValue() {
+            skipWhitespace();
+            if (eof()) throw new IllegalArgumentException("unexpected EOF");
+            char c = input.charAt(pos);
+            if (c == '{') return parseObject();
+            if (c == '"') return parseString();
+            if (c == 't' && input.startsWith("true", pos)) { pos += 4; return Boolean.TRUE; }
+            if (c == 'f' && input.startsWith("false", pos)) { pos += 5; return Boolean.FALSE; }
+            if (c == 'n' && input.startsWith("null", pos)) { pos += 4; return null; }
+            if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
+            throw new IllegalArgumentException("unexpected token: " + c);
+        }
+        String parseString() {
+            expect('"');
+            StringBuilder sb = new StringBuilder();
+            while (!eof()) {
+                char c = input.charAt(pos++);
+                if (c == '"') return sb.toString();
+                if (c == '\\') {
+                    if (eof()) throw new IllegalArgumentException("unterminated escape");
+                    char esc = input.charAt(pos++);
+                    switch (esc) {
+                        case '"': sb.append('"'); break;
+                        case '\\': sb.append('\\'); break;
+                        case '/': sb.append('/'); break;
+                        case 'b': sb.append('\b'); break;
+                        case 'f': sb.append('\f'); break;
+                        case 'n': sb.append('\n'); break;
+                        case 'r': sb.append('\r'); break;
+                        case 't': sb.append('\t'); break;
+                        case 'u':
+                            if (pos + 4 > input.length()) throw new IllegalArgumentException("bad unicode escape");
+                            sb.append((char) Integer.parseInt(input.substring(pos, pos + 4), 16));
+                            pos += 4;
+                            break;
+                        default: throw new IllegalArgumentException("bad escape: " + esc);
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            throw new IllegalArgumentException("unterminated string");
+        }
+        Number parseNumber() {
+            int start = pos;
+            if (input.charAt(pos) == '-') pos++;
+            while (!eof() && Character.isDigit(input.charAt(pos))) pos++;
+            long val = Long.parseLong(input.substring(start, pos));
+            return val >= Integer.MIN_VALUE && val <= Integer.MAX_VALUE ? (Number) (int) val : (Number) val;
+        }
+    }
 }
 --- org/json/JSONArray.java
 package org.json;

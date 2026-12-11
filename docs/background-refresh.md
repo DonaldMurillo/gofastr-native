@@ -117,16 +117,35 @@ schedule. The opt-in can coexist with `--background-refresh`.
 
 | Operation | Request | Completed state |
 | --- | --- | --- |
-| `jobs.Schedule` | Declared `Name` and a `Spec` | `BackgroundJob.Scheduled == true` |
-| `jobs.Cancel` | Declared `Name` | `BackgroundJob.Scheduled == false` |
-| `jobs.Status` | Declared `Name` | Whether JobScheduler still holds the named job |
+| `jobs.Schedule` | Declared `Name` and a `Spec` | `BackgroundJob.Scheduled == true`, `Phase == jobs.PhaseScheduled` |
+| `jobs.Cancel` | Declared `Name` | `BackgroundJob.Scheduled == false`, `Phase == jobs.PhaseCancelled` |
+| `jobs.Status` | Declared `Name` | Live JobScheduler pending flag reconciled with persisted status, progress, and run metadata |
 
-Every completed result includes the job name in `BackgroundJob.Name`.
+Every completed result includes `BackgroundJob.Name` and `BackgroundJob.Scheduled`.
+Hosts that persist status also populate:
+
+- `Phase` (`jobs.StatusPhase`): `idle`, `scheduled`, `running`, `succeeded`,
+  `failed`, or `cancelled`. Legacy renderers may omit `Phase` (`""`).
+- `Progress` (`*jobs.Progress`): optional bounded progress with non-negative
+  `Completed` and `Total` (`Completed <= Total` when `Total > 0`; `Total == 0`
+  is indeterminate) and an optional plain UTF-8 `Label` of at most 128 bytes
+  with no control characters.
+- `LastRunAtMillis`: non-negative Unix timestamp in milliseconds of the last
+  recorded run transition.
+- `AttemptCount`: monotonic non-negative count of execution attempts recorded
+  for this job name.
+- `LastErrorCode`: fixed lowercase token of at most 64 bytes (for example
+  `timeout`, `network_unavailable`, `interrupted`, or `failed`), never raw OS
+  error strings, stack traces, or paths.
+- `Persisted`: `true` only when `RECEIVE_BOOT_COMPLETED` is granted and
+  `JobInfo.Builder.setPersisted(true)` succeeded; `false` when the schedule is
+  not boot-persisted or has been cancelled.
 
 Set `Kind: jobs.OneShot` for one execution with a minimum delay of 0 to
 10,080 minutes. Set `Kind: jobs.Periodic` for an interval of 15 to 10,080
-minutes. A schedule replaces the previous schedule for that name. Use
-`NetworkConnected` or `NetworkUnmetered` to constrain when Android starts
+minutes. A schedule replaces the previous schedule for that name, clears stale
+`LastErrorCode` and previous `Progress`, and leaves other named jobs untouched.
+Use `NetworkConnected` or `NetworkUnmetered` to constrain when Android starts
 the job. Omit `Network` for any network state. `RequiresCharging` adds a
 charging constraint. These constraints apply to scheduling. The Go handler
 uses the process's default network for its requests.
@@ -149,7 +168,9 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
 
 Register the same names in the bound Go package and expose a prepare function.
 The host calls it when Android delivers a job. Each execution has a cancellable
-context with a budget of up to 25 seconds.
+context with a budget of up to 25 seconds. Handlers can report bounded progress
+with `jobs.UpdateProgress(ctx, jobs.Progress{...})` and attach a fixed safe
+error token with `jobs.WithErrorCode(jobs.ErrorCodeNetworkUnavailable, err)`.
 
 ```go
 func newJobs() *jobs.Runner {
@@ -175,22 +196,54 @@ Replacing or cancelling a schedule cancels its active context and prevents a
 late completion from settling the replacement. Work that already wrote data can
 leave those changes in place. Android may deliver a one-shot again after it
 stops a still-scheduled execution, for example when a constraint is lost.
-Handler errors finish the attempt. Periodic schedules keep their next period.
-Keep handler effects safe to repeat across process interruptions.
+Handler errors finish the attempt with a sanitized `LastErrorCode`. Periodic
+schedules keep their next period. Keep handler effects safe to repeat across
+process interruptions.
 
-JobScheduler holds the persisted schedule and chooses when to run it. Battery
-saver, Doze, quotas, standby, and unavailable constraints can defer runs.
-A schedule returns `denied` with `Permission: "restricted"` when Android
-reports background activity restricted. Status and cancellation still work.
+Per-job durable status and bounded progress are stored in app-private JSON files
+under `context.getFilesDir()/gofastr-jobs/<name>.json`. On `jobs.Status`, the
+adapter reconciles live `JobScheduler.getPendingJob` state with the persisted
+record:
+
+- If a previous process exited while `Phase` was `running` and the job is still
+  pending in `JobScheduler`, `Status` reconciles `Phase` to `scheduled` while
+  retaining `AttemptCount` and `LastRunAtMillis`.
+- If a previous process exited while `Phase` was `running` and the job is no
+  longer pending, `Status` reconciles `Phase` to `failed` with
+  `LastErrorCode: "interrupted"`.
+- After a one-shot job finishes and leaves `JobScheduler`, `Status` retains its
+  terminal `succeeded` or `failed` phase, final `Progress`, `AttemptCount`,
+  `LastRunAtMillis`, and `LastErrorCode`.
+- Cancelling one job sets `Phase` to `cancelled`, clears in-flight `Progress`,
+  and leaves sibling jobs untouched.
+
+### OS-dependent scheduling behavior
+
+`JobScheduler` holds the schedule and decides when to trigger execution:
+
+- **Triggers and timing**: minimum delays and periodic intervals are lower
+  bounds, not timers. Android batches work and chooses actual start windows.
+- **Throttling, Doze, and standby**: Battery saver, Doze, App Standby Buckets,
+  job quotas, and unmet network or charging constraints can defer or preempt
+  runs. A schedule returns `denied` with `Permission: "restricted"` when Android
+  reports background activity restricted; status and cancellation still work.
+- **Reboot persistence and force-stop**: reboot persistence requires the app's
+  `RECEIVE_BOOT_COMPLETED` permission and `JobInfo.Builder.setPersisted(true)`.
+  If the permission is absent or the OS refuses persistence, the adapter falls
+  back to a non-persisted job and reports `Persisted: false`; after a reboot,
+  `Status` reports `Scheduled: false` while preserving prior durable history.
+  Force-stopping an app removes its scheduled jobs; apps can inspect `Status`
+  and schedule them again after reopening.
+
 An undeclared name, a job ID already occupied by another component, or
 scheduler rejection returns `failed`. The adapter removes jobs for dropped
 declarations before a new schedule or when Android delivers the old job.
-Force-stop can remove jobs. Apps can query status and schedule them again after
-reopening. Status covers only the schedule. Handler results and durable
-progress belong to the app.
 
 The named adapter uses Android's [JobScheduler](https://developer.android.com/reference/android/app/job/JobScheduler)
 and the app's existing `RECEIVE_BOOT_COMPLETED` permission for reboot
 persistence. The opt-in adds `ACCESS_NETWORK_STATE` for network constraints.
 The Go runtime uses the same lease as the activity and original refresh.
 `background-jobs/v1` is available only with the native Android opt-in.
+
+Android emulator runs, physical-device `JobScheduler` trigger/Doze/reboot runs,
+and TalkBack checks for named background jobs are **NOT RUN**.

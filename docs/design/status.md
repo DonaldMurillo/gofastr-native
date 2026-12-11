@@ -2895,12 +2895,21 @@ persistence across reboot. Unforced timing, Doze, API 24 runtime behavior,
 physical devices and accessibility are NOT RUN. WebView is unsupported.
 
 [Named background jobs](../background-refresh.md#named-jobs-on-android) use a
-separate native Android opt-in. Go contract tests and a controlled JVM scheduler
-fixture cover independent status, replacement, cancellation, constraints,
-stale delivery, restored scheduler records and legacy refresh compatibility.
-The named JobService compiles against the Android SDK and generated Go
-bindings. Android runtime, reboot, timing and accessibility acceptance are
-NOT RUN for named jobs.
+separate native Android opt-in (`background-jobs/v1`) backed by `JobScheduler`
+and app-private per-job JSON status storage. `jobs.State` exposes persisted
+lifecycle phases (`idle`, `scheduled`, `running`, `succeeded`, `failed`,
+`cancelled`), bounded `Progress`, `LastRunAtMillis`, monotonic `AttemptCount`,
+fixed safe `LastErrorCode` tokens, and honest `Persisted` reporting, while
+staying compatible with legacy `{Name, Scheduled}` states. Go contract and
+`nativeui` tests cover validation, progress bounds, error-code sanitization, and
+`ServiceResult.BackgroundJob` settlement. Controlled JVM scheduler fixtures
+cover independent rescheduling, persisted progress updates, sibling-safe
+cancellation, error-code sanitization, simulated process-restart reconciliation
+(including interrupted `running` jobs), simulated device reboot persistence vs.
+non-persisted fallback, constraints, stale delivery, and legacy refresh
+compatibility. The named `JobService` compiles against the Android SDK and
+generated Go bindings. Android emulator runs, physical-device `JobScheduler`
+trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN** for named jobs.
 
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
