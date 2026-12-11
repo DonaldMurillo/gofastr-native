@@ -412,3 +412,62 @@ func TestAppEventsGeofenceDemandDeliveryAndTeardown(t *testing.T) {
 		closedEvents(t, observed)
 	})
 }
+
+func TestAppEventsGeofenceCancelDrainsBufferedEventsAndPostClose(t *testing.T) {
+	events := new(AppEvents)
+	runtime := eventRuntime(t, events, nil)
+	hello := geofenceEventHello(runtime, "android", true,
+		string(location.RegisterGeofence), string(location.RemoveGeofence),
+		string(location.ListGeofences), string(location.ObserveGeofences))
+	send := func(command Command) Reply { return sendAppEvent(runtime, hello.Connection, command) }
+
+	observed, cancel := events.SubscribeGeofences()
+	send(Command{Kind: "lifecycle", Lifecycle: Foreground})
+	interest := send(Command{Kind: "geofence-interest"})
+	if interest.Error != nil || interest.GeofenceWatch == nil || !interest.GeofenceWatch.Active {
+		t.Fatalf("geofence interest = %+v, want active", interest)
+	}
+	generation := interest.GeofenceWatch.Generation
+
+	// Buffer multiple events without reading from observed.
+	for i := int64(1); i <= 3; i++ {
+		reply := send(Command{
+			Kind:            "geofence-event",
+			EventGeneration: generation,
+			GeofenceEvent:   &location.GeofenceEvent{GeofenceID: "office", Transition: location.GeofenceEnter, TimestampMillis: i * 1000},
+		})
+		if reply.Error != nil {
+			t.Fatalf("deliver event %d: %+v", i, reply)
+		}
+	}
+	if got := len(observed); got != 3 {
+		t.Fatalf("buffered len = %d, want 3", got)
+	}
+
+	// Cancel must discard all buffered events and close the channel immediately.
+	cancel()
+	if got := len(observed); got != 0 {
+		t.Fatalf("buffered len after cancel = %d, want 0", got)
+	}
+	select {
+	case ev, ok := <-observed:
+		if ok {
+			t.Fatalf("received buffered event after cancel: %+v", ev)
+		}
+	default:
+		t.Fatal("channel was not closed immediately after cancel")
+	}
+
+	// SubscribeGeofences after Close returns an immediately closed empty channel.
+	events.Close()
+	afterClose, cancelAfter := events.SubscribeGeofences()
+	select {
+	case ev, ok := <-afterClose:
+		if ok {
+			t.Fatalf("received event on post-close channel: %+v", ev)
+		}
+	default:
+		t.Fatal("SubscribeGeofences after Close returned an open channel")
+	}
+	cancelAfter()
+}

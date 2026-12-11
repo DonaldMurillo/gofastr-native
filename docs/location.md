@@ -174,9 +174,11 @@ and fix accuracy can change between requests.
 
 Native Android builds can opt into bounded circular geofences with
 `--location --location-usage "<purpose>" --android-geofences` (`--renderer
-native`). Default builds do not declare `GeofenceReceiver` or location
-permissions, and `--android-geofences` never declares
-`ACCESS_BACKGROUND_LOCATION` or adds a Play Services dependency.
+native`). Builds without `--android-geofences` omit `GeofenceReceiver` (and
+default builds without `--location` also omit location permissions). The
+adapter intentionally declares only `ACCESS_FINE_LOCATION` and
+`ACCESS_COARSE_LOCATION`—never `ACCESS_BACKGROUND_LOCATION`—and adds no Play
+Services dependency.
 
 Check `Contract.OperationSupport(nativeui.CapabilityLocation, ...)` for
 `location.RegisterGeofence` (`register-geofence`), `location.RemoveGeofence`
@@ -189,16 +191,34 @@ providers.
   finite coordinates (`Latitude` in `[-90, 90]`, `Longitude` in `[-180, 180]`),
   `RadiusMeters` in `[50, 50000]`, optional `ExpirationMillis` (`0` or 1 minute
   through 7 days), at least one of `NotifyOnEntry` / `NotifyOnExit`, and a
-  ceiling of `location.MaxGeofences` (20) active regions.
+  ceiling of `location.MaxGeofences` (20) active regions. Registering a 21st
+  distinct region settles as `failed` (replacing an existing region ID at the
+  cap succeeds).
 - Geofence service requests require an explicit, non-committing screen action
   (`Commit: false`) and refuse continuations (`invalid_request`). Registration
   requires `ACCESS_FINE_LOCATION` and settles as `denied` without silently
-  prompting when absent.
+  prompting when absent. If fine location permission is revoked later,
+  `list-geofences` continues reporting stored regions until they are removed or
+  expire, while boot/package restoration skips re-arming them.
 - Subscribe to validated `location.GeofenceEvent` transitions (`enter` / `exit`)
-  with `nativeui.AppEvents.SubscribeGeofences`. Transitions received by the
-  non-exported `GeofenceReceiver` while the app is closed are buffered in
-  private app storage (bounded to 64 events) and drained once the app relaunches
-  and subscribes.
+  with `nativeui.AppEvents.SubscribeGeofences`. Because the adapter never
+  declares `ACCESS_BACKGROUND_LOCATION`, on Android 10 and later proximity
+  alerts should not be expected to fire while the app is in the background or
+  closed. Transitions delivered to the non-exported `GeofenceReceiver` while no
+  subscriber is attached are buffered in private app storage (bounded to 64
+  events, with a 24-hour age limit) and drained while the app is in the
+  foreground with an active subscriber. `GeofenceReceiver` also re-arms stored
+  regions on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when fine location
+  permission is still held.
+- Retention and cleanup: `remove-geofence` disarms the region's proximity alert
+  and deletes both its persisted registration and all queued transitions for
+  that region; queued transitions for removed or expired regions are also
+  dropped during drain. To clear all geofence state (for example on sign-out),
+  call `list-geofences` and then `remove-geofence` for every listed ID, which
+  leaves zero regions and zero queued transitions in private storage. If a
+  later build drops `--android-geofences` or `--location`, startup disarms any
+  previously stored alerts and clears stored registrations and queued
+  transitions from private storage.
 
 ## Checks and acceptance
 

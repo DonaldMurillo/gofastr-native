@@ -13,6 +13,7 @@ import android.util.Log;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.function.LongSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -29,6 +30,7 @@ public final class Geofences {
     static final String OBSERVE = "observe-geofences";
     static final int MAX_GEOFENCES = 20;
     static final int MAX_PENDING_EVENTS = 64;
+    static final long MAX_PENDING_EVENT_AGE_MILLIS = 24L * 3600L * 1000L;
     static final double MIN_RADIUS_METERS = 50.0;
     static final double MAX_RADIUS_METERS = 50000.0;
     static final long MIN_EXPIRATION_MILLIS = 60_000L;
@@ -183,7 +185,7 @@ public final class Geofences {
             case REGISTER:
                 return register(context, manager, request.optJSONObject("geofence"), permission, fine, servicesEnabled, now);
             case REMOVE:
-                return remove(context, manager, request.optString("geofenceId"), permission, fine, servicesEnabled);
+                return remove(context, manager, request.optString("geofenceId"), permission, fine, servicesEnabled, now);
             case LIST:
                 return list(context, manager, permission, fine, servicesEnabled, now);
             default:
@@ -246,7 +248,7 @@ public final class Geofences {
     }
 
     private static JSONObject remove(Context context, LocationManager manager, String id,
-                                     String permission, boolean fine, boolean servicesEnabled) {
+                                     String permission, boolean fine, boolean servicesEnabled, long now) {
         synchronized (LOCK) {
             try {
                 disarm(context, manager, id);
@@ -261,6 +263,9 @@ public final class Geofences {
                     return outcome("failed", permission, "Could not update geofence registrations.");
                 }
             }
+            if (!purgePendingEvents(context, id, records, now)) {
+                return outcome("failed", permission, "Could not clear queued geofence transitions.");
+            }
         }
         JSONObject location = JSON.object("permission", permission, "servicesEnabled", servicesEnabled, "precise", fine);
         return JSON.object("status", "completed", "location", location);
@@ -271,6 +276,7 @@ public final class Geofences {
         JSONArray items = new JSONArray();
         synchronized (LOCK) {
             List<JSONObject> records = loadActiveRegistrations(context, manager, now);
+            loadValidPendingEvents(context, records, now);
             for (JSONObject record : records) {
                 items.put(toWireGeofence(record));
             }
@@ -280,6 +286,29 @@ public final class Geofences {
             put(location, "geofences", items);
         }
         return JSON.object("status", "completed", "location", location);
+    }
+
+    /**
+     * Disarms previously stored proximity alerts and clears persisted regions and
+     * queued transitions when geofences or location are disabled in this build.
+     */
+    static void clearAll(Context context) {
+        if (context == null) return;
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(context);
+            boolean hasRegs = sp.getString(KEY_REGISTRATIONS, null) != null;
+            boolean hasEvents = sp.getString(KEY_PENDING_EVENTS, null) != null;
+            if (!hasRegs && !hasEvents) return;
+            LocationManager manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+            List<JSONObject> records = loadRawRegistrations(context);
+            for (JSONObject record : records) {
+                disarmBestEffort(context, manager, record.optString("id"));
+            }
+            sp.edit()
+                    .remove(KEY_REGISTRATIONS)
+                    .remove(KEY_PENDING_EVENTS)
+                    .commit();
+        }
     }
 
     static PendingIntent pendingIntent(Context context, String id, int baseFlags) {
@@ -323,6 +352,18 @@ public final class Geofences {
         }
     }
 
+    private static void disarmBestEffort(Context context, LocationManager manager, String id) {
+        PendingIntent existing = pendingIntent(context, id, PendingIntent.FLAG_NO_CREATE);
+        if (existing == null) return;
+        try {
+            if (manager != null) manager.removeProximityAlert(existing);
+        } catch (RuntimeException e) {
+            Log.w("gofastr-native", "Could not remove proximity alert during cleanup", e);
+        } finally {
+            existing.cancel();
+        }
+    }
+
     static boolean recordTransition(Context context, String id, boolean entering, long now) {
         if (context == null || !validId(id)) return false;
         Runnable notify;
@@ -338,7 +379,7 @@ public final class Geofences {
                     "geofenceId", id,
                     "transition", entering ? "enter" : "exit",
                     "timestampMillis", Math.max(1L, now));
-            List<JSONObject> pending = loadPendingEvents(context);
+            List<JSONObject> pending = loadValidPendingEvents(context, records, now);
             while (pending.size() >= MAX_PENDING_EVENTS) {
                 pending.remove(0);
             }
@@ -357,6 +398,7 @@ public final class Geofences {
         if (manager == null) return;
         synchronized (LOCK) {
             List<JSONObject> records = loadActiveRegistrations(context, manager, now);
+            loadValidPendingEvents(context, records, now);
             if (!hasFineLocation(context)) return;
             for (JSONObject record : records) {
                 try {
@@ -378,9 +420,15 @@ public final class Geofences {
     }
 
     static JSONObject peekPendingEvent(Context context) {
+        return peekPendingEvent(context, System.currentTimeMillis());
+    }
+
+    static JSONObject peekPendingEvent(Context context, long now) {
         if (context == null) return null;
         synchronized (LOCK) {
-            List<JSONObject> pending = loadPendingEvents(context);
+            LocationManager manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+            List<JSONObject> active = loadActiveRegistrations(context, manager, now);
+            List<JSONObject> pending = loadValidPendingEvents(context, active, now);
             return pending.isEmpty() ? null : pending.get(0);
         }
     }
@@ -461,9 +509,51 @@ public final class Geofences {
     }
 
     private static boolean saveRegistrations(Context context, List<JSONObject> records) {
+        if (records.isEmpty()) {
+            return prefs(context).edit().remove(KEY_REGISTRATIONS).commit();
+        }
         JSONArray array = new JSONArray();
         for (JSONObject record : records) array.put(record);
         return prefs(context).edit().putString(KEY_REGISTRATIONS, array.toString()).commit();
+    }
+
+    private static boolean isExpiredEvent(JSONObject event, long now) {
+        long ts = event.optLong("timestampMillis", 0L);
+        if (ts <= 0L) return true;
+        return now > ts && (now - ts) >= MAX_PENDING_EVENT_AGE_MILLIS;
+    }
+
+    private static List<JSONObject> loadValidPendingEvents(Context context, List<JSONObject> activeRegistrations, long now) {
+        List<JSONObject> raw = loadPendingEvents(context);
+        if (raw.isEmpty()) return raw;
+        List<JSONObject> valid = new ArrayList<>(raw.size());
+        boolean changed = false;
+        for (JSONObject event : raw) {
+            String id = event.optString("geofenceId");
+            if (!validId(id) || findById(activeRegistrations, id) < 0 || isExpiredEvent(event, now)) {
+                changed = true;
+                continue;
+            }
+            valid.add(event);
+        }
+        if (changed) savePendingEvents(context, valid);
+        return valid;
+    }
+
+    private static boolean purgePendingEvents(Context context, String removedId, List<JSONObject> records, long now) {
+        List<JSONObject> raw = loadPendingEvents(context);
+        if (raw.isEmpty()) return true;
+        List<JSONObject> remaining = new ArrayList<>(raw.size());
+        boolean changed = false;
+        for (JSONObject event : raw) {
+            String id = event.optString("geofenceId");
+            if (removedId.equals(id) || !validId(id) || findById(records, id) < 0 || isExpiredEvent(event, now)) {
+                changed = true;
+                continue;
+            }
+            remaining.add(event);
+        }
+        return !changed || savePendingEvents(context, remaining);
     }
 
     private static List<JSONObject> loadPendingEvents(Context context) {
@@ -483,6 +573,9 @@ public final class Geofences {
     }
 
     private static boolean savePendingEvents(Context context, List<JSONObject> events) {
+        if (events.isEmpty()) {
+            return prefs(context).edit().remove(KEY_PENDING_EVENTS).commit();
+        }
         JSONArray array = new JSONArray();
         for (JSONObject event : events) array.put(event);
         return prefs(context).edit().putString(KEY_PENDING_EVENTS, array.toString()).commit();
@@ -570,6 +663,7 @@ public final class Geofences {
         private final String connection;
         private final AppEventRelay.Call call;
         private final Executor main, control, waits;
+        private final LongSupplier clock;
         private boolean ready, resumed, waiting, active;
         private volatile long epoch;
         private long generation;
@@ -579,12 +673,18 @@ public final class Geofences {
 
         Relay(Context context, String connection, AppEventRelay.Call call,
               Executor main, Executor control, Executor waits) {
+            this(context, connection, call, main, control, waits, System::currentTimeMillis);
+        }
+
+        Relay(Context context, String connection, AppEventRelay.Call call,
+              Executor main, Executor control, Executor waits, LongSupplier clock) {
             this.context = context;
             this.connection = connection;
             this.call = call;
             this.main = main;
             this.control = control;
             this.waits = waits;
+            this.clock = clock;
         }
 
         @Override public void start() {
@@ -673,7 +773,7 @@ public final class Geofences {
             boolean failed = false;
             try {
                 while (lease == currentLease) {
-                    JSONObject event = Geofences.peekPendingEvent(context);
+                    JSONObject event = Geofences.peekPendingEvent(context, clock.getAsLong());
                     if (event == null) break;
                     JSONObject reply = send(JSON.object(
                             "kind", "geofence-event",
@@ -698,7 +798,7 @@ public final class Geofences {
                 boolean more = false;
                 synchronized (this) {
                     draining = false;
-                    if (!failed && lease == currentLease && Geofences.peekPendingEvent(context) != null) {
+                    if (!failed && lease == currentLease && Geofences.peekPendingEvent(context, clock.getAsLong()) != null) {
                         draining = true;
                         more = true;
                     }

@@ -107,9 +107,10 @@ func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) 
 
 // SubscribeGeofences receives validated entry and exit geofence transitions
 // from a supporting native Android renderer, including buffered transitions
-// drained after relaunch. Up to 64 events are buffered per subscriber; if a
-// slow reader falls behind, the oldest buffered event is dropped. Cancel
-// discards pending events and closes the channel. Cancel is safe to call twice.
+// drained while the app is in the foreground. Up to 64 events are buffered per
+// subscriber; if a slow reader falls behind, the oldest buffered event is
+// dropped. Cancel discards pending events and closes the channel. Cancel is
+// safe to call twice.
 func (events *AppEvents) SubscribeGeofences() (<-chan location.GeofenceEvent, func()) {
 	events.mu.Lock()
 	defer events.mu.Unlock()

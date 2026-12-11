@@ -202,6 +202,7 @@ class GeofencesDispatchAndConnectChecks {
     static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
@@ -330,6 +331,230 @@ class GeofencesDispatchAndConnectChecks {
 `)
 }
 
+func TestAndroidGeofencesHelloEligibilityAndLifecycleWiring(t *testing.T) {
+	activityRaw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	servicesRaw, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity := string(activityRaw)
+	services := string(servicesRaw)
+
+	helloEligibility := androidJavaSection(t, activity,
+		"                boolean geofences = locationEnabled()",
+		"                operations.put(\"deviceinfo/v1\",")
+	relaySetup := androidJavaSection(t, activity,
+		"                        Geofences.Relay geofenceRelay = canObserveGeofences",
+		"                        events = new AppEventRelay(")
+	setRelayMethod := androidJavaSection(t, services,
+		"    void setGeofenceRelay(",
+		"    boolean supportsFileStreams()")
+	resumeAndPause := androidJavaSection(t, services,
+		"    void resume(){",
+		"    void stopped(){")
+	disposeMethod := androidJavaSection(t, services,
+		"    void dispose(){",
+		"    void activityResult(")
+
+	runAndroidJavaFixture(t, "GeofencesEligibilityAndLifecycleChecks", `
+import java.util.*;
+import java.util.concurrent.Executor;
+
+class GeofencesEligibilityAndLifecycleChecks {
+    static class JSONObject {}
+    static class Bundle {}
+    static class AppEventRelay {
+        interface Call { JSONObject send(JSONObject request) throws Exception; }
+        interface GeofenceRelay {
+            void start();
+            void foreground(boolean resumed);
+            void stop();
+        }
+    }
+
+    static class Geofences {
+        static final String REGISTER = "register-geofence";
+        static final String REMOVE = "remove-geofence";
+        static final String LIST = "list-geofences";
+        static final String OBSERVE = "observe-geofences";
+        static boolean isAvailable = true;
+        static int clearAllCalls;
+        static boolean available(Object ctx) { return isAvailable; }
+        static void clearAll(Object ctx) { clearAllCalls++; }
+
+        static class Relay implements AppEventRelay.GeofenceRelay {
+            final List<Boolean> foregroundCalls = new ArrayList<>();
+            int startCalls, stopCalls;
+            Relay(Object ctx, String connection, AppEventRelay.Call call, Executor main, Executor control, Executor waits) {}
+            @Override public void start() { startCalls++; }
+            @Override public void foreground(boolean resumed) { foregroundCalls.add(resumed); }
+            @Override public void stop() { stopCalls++; }
+        }
+    }
+
+    static class HelloEligibilityHarness {
+        boolean locEnabled, geoEnabled;
+        boolean locationEnabled() { return locEnabled; }
+        boolean geofencesEnabled() { return geoEnabled; }
+        Map<String, List<String>> buildOperations() {
+            Map<String, List<String>> operations = new LinkedHashMap<>();
+`+helloEligibility+`
+            return operations;
+        }
+    }
+
+    static class NoOpComponent {
+        void resume() {}
+        void pause() {}
+        void dispose() {}
+        void cancel() {}
+        void invalidate() {}
+        void close() {}
+        void dismiss() {}
+        void cancel(Executor e) {}
+        void release(String id) {}
+    }
+
+    static class FakeHandler {
+        void post(Runnable r) {}
+        void removeCallbacks(Runnable r) {}
+    }
+
+    static class FakeHost {
+        final Executor workers = Runnable::run;
+        final FakeHandler main = new FakeHandler();
+    }
+
+    static class ServicesLifecycleHarness {
+        final FakeHost host = new FakeHost();
+        final NoOpComponent bluetoothLE = new NoOpComponent();
+        final NoOpComponent documentScan = new NoOpComponent();
+        final NoOpComponent speech = new NoOpComponent();
+        final NoOpComponent secureStorage = new NoOpComponent();
+        final NoOpComponent location = new NoOpComponent();
+        final NoOpComponent brightness = new NoOpComponent();
+        final NoOpComponent calendar = new NoOpComponent();
+        final NoOpComponent contacts = new NoOpComponent();
+        final NoOpComponent oauth = new NoOpComponent();
+        final NoOpComponent browser = new NoOpComponent();
+        final NoOpComponent fileBridge = new NoOpComponent();
+        NoOpComponent iap, stream, streamDialog, recordingDialog;
+        String streamId;
+        Object recorder, result, picked, arActivity, permissionGranted;
+        Runnable speechAfterPermission, recordingLimit;
+        boolean foreground, disposed;
+        AppEventRelay.GeofenceRelay geofenceRelay;
+        void stopRecording(boolean keep) {}
+        void releaseRecorder() {}
+        void releaseCapture() {}
+`+setRelayMethod+`
+`+resumeAndPause+`
+`+disposeMethod+`
+    }
+
+    static class RelaySetupHarness {
+        final ServicesLifecycleHarness services = new ServicesLifecycleHarness();
+        final FakeHandler main = new FakeHandler();
+        final Executor snapshots = Runnable::run;
+        final Executor geofenceWaits = Runnable::run;
+        String connection = "conn-1";
+        boolean foreground;
+        JSONObject command(JSONObject req) { return new JSONObject(); }
+        Geofences.Relay create(boolean canObserveGeofences) {
+`+relaySetup+`
+            return geofenceRelay;
+        }
+    }
+
+    static void check(boolean cond, String msg) { if (!cond) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        HelloEligibilityHarness hello = new HelloEligibilityHarness();
+        List<String> fgOnly = Arrays.asList("status", "authorize", "current", "track");
+        List<String> withGeo = Arrays.asList("status", "authorize", "current", "track",
+                "register-geofence", "remove-geofence", "list-geofences", "observe-geofences");
+
+        // 1. Both disabled -> no location/v1 ops, startup cleanup runs.
+        Geofences.clearAllCalls = 0;
+        Geofences.isAvailable = true;
+        hello.locEnabled = false;
+        hello.geoEnabled = false;
+        Map<String, List<String>> ops1 = hello.buildOperations();
+        check(!ops1.containsKey("location/v1"), "location disabled must omit location/v1");
+        check(Geofences.clearAllCalls == 1, "disabled build must call Geofences.clearAll");
+
+        // 2. Location enabled, geofences disabled -> ONLY 4 foreground location ops, startup cleanup runs.
+        Geofences.clearAllCalls = 0;
+        hello.locEnabled = true;
+        hello.geoEnabled = false;
+        Map<String, List<String>> ops2 = hello.buildOperations();
+        check(fgOnly.equals(ops2.get("location/v1")), "geofences=false must advertise ONLY 4 foreground ops: " + ops2);
+        check(Geofences.clearAllCalls == 1, "geofences disabled must call Geofences.clearAll");
+
+        // 3. Location disabled, geofences flag true -> no location/v1 ops, startup cleanup runs.
+        Geofences.clearAllCalls = 0;
+        hello.locEnabled = false;
+        hello.geoEnabled = true;
+        Map<String, List<String>> ops3 = hello.buildOperations();
+        check(!ops3.containsKey("location/v1"), "location=false must omit location/v1");
+        check(Geofences.clearAllCalls == 1, "location disabled must call Geofences.clearAll");
+
+        // 4. Both enabled, LocationManager unavailable -> ONLY 4 foreground location ops, no clearAll.
+        Geofences.clearAllCalls = 0;
+        Geofences.isAvailable = false;
+        hello.locEnabled = true;
+        hello.geoEnabled = true;
+        Map<String, List<String>> ops4 = hello.buildOperations();
+        check(fgOnly.equals(ops4.get("location/v1")), "available=false must advertise ONLY 4 foreground ops: " + ops4);
+        check(Geofences.clearAllCalls == 0, "opt-in enabled must not clear stored geofences");
+
+        // 5. Both enabled and available -> all 8 ops advertised, no clearAll.
+        Geofences.clearAllCalls = 0;
+        Geofences.isAvailable = true;
+        Map<String, List<String>> ops5 = hello.buildOperations();
+        check(withGeo.equals(ops5.get("location/v1")), "geofences=true must advertise all 8 location ops: " + ops5);
+        check(Geofences.clearAllCalls == 0, "enabled geofences must not call Geofences.clearAll");
+
+        // 6. GofastrActivity relay creation sets services relay and initializes foreground(foreground).
+        RelaySetupHarness setupFg = new RelaySetupHarness();
+        setupFg.foreground = true;
+        Geofences.Relay rFg = setupFg.create(true);
+        check(rFg != null && setupFg.services.geofenceRelay == rFg, "relay must be wired to services");
+        check(rFg.foregroundCalls.equals(Collections.singletonList(true)),
+                "relay must receive initial foreground(true): " + rFg.foregroundCalls);
+
+        RelaySetupHarness setupBg = new RelaySetupHarness();
+        setupBg.foreground = false;
+        Geofences.Relay rBg = setupBg.create(true);
+        check(rBg != null && rBg.foregroundCalls.equals(Collections.singletonList(false)),
+                "relay must receive initial foreground(false): " + rBg.foregroundCalls);
+
+        RelaySetupHarness setupOff = new RelaySetupHarness();
+        setupOff.foreground = true;
+        check(setupOff.create(false) == null && setupOff.services.geofenceRelay == null,
+                "canObserveGeofences=false must not create or attach relay");
+
+        // 7. Services pause / resume / dispose propagate to geofenceRelay.
+        ServicesLifecycleHarness svc = setupFg.services;
+        svc.pause();
+        check(!svc.foreground && rFg.foregroundCalls.equals(Arrays.asList(true, false)),
+                "Services.pause must call geofenceRelay.foreground(false): " + rFg.foregroundCalls);
+        svc.resume();
+        check(svc.foreground && rFg.foregroundCalls.equals(Arrays.asList(true, false, true)),
+                "Services.resume must call geofenceRelay.foreground(true): " + rFg.foregroundCalls);
+        svc.dispose();
+        check(svc.disposed && rFg.stopCalls == 1 && svc.geofenceRelay == null,
+                "Services.dispose must call geofenceRelay.stop() and detach it");
+        svc.resume();
+        check(rFg.foregroundCalls.size() == 3, "resume after dispose must not notify detached relay");
+    }
+}
+`)
+}
+
 var androidGeofenceStubs = map[string]string{
 	"Manifest.java": `package android;
 public final class Manifest {
@@ -443,6 +668,7 @@ public interface SharedPreferences {
     interface Editor {
         Editor putString(String key, String value);
         Editor putBoolean(String key, boolean value);
+        Editor remove(String key);
         boolean commit();
     }
 }`,
@@ -495,11 +721,13 @@ public class Context {
     public static final int MODE_PRIVATE = 0;
     public LocationManager locationManager;
     public boolean fineGranted, coarseGranted;
-    public int permissionChecks;
+    public boolean failPrefsCommit;
+    public int permissionChecks, serviceLookups;
     public final Map<String, PendingIntent> pendingIntents = new HashMap<>();
     private final Map<String, MemPrefs> prefs = new HashMap<>();
     public String getPackageName() { return "dev.gofastr.geofencetest"; }
     public Object getSystemService(String name) {
+        serviceLookups++;
         return LOCATION_SERVICE.equals(name) ? locationManager : null;
     }
     public int checkSelfPermission(String permission) {
@@ -515,16 +743,27 @@ public class Context {
     public SharedPreferences getSharedPreferences(String name, int mode) {
         return prefs.computeIfAbsent(name, k -> new MemPrefs());
     }
-    static final class MemPrefs implements SharedPreferences {
+    public boolean hasPref(String name, String key) {
+        MemPrefs p = prefs.get(name);
+        return p != null && p.map.containsKey(key);
+    }
+    final class MemPrefs implements SharedPreferences {
         final Map<String, Object> map = new HashMap<>();
         public String getString(String key, String def) { Object v = map.get(key); return v instanceof String ? (String) v : def; }
         public boolean getBoolean(String key, boolean def) { Object v = map.get(key); return v instanceof Boolean ? (Boolean) v : def; }
         public Editor edit() {
             return new Editor() {
                 final Map<String, Object> staged = new HashMap<>();
-                public Editor putString(String k, String v) { staged.put(k, v); return this; }
-                public Editor putBoolean(String k, boolean v) { staged.put(k, v); return this; }
-                public boolean commit() { map.putAll(staged); return true; }
+                final java.util.Set<String> removed = new java.util.HashSet<>();
+                public Editor putString(String k, String v) { removed.remove(k); staged.put(k, v); return this; }
+                public Editor putBoolean(String k, boolean v) { removed.remove(k); staged.put(k, v); return this; }
+                public Editor remove(String k) { staged.remove(k); removed.add(k); return this; }
+                public boolean commit() {
+                    if (failPrefsCommit) return false;
+                    for (String k : removed) map.remove(k);
+                    map.putAll(staged);
+                    return true;
+                }
             };
         }
     }
