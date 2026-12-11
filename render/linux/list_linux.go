@@ -306,11 +306,17 @@ func (w *window) queryEvent(data uintptr) {
 		return
 	}
 	p := w.pane(data & 1)
-	if p == nil || p.list == nil {
+	if p == nil {
+		return
+	}
+	event, index := int(data>>queryEventShift&7), int(data>>queryIndexShift)
+	if p.list == nil {
+		if p.grid != nil {
+			w.gridQueryEvent(p, event, index)
+		}
 		return
 	}
 	l, level := p.list, p.shown.Level
-	event, index := int(data>>queryEventShift&7), int(data>>queryIndexShift)
 	switch event {
 	case queryTyped:
 		text := gtkEditableGetText(l.search)
@@ -355,13 +361,23 @@ func (w *window) queryEvent(data uintptr) {
 // focusedQuery is the query widget of p holding focus: -1 for none, 0
 // for the search entry, and 1 + i for filter i.
 func focusedQuery(p *pane, focus uintptr) int {
-	if p.list == nil || focus == 0 {
+	if focus == 0 {
 		return -1
 	}
-	if inside(focus, p.list.search) {
+	var search uintptr
+	var filters []*filterWidget
+	switch {
+	case p.list != nil:
+		search, filters = p.list.search, p.list.filters
+	case p.grid != nil:
+		search, filters = p.grid.search, p.grid.filters
+	default:
+		return -1
+	}
+	if inside(focus, search) {
 		return 0
 	}
-	for i, f := range p.list.filters {
+	for i, f := range filters {
 		if inside(focus, f.control) {
 			return 1 + i
 		}
@@ -371,23 +387,37 @@ func focusedQuery(p *pane, focus uintptr) int {
 
 // focusQuery gives the focus to a query widget focusedQuery named.
 func focusQuery(p *pane, query int) bool {
+	var search uintptr
+	var filters []*filterWidget
 	switch {
-	case p.list == nil:
+	case p.list != nil:
+		search, filters = p.list.search, p.list.filters
+	case p.grid != nil:
+		search, filters = p.grid.search, p.grid.filters
+	default:
 		return false
-	case query == 0 && p.list.search != 0:
-		return gtkWidgetGrabFocus(p.list.search)
-	case query >= 1 && query-1 < len(p.list.filters):
-		return gtkWidgetGrabFocus(p.list.filters[query-1].control)
+	}
+	switch {
+	case query == 0 && search != 0:
+		return gtkWidgetGrabFocus(search)
+	case query >= 1 && query-1 < len(filters):
+		return gtkWidgetGrabFocus(filters[query-1].control)
 	}
 	return false
 }
 
 // findIn focuses p's search entry, for Ctrl+F.
 func findIn(p *pane) bool {
-	if p == nil || p.list == nil || p.list.search == 0 {
+	if p == nil {
 		return false
 	}
-	return gtkWidgetGrabFocus(p.list.search)
+	switch {
+	case p.list != nil && p.list.search != 0:
+		return gtkWidgetGrabFocus(p.list.search)
+	case p.grid != nil && p.grid.search != 0:
+		return gtkWidgetGrabFocus(p.grid.search)
+	}
+	return false
 }
 
 // item makes a row's widgets (setup) or fills them from the list's rows

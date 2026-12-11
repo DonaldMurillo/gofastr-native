@@ -40,6 +40,8 @@ const (
 	accessibleRequired    = 12         // GTK_ACCESSIBLE_PROPERTY_REQUIRED
 	accessibleInvalid     = 5          // GTK_ACCESSIBLE_STATE_INVALID
 	wrapWordChar          = 3          // GTK_WRAP_WORD_CHAR
+	pangoWrapWordChar     = 2          // PANGO_WRAP_WORD_CHAR
+	selectionNone         = 0          // GTK_SELECTION_NONE
 	invalidListPosition   = 0xffffffff // GTK_INVALID_LIST_POSITION
 	listScrollNone        = 0          // GTK_LIST_SCROLL_NONE
 	listScrollFocus       = 1          // GTK_LIST_SCROLL_FOCUS
@@ -269,6 +271,25 @@ var (
 	gtkHeaderBarSetShowTitleButtons  func(bar uintptr, show bool)
 	gSimpleActionGroupNew            func() uintptr
 	gtkWidgetInsertActionGroup       func(widget uintptr, name string, group uintptr)
+
+	// Sortable tables, collection grids and read-only rich text.
+	gtkLabelSetMarkup                  func(label uintptr, markup string)
+	gtkLabelSetWrapMode                func(label uintptr, mode int32)
+	gtkButtonNew                       func() uintptr
+	gtkButtonSetChild                  func(button, child uintptr)
+	gtkToggleButtonNew                 func() uintptr
+	gtkGridSetColumnHomogeneous        func(grid uintptr, homogeneous bool)
+	gtkGridRemove                      func(grid, child uintptr)
+	gtkFlowBoxNew                      func() uintptr
+	gtkFlowBoxSetHomogeneous           func(box uintptr, homogeneous bool)
+	gtkFlowBoxSetMinChildrenPerLine    func(box uintptr, n uint32)
+	gtkFlowBoxSetMaxChildrenPerLine    func(box uintptr, n uint32)
+	gtkFlowBoxSetColumnSpacing         func(box uintptr, spacing uint32)
+	gtkFlowBoxSetRowSpacing            func(box uintptr, spacing uint32)
+	gtkFlowBoxSetSelectionMode         func(box uintptr, mode int32)
+	gtkFlowBoxSetActivateOnSingleClick func(box uintptr, single bool)
+	gtkFlowBoxAppend                   func(box, child uintptr)
+	gtkFlowBoxRemove                   func(box, child uintptr)
 )
 
 // loadGTK opens GTK 4 and binds every function the window calls. It
@@ -489,6 +510,23 @@ func loadGTK() error {
 		{&gtkHeaderBarSetShowTitleButtons, "gtk_header_bar_set_show_title_buttons"},
 		{&gSimpleActionGroupNew, "g_simple_action_group_new"},
 		{&gtkWidgetInsertActionGroup, "gtk_widget_insert_action_group"},
+		{&gtkLabelSetMarkup, "gtk_label_set_markup"},
+		{&gtkLabelSetWrapMode, "gtk_label_set_wrap_mode"},
+		{&gtkButtonNew, "gtk_button_new"},
+		{&gtkButtonSetChild, "gtk_button_set_child"},
+		{&gtkToggleButtonNew, "gtk_toggle_button_new"},
+		{&gtkGridSetColumnHomogeneous, "gtk_grid_set_column_homogeneous"},
+		{&gtkGridRemove, "gtk_grid_remove"},
+		{&gtkFlowBoxNew, "gtk_flow_box_new"},
+		{&gtkFlowBoxSetHomogeneous, "gtk_flow_box_set_homogeneous"},
+		{&gtkFlowBoxSetMinChildrenPerLine, "gtk_flow_box_set_min_children_per_line"},
+		{&gtkFlowBoxSetMaxChildrenPerLine, "gtk_flow_box_set_max_children_per_line"},
+		{&gtkFlowBoxSetColumnSpacing, "gtk_flow_box_set_column_spacing"},
+		{&gtkFlowBoxSetRowSpacing, "gtk_flow_box_set_row_spacing"},
+		{&gtkFlowBoxSetSelectionMode, "gtk_flow_box_set_selection_mode"},
+		{&gtkFlowBoxSetActivateOnSingleClick, "gtk_flow_box_set_activate_on_single_click"},
+		{&gtkFlowBoxAppend, "gtk_flow_box_append"},
+		{&gtkFlowBoxRemove, "gtk_flow_box_remove"},
 	}
 	// Check the version before binding the newer functions, so an old
 	// GTK gets a clear message rather than a missing symbol.
@@ -598,4 +636,10 @@ func takeString(p unsafe.Pointer) string {
 // connect connects handler to signal on instance with data.
 func connect(instance uintptr, signal string, handler, data uintptr) {
 	gSignalConnectData(instance, signal, handler, data, 0, 0)
+}
+
+// connectID connects handler to signal on instance with data and returns
+// the GLib signal handler ID so callers can disconnect it on teardown.
+func connectID(instance uintptr, signal string, handler, data uintptr) uint64 {
+	return gSignalConnectData(instance, signal, handler, data, 0, 0)
 }

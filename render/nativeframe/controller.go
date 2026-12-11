@@ -296,21 +296,59 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 		c.services.advertise(hello)
 		c.renderer.Capabilities = hello.Capabilities
 	}
-	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
-		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
-			failed(message)
-			return
+	var send func()
+	send = func() {
+		attempt := *hello
+		attempt.Capabilities = maps.Clone(hello.Capabilities)
+		if len(hello.Operations) > 0 {
+			attempt.Operations = maps.Clone(hello.Operations)
 		}
-		c.connection = reply.Connection
-		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
-			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
-		c.open(root, nil, func(s *session) {
-			c.started = true
-			c.stack = []*session{s}
-			c.finish("")
-			ready()
-		}, func(message string) { failed("The first screen could not be shown: " + message) })
-	})
+		c.command(nativeui.Command{Kind: "hello", Hello: &attempt}, func(reply nativeui.Reply, err error) {
+			if capability, ok := downgradeHelloCapability(hello, reply, err); ok {
+				delete(hello.Capabilities, capability)
+				delete(hello.Operations, capability)
+				if len(hello.Operations) == 0 {
+					hello.Operations = nil
+				}
+				c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+				send()
+				return
+			}
+			if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
+				failed(message)
+				return
+			}
+			c.connection = reply.Connection
+			c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
+				reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
+			c.open(root, nil, func(s *session) {
+				c.started = true
+				c.stack = []*session{s}
+				c.finish("")
+				ready()
+			}, func(message string) { failed("The first screen could not be shown: " + message) })
+		})
+	}
+	send()
+}
+
+// downgradeHelloCapability reports a newer optional capability that an older
+// Go runtime rejected during hello, so the controller can omit it and retry.
+func downgradeHelloCapability(hello *nativeui.Hello, reply nativeui.Reply, err error) (nativeui.Capability, bool) {
+	if err == nil && reply.Error == nil {
+		return "", false
+	}
+	message := replyFailure(reply, err, "")
+	for _, capability := range []nativeui.Capability{
+		nativeui.CapabilityTable,
+		nativeui.CapabilityGrid,
+		nativeui.CapabilityRichText,
+	} {
+		if _, present := hello.Capabilities[capability]; present && message == fmt.Sprintf("nativeui: invalid capability %q", capability) {
+			return capability, true
+		}
+	}
+	return "", false
 }
 
 func (c *Controller) startFailed(message string) {
