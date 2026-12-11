@@ -1456,14 +1456,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     func unapprovedCloseSession(_ approvals: [MacCloseApproval]) -> MacSession? {
         closeSessions.first { session in
-            session.dirty && !approvals.contains { $0.session === session && $0.revision == session.revision }
+            session.dirty && !approvals.contains { $0.matches(session) }
         }
     }
 
     /// The window an alert attaches to: the sheet when one is up.
     private var alertWindow: NSWindow { sheetWindow ?? window }
 
-    private func leave(_ session: MacSession?, _ proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+    private func leave(_ session: MacSession?, _ proceed: @escaping () -> Void,
+                       cancelled: @escaping () -> Void, deferDiscard: (() -> Void)? = nil) {
         guard !busy else { return cancelled() }
         guard let top = session, top.dirty else { return proceed() }
         top.checkpoint?.cancel()
@@ -1492,12 +1493,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 top.leftAt = top.revision
                 proceed()
             case .ask, .typed:
-                self.confirmLeave(top, proceed: proceed, cancelled: cancelled)
+                self.confirmLeave(top, proceed: proceed, cancelled: cancelled, deferDiscard: deferDiscard)
             }
         }
     }
 
-    private func confirmLeave(_ session: MacSession, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+    private func confirmLeave(_ session: MacSession, proceed: @escaping () -> Void,
+                              cancelled: @escaping () -> Void, deferDiscard: (() -> Void)?) {
         let words = MacLeavePrompt(session.screen.form?.draft)
         let hasDraft = session.screen.form?.draft != nil
         let revision = session.revision
@@ -1507,6 +1509,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.notify(session, macTypedWhileLeaving)
                 return cancelled()
             }
+            if choice == "discard", let deferDiscard { return deferDiscard() }
             self.choose(session, choice, proceed: proceed, cancelled: cancelled)
         }
         if let askLeave = hooks.askLeave {
@@ -2301,30 +2304,60 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     // MARK: Window
 
-    func checkLeaveBeforeClose(session: MacSession? = nil,
-                               proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
-        guard !blocksAppClose else {
-            cancelled()
-            return
-        }
-        guard anyDirty else {
-            proceed()
-            return
-        }
+    func requestCloseApproval(for session: MacSession, approved: @escaping (MacCloseApproval) -> Void,
+                              cancelled: @escaping () -> Void) {
+        guard !blocksAppClose else { return cancelled() }
         checkingClose = true
-        let approved = {
-            self.checkingClose = false
-            proceed()
+        let finish = { (discard: Bool) in
+            let approval = MacCloseApproval(session: session, revision: session.revision, discard: discard)
+            // AppKit can call the alert completion while its sheet is still
+            // attached. Recheck the windows after the sheet has detached.
+            DispatchQueue.main.async {
+                self.checkingClose = false
+                approved(approval)
+            }
         }
-        let rejected = {
+        leave(session, { finish(false) }, cancelled: {
             self.checkingClose = false
             cancelled()
+        }, deferDiscard: { finish(true) })
+    }
+
+    func applyCloseDiscards(_ approvals: [MacCloseApproval]) -> Bool {
+        for session in closeSessions where session.dirty && approvals.contains(where: { $0.discard && $0.matches(session) }) {
+            let payload: [String: Any] = [
+                "version": 1, "connection": connection, "kind": "leave", "instance": session.instance,
+                "revision": session.revision, "values": session.values, "choice": "discard",
+            ]
+            // Finish on the main thread with the other close work so windows
+            // cannot take new edits between the final approval and teardown.
+            let result = Result {
+                try queue.sync {
+                    let data = try JSONSerialization.data(withJSONObject: payload)
+                    return try decodeReply(backend.command(String(decoding: data, as: UTF8.self)))
+                }
+            }
+            guard case .success(let reply) = result, reply.error == nil, let editor = reply.editor,
+                  editor.canLeave, !editor.pending, !editor.unknown else {
+                notify(session, (try? result.get())?.error?.message ?? "The draft could not be discarded. Try again.")
+                return false
+            }
+            // Keep the live buffer dirty if another discard fails and the
+            // windows stay open. A subsequent leave checkpoints it again.
+            session.leftAt = session.revision
         }
-        if let session {
-            leave(session, approved, cancelled: rejected)
-        } else {
-            leaveAll(approved, cancelled: rejected)
-        }
+        return true
+    }
+
+    private func checkLeaveBeforeClose(proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        checkingClose = true
+        leaveAll({
+            self.checkingClose = false
+            proceed()
+        }, cancelled: {
+            self.checkingClose = false
+            cancelled()
+        })
     }
 
     func closeAfterLeaveApproved() {

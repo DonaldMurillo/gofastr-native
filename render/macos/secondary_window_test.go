@@ -560,12 +560,13 @@ func checkSecondaryWindowsLifecycle(in dir: URL) throws {
            "cancelled primary closes preserve both runtime connections")
     lock.unlock()
 
-    // Finally discard primary edits -> both windows close, disconnect, and terminate.
+    // Approve both discards to close, disconnect, and terminate.
     promptLog.removeAll()
-    nextPromptAnswers = ["discard"]
-    expect(!primary.windowShouldClose(primaryWindow), "primary asks before discarding its own edits")
+    nextPromptAnswers = ["discard", "discard"]
+    expect(!primary.windowShouldClose(primaryWindow), "primary asks before discarding either editor")
     awaitUI("primary closes and terminates") { terminated }
-    expect(promptLog.count == 1 && promptLog[0].window === primaryWindow, "primary prompted once")
+    expect(promptLog.count == 2 && promptLog[0].window === draft2Window && promptLog[1].window === primaryWindow,
+           "both editors are prompted again after cancellation")
     primary.stop()
     lock.lock()
     expect(activeConns.isEmpty, "all connections disconnected on shutdown")
@@ -1198,6 +1199,12 @@ func inspect() -> (connections: Int, sessions: Int) {
     return (resp["connections"] as? Int ?? -1, resp["sessions"] as? Int ?? -1)
 }
 
+func inspectDraft() throws -> (dirty: Bool, text: String?) {
+    let resp = try bridge.call(["op": "inspect-draft"])
+    if let err = resp["error"] as? String { throw MacFailure(message: err) }
+    return (resp["dirty"] as? Bool ?? false, resp["text"] as? String)
+}
+
 var promptLog: [(window: NSWindow, hasDraft: Bool)] = []
 var promptAnswers: [String] = []
 var terminated = false
@@ -1213,12 +1220,8 @@ hooks.presentError = { _, _ in }
 hooks.terminate = { terminated = true }
 hooks.replyTerminate = { terminateReplies.append($0) }
 
-let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-mac-rt-\(UUID().uuidString)")
-try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-defer { try? FileManager.default.removeItem(at: tempDir) }
-
 let primary = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
-primary.start(directory: tempDir.path, title: "Gallery")
+primary.start(directory: CommandLine.arguments[1], title: "Gallery")
 awaitUI("primary opens gallery root") { primary.isStarted }
 let primaryWindow = primary.hostWindow!
 expect(inspect().connections == 1, "primary opened one runtime connection")
@@ -1264,32 +1267,41 @@ promptAnswers = ["keep"]
 expect(!secondary.windowShouldClose(secondaryWindow), "secondary asks again")
 awaitUI("secondary closes and disconnects") { primary.secondaryWindowRenderers.isEmpty && inspect().connections == 1 }
 
-// Reopen secondary -> restored draft text appears from FileDraftStore!
+// Open the document first so the draft window is asked first during quit.
+primary.openSecondaryWindow(route: "/gallery/document")
+awaitUI("document window opens") {
+    primary.secondaryWindowRenderers.count == 1 && primary.secondaryWindowRenderers[0].isStarted
+}
+let document = primary.secondaryWindowRenderers[0]
+let documentWindow = document.hostWindow!
+let documentBody = findViews(MacTextView.self, in: documentWindow.contentView!).first { $0.identifier?.rawValue == "doc-body" }!
+
+// Reopening the draft restores its text from the file store.
 expect(NSApp.sendAction(openBtn!.action!, to: openBtn!.target, from: openBtn!), "reopen draft window")
-awaitUI("secondary reopens") { primary.secondaryWindowRenderers.first?.isStarted == true }
-let reopened = primary.secondaryWindowRenderers[0]
+awaitUI("secondary reopens") {
+    primary.secondaryWindowRenderers.count == 2 && primary.secondaryWindowRenderers[1].isStarted
+}
+let reopened = primary.secondaryWindowRenderers[1]
 let reopenedWindow = reopened.hostWindow!
 let reopenedField = findViews(MacTextView.self, in: reopenedWindow.contentView!).first { $0.identifier?.rawValue == "draft-text" }!
 expect(reopenedField.string == "a draft in the second window", "saved draft restored in reopened secondary window")
-expect(inspect().connections == 2, "reopened secondary has its own connection")
+expect(inspect().connections == 3, "reopened secondary has its own connection")
 
 // Closing primary prompts dirty secondary first: Keep Editing cancels, Discard closes all cleanly.
 promptLog.removeAll()
 promptAnswers = [""]
 expect(!primary.windowShouldClose(primaryWindow), "primary prompts dirty secondary first")
 awaitUI("secondary cancelled primary close") { promptLog.count == 1 && !reopened.isBusy }
-expect(promptLog[0].window === reopenedWindow && !terminated && primary.secondaryWindowRenderers.count == 1,
-       "secondary Keep Editing keeps both windows open")
+expect(promptLog[0].window === reopenedWindow && !terminated && primary.secondaryWindowRenderers.count == 2,
+       "secondary Keep Editing keeps every window open")
 
-// Quit with two dirty secondaries. Discard in the newest window, then Keep Editing in the older one.
-primary.openSecondaryWindow(route: "/gallery/document")
-awaitUI("document window opens") { primary.secondaryWindowRenderers.count == 2 && primary.secondaryWindowRenderers.allSatisfy(\.isStarted) }
-let document = primary.secondaryWindowRenderers[1]
-let documentWindow = document.hostWindow!
-let documentBody = findViews(MacTextView.self, in: documentWindow.contentView!).first { $0.identifier?.rawValue == "doc-body" }!
+// Discard the stored draft, then cancel quit from the other dirty window.
 documentBody.string = "document edit"
 documentBody.didChangeText()
 expect(reopened.hasUnsavedEdits && document.hasUnsavedEdits, "both secondary windows are dirty")
+let beforeQuitDraft = try inspectDraft()
+expect(beforeQuitDraft.dirty && beforeQuitDraft.text == reopenedField.string,
+       "the first window has a dirty runtime editor and a recoverable draft before quit")
 
 promptLog.removeAll()
 promptAnswers = ["discard", ""]
@@ -1297,8 +1309,8 @@ let beforeCancelledQuit = inspect()
 expect(primary.shouldTerminate() == .terminateLater, "quit waits for both secondary leave decisions")
 awaitUI("quit cancellation reply arrives") { terminateReplies.count == 1 }
 expect(terminateReplies == [false] && promptLog.count == 2 &&
-       promptLog[0].window === documentWindow && promptLog[1].window === reopenedWindow,
-       "the second secondary cancels after the first approved")
+       promptLog[0].window === reopenedWindow && promptLog[0].hasDraft && promptLog[1].window === documentWindow,
+       "the second secondary cancels after Discard on the draft-backed form")
 expect(!primary.isClosingOrClosed && !document.isClosingOrClosed && !reopened.isClosingOrClosed &&
        primary.secondaryWindowRenderers.count == 2 &&
        documentBody.string == "document edit" && reopenedField.string == "a draft in the second window",
@@ -1306,11 +1318,21 @@ expect(!primary.isClosingOrClosed && !document.isClosingOrClosed && !reopened.is
 let afterCancelledQuit = inspect()
 expect(beforeCancelledQuit.connections == 3 && afterCancelledQuit == beforeCancelledQuit,
        "a later quit cancellation keeps every runtime connection and session open")
+let afterCancelledQuitDraft = try inspectDraft()
+expect(reopened.hasUnsavedEdits && document.hasUnsavedEdits && afterCancelledQuitDraft.dirty &&
+       afterCancelledQuitDraft.text == beforeQuitDraft.text,
+       "a later quit cancellation keeps both editors dirty and preserves the recoverable draft")
 
 promptLog.removeAll()
-promptAnswers = ["discard"]
-expect(!primary.windowShouldClose(primaryWindow), "primary discards secondary and closes")
-awaitUI("primary closed and terminated") { terminated }
+terminateReplies.removeAll()
+promptAnswers = ["discard", "discard"]
+expect(primary.shouldTerminate() == .terminateLater, "quit waits for both discard decisions")
+awaitUI("approved quit reply arrives") { terminateReplies.count == 1 }
+expect(terminateReplies == [true], "quit proceeds after both discard decisions")
+expect(promptLog.count == 2 && promptLog[0].window === reopenedWindow && promptLog[1].window === documentWindow,
+       "the next close asks both dirty editors again")
+let discardedDraft = try inspectDraft()
+expect(discardedDraft.text == nil, "approved close removes the stored draft")
 primary.stop()
 let finalSnap = inspect()
 expect(finalSnap.connections == 0 && finalSnap.sessions == 0, "all connections and sessions cleaned up on shutdown")
@@ -1360,9 +1382,10 @@ func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var rt *nativeui.Runtime
+	var drafts *behavior.FileDraftStore
 	var starts, stops int
 
-	cmd := exec.CommandContext(ctx, exe)
+	cmd := exec.CommandContext(ctx, exe, t.TempDir())
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1395,7 +1418,8 @@ func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 		case "start":
 			mu.Lock()
 			starts++
-			drafts, derr := behavior.NewFileDraftStore(req.Dir)
+			var derr error
+			drafts, derr = behavior.NewFileDraftStore(req.Dir)
 			if derr != nil {
 				resp["error"] = derr.Error()
 			} else {
@@ -1429,6 +1453,18 @@ func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
 			snap := currentRT.Inspect()
 			resp["connections"] = len(snap.Connections)
 			resp["sessions"] = len(snap.Sessions)
+		case "inspect-draft":
+			snapshot, found, err := drafts.Load(ctx, "gallery-draft")
+			if err != nil {
+				resp["error"] = err.Error()
+			} else if found {
+				resp["text"] = snapshot.Current["draft-text"]
+			}
+			for _, session := range rt.Inspect().Sessions {
+				if session.Route == "/gallery/draft" && session.Editor != nil {
+					resp["dirty"] = session.Editor.Dirty
+				}
+			}
 		case "done":
 			done = true
 		}

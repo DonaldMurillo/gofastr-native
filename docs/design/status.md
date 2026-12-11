@@ -1480,8 +1480,9 @@ prompts only that window's unsaved edits, sends `disconnect` for its
 connection, and leaves other windows untouched. Closing the primary window or
 quitting checks dirty secondary windows before the primary window and checks
 all windows again after each leave decision. New edits need a leave decision.
-Keep Editing or a busy window cancels the close and leaves every window and
-connection open.
+Discard takes effect after all windows approve. Keep Editing or a busy window
+cancels the close, preserves the edits and draft of any window that chose
+Discard, and leaves every window and connection open.
 
 Image clipboard, drag and drop, application-defined menus and key equivalents,
 and a menu-bar item remain under
@@ -1637,9 +1638,11 @@ and draft recovery, bounded window-cap enforcement and slot release on
 behavior across dirty (Keep Editing and Discard via `MacWindowHooks.replyTerminate`)
 and busy secondary windows, `disconnect` cleanup across all connections, and
 weak-reference deallocation without retain cycles. The Apple silicon fixtures
-also check that cancellation after an earlier Discard leaves all runtime
-connections and sessions open, and that primary-window close handles new edits
-and work started while the primary leave prompt is open.
+also check that cancellation after an earlier Discard keeps both editors dirty,
+preserves the stored draft, and leaves all runtime connections and sessions
+open. A subsequent quit with both Discard decisions clears the stored draft.
+The fixtures also check that primary-window close handles new edits and work
+started while the primary leave prompt is open.
 NOT RUN for secondary windows: interactive multi-window macOS UI runs,
 interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
 Intel Mac runtime checks.
