@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"strings"
@@ -68,7 +69,7 @@ func TestRequestRejectsInvalidLimits(t *testing.T) {
 }
 
 func TestSaveRequestValidationAndResultAcceptance(t *testing.T) {
-	var jpegBuf, pngBuf, widePngBuf bytes.Buffer
+	var jpegBuf, pngBuf, widePngBuf, wideJpegBuf, tallJpegBuf, patternedJpegBuf bytes.Buffer
 	if err := jpeg.Encode(&jpegBuf, image.NewRGBA(image.Rect(0, 0, 16, 12)), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,29 @@ func TestSaveRequestValidationAndResultAcceptance(t *testing.T) {
 	}
 	if err := png.Encode(&widePngBuf, image.NewRGBA(image.Rect(0, 0, MaxDimension+1, 1))); err != nil {
 		t.Fatal(err)
+	}
+	if err := jpeg.Encode(&wideJpegBuf, image.NewRGBA(image.Rect(0, 0, MaxDimension+1, 1)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(&tallJpegBuf, image.NewRGBA(image.Rect(0, 0, 1, MaxDimension+1)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if wideJpegBuf.Len() > files.MaxBytes || tallJpegBuf.Len() > files.MaxBytes {
+		t.Fatalf("oversized-dimension JPEG fixtures must stay under MaxBytes: wide=%d tall=%d", wideJpegBuf.Len(), tallJpegBuf.Len())
+	}
+	patterned := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			patterned.SetRGBA(x, y, color.RGBA{R: uint8((x * 7) ^ (y * 13)), G: uint8(x * 4), B: uint8(y * 4), A: 255})
+		}
+	}
+	if err := jpeg.Encode(&patternedJpegBuf, patterned, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	// Truncate inside the entropy-coded scan data so DecodeConfig succeeds and only full jpeg.Decode catches it.
+	truncScanJpeg := append([]byte(nil), patternedJpegBuf.Bytes()[:patternedJpegBuf.Len()-32]...)
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(truncScanJpeg)); err != nil || cfg.Width != 64 || cfg.Height != 64 {
+		t.Fatalf("truncated-scan JPEG fixture must pass DecodeConfig: cfg=%+v err=%v", cfg, err)
 	}
 
 	validJPEG := SaveRequest{Name: "sunset.JPG", MediaType: "image/jpeg", Data: jpegBuf.Bytes()}
@@ -103,9 +127,12 @@ func TestSaveRequestValidationAndResultAcceptance(t *testing.T) {
 	}{
 		{"empty data", SaveRequest{Name: "photo.jpg", MediaType: "image/jpeg"}},
 		{"oversized bytes", SaveRequest{Name: "photo.jpg", MediaType: "image/jpeg", Data: oversized}},
-		{"oversized dimension", SaveRequest{Name: "wide.png", MediaType: "image/png", Data: widePngBuf.Bytes()}},
+		{"oversized dimension png", SaveRequest{Name: "wide.png", MediaType: "image/png", Data: widePngBuf.Bytes()}},
+		{"oversized width jpeg", SaveRequest{Name: "wide.jpg", MediaType: "image/jpeg", Data: wideJpegBuf.Bytes()}},
+		{"oversized height jpeg", SaveRequest{Name: "tall.jpg", MediaType: "image/jpeg", Data: tallJpegBuf.Bytes()}},
 		{"corrupt jpeg", SaveRequest{Name: "photo.jpg", MediaType: "image/jpeg", Data: []byte("not a jpeg")}},
 		{"truncated jpeg", SaveRequest{Name: "photo.jpg", MediaType: "image/jpeg", Data: jpegBuf.Bytes()[:jpegBuf.Len()/2]}},
+		{"truncated jpeg inside scan data", SaveRequest{Name: "photo.jpg", MediaType: "image/jpeg", Data: truncScanJpeg}},
 		{"corrupt png", SaveRequest{Name: "photo.png", MediaType: "image/png", Data: []byte("not a png")}},
 		{"truncated png", SaveRequest{Name: "photo.png", MediaType: "image/png", Data: pngBuf.Bytes()[:pngBuf.Len()/2]}},
 		{"png bytes as jpeg", SaveRequest{Name: "photo.jpg", MediaType: "image/jpeg", Data: pngBuf.Bytes()}},

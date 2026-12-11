@@ -24,9 +24,8 @@ const (
 )
 
 const (
-	// PickLibrary and PickCamera name the acquisition sources as operations.
+	// PickLibrary is the photos/v1 operation that selects one photo from the library.
 	PickLibrary = string(Library)
-	PickCamera  = string(Camera)
 	// Save is the photos/v1 operation that writes one bounded image to the OS photo library.
 	Save = "save"
 )

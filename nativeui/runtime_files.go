@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
@@ -64,6 +65,12 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 	if definition.DocumentScan != nil && session.contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportAvailable {
 		reply.Response.Files = nil
 		reply.Error = commandFailure("unsupported", "Document scanning is unavailable in this renderer or device.")
+		return
+	}
+	if capability == CapabilityPhotos && len(session.contract.Operations[CapabilityPhotos]) > 0 &&
+		session.contract.OperationSupport(CapabilityPhotos, photos.PickLibrary) == SupportUnavailable {
+		reply.Response.Files = nil
+		reply.Error = commandFailure("unsupported", "Photo selection is unavailable in this renderer.")
 		return
 	}
 	if support != SupportAvailable && support != SupportFallback {

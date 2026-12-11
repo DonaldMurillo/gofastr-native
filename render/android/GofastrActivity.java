@@ -127,6 +127,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("repeating-notifications/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put(StatusBar.CAPABILITY, "available");
+                boolean storeReview = StoreReview.available(this);
+                caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
                 caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
@@ -151,16 +153,23 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
-                caps.putAll(Extensions.capabilities(this));
+                Map<String,String> extensionCaps = Extensions.capabilities(this);
+                caps.putAll(extensionCaps);
+                boolean pickPhotos = "available".equals(extensionCaps.get(PhotoLibrary.CAPABILITY))
+                        || "fallback".equals(extensionCaps.get(PhotoLibrary.CAPABILITY));
                 boolean savePhotos = PhotoLibrary.saveAvailable();
                 if (savePhotos) caps.put(PhotoLibrary.CAPABILITY, "available");
                 else if (!caps.containsKey(PhotoLibrary.CAPABILITY)) caps.put(PhotoLibrary.CAPABILITY, "unavailable");
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
-                if (savePhotos) operations.put(PhotoLibrary.CAPABILITY, PhotoLibrary.mergeOperations(operations.get(PhotoLibrary.CAPABILITY)));
+                List<String> photoOperations = PhotoLibrary.mergeOperations(
+                        operations.get(PhotoLibrary.CAPABILITY), pickPhotos, savePhotos);
+                if (!photoOperations.isEmpty()) operations.put(PhotoLibrary.CAPABILITY, photoOperations);
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
+                if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
+                else operations.remove(StoreReview.CAPABILITY);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
                 else operations.remove(BluetoothLE.CAPABILITY);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
@@ -451,6 +460,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
@@ -460,6 +470,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitWindowBrightness(hello);
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
+                    omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
@@ -476,6 +487,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
             omitStatusBar(hello);
+            omitStoreReview(hello);
+            List<String> photoOps = operations.get(PhotoLibrary.CAPABILITY);
+            if (photoOps != null && !photoOps.contains(PhotoLibrary.LIBRARY)) {
+                advertised.put(PhotoLibrary.CAPABILITY, "unavailable");
+            }
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -492,6 +508,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitStatusBar(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(StatusBar.CAPABILITY);
         hello.getJSONObject("operations").remove(StatusBar.CAPABILITY);
+    }
+    private static void omitStoreReview(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(StoreReview.CAPABILITY);
+        hello.getJSONObject("operations").remove(StoreReview.CAPABILITY);
     }
     private static void omitScreenOrientation(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(ScreenOrientation.CAPABILITY);
