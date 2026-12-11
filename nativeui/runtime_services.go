@@ -93,6 +93,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
 	}
+	if definition.Handoff != nil {
+		if session.contract.Renderer != "android" {
+			reply.Error = commandFailure("unsupported", "System handoffs require the native Android renderer.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to open a system composer or dialer.")
+			return
+		}
+	}
 	if definition.AppSettings != nil {
 		if session.contract.Renderer != "android" ||
 			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {

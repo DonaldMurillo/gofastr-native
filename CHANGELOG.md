@@ -19,6 +19,9 @@ This repository holds two Go modules, tagged separately:
   `observe-geofences` under `location/v1`) through `LocationManager` proximity
   alerts and a non-exported `GeofenceReceiver`, including buffered transition
   delivery on relaunch. See [geofences](docs/location.md#geofences).
+- Native Android screens can prefill the system email composer, SMS composer,
+  or dialer. Go apps can discover each operation through `system-handoff/v1`. See
+  [composers and dialer](docs/android.md#composers-and-dialer).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned
