@@ -303,6 +303,45 @@ func TestMacFileBindMultiImportEndToEnd(t *testing.T) {
 			t.Fatalf("scratch files survived revocation: %v, %v", entries, err)
 		}
 	})
+
+	t.Run("finishing multi-import while a file is still open fails and rejects settlement", func(t *testing.T) {
+		scratch := t.TempDir()
+		pick := files.MultiPick{Title: "Choose Files", Extensions: []string{".txt"}, MaxFiles: 2, MaxBytes: 8, MaxTotalBytes: 16}
+		var calls int
+		rt, conn, inst, id := openMultiFixture(t, pick, func(context.Context, nativeui.Request, nativeui.FileResult) (nativeui.Result, error) {
+			calls++
+			return nativeui.Result{}, nil
+		})
+		if err := macfilebind.BeginImport(id, scratch, "a.txt", "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+		if err := macfilebind.WriteImport(id, []byte("first")); err != nil {
+			t.Fatal(err)
+		}
+		if err := macfilebind.FinishImport(id); err != nil {
+			t.Fatal(err)
+		}
+		if err := macfilebind.BeginImport(id, scratch, "b.txt", "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+		if err := macfilebind.WriteImport(id, []byte("part")); err != nil {
+			t.Fatal(err)
+		}
+		if err := macfilebind.FinishMultiImport(id); err == nil {
+			t.Fatal("FinishMultiImport succeeded before FinishImport on second file")
+		}
+		res := runCommand(t, rt, nativeui.Command{
+			Kind: "file-result", Connection: conn, Instance: inst, RequestID: "res-unfinished",
+			FileID: id, FileResult: &nativeui.FileResult{Status: nativeui.EffectCompleted},
+		})
+		if res.Error == nil || res.Error.Code != "validation" || calls != 0 {
+			t.Fatalf("unfinished multi-import settled: %+v, calls %d", res, calls)
+		}
+		macfilebind.Release(id)
+		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+			t.Fatalf("scratch files survived unfinished release: %v, %v", entries, err)
+		}
+	})
 }
 
 // A real AppKit window owns the progress sheet. Fixture chooser answers and
@@ -762,6 +801,7 @@ func checkMultiFileImports(in dir: URL) throws {
         return (sheetWindow, body)
     }
     var importSeq = 0
+    var expectedMediaRefreshes = 0
     func triggerImport(on sheetWindow: NSWindow) -> String {
         importSeq += 1
         answer = nil
@@ -778,9 +818,13 @@ func checkMultiFileImports(in dir: URL) throws {
         sheetWindow.makeFirstResponder(sheetWindow)
         return "opaque-multi-\(importSeq)"
     }
-    func awaitSettled(on sheetWindow: NSWindow, id: String, _ message: String) {
+    func awaitSettled(on sheetWindow: NSWindow, id: String, reloads: Bool = false, _ message: String) {
+        if reloads { expectedMediaRefreshes += 1 }
+        let targetMedia = expectedMediaRefreshes
         awaitUI(message) {
-            contains(sheetWindow.contentView!, id + " settled") && sheetWindow.attachedSheet == nil
+            contains(sheetWindow.contentView!, id + " settled") &&
+                sheetWindow.attachedSheet == nil &&
+                log.matching("render-media").count >= targetMedia
         }
     }
     func assertDraftAndFocus(on sheetWindow: NSWindow, body: NSTextView, _ context: String) {
@@ -865,7 +909,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 8. Ordered multi-file import succeeds and preserves picker order, exact bytes, draft and focus.
     let okID = triggerImport(on: sheetWindow)
     answer?(.OK, [second, first])
-    awaitSettled(on: sheetWindow, id: okID, "ordered multi-import settled")
+    awaitSettled(on: sheetWindow, id: okID, reloads: true, "ordered multi-import settled")
     assertResult(okID, status: "completed")
     expect(log.matching("finishMultiImport").contains { $0["id"] as? String == okID }, "completed multi-import calls finishMultiImport")
     let batch = stateLock.withLock { completedBatches[okID] }
@@ -876,7 +920,7 @@ func checkMultiFileImports(in dir: URL) throws {
     // 8b. Empty file alongside full-size file fits within exact combined budget.
     let emptyFitID = triggerImport(on: sheetWindow)
     answer?(.OK, [fourA, empty])
-    awaitSettled(on: sheetWindow, id: emptyFitID, "empty file batch settled")
+    awaitSettled(on: sheetWindow, id: emptyFitID, reloads: true, "empty file batch settled")
     assertResult(emptyFitID, status: "completed")
     let emptyBatch = stateLock.withLock { completedBatches[emptyFitID] }
     expect(emptyBatch?.map(\.name) == ["fourA.txt", "empty.txt"] &&

@@ -236,6 +236,8 @@ This repository holds two Go modules, tagged separately:
   and cancellable copy sheet, rejects over-limit or invalid selections whole,
   and delivers ordered opaque snapshots in `FileResult.Handles` after every
   file copies cleanly while keeping unsaved drafts and focus in place.
+  Owner loss before settlement revokes both single-file and multi-file stream
+  imports.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
