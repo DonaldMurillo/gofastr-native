@@ -1484,7 +1484,10 @@ Discard takes effect after all windows approve. Keep Editing or a busy window
 cancels the close, preserves the edits and draft of any window that chose
 Discard, and leaves every window and connection open. A failed draft clear
 also cancels the close. AppKit re-checkpoints all attempted discards and
-reports any recovery write that fails.
+reports any recovery write that fails. Runtimes that advertise
+`recoverableCloseDiscard` preserve the original conflict baseline during
+that recovery. Older runtimes use the original discard choice for primary
+window close and quit, including when they support secondary windows.
 
 Image clipboard, drag and drop, application-defined menus and key equivalents,
 and a menu-bar item remain under
@@ -1646,7 +1649,10 @@ open. The live runtime fixture then fails the second of two draft clears
 after unlink and checks that quit is cancelled, both editors stay dirty,
 and both drafts are recoverable from the file store. A successful retry
 clears both drafts. The fixtures also check that primary-window close handles
-new edits and work started while the primary leave prompt is open.
+new edits and work started while the primary leave prompt is open. On Apple
+silicon, the legacy AppKit fixture checks Discard Changes for a dirty primary
+window on close and quit with both accepted and downgraded secondary-window
+hellos.
 NOT RUN for secondary windows: interactive multi-window macOS UI runs,
 interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
 Intel Mac runtime checks.

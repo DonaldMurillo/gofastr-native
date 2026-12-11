@@ -257,6 +257,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
+		reply.RecoverableCloseDiscard = true
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
 		return reply
 	}

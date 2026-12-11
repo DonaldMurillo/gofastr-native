@@ -210,7 +210,11 @@ try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
 checkSecondaryWindowRouteValidation()
-try checkSecondaryWindowsLegacyDowngrade(in: filesTemp)
+for acceptsSecondaryWindows in [false, true] {
+    for quit in [false, true] {
+        try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: acceptsSecondaryWindows, quit: quit)
+    }
+}
 try checkSecondaryWindowsLifecycle(in: filesTemp)
 try checkSecondaryWindowsIndependentToolbars(in: filesTemp)
 try checkSecondaryWindowsShouldTerminate(in: filesTemp)
