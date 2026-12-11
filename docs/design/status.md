@@ -33,28 +33,30 @@ geofence registration, removal, listing, and entry/exit event delivery under
 `location/v1` (`register-geofence`, `remove-geofence`, `list-geofences`,
 `observe-geofences`). Builds without `--android-geofences` omit
 `GeofenceReceiver`. The Android adapter uses `LocationManager` proximity
-alerts with a non-exported `GeofenceReceiver`, enforces a 20-region cap and
-`ACCESS_FINE_LOCATION` without declaring `ACCESS_BACKGROUND_LOCATION` or adding
-external dependencies; on Android 10 and later proximity alerts should not be
-expected to fire while the app is in the background or closed.
+alerts with a non-exported `GeofenceReceiver` and enforces a 20-region cap.
+The manifest declares coarse and fine foreground location. Registration
+requires fine location. On Android 10 and later, proximity alerts should
+not be expected to fire while the app is in the background or closed.
 `GeofenceReceiver` re-arms stored regions on `BOOT_COMPLETED` and
 `MY_PACKAGE_REPLACED` when fine location permission is held and buffers
-delivered transitions in private storage (up to 64 events, 24-hour age limit)
-until drained in the foreground. Removing a region deletes its queued
-transitions, and builds that later disable `--android-geofences` or
-`--location` disarm stored alerts and clear stored registrations and queued
-transitions on startup. See [geofences](../location.md#geofences).
+delivered transitions in private storage (up to 64 events, 24-hour delivery
+cutoff). Startup, resume and hourly foreground cleanup prune expired
+transitions without a subscriber. Removing a region deletes its queued
+transitions in the same write. Builds that disable `--android-geofences` or
+`--location` clear stored regions and transitions and disarm the alerts on
+startup. See [geofences](../location.md#geofences).
 
 Go checks cover `device/location` geofence bounds and acceptance, `nativeui`
 operation discovery, non-committing action and continuation refusal, renderer
 gating, event delivery, cancel buffer drain, post-close subscription, malformed
 event rejection, and teardown. Controlled JVM checks cover `Geofences.java` and
 `GeofenceReceiver.java` discovery, register/list/remove, 20-region limit,
-fine-location denial, `SecurityException` mapping, failed-save rollback disarm,
-queued transition purge on remove/expiry/drain, 24-hour queue TTL pruning,
-startup disable cleanup, enter/exit delivery, `admittedAction && foreground`
-gating, extracted `GofastrActivity` hello eligibility, relay lifecycle wiring
-across `GofastrActivity`, `Services`, and `AppEventRelay`, `Services.run`
+fine-location denial, `SecurityException` mapping, rollback when a failed
+write changes live preferences, registration and queue removal in one write,
+24-hour disk cleanup without a subscriber, disabled-startup cleanup and retry,
+pause and resume during an in-flight drain, enter/exit delivery,
+`admittedAction && foreground` gating, `GofastrActivity` hello eligibility,
+relay lifecycle wiring across `GofastrActivity`, `Services`, and `AppEventRelay`, `Services.run`
 dispatch, and `GofastrActivity.connect` legacy-hello downgrade. The native
 Android renderer compiled against the Android SDK and generated Go bindings,
 and inspect profiles match renderer declarations. Android emulator runtime

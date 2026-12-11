@@ -70,6 +70,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     private final ExecutorService geofenceWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable geofenceMaintenance = this::maintainGeofences;
     private Backend backend;
     private boolean backendAcquired;
     private boolean eventSource;
@@ -176,9 +177,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 boolean geofences = locationEnabled() && geofencesEnabled() && Geofences.available(this);
-                if (!locationEnabled() || !geofencesEnabled()) {
-                    Geofences.clearAll(this);
-                }
                 if (locationEnabled()) {
                     operations.put("location/v1", geofences
                             ? Arrays.asList("status", "authorize", "current", "track",
@@ -262,6 +260,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onResume() {
         super.onResume();
         foreground=true;
+        maintainGeofences();
         keepAwake.resume();
         if (events != null) events.motionVisibility(hasWindowFocus());
         services.resume();
@@ -274,6 +273,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(!frame.busy)watch(frame);
         }
     }
+
+    private void maintainGeofences() {
+        if (locationEnabled() && geofencesEnabled()) {
+            snapshots.execute(() -> Geofences.pruneHistory(this, System.currentTimeMillis()));
+            main.postDelayed(geofenceMaintenance, TimeUnit.HOURS.toMillis(1));
+        } else {
+            snapshots.execute(() -> Geofences.clearAll(this));
+        }
+    }
+
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         deviceLocale.configurationChanged();
@@ -328,6 +337,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onPause() {
         keepAwake.pause();
         foreground=false;
+        main.removeCallbacks(geofenceMaintenance);
         endForegroundScreen();
         releaseOrientation();
         services.brightness.invalidate();

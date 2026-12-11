@@ -210,15 +210,19 @@ providers.
   foreground with an active subscriber. `GeofenceReceiver` also re-arms stored
   regions on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when fine location
   permission is still held.
-- Retention and cleanup: `remove-geofence` disarms the region's proximity alert
-  and deletes both its persisted registration and all queued transitions for
-  that region; queued transitions for removed or expired regions are also
-  dropped during drain. To clear all geofence state (for example on sign-out),
-  call `list-geofences` and then `remove-geofence` for every listed ID, which
-  leaves zero regions and zero queued transitions in private storage. If a
-  later build drops `--android-geofences` or `--location`, startup disarms any
-  previously stored alerts and clears stored registrations and queued
-  transitions from private storage.
+- `remove-geofence` disarms the region's proximity alert and commits deletion
+  of its registration and queued transitions together. At sign-out, call
+  `list-geofences` and confirm that `remove-geofence` completes for every listed
+  ID to clear stored regions and transitions. If a
+  later build drops `--android-geofences` or `--location`, it clears stored
+  regions and transitions and disarms their alerts when the activity starts.
+  If the storage write fails, the app retries the cleanup when the activity
+  next resumes.
+- Events aged 24 hours or more are excluded from delivery. Cleanup runs when
+  the activity starts or resumes and hourly while it stays resumed, even
+  without a subscriber. Android can defer deletion on disk while the app is
+  suspended or stopped. Cleanup runs when the app next resumes or receives
+  a geofence restoration broadcast.
 
 ## Checks and acceptance
 
