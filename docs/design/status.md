@@ -713,9 +713,10 @@ GIO `GMenu` / `GMenuItem` and a window `GSimpleAction` (`win.menu`), bound
 through `purego` with no cgo. Each `MenuGroup` becomes a submenu in declared
 order with literal underscores escaped and optional GTK accelerator hints
 derived from declared `Action.Shortcut` chords. The menu bar hides when
-`Screen.AppMenu` is empty, disables entries while a pending command, modal
-sheet, presentation or alert/leave dialog owns the window, rejects stale
-activations after a screen change, and leaves GTK to release the model with
+`Screen.AppMenu` is empty and disables entries while a pending command, modal
+sheet, presentation or alert/leave dialog owns the window. Each action target
+carries its menu model's generation. The window rejects retired targets even
+when a replacement screen reuses the action ID. GTK releases the model with
 the menu bar when the window closes.
 
 Focus-scoped `Action.Shortcut` dispatch runs through `GtkEventControllerKey` in
@@ -735,10 +736,12 @@ preservation, modal/busy/stale-screen guards, and end-to-end
 `nativeframe.Controller` dispatch. Cross-compilation and `go vet` passed with
 `GOOS=linux CGO_ENABLED=0` for both `amd64` and `arm64`.
 
-The opt-in GTK test uses `xdotool` to send X11 key events to a searchable
-main window and sheet. It checks `Ctrl+F` ownership, suppression during a
-GTK preedit notification and while a popover is mapped, and closing a
-window with a populated menu with GTK critical errors treated as fatal.
+The opt-in GTK test activates current and retired targets through the window's
+GAction group across navigation between screens that share an action ID. It
+uses `xdotool` to send X11 key events to a searchable main window and sheet,
+checking `Ctrl+F` ownership and suppression during GTK preedit or while a
+popover is mapped. It also closes a window with a populated menu. GTK treats
+critical errors as fatal during the test.
 It passed under Xvfb with GTK 4.18.6 on linux/amd64.
 
 ```sh
