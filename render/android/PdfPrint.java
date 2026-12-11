@@ -18,7 +18,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -45,10 +44,9 @@ final class PdfPrint {
     }
 
     interface PrintCallbacks {
-        boolean onLayout(boolean cancelled);
+        boolean isActive();
         WriteResult onWrite(OutputStream destination, BooleanSupplier cancelled);
-        void onWriteError();
-        void onFinish();
+        void onFinish(WriteResult lastWrite);
     }
 
     interface PrintHost {
@@ -83,7 +81,7 @@ final class PdfPrint {
     private Task active;
 
     PdfPrint(GofastrActivity host) {
-        this(new AndroidPrintHost(host), host.getCacheDir(), host.main, host.workers,
+        this(new AndroidPrintHost(host, host.main, host.workers), host.getCacheDir(), host.main, host.workers,
                 PdfPrint::inspectWithPdfRenderer, PRINT_TIMEOUT_MS);
     }
 
@@ -110,12 +108,7 @@ final class PdfPrint {
     }
 
     static void cleanTempFiles(File cacheDir) {
-        if (cacheDir == null) return;
-        File[] files = cacheDir.listFiles((dir, name) -> name.startsWith("print-") && name.endsWith(".pdf"));
-        if (files == null) return;
-        for (File file : files) {
-            file.delete();
-        }
+        PdfCache.clean(cacheDir, "print-");
     }
 
     boolean available() { return printHost.isAvailable(); }
@@ -151,7 +144,7 @@ final class PdfPrint {
         Task task = active;
         if (task != null) {
             active = null;
-            task.cancelled = true;
+            task.retired = true;
             cancelStaging(task);
             cancelHandle(task.handle);
             deleteTempFile(task);
@@ -201,11 +194,11 @@ final class PdfPrint {
     }
 
     private void stageAndInspect(Task task, ValidatedPdf validated) {
-        if (disposed || task.cancelled || active != task) return;
+        if (task.retired) return;
         File staged;
         try {
-            staged = stageTempFile(validated.bytes);
-        } catch (IOException e) {
+            staged = PdfCache.stage(cacheDir, "print-", validated.bytes);
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
             postOnMain(() -> {
                 if (!disposed && active == task) {
                     settle(task, "failed", "Could not prepare the PDF for printing.", false);
@@ -213,17 +206,13 @@ final class PdfPrint {
             });
             return;
         }
-        synchronized (task.fileLock) {
-            if (disposed || task.cancelled || active != task) {
-                staged.delete();
-                return;
-            }
-            task.stagedFile = staged;
-        }
-
         int pages;
         String error = null;
         try {
+            if (task.retired) {
+                PdfCache.release(staged);
+                return;
+            }
             pages = inspector.pageCount(staged);
             if (pages < 1) {
                 error = "This PDF has no pages to print.";
@@ -233,17 +222,13 @@ final class PdfPrint {
         } catch (SecurityException e) {
             pages = 0;
             error = "Encrypted PDFs cannot be printed.";
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
             pages = 0;
             error = "The PDF document cannot be printed.";
         }
 
-        if (disposed || task.cancelled || active != task) {
-            deleteTempFile(task);
-            return;
-        }
         if (error != null) {
-            deleteTempFile(task);
+            PdfCache.release(staged);
             final String failure = error;
             postOnMain(() -> {
                 if (!disposed && active == task) {
@@ -253,16 +238,20 @@ final class PdfPrint {
             return;
         }
 
+        synchronized (task.fileLock) {
+            if (task.retired) {
+                PdfCache.release(staged);
+                return;
+            }
+            task.stagedFile = staged;
+        }
         final int verifiedPages = pages;
         postOnMain(() -> presentPrepared(task, validated.jobTitle, validated.fileName, verifiedPages));
     }
 
     private void presentPrepared(Task task, String jobTitle, String fileName, int pageCount) {
         cancelTimeout(task);
-        if (disposed || active != task || task.cancelled) {
-            deleteTempFile(task);
-            return;
-        }
+        if (active != task) return;
         if (!foreground) {
             settle(task, "cancelled", "Printing cancelled.", false);
             return;
@@ -273,64 +262,23 @@ final class PdfPrint {
         }
 
         PrintCallbacks callbacks = new PrintCallbacks() {
-            @Override public boolean onLayout(boolean cancelled) {
-                if (disposed || task.cancelled || active != task || cancelled) {
-                    task.layoutCancelled = true;
-                    return false;
-                }
-                return true;
+            @Override public boolean isActive() {
+                return !task.retired;
             }
 
             @Override public WriteResult onWrite(OutputStream destination, BooleanSupplier cancelled) {
-                if (disposed || task.cancelled || active != task || cancelled.getAsBoolean()) {
-                    task.writeCancelled = true;
-                    return WriteResult.CANCELLED;
-                }
-                File source = task.stagedFile;
-                if (source == null || !source.isFile()) {
-                    task.writeFailed = true;
-                    return WriteResult.FAILED;
-                }
-                try (FileInputStream input = new FileInputStream(source)) {
-                    byte[] buffer = new byte[16384];
-                    int count;
-                    while ((count = input.read(buffer)) != -1) {
-                        if (disposed || task.cancelled || active != task || cancelled.getAsBoolean()) {
-                            task.writeCancelled = true;
-                            return WriteResult.CANCELLED;
-                        }
-                        destination.write(buffer, 0, count);
-                    }
-                    destination.flush();
-                    task.writeSucceeded = true;
-                    return WriteResult.COMPLETED;
-                } catch (IOException | RuntimeException e) {
-                    if (task.cancelled || cancelled.getAsBoolean()) {
-                        task.writeCancelled = true;
-                        return WriteResult.CANCELLED;
-                    }
-                    task.writeFailed = true;
-                    return WriteResult.FAILED;
-                } finally {
-                    if (disposed || task.cancelled || active != task) {
-                        deleteTempFile(task);
-                    }
-                }
+                return writeStagedPdf(task, destination, cancelled);
             }
 
-            @Override public void onWriteError() {
-                if (active == task) task.writeFailed = true;
-            }
-
-            @Override public void onFinish() {
-                postOnMain(() -> finishFromAdapter(task));
+            @Override public void onFinish(WriteResult lastWrite) {
+                main.post(() -> finishFromAdapter(task, lastWrite));
             }
         };
 
         try {
             PrintHandle handle = printHost.print(jobTitle, fileName, pageCount, callbacks);
             if (active != task) {
-                if (handle != null && task.cancelled) cancelHandle(handle);
+                cancelHandle(handle);
                 return;
             }
             if (handle == null) {
@@ -348,32 +296,54 @@ final class PdfPrint {
         }
     }
 
-    private void finishFromAdapter(Task task) {
+    private static WriteResult writeStagedPdf(Task task, OutputStream destination, BooleanSupplier cancelled) {
+        File source;
+        synchronized (task.fileLock) {
+            if (task.retired || cancelled.getAsBoolean()) return WriteResult.CANCELLED;
+            source = task.stagedFile;
+            if (source == null) return WriteResult.FAILED;
+            task.writers++;
+        }
+        try (FileInputStream input = new FileInputStream(source)) {
+            byte[] buffer = new byte[16384];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (task.retired || cancelled.getAsBoolean()) return WriteResult.CANCELLED;
+                destination.write(buffer, 0, count);
+            }
+            if (task.retired || cancelled.getAsBoolean()) return WriteResult.CANCELLED;
+            destination.flush();
+            return WriteResult.COMPLETED;
+        } catch (IOException | RuntimeException e) {
+            return task.retired || cancelled.getAsBoolean() ? WriteResult.CANCELLED : WriteResult.FAILED;
+        } finally {
+            synchronized (task.fileLock) {
+                task.writers--;
+            }
+            if (task.retired) deleteTempFile(task);
+        }
+    }
+
+    private void finishFromAdapter(Task task, WriteResult lastWrite) {
         if (disposed || active != task) return;
         PrintHandle handle = task.handle;
-        if (task.writeFailed) {
-            settle(task, "failed", "Could not write the PDF to the print service.", false);
-            return;
-        }
-        if (task.cancelled || task.layoutCancelled || task.writeCancelled || (handle != null && handle.isCancelled())) {
+        if (handle != null && handle.isCancelled()) {
             settle(task, "cancelled", "Printing cancelled.", false);
-            return;
-        }
-        if (handle != null && handle.isFailed()) {
+        } else if (handle != null && handle.isFailed()) {
             settle(task, "failed", "The print job failed.", false);
-            return;
-        }
-        if ((handle != null && handle.isSubmitted()) || (handle == null && task.writeSucceeded)) {
+        } else if (handle != null && handle.isSubmitted()) {
             settle(task, "completed", "Print job submitted.", false);
-            return;
+        } else if (lastWrite == WriteResult.FAILED) {
+            settle(task, "failed", "Could not write the PDF to the print service.", false);
+        } else {
+            settle(task, "cancelled", "Printing cancelled.", false);
         }
-        settle(task, "cancelled", "Printing cancelled.", false);
     }
 
     private void settle(Task task, String status, String message, boolean cancelHandle) {
         if (active != task) return;
         active = null;
-        if (!"completed".equals(status)) task.cancelled = true;
+        task.retired = true;
         cancelStaging(task);
         if (cancelHandle) cancelHandle(task.handle);
         deleteTempFile(task);
@@ -407,26 +377,13 @@ final class PdfPrint {
         }
     }
 
-    private File stageTempFile(byte[] bytes) throws IOException {
-        if (cacheDir == null) throw new IOException("No cache directory");
-        File staged = File.createTempFile("print-", ".pdf", cacheDir);
-        boolean ok = false;
-        try (FileOutputStream output = new FileOutputStream(staged)) {
-            output.write(bytes);
-            output.flush();
-            ok = true;
-            return staged;
-        } finally {
-            if (!ok) staged.delete();
-        }
-    }
-
     private static int inspectWithPdfRenderer(File stagedFile) throws IOException {
         ParcelFileDescriptor pfd = null;
         PdfRenderer renderer = null;
         try {
             pfd = ParcelFileDescriptor.open(stagedFile, ParcelFileDescriptor.MODE_READ_ONLY);
             renderer = new PdfRenderer(pfd);
+            pfd = null; // The renderer owns the descriptor after construction.
             return renderer.getPageCount();
         } finally {
             if (renderer != null) {
@@ -441,10 +398,9 @@ final class PdfPrint {
     private static void deleteTempFile(Task task) {
         synchronized (task.fileLock) {
             File file = task.stagedFile;
-            if (file != null) {
-                if (file.delete() || !file.exists()) {
-                    task.stagedFile = null;
-                }
+            if (file != null && task.writers == 0) {
+                task.stagedFile = null;
+                PdfCache.release(file);
             }
         }
     }
@@ -495,12 +451,9 @@ final class PdfPrint {
         final Object owner;
         final Consumer<JSONObject> settlement;
         final Object fileLock = new Object();
-        volatile File stagedFile;
-        volatile boolean cancelled;
-        volatile boolean layoutCancelled;
-        volatile boolean writeCancelled;
-        volatile boolean writeFailed;
-        volatile boolean writeSucceeded;
+        File stagedFile;
+        int writers;
+        volatile boolean retired;
         Runnable timeoutTask;
         Future<?> stageFuture;
         PrintHandle handle;
@@ -514,8 +467,14 @@ final class PdfPrint {
 
     private static final class AndroidPrintHost implements PrintHost {
         private final Context context;
+        private final Handler main;
+        private final Executor worker;
 
-        AndroidPrintHost(Context context) { this.context = context; }
+        AndroidPrintHost(Context context, Handler main, Executor worker) {
+            this.context = context;
+            this.main = main;
+            this.worker = worker;
+        }
 
         @Override public boolean isAvailable() { return available(context); }
 
@@ -523,10 +482,14 @@ final class PdfPrint {
             PrintManager manager = (PrintManager) context.getSystemService(Context.PRINT_SERVICE);
             if (manager == null) return null;
             PrintDocumentAdapter adapter = new PrintDocumentAdapter() {
+                private int pass;
+                private WriteResult lastWrite;
+
                 @Override public void onLayout(PrintAttributes oldAttributes, PrintAttributes newAttributes,
                         CancellationSignal cancellationSignal, LayoutResultCallback callback, Bundle extras) {
-                    boolean isCancelled = cancellationSignal != null && cancellationSignal.isCanceled();
-                    if (!callbacks.onLayout(isCancelled)) {
+                    pass++;
+                    lastWrite = null;
+                    if (!callbacks.isActive() || (cancellationSignal != null && cancellationSignal.isCanceled())) {
                         callback.onLayoutCancelled();
                         return;
                     }
@@ -540,28 +503,40 @@ final class PdfPrint {
 
                 @Override public void onWrite(PageRange[] pages, ParcelFileDescriptor destination,
                         CancellationSignal cancellationSignal, WriteResultCallback callback) {
-                    if (destination == null) {
-                        callbacks.onWriteError();
-                        callback.onWriteFailed("No print destination.");
-                        return;
-                    }
-                    try (FileOutputStream output = new FileOutputStream(destination.getFileDescriptor())) {
-                        WriteResult result = callbacks.onWrite(output, () -> cancellationSignal != null && cancellationSignal.isCanceled());
-                        if (result == WriteResult.COMPLETED) {
-                            callback.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES});
-                        } else if (result == WriteResult.CANCELLED) {
-                            callback.onWriteCancelled();
-                        } else {
-                            callback.onWriteFailed("Could not write the PDF.");
+                    int writePass = ++pass;
+                    lastWrite = null;
+                    BooleanSupplier cancelled = () -> !callbacks.isActive()
+                            || (cancellationSignal != null && cancellationSignal.isCanceled());
+                    try {
+                        worker.execute(() -> {
+                            WriteResult result = writeDestination(destination, callbacks, cancelled);
+                            main.post(() -> reportWrite(writePass, cancelled, result, callback));
+                        });
+                    } catch (RuntimeException e) {
+                        // A shut-down executor has no writer to take ownership of the descriptor.
+                        if (destination != null) {
+                            try { destination.close(); } catch (IOException | RuntimeException ignored) {}
                         }
-                    } catch (IOException | RuntimeException e) {
-                        callbacks.onWriteError();
+                        reportWrite(writePass, cancelled, WriteResult.FAILED, callback);
+                    }
+                }
+
+                private void reportWrite(int writePass, BooleanSupplier cancelled, WriteResult result,
+                        WriteResultCallback callback) {
+                    if (cancelled.getAsBoolean()) result = WriteResult.CANCELLED;
+                    if (writePass == pass) lastWrite = result;
+                    if (result == WriteResult.COMPLETED) {
+                        callback.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES});
+                    } else if (result == WriteResult.CANCELLED) {
+                        callback.onWriteCancelled();
+                    } else {
                         callback.onWriteFailed("Could not write the PDF.");
                     }
                 }
 
                 @Override public void onFinish() {
-                    callbacks.onFinish();
+                    pass++;
+                    callbacks.onFinish(lastWrite);
                 }
             };
             PrintJob job = manager.print(jobTitle, adapter, null);
@@ -574,6 +549,19 @@ final class PdfPrint {
                     return job.isQueued() || job.isStarted() || job.isCompleted() || job.isBlocked();
                 }
             };
+        }
+
+        private static WriteResult writeDestination(ParcelFileDescriptor destination, PrintCallbacks callbacks,
+                BooleanSupplier cancelled) {
+            try (ParcelFileDescriptor owned = destination) {
+                if (cancelled.getAsBoolean()) return WriteResult.CANCELLED;
+                if (owned == null) return WriteResult.FAILED;
+                try (FileOutputStream output = new FileOutputStream(owned.getFileDescriptor())) {
+                    return callbacks.onWrite(output, cancelled);
+                }
+            } catch (IOException | RuntimeException e) {
+                return WriteResult.FAILED;
+            }
         }
     }
 }
