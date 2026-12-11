@@ -144,6 +144,9 @@ func (request ServiceRequest) Validate() error {
 		}
 		return request.Brightness.Validate()
 	case request.BluetoothLE != nil:
+		if request.Commit {
+			return errors.New("nativeui: Bluetooth LE cannot commit editor state")
+		}
 		return request.BluetoothLE.Validate()
 	case request.Browser != nil:
 		return request.Browser.Validate()
@@ -427,10 +430,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 			}
 		}
 		if request.BluetoothLE != nil {
-			if outcome.BluetoothLE == nil {
+			result := outcome.BluetoothLE
+			if result == nil && (request.BluetoothLE.Operation == bluetoothle.Disconnect || request.BluetoothLE.Operation == bluetoothle.Write) {
+				result = &bluetoothle.Result{}
+			}
+			if result == nil {
 				return errors.New("nativeui: Bluetooth LE result is required")
 			}
-			if err := request.BluetoothLE.Accept(*outcome.BluetoothLE); err != nil {
+			if err := request.BluetoothLE.Accept(*result); err != nil {
 				return err
 			}
 		}

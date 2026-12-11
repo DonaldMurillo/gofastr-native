@@ -85,9 +85,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")
 		return
 	}
-	if definition.BluetoothLE != nil && session.contract.Renderer != "android" {
-		reply.Error = commandFailure("unsupported", "Bluetooth LE discovery requires the native Android renderer.")
-		return
+	if ble := definition.BluetoothLE; ble != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityBluetoothLE, ble.Operation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This Bluetooth LE operation is unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action for Bluetooth LE operations.")
+			return
+		}
 	}
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")

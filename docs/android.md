@@ -90,8 +90,9 @@ independent one-shot or periodic Go handlers. Declare their names with
   subscription.
 - [Keep-awake](#keep-awake) lets an explicit screen action prevent the display
   from timing out while that screen is in the foreground.
-- [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
-  for a foreground scan of advertised service UUIDs on Android 12+.
+- [Bluetooth LE discovery and GATT](#bluetooth-le-discovery) uses `--bluetooth-le`
+  for foreground discovery and bounded GATT sessions (`connect`, `disconnect`,
+  `read`, `write`, `read-notifications`) on Android 12+.
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
   availability independently. A visible activity observes a sensor only while
   Go has an active subscription for it. No build flag or permission is required.
@@ -379,23 +380,26 @@ status-bar icon flag on API 24 through 29.
 ## Bluetooth LE discovery
 
 Build with `--renderer native --bluetooth-le`. Check
-`contract.OperationSupport(nativeui.CapabilityBluetoothLE, bluetoothle.Scan)`
-before showing the scan action. Android advertises `bluetooth-le/v1` and its
-`scan` operation when the build opts in and the device has BLE hardware on
+`contract.OperationSupport(nativeui.CapabilityBluetoothLE, operation)` before
+showing a Bluetooth LE action (`bluetoothle.Scan`, `bluetoothle.Connect`,
+`bluetoothle.Disconnect`, `bluetoothle.Read`, `bluetoothle.Write`, or
+`bluetoothle.ReadNotifications`). Android advertises `bluetooth-le/v1` and its
+supported operations when the build opts in and the device has BLE hardware on
 API 31 or later. Discovery of support does not request permission or check
-whether the radio is on.
+whether the radio is on. Older renderers that advertise only `scan` continue to
+run scans while refusing GATT operations as `unsupported`.
 
-Return a `nativeui.ServiceRequest` from an explicit action and register the
-matching ID in the route's `Services` map:
+Return a `nativeui.ServiceRequest` from an explicit non-committing screen action
+and register the matching ID in the route's `Services` map:
 
 ```go
 return nativeui.Result{Service: &nativeui.ServiceRequest{
     ID: "find-heart-rate-monitor",
     BluetoothLE: &bluetoothle.Request{
-        Operation: bluetoothle.Scan,
-        ServiceUUIDs: []string{"0000180d-0000-1000-8000-00805f9b34fb"},
+        Operation:      bluetoothle.Scan,
+        ServiceUUIDs:   []string{"0000180d-0000-1000-8000-00805f9b34fb"},
         DurationMillis: 5000,
-        MaxResults: 8,
+        MaxResults:     8,
     },
 }}, nil
 ```
@@ -404,18 +408,40 @@ Supply 1 to 8 unique full lowercase service UUIDs, a duration from 1 to 15,000
 milliseconds, and a limit from 1 to 32 devices. A device qualifies when its
 advertisement lists any requested service UUID. The scan ends at the time or
 device limit. A `completed` result contains a device list, which can be empty.
-Each entry includes an opaque ID, matching service UUIDs and signal strength in
-dBm from the most recent matching observation. IDs are scoped to the app
-process and can change when an accessory rotates its advertised address.
+Each entry includes an opaque ID (`ble-...`), matching service UUIDs and signal
+strength in dBm from the most recent matching observation. IDs are scoped to the
+app process and can change when an accessory rotates its advertised address.
+Bluetooth MAC addresses are never passed to Go.
 
-The action can request the system Nearby devices permission. The build
-declares `BLUETOOTH_SCAN` with `neverForLocation`. Use this feature only for
-accessory discovery. Android can filter some beacons under this permission.
-`unsupported` means discovery is unavailable on the build or device.
-`failed` with a radio message means Bluetooth is off or unavailable.
-`denied` means the scan permission was denied or lost. Back, Cancel scan,
-backgrounding and loss of the owning screen release an active scan. A
-`cancelled` outcome carries no observations.
+After scanning a device, an explicit screen action can open a bounded foreground
+GATT session using its opaque `DeviceID`:
+
+- `connect` opens a GATT connection (`TimeoutMillis` up to 15,000 ms, optional
+  filter of up to 8 `ServiceUUIDs`) and returns an opaque process-scoped
+  `SessionID` (`bles-...`) plus up to 16 discovered services and up to 32
+  characteristic UUIDs per service. At most 4 GATT sessions can remain open at
+  once.
+- `read` and `write` transfer a single characteristic value of at most 512 bytes
+  on an active `SessionID` (`WithoutResponse` selects write-without-response).
+- `read-notifications` enables notifications or indications on one
+  characteristic's CCCD (`00002902-0000-1000-8000-00805f9b34fb`) for at most
+  15,000 ms or 32 notifications (each up to 512 bytes with a monotonic
+  `TimestampNanos`), then disables notifications before returning.
+- `disconnect` explicitly closes an active `SessionID` and releases OS GATT
+  resources.
+
+The build declares `BLUETOOTH_SCAN` with `neverForLocation` and
+`BLUETOOTH_CONNECT` only when `--bluetooth-le` is enabled. Scan actions can
+request `BLUETOOTH_SCAN`; GATT actions can request `BLUETOOTH_CONNECT`. Use this
+feature only for accessory discovery and communication. Android can filter some
+beacons under `BLUETOOTH_SCAN`. `unsupported` means Bluetooth LE is unavailable
+on the build or device. `failed` with a radio message means Bluetooth is off or
+unavailable. `denied` means the required Nearby devices permission was denied or
+lost. Back, Cancel scan, unexpected peripheral disconnect, timeout,
+backgrounding (`pause` / `stop`), loss of the owning screen, and activity
+disposal cancel in-flight work, disable active CCCD notifications, and close
+`BluetoothGatt` handles. Unsuccessful and `cancelled` outcomes carry no device
+or characteristic data.
 [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
 
 ## Clipboard

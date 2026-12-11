@@ -157,7 +157,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
-                if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
+                if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, BluetoothLE.operations());
                 else operations.remove(BluetoothLE.CAPABILITY);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 if (!handoffs.isEmpty()) operations.put(SystemHandoff.CAPABILITY, handoffs);
@@ -434,6 +434,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         try {
+            boolean bluetoothDowngraded = false;
             for (;;) {
                 JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
                 JSONObject error = result.optJSONObject("error");
@@ -449,6 +450,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
+                if (omitUnknownCapability(hello, "bluetooth-le/v1", message)) continue;
+                if (!bluetoothDowngraded
+                        && ("nativeui: invalid operation for capability \"bluetooth-le/v1\"".equals(message)
+                            || "nativeui: invalid operations for capability \"bluetooth-le/v1\"".equals(message))
+                        && operations.containsKey("bluetooth-le/v1")) {
+                    bluetoothDowngraded = true;
+                    hello.getJSONObject("operations").put("bluetooth-le/v1", new JSONArray(Collections.singletonList("scan")));
+                    continue;
+                }
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -467,6 +477,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("lifecycle/v1");
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
+            advertised.remove("bluetooth-le/v1");
             advertised.remove("background-jobs/v1");
             omitMotion(hello);
             omitWindowBrightness(hello);

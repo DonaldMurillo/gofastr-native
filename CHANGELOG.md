@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android apps built with `--bluetooth-le` can run bounded foreground
+  Bluetooth LE GATT operations (`connect`, `disconnect`, `read`, `write`, and
+  `read-notifications`) alongside `scan` under `device/bluetoothle` and
+  `bluetooth-le/v1` on Android 12 or later. GATT sessions use opaque
+  process-scoped IDs (`bles-...`), enforce 512-byte characteristic limits,
+  bound notification windows to 15 seconds / 32 events with automatic CCCD
+  cleanup, and declare `BLUETOOTH_CONNECT` only when `--bluetooth-le` is
+  enabled. See [Bluetooth LE discovery and GATT](docs/android.md#bluetooth-le-discovery).
 - Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
   operation using the Windows Network List Manager and default-route interface
   metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
