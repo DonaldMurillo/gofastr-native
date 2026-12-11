@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
@@ -13,6 +14,7 @@ import (
 
 type galleryGridRichTextFixtures struct {
 	GridInitial     string `json:"gridInitial"`
+	GridChild       string `json:"gridChild"`
 	GridReversed    string `json:"gridReversed"`
 	RichTextInitial string `json:"richTextInitial"`
 	RichTextRevised string `json:"richTextRevised"`
@@ -100,6 +102,13 @@ func buildGalleryGridRichTextFixtures(t *testing.T) galleryGridRichTextFixtures 
 		"route":      "/lists/grid",
 	})
 
+	gridChildWire, _ := cmd(map[string]any{
+		"version":    1,
+		"kind":       "open",
+		"connection": conn,
+		"route":      "/lists/rows/3",
+	})
+
 	richInitialWire, richOpen := cmd(map[string]any{
 		"version":    1,
 		"kind":       "open",
@@ -133,6 +142,7 @@ func buildGalleryGridRichTextFixtures(t *testing.T) galleryGridRichTextFixtures 
 	return galleryGridRichTextFixtures{
 		GridInitial:     gridInitialWire,
 		GridReversed:    gridReversedWire,
+		GridChild:       gridChildWire,
 		RichTextInitial: richInitialWire,
 		RichTextRevised: richRevisedWire,
 	}
@@ -141,7 +151,10 @@ func buildGalleryGridRichTextFixtures(t *testing.T) galleryGridRichTextFixtures 
 func writeGalleryGridRichTextFixtures(t *testing.T, dir string) string {
 	t.Helper()
 	fixtures := buildGalleryGridRichTextFixtures(t)
-	data, err := json.Marshal(fixtures)
+	data, err := json.Marshal(struct {
+		galleryGridRichTextFixtures
+		Collection map[string]string `json:"collection"`
+	}{fixtures, buildGridCollectionFixtures(t)})
 	if err != nil {
 		t.Fatalf("marshal gallery fixtures: %v", err)
 	}
@@ -150,6 +163,139 @@ func writeGalleryGridRichTextFixtures(t *testing.T, dir string) string {
 		t.Fatalf("write gallery fixtures: %v", err)
 	}
 	return path
+}
+
+// buildGridCollectionFixtures opens grid variants through the runtime and
+// checks that a grid with swipe actions is refused at that same boundary.
+func buildGridCollectionFixtures(t *testing.T) map[string]string {
+	t.Helper()
+	render := func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		query := strings.TrimSpace(request.Values["q"])
+		if request.Values != nil {
+			request.Values["q"] = query
+		}
+		stock := request.Values["stock"]
+		if stock == "" {
+			stock = "false"
+		}
+		page := request.Values["page"]
+		list := &nativeui.List{
+			Grid: &nativeui.GridLayout{Columns: 2}, SearchKey: "q", Empty: "No tiles here.",
+			Filters:   []nativeui.Field{{Key: "stock", Label: "In stock", Kind: "toggle", Value: stock}},
+			Selection: &nativeui.Selection{Key: "selected"},
+			Paging:    &nativeui.Paging{Key: "page", Label: "Load More"},
+		}
+		if query != "none" {
+			list.Rows = []nativeui.Row{{ID: "a", Title: "Alpha"}, {ID: "b", Title: "Beta", Destination: "/child"}}
+		}
+		if page == "" {
+			list.Paging.Next = "more"
+		} else {
+			list.Rows = append(list.Rows, nativeui.Row{ID: "c", Title: "Gamma"})
+		}
+		if request.Route == "/invalid" {
+			list.Rows[1].LeadingActions = []nativeui.RowAction{{ID: "pin", Label: "Pin"}}
+			list.Rows[1].TrailingActions = []nativeui.RowAction{{ID: "archive", Label: "Archive"}}
+		}
+		return nativeui.Screen{Route: request.Route, Title: "Tiles", List: list,
+			Actions: []nativeui.Action{{ID: "save", Label: "Save selection", Primary: true}}}, nil
+	}
+	save := func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil }
+	actions := map[string]nativeui.Handle{"save": save, "pin": save, "archive": save}
+	app, err := nativeui.New("/collection",
+		nativeui.Route{Path: "/collection", Screen: render, Actions: actions},
+		nativeui.Route{Path: "/invalid", Screen: render, Actions: actions},
+		nativeui.Route{Path: "/child", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Child", Text: "Child"}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := func(command nativeui.Command) (string, nativeui.Reply) {
+		t.Helper()
+		command.Version = 1
+		raw, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := rt.CommandJSON(t.Context(), string(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply nativeui.Reply
+		if err := json.Unmarshal([]byte(wire), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return wire, reply
+	}
+	_, hello := cmd(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityGrid:       nativeui.SupportAvailable,
+		},
+	}})
+	if hello.Error != nil || hello.Connection == "" {
+		t.Fatalf("hello: %+v", hello)
+	}
+	open := func(route string, values map[string]string) (string, nativeui.Reply) {
+		return cmd(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: route, Values: values})
+	}
+	fixtures := make(map[string]string)
+	for _, tc := range []struct {
+		name   string
+		route  string
+		values map[string]string
+	}{
+		{"initial", "/collection", nil},
+		{"page", "/collection", map[string]string{"page": "more"}},
+		{"search", "/collection", map[string]string{"q": "  fruit  "}},
+		{"filter", "/collection", map[string]string{"q": "fruit", "stock": "true"}},
+		{"empty", "/collection", map[string]string{"q": "none"}},
+		{"child", "/child", nil},
+	} {
+		wire, reply := open(tc.route, tc.values)
+		if reply.Error != nil || reply.Screen == nil || reply.Instance == "" {
+			t.Fatalf("open %s: %s", tc.name, wire)
+		}
+		fixtures[tc.name] = wire
+		if tc.name == "empty" {
+			if !strings.Contains(wire, `"rows":[]`) {
+				t.Fatalf("runtime did not normalize empty rows: %s", wire)
+			}
+			// The current runtime normalizes nil slices before encoding. Marshal
+			// the same Go reply with nil rows to exercise the nullable wire shape.
+			reply.Screen.List.Rows = nil
+			raw, err := json.Marshal(reply)
+			if err != nil || !strings.Contains(string(raw), `"rows":null`) {
+				t.Fatalf("marshal null rows: %v %s", err, raw)
+			}
+			fixtures["emptyNull"] = string(raw)
+		}
+	}
+	wire, rejected := open("/invalid", nil)
+	if rejected.Error == nil || rejected.Instance != "" || rejected.Screen != nil {
+		t.Fatalf("runtime admitted swipe actions on grid rows: %s", wire)
+	}
+	// Feed the rejected definition to the renderer only as negative input.
+	invalid, err := render(t.Context(), nativeui.Request{Route: "/invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(nativeui.Reply{Version: 1, Instance: "invalid", Screen: &invalid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtures["rejected"] = string(raw)
+	return fixtures
+}
+
+func TestAppKitGridCollectionRuntime(t *testing.T) {
+	buildGridCollectionFixtures(t)
 }
 
 // TestAppKitGalleryGridAndRichTextNegotiation runs on all platforms to confirm
@@ -193,6 +339,8 @@ const gridRichTextChecks = `
 private struct GalleryGridRichTextFixtures: Decodable {
     let gridInitial: String
     let gridReversed: String
+    let gridChild: String
+    let collection: [String: String]
     let richTextInitial: String
     let richTextRevised: String
 }
@@ -269,9 +417,7 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
     defer { gridWindow.orderOut(nil) }
 
     var openedRows: [String] = []
-    var rowActionsRun: [String] = []
     gridPane.onOpen = { openedRows.append($0.id ?? "") }
-    gridPane.onRowAction = { rowActionsRun.append(($0.id ?? "") + ":" + $1.id) }
     gridPane.show(gridSession)
     gridWindow.layoutIfNeeded()
     gridPane.gridView.reflow()
@@ -376,6 +522,7 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
     // Focus preservation by stable tile ID across Reverse order refresh AND resize reflow.
     expect(gridPane.gridView.focusTile(id: "apples"), "focus apples before refresh")
     let reversedSession = MacSession(instance: reversedReply.instance!, screen: reversedScreen, editor: nil)
+    reversedSession.keepGridState(from: gridSession)
     gridPane.show(reversedSession)
     gridWindow.layoutIfNeeded()
     expect(gridPane.gridView.tiles.map(\.tileID) == ["lemons", "figs", "oranges", "apples", "plums", "pears"], "reversed tiles render in row-major order")
@@ -391,23 +538,23 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
     // Selection pruning of removed/disabled IDs on refresh + focus fallback when focused tile becomes disabled.
     let prunedScreen = try decodeReply(#"{"version":1,"instance":"gp1","screen":{"route":"/lists/grid","title":"Fruit grid","list":{"grid":{"columns":3},"selection":{"key":"selected","maximum":3},"rows":[{"id":"lemons","title":"Lemons","destination":"/lists/rows/6"},{"id":"figs","title":"Figs","disabled":true},{"id":"apples","title":"Apples","disabled":true}]}}}"#).screen!
     let prunedSession = MacSession(instance: "gp1", screen: prunedScreen, editor: nil)
+    prunedSession.keepGridState(from: reversedSession)
     gridPane.show(prunedSession)
     expect(gridPane.selectedRows.isEmpty, "removed (pears) and newly disabled (figs) IDs are pruned from selection")
     expect(prunedSession.values["selected"] == "[]", "pruned empty selection syncs to session values")
     expect(gridPane.gridView.focusedTileID == "lemons", "focus falls back from newly disabled apples to enabled lemons")
 
-    // Single selection (maximum == 1), explicit tile actions, badge, header/footer, non-selectable click activation, empty state, and 128-tile cap.
-    let actionGridScreen = try decodeReply(#"{"version":1,"instance":"ga1","screen":{"route":"/custom-grid","title":"Assets","list":{"grid":{"columns":2},"header":"Library","footer":"3 assets","selection":{"key":"pick","selected":["a"],"maximum":1},"rows":[{"id":"a","title":"Alpha","subtitle":"Vector","metadata":"SVG","destination":"/assets/a","trailingActions":[{"id":"archive","label":"Archive","role":"destructive"}]},{"id":"b","title":"Beta","subtitle":"Raster","metadata":"PNG","destination":"/assets/b","leadingActions":[{"id":"pin","label":"Pin"}]},{"id":"c","title":"Gamma","disabled":true,"trailingActions":[{"id":"archive","label":"Archive"}]}]}}}"#).screen!
-    let actionSession = MacSession(instance: "ga1", screen: actionGridScreen, editor: nil)
-    gridPane.show(actionSession)
+    // Single selection (maximum == 1), badge, header/footer, non-selectable click activation, empty state, and 128-tile cap.
+    let singleGridScreen = try decodeReply(#"{"version":1,"instance":"ga1","screen":{"route":"/custom-grid","title":"Assets","list":{"grid":{"columns":2},"header":"Library","footer":"3 assets","selection":{"key":"pick","selected":["a"],"maximum":1},"rows":[{"id":"a","title":"Alpha","subtitle":"Vector","metadata":"SVG","destination":"/assets/a"},{"id":"b","title":"Beta","subtitle":"Raster","metadata":"PNG","destination":"/assets/b"},{"id":"c","title":"Gamma","disabled":true}]}}}"#).screen!
+    let singleSession = MacSession(instance: "ga1", screen: singleGridScreen, editor: nil)
+    gridPane.show(singleSession)
     expect(gridPane.selectedRows.map(\.id) == ["a"], "initial single selection from list.selection.selected")
-    expect(actionSession.values["pick"] == #"["a"]"#, "initial single selection synced")
+    expect(singleSession.values["pick"] == #"["a"]"#, "initial single selection synced")
     expect(gridPane.gridView.tile(id: "a")!.badgeText == "SVG", "metadata badge displayed on tile")
-    expect(gridPane.gridView.tile(id: "a")!.inlineActionButtons.count == 1, "explicit tile action button mounted")
     expect(gridPane.gridView.toggleSelection(tileID: "b"), "single selection switches from a to b")
-    expect(gridPane.selectedRows.map(\.id) == ["b"] && actionSession.values["pick"] == #"["b"]"#, "single selection replaces previous choice")
+    expect(gridPane.selectedRows.map(\.id) == ["b"] && singleSession.values["pick"] == #"["b"]"#, "single selection replaces previous choice")
     expect(gridPane.gridView.toggleSelection(tileID: "b"), "single selection toggles off on second press")
-    expect(gridPane.selectedRows.isEmpty && actionSession.values["pick"] == "[]", "single selection clears to empty")
+    expect(gridPane.selectedRows.isEmpty && singleSession.values["pick"] == "[]", "single selection clears to empty")
 
     // Header and footer visibility on grid screen.
     expect(mediaViews(NSTextField.self, in: gridPane.view).contains { !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == "Library" }, "grid header is visible")
@@ -421,23 +568,11 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
     tileA.mouseDown(with: makeMouseEvent(clickCount: 2))
     expect(openedRows.count == openedBeforeDouble + 1 && openedRows.last == "a", "double click activates selectable tile destination")
 
-    // Explicit tile actions via inline button & context menu + disabled refusal.
-    let pinButton = gridPane.gridView.tile(id: "b")!.inlineActionButtons[0]
-    pinButton.performClick(nil)
-    expect(rowActionsRun == ["b:pin"], "inline tile action button dispatches row action")
-    expect(!gridPane.gridView.triggerRowAction(tileID: "c", actionID: "archive"), "disabled tile refuses row action")
-    let tileMenu = gridPane.gridView.tile(id: "a")!.menu!
-    gridPane.gridView.menuNeedsUpdate(tileMenu)
-    let archiveIndex = tileMenu.items.firstIndex { $0.title == "Archive" }!
-    tileMenu.performActionForItem(at: archiveIndex)
-    expect(rowActionsRun == ["b:pin", "a:archive"], "context menu dispatches tile action by ID")
-
     // Busy / modal gating via canInteract.
     var allowGrid = false
     gridPane.canInteract = { allowGrid }
     expect(!gridPane.gridView.toggleSelection(tileID: "a"), "canInteract=false blocks selection")
     expect(!gridPane.gridView.activateTile(id: "a"), "canInteract=false blocks tile activation")
-    expect(!gridPane.gridView.triggerRowAction(tileID: "b", actionID: "pin"), "canInteract=false blocks tile actions")
     expect(gridPane.gridView.moveFocus(.right) == nil, "canInteract=false blocks arrow focus movement")
     expect(!gridPane.gridView.tile(id: "a")!.accessibilityPerformPress(), "canInteract=false blocks VO press")
     let blockedMenu = gridPane.gridView.tile(id: "a")!.menu!
@@ -455,12 +590,6 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
     expect(openedRows.count == openedBeforeNav + 1 && openedRows.last == "d1", "single click activates non-selectable tile destination")
     expect(d1.accessibilityPerformPress(), "non-selectable tile activates destination on VO press")
     expect(openedRows.count == openedBeforeNav + 2 && openedRows.last == "d1", "VO press dispatches onOpen")
-
-    // Empty grid state.
-    let emptyGridScreen = try decodeReply(#"{"version":1,"instance":"ge1","screen":{"route":"/empty-grid","title":"Empty","list":{"grid":{"columns":3},"empty":"No tiles here.","rows":[]}}}"#).screen!
-    gridPane.show(MacSession(instance: "ge1", screen: emptyGridScreen, editor: nil))
-    expect(gridPane.gridView.tiles.isEmpty, "empty grid has zero tiles")
-    expect(mediaViews(NSTextField.self, in: gridPane.view).contains { !$0.isHidden && $0.stringValue == "No tiles here." }, "empty grid displays list.empty")
 
     // 128-tile cap.
     let manyRows = (0..<140).map { #"{"id":"t\#($0)","title":"Tile \#($0)"}"# }.joined(separator: ",")
@@ -558,10 +687,11 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
         case "hello":
             return try reply(["connection": "conn-grid"])
         case "open":
-            if input["route"] as? String == "/lists/grid" {
-                return detailGridJSON
+            switch input["route"] as? String {
+            case "/lists/grid": return detailGridJSON
+            case "/lists/rows/3": return fixtures.gridChild
+            default: return rootListJSON
             }
-            return rootListJSON
         case "action":
             return try reply(["response": ["version": 1]])
         case "complete":
@@ -589,11 +719,107 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
     let mountedGrid = mediaViews(MacGridView.self, in: host.contentView!).first { !$0.isHidden }!
     expect(mountedGrid.toggleSelection(tileID: "pears"), "select pears in mounted detail grid")
     expect(mountedGrid.toggleSelection(tileID: "figs"), "select figs in mounted detail grid")
+    expect(mountedGrid.focusTile(id: "apples"), "focus apples before opening its detail")
+    mountedGrid.tile(id: "apples")!.keyDown(with: makeKeyEvent(36, characters: "\r"))
+    awaitUI("child replaces the detail grid") {
+        mountedGrid.isHidden && host.toolbar?.items.contains { $0.label == "Back" } == true
+    }
+    renderer.goBack(nil)
+    awaitUI("Back shows the retained detail grid") { !mountedGrid.isHidden && mountedGrid.tiles.count == 6 }
+    expect(mountedGrid.selectedIDs == ["pears", "figs"], "Back restores changed selection from the retained session")
+    expect(mountedGrid.focusedTileID == "apples", "Back restores the retained session's focused tile")
+    expect(host.firstResponder === mountedGrid.tile(id: "apples"), "Back restores keyboard focus to the retained tile")
     awaitUI("Reverse order toolbar item appears") { host.toolbar?.items.contains { $0.label == "Reverse order" } == true }
     let reverseItem = host.toolbar!.items.first { $0.label == "Reverse order" }!
     expect(NSApp.sendAction(reverseItem.action!, to: reverseItem.target, from: reverseItem), "invoke Reverse order")
     awaitUI("action submits detail grid selection") { !log.matching("action").isEmpty }
     let submittedValues = (log.matching("action")[0]["values"] as? [String: String]) ?? [:]
     expect(submittedValues["selected"] == #"["figs","pears"]"#, "detail grid action carries selected tile IDs")
+}
+
+func checkEmptyGrid(_ fixtures: [String: String]) throws {
+    for key in ["empty", "emptyNull"] {
+        let reply = try decodeReply(fixtures[key]!)
+        let pane = MacPaneController(column: .detail)
+        let session = MacSession(instance: reply.instance!, screen: reply.screen!, editor: nil)
+        pane.show(session)
+        expect(!pane.gridView.isHidden && pane.gridView.tiles.isEmpty, "Go \(key) reply renders a grid with zero tiles")
+        expect(mediaViews(NSTextField.self, in: pane.view).contains {
+            !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == "No tiles here."
+        }, "Go \(key) reply displays list.empty")
+    }
+}
+
+func checkRejectedGridActions(_ fixtures: [String: String]) throws {
+    let reply = try decodeReply(fixtures["rejected"]!)
+    let pane = MacPaneController(column: .detail)
+    let session = MacSession(instance: reply.instance!, screen: reply.screen!, editor: nil)
+    pane.show(session)
+    let tile = pane.gridView.tile(id: "b")!
+    expect(mediaViews(NSButton.self, in: tile).isEmpty, "grid exposes no inline swipe actions")
+    let menu = tile.menu!
+    pane.gridView.menuNeedsUpdate(menu)
+    expect(menu.items.map(\.title) == ["Open"], "grid menu offers destination activation only")
+}
+
+func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
+    let log = FileWireLog()
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/collection" }, command: { wire in
+        let input = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        log.record(input)
+        switch input["kind"] as? String {
+        case "hello":
+            return #"{"version":1,"connection":"collection"}"#
+        case "open":
+            if input["route"] as? String == "/child" { return fixtures["child"]! }
+            let values = (input["values"] as? [String: String]) ?? [:]
+            if values["stock"] == "true" { return fixtures["filter"]! }
+            if values["q"] == "  fruit  " { return fixtures["search"]! }
+            if values["page"] == "more" { return fixtures["page"]! }
+            return fixtures["initial"]!
+        case "action", "complete":
+            return #"{"version":1,"response":{"version":1}}"#
+        default:
+            return #"{"version":1}"#
+        }
+    })
+    let renderer = GofastrMacRenderer(backend: backend)
+    renderer.start(directory: dir.path, title: "Collection")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer { host.orderOut(nil); renderer.stop() }
+    let split = host.contentViewController as! NSSplitViewController
+    let pane = split.splitViewItems[1].viewController as! MacPaneController
+    let grid = pane.gridView
+    awaitUI("content grid opens") { grid.tiles.count == 2 }
+    expect(grid.toggleSelection(tileID: "b"), "select a tile whose destination opens in detail")
+    awaitUI("selected tile opens its detail") { log.matching("open").contains { $0["route"] as? String == "/child" } }
+    let more = mediaViews(NSButton.self, in: pane.view).first { $0.title == "Load More" }!
+    more.performClick(nil)
+    awaitUI("next page opens") { grid.tiles.count == 3 }
+    expect(grid.selectedIDs == ["b"], "paging with the same search and filter preserves selection")
+    let search = host.toolbar!.items.compactMap { $0 as? NSSearchToolbarItem }.first!.searchField
+    search.stringValue = " "
+    expect(NSApp.sendAction(search.action!, to: search.target, from: search), "submit equivalent search")
+    awaitUI("equivalent search resets the page") { grid.tiles.count == 2 }
+    expect(grid.selectedIDs == ["b"], "equivalent rendered query preserves selection")
+
+    search.stringValue = "  fruit  "
+    expect(NSApp.sendAction(search.action!, to: search.target, from: search), "submit changed search")
+    awaitUI("changed search opens") { pane.screen?.values?["q"] == "fruit" }
+    expect(grid.tile(id: "b") != nil && grid.selectedIDs.isEmpty, "changed search clears overlapping selection with detail still open")
+    expect(grid.focusedTileID == "a", "changed search starts focus in the new results")
+    expect(grid.toggleSelection(tileID: "b"), "select the overlapping tile in the new query")
+
+    let filter = host.toolbar!.items.compactMap { $0 as? NSMenuToolbarItem }.first { $0.label == "Filter" }!
+    let choice = filter.menu.items.first { ($0.representedObject as? [String]) == ["stock", "true"] }!
+    expect(NSApp.sendAction(choice.action!, to: choice.target, from: choice), "change filter")
+    awaitUI("changed filter opens") { pane.screen?.values?["stock"] == "true" }
+    expect(grid.tile(id: "b") != nil && grid.selectedIDs.isEmpty, "changed filter clears overlapping selection")
+    let save = host.toolbar!.items.first { $0.label == "Save selection" }!
+    expect(NSApp.sendAction(save.action!, to: save.target, from: save), "submit screen action after filtering")
+    awaitUI("screen action submits filtered collection") { !log.matching("action").isEmpty }
+    let submitted = log.matching("action")[0]["values"] as? [String: String]
+    expect(submitted?["selected"] == "[]" && submitted?["q"] == "fruit" && submitted?["stock"] == "true",
+        "screen action gets the new canonical query and empty selection")
 }
 `

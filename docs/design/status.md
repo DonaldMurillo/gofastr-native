@@ -1616,18 +1616,21 @@ row-major order inside a scrollable container, clamping columns (1–6) to pane
 width on resize, with title/subtitle/badge content, header/footer and empty
 states, single and multi selection synced into screen action values, removed
 and disabled ID pruning on refresh, arrow-key and Home/End focus movement
-skipping disabled tiles, click/Return activation, explicit tile actions,
-accessible tile labels and descriptions, stable-ID focus restoration across
-refreshes and reflows, and busy/modal interaction gating. Read-only rich text
-(`Screen.RichText`, `GofastrMacRichText.swift`) decodes literal UTF-8 spans
-safely (skipping malformed entries), applies bold system font runs across
-coalesced UTF-16 ranges without interpreting HTML or Markdown, mounts a
-read-only selectable `NSTextView` with automatic link and data detection
+skipping disabled tiles, click/Return activation, accessible tile labels and
+descriptions, stable-ID selection and focus across same-query refreshes,
+reflows and Back navigation, and busy/modal interaction gating.
+Read-only rich text (`Screen.RichText`, `GofastrMacRichText.swift`) decodes
+literal UTF-8 spans safely (skipping malformed entries), applies bold system
+font runs across coalesced UTF-16 ranges without interpreting HTML or Markdown,
+mounts a read-only selectable `NSTextView` with automatic link and data detection
 disabled, skips redundant re-binds on unchanged spans, and restores clamped
 selection across in-place refreshes.
-Checked in `TestRendererCompilesAndDecides`, `TestAppKitGalleryGridAndRichTextNegotiation`,
-and `cmd/gofastr-native` `TestInspect*` against Go-marshaled Gallery
-`/lists/grid` and `/gallery/rich-text` screens on Apple silicon macOS.
+Checked on Apple silicon macOS in `TestRendererCompilesAndDecides`,
+`TestAppKitGalleryGridAndRichTextNegotiation`, and
+`TestAppKitGridCollectionRuntime`. The fixtures cover Go-marshaled Gallery
+grid and rich-text screens, empty grid rows encoded as an empty array and
+as null, canonical search and filter changes with overlapping IDs, paging,
+push and Back, and runtime rejection of grid swipe actions.
 NOT RUN for AppKit collection grids and rich text: interactive macOS AppKit
 Gallery runs, VoiceOver checks, and Intel Mac runtime checks.
 

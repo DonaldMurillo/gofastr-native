@@ -147,11 +147,10 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             return self.canSelectRows?() != false
         }
         gridView.onOpen = { [weak self] row in self?.onOpen?(row) }
-        gridView.onRowAction = { [weak self] row, action in self?.onRowAction?(row, action) }
+        gridView.onFocusChange = { [weak self] id in self?.currentSession?.gridState?.focusedTileID = id }
         gridView.onSelectionChange = { [weak self] rows in
             guard let self else { return }
-            self.selectedIDs = rows.compactMap(\.id)
-            self.syncSelectionToSession(rows)
+            self.syncGridSelection()
             if self.column == .content {
                 self.onSelectRows?(rows)
             }
@@ -252,9 +251,11 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         loadViewIfNeeded()
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
-        let sameGrid = self.screen?.route == screen.route && self.screen?.list?.grid != nil && screen.list?.grid != nil
         let sameRichText = self.screen?.route == screen.route && self.screen?.richText != nil && screen.richText != nil
         let sameForm = instance == session.instance && form != nil
+        if let previous = currentSession, previous !== session {
+            previous.gridState?.restoreKeyboardFocus = gridView.hasKeyboardFocus
+        }
         currentSession = session
         instance = session.instance
         showMedia(session)
@@ -286,9 +287,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
                 rows = Array(list.rows.prefix(MacGridMetrics.maxTiles))
                 scroll.isHidden = true
                 gridView.isHidden = false
-                gridView.configure(list: list, grid: grid, keepState: sameGrid)
-                selectedIDs = gridView.selectedIDs
-                syncSelectionToSession(gridView.selectedRows)
+                gridView.configure(list: list, grid: grid, state: session.gridState)
+                syncGridSelection()
                 message.stringValue = list.empty ?? ""
                 message.isHidden = !rows.isEmpty || message.stringValue.isEmpty || !media.isHidden
                 return
@@ -387,8 +387,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         loadViewIfNeeded()
         if screen?.list?.grid != nil {
             gridView.select(route: route)
-            selectedIDs = gridView.selectedIDs
-            syncSelectionToSession(gridView.selectedRows)
+            syncGridSelection()
             return
         }
         selecting = true
@@ -413,6 +412,12 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             return gridView.selectedRows
         }
         return table.selectedRowIndexes.filter { rows.indices.contains($0) }.map { rows[$0] }
+    }
+
+    private func syncGridSelection() {
+        selectedIDs = gridView.selectedIDs
+        currentSession?.gridState = MacGridState(selectedIDs: gridView.selectedIDs, focusedTileID: gridView.focusedTileID)
+        syncSelectionToSession(gridView.selectedRows)
     }
 
     private func syncSelectionToSession(_ selected: [MacRow]) {
