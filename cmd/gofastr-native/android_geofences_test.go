@@ -131,7 +131,7 @@ func TestAndroidGeofencesWiring(t *testing.T) {
 		`boolean canObserveGeofences = eventSource && reply.optBoolean("geofenceEvents") && geofences && hasOperation(locationOps, Geofences.OBSERVE);`,
 		`services.setGeofenceRelay(geofenceRelay);`,
 		`geofenceWaits.shutdown();`,
-		`                boolean admittedAction = f==current && actionGeneration==foregroundGeneration;`,
+		`        boolean admittedAction = f==current && actionGeneration==foregroundGeneration;`,
 	} {
 		if !strings.Contains(activity, want) {
 			t.Errorf("GofastrActivity missing %q", want)
