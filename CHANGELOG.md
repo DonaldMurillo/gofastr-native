@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
 - Native Android builds can opt into multi-page camera document scanning with
   `--android-document-scan` (requires `--renderer native` and enabled camera
   access). Go screens discover `scan-document` under `files/v1`, request up to
