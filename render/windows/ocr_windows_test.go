@@ -58,6 +58,149 @@ func editSelection(edit uintptr) (uint32, uint32) {
 	return start, end
 }
 
+func TestMultiWindowCloseDuringOCR(t *testing.T) {
+	sample, err := os.ReadFile("../../examples/gallery/gallery/testdata/ocr.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"secondary", "primary"} {
+		for _, recognizing := range []bool{true, false} {
+			mode := "busy command"
+			if recognizing {
+				mode = "OCR"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				var outcomes []nativeui.EffectStatus
+				appDef, err := nativeui.New("/", nativeui.Route{
+					Path: "/",
+					Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+						return nativeui.Screen{
+							Title: "Editor",
+							Form: &nativeui.Form{Fields: []nativeui.Field{
+								{Key: "body", Kind: "text", Label: "Text", Value: "saved"},
+							}},
+							Actions: []nativeui.Action{{ID: ocr.Recognize, Label: "Recognize text"}},
+						}, nil
+					},
+					Actions: map[string]nativeui.Handle{
+						ocr.Recognize: func(context.Context, nativeui.Request) (nativeui.Result, error) {
+							doc := files.Document{Name: "sample.png", MediaType: "image/png", Data: sample}
+							return nativeui.Result{Service: &nativeui.ServiceRequest{
+								ID: ocr.Recognize, OCR: &ocr.Request{Operation: ocr.Recognize, Image: doc},
+							}}, nil
+						},
+					},
+					Services: map[string]nativeui.ServiceRespond{
+						ocr.Recognize: func(_ context.Context, _ nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
+							outcomes = append(outcomes, outcome.Status)
+							return nativeui.Result{}, nil
+						},
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt, err := nativeui.NewRuntime(appDef, nativeui.RuntimeOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				app := App{Name: "Editor", Root: appDef.Root, Start: func(string) error { return nil }, Stop: func() error { return nil },
+					Command: func(payload string) (string, error) { return rt.CommandJSON(t.Context(), payload) },
+				}
+				main, second := &window{app: app}, &window{app: app}
+				windows := &appWindows{main: main, secondary: second}
+				target := second
+				if name == "primary" {
+					target = main
+				}
+				started := make(chan context.Context, 1)
+				posted := make(chan func(), 1)
+				workerLifetime, stopWorker := context.WithCancel(t.Context())
+				t.Cleanup(func() {
+					stopWorker()
+					target.ocrWorkers.Wait()
+				})
+				prompts := 0
+				holdReply := false
+				for _, w := range []*window{main, second} {
+					w.appWindows = windows
+					surface := &portableOCRSurface{t: t}
+					if w == target {
+						surface.ask = func(nativeframe.LeavePrompt) string {
+							prompts++
+							if !slices.Equal(outcomes, []nativeui.EffectStatus{nativeui.EffectCancelled}) {
+								t.Errorf("draft prompt preceded OCR cancellation: %v", outcomes)
+							}
+							return "" // Keep Editing.
+						}
+						surface.services.RecognizeText = ocrService(func() bool { return true }, workerLifetime, &w.ocrWorkers,
+							func(apply func()) { posted <- apply },
+							func(ctx context.Context, _ ocr.Request) (ocr.Result, error) {
+								started <- ctx
+								<-ctx.Done()
+								return ocr.Result{}, ctx.Err()
+							})
+					}
+					w.controller = nativeframe.NewController(renderer, app, surface, func(work func() func()) {
+						apply := work()
+						if w != target || !holdReply {
+							apply()
+						}
+					})
+					t.Cleanup(func() {
+						if err := w.controller.Shutdown(); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				main.controller.Start(t.TempDir())
+				second.controller.Connect("/", func(err error) {
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+				if !main.controller.Started() || !second.controller.Started() {
+					t.Fatal("controllers did not start")
+				}
+				if recognizing {
+					target.controller.Edit(0, "body", "unsaved draft")
+				}
+				holdReply = !recognizing
+				target.controller.Action(0, ocr.Recognize)
+				if !target.controller.Busy() || target.controller.RecognizingText() != recognizing {
+					t.Fatalf("before close: busy=%t recognizing=%t", target.controller.Busy(), target.controller.RecognizingText())
+				}
+				var workerCtx context.Context
+				if recognizing {
+					select {
+					case workerCtx = <-started:
+					case <-time.After(5 * time.Second):
+						t.Fatal("OCR worker did not start")
+					}
+				}
+				target.requestClose()
+				if !recognizing {
+					if main.closing || second.closing || windows.quitting || prompts != 0 {
+						t.Fatal("close advanced while a command was busy")
+					}
+					return
+				}
+				if !errors.Is(workerCtx.Err(), context.Canceled) || target.controller.RecognizingText() {
+					t.Fatalf("close left OCR running: worker error=%v recognizing=%t", workerCtx.Err(), target.controller.RecognizingText())
+				}
+				(<-posted)()
+				state, ok := target.controller.State(0)
+				if prompts != 1 || target.closing || target.checkingClose || windows.quitting ||
+					second.closing != (target == main) || !ok || !state.Dirty || state.Values["body"] != "unsaved draft" ||
+					!slices.Equal(outcomes, []nativeui.EffectStatus{nativeui.EffectCancelled}) {
+					t.Fatalf("close after OCR: prompts=%d primary closed=%t secondary closed=%t quitting=%t outcomes=%v state=%+v",
+						prompts, main.closing, second.closing, windows.quitting, outcomes, state)
+				}
+			})
+		}
+	}
+}
+
 func TestWindowOCRControlled(t *testing.T) {
 	sample, err := os.ReadFile("../../examples/gallery/gallery/testdata/ocr.png")
 	if err != nil {

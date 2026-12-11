@@ -883,13 +883,16 @@ file sharing: NOT RUN.
 Win32 advertises `ocr/v1` with `recognize` when the Windows OCR engine can
 activate for an installed profile language without prompting. Recognition runs
 off the UI thread through `winhost` while the window stays responsive and shows
-a status-bar Cancel control (also triggered by Escape). The private-desktop
-Win32 fixture verified unavailable-recognizer gating, controlled cancellation,
-late-result discard, focus and selection restoration, draft retention across
-window close, modal sheet cancellation, and shutdown revocation; the live Win32
-Gallery fixture recognized `SAMPLE TEXT` from the bundled sample image. Manual
-interactive UI, other Windows versions and languages, and screen-reader checks
-for Win32 OCR: NOT RUN. See
+a status-bar Cancel control (also triggered by Escape). Closing either
+window in a two-window app cancels recognition in that window before checking
+its draft. A primary close request checks the secondary window first.
+
+The private-desktop Win32 fixture verified unavailable-recognizer gating,
+controlled cancellation, late-result discard, focus and selection restoration,
+draft retention across window close, modal sheet cancellation, and shutdown
+revocation. The live Win32 Gallery fixture recognized `SAMPLE TEXT` from the
+bundled sample image. Manual interactive UI, other Windows versions and
+languages, and screen-reader checks for Win32 OCR: NOT RUN. See
 [local text recognition](../files-services.md#local-text-recognition-on-windows).
 
 Win32 apps can opt into a notification-area icon with `windows.App` or
