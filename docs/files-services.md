@@ -118,6 +118,46 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
+## Persistent document bookmarks
+
+Native Android advertises the `bookmarks` operation alongside `stream` under
+`files/v1` when streamed file transfers and Android's Storage Access Framework
+document picker are available. Check `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileBookmarkOperation)`
+for `nativeui.SupportAvailable` before offering bookmark actions. Protocol
+negotiation requires `stream` whenever `bookmarks` is advertised.
+
+Each bookmark operation requires an explicit non-committing screen action that
+preserves the editor, and a registered continuation in `Route.Files`. Returning
+a bookmark request from a continuation is refused.
+
+- **`files.PickBookmark`**: opens the system document picker, requests a
+  read-only persistable grant, checks extension and `MaxBytes` bounds, stores an
+  opaque identifier (`bm-<32 hex>`, up to `files.MaxBookmarks` = 32 entries) in
+  app-private storage, and returns `FileResult.Bookmark` (`ID`, canonical leaf
+  `Name`, `MediaType`, `Size`, `Status`) and `FileResult.GrantStatus` (`active`).
+  If the OS refuses a persistable grant, the request settles as `denied` or
+  `unsupported` without storing a broken entry.
+- **`files.ReopenBookmark`**: verifies the opaque identifier and live persisted
+  read grant, then streams a fresh bounded snapshot through the stream bridge
+  into `FileResult.Handle`. Reopening works after an app restart as long as the
+  OS grant remains intact. If the OS or user revoked the grant, the host removes
+  the stale entry and invokes the continuation with `Status: EffectDenied`,
+  `GrantStatus: files.BookmarkRevoked`, and a `nil` handle. If the backing
+  document was deleted or the bookmark is missing, it settles with
+  `Status: EffectFailed`, `GrantStatus: files.BookmarkExpired`, and a `nil`
+  handle. Neither case opens a partial snapshot, and an unsuccessful reopen
+  cannot commit editor state.
+- **`files.ListBookmarks`**: returns stored opaque bookmarks in
+  `FileResult.Bookmarks` with live `Status` (`active` or `revoked`) verified
+  without reading file bytes.
+- **`files.ForgetBookmark`**: releases the OS persistable read grant (ignoring
+  already-revoked grants) and removes the stored entry.
+
+Raw `content://` URIs and filesystem paths never cross into Go replies or
+errors. Other renderers do not advertise `bookmarks` and refuse bookmark
+requests as unsupported.
+
 ## Import multiple files on Win32
 
 Check the renderer contract for `FileMultiImportOperation` (`multi-import`)
@@ -332,8 +372,10 @@ add remote executable presentation or upload attachments to a server.
 - One shared `Store` per installation process; quotas are process-coordinated,
   not a multi-process transaction/lock service. Disk access is synchronous Go
   work, never work for the native UI thread.
-- No cloud sync, arbitrary filesystem browsing from Go, background transfer,
-  persistent OS bookmarks, or cross-launch deduplication of import mutations.
+- No cloud sync, arbitrary filesystem browsing from Go, background transfer, or
+  cross-launch deduplication of import mutations. Persistent document bookmarks
+  are implemented on native Android via Storage Access Framework persistable
+  read grants and are unavailable on other renderers.
 - Extension/MIME labels are advisory. Notes performs UTF-8/content validation;
   future consumers must provide their own parsers and safety policy.
 - Device-provider errors and real-device signing/permissions still need physical
