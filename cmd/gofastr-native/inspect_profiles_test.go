@@ -43,7 +43,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 
 	iosSource := read("render/ios/GofastrNative.swift")
-	ios := dictionaryFacts(block(iosSource, "let capabilities = [", "].merging("))
+	ios := dictionaryFacts(block(iosSource, "private var advertisedCapabilities: [String: String] {", "].merging("))
 	runner := read("render/ios/GofastrServiceRunner.swift")
 	maps.Copy(ios, dictionaryFacts(block(runner, "public static func capabilities()", "public func perform(")))
 	maps.Copy(ios, dictionaryFacts(block(runner, "static func nativeCapabilities()", "private static var speechCapabilities")))

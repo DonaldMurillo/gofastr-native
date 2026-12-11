@@ -758,7 +758,7 @@ The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
 UIKit renders determinate progress with `UIProgressView` (clamped `0.0...1.0`)
-and updates in place across action refreshes while retaining unchanged
+and updates the bar in place across action refreshes while retaining unchanged
 toolbar buttons.
 The Win32 private-desktop fixture checked keyboard focus and read the bar's
 name, control type, current value, range and read-only state through Windows
@@ -1278,7 +1278,10 @@ default with an optional Show/Hide toggle that re-masks on resign-active,
 background, or screen leave, blocks copy and cut, disables autocorrection and
 smart punctuation, and keeps `accessibilityValue` and `accessibilityHint` nil.
 The field starts empty on each open, and a successful action clears the
-submitted value. Drafts recover ordinary fields on the same form. See the
+submitted value. UIKit preserves the entered UTF-8 bytes and also clears the
+submitted revision after an admitted commit reports an unknown outcome. Rejected
+input and later edits stay available. Drafts recover ordinary fields on the same
+form. See the
 [field contract](component-contracts.md#secure-text-fields)
 and the Gallery's **Secure text field**.
 
@@ -1295,8 +1298,9 @@ provider test checks UI Automation password properties. Portable controller and 
 clearing, draft recovery, checkpoints, file drops, and file and service
 continuations. UIKit Foundation checks verified Go-marshaled Gallery and
 read-only/disabled secure screens, volatile-only storage, draft/checkpoint
-exclusion, re-masking, and accepted-action/leave clearing, and UIKit sources
-compiled and linked against the iOS Simulator SDK. Manual clipboard, keyboard,
+exclusion, re-masking, exact UTF-8 submission, and clearing on leave or after
+an accepted or admitted-unknown action. The UIKit sources compiled and linked
+against the iOS Simulator SDK. Manual clipboard, keyboard,
 input-method and screen-reader checks, an end-to-end GPU UI Automation client
 check, interactive iOS Simulator UI runs, physical iOS device runs, and
 VoiceOver acceptance are **NOT RUN**.
