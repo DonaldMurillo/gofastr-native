@@ -1,9 +1,11 @@
 package linux
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // A list, following the GNOME HIG: a GtkSearchEntry above it, then a bar
@@ -21,11 +23,8 @@ import (
 // Shift extends the selection, and Enter or a double-click opens a row.
 // Other lists open a row on a single click.
 //
-// Sectioned lists interleave non-activatable, non-selectable, non-focusable
-// section headings into the list model while mapping every activation,
-// selection, row action, and Load More scroll target back to real row
-// indices and IDs. Reorderable lists place accessible Move up and Move down
-// buttons on each row.
+// Sectioned lists use GtkListView headers outside the selection model.
+// Reorderable lists place accessible Move up and Move down buttons on each row.
 //
 // When the list is read again for a search, a filter or the next page,
 // or after an action, the widgets stay: items are spliced into the model,
@@ -34,8 +33,6 @@ import (
 
 // listRowWidgets holds the recycled child widgets inside one GtkListItem.
 type listRowWidgets struct {
-	header   uintptr
-	rowBox   uintptr
 	check    uintptr
 	text     uintptr
 	title    uintptr
@@ -53,16 +50,14 @@ type listWidgets struct {
 	typed   *string
 	filters []*filterWidget
 	header  uintptr
-	// model holds the visual item titles; selection is the GtkNoSelection or
-	// GtkMultiSelection over it that view shows.
-	model, selection, view, scroller uintptr
-	empty, more, footer              uintptr
-	// items are the visual items the model holds (section headers and rows);
-	// rows are the real rows in flat display order.
-	items    []listItem
-	rows     []row
-	multiple bool
-	reorder  bool
+	// model holds one section key per row. The view draws headers separately.
+	model, sectionModel, selection, view, scroller uintptr
+	empty, more, footer                            uintptr
+	// items are the model's rows in display order.
+	items     []listItem
+	rowCount  int
+	multiple  bool
+	sectioned bool
 	// itemWidgets maps a GtkListItem to its child widgets. checks, moveUp
 	// and moveDown map interactive controls back to their GtkListItem.
 	// binding is set while the window sets a check button, so its toggled
@@ -115,7 +110,6 @@ func moveData(p *pane, dir int) uintptr {
 func (w *window) buildList(p *pane, c content) {
 	l := &listWidgets{
 		multiple:    c.Multiple,
-		reorder:     c.Reorder,
 		itemWidgets: map[uintptr]*listRowWidgets{},
 		checks:      map[uintptr]uintptr{},
 		moveUp:      map[uintptr]uintptr{},
@@ -169,14 +163,15 @@ func (w *window) buildList(p *pane, c content) {
 	gtkBoxAppend(p.box, l.header)
 
 	l.model = gtkStringListNew(0)
+	l.sectionModel = gtkSortListModelNew(l.model, 0)
 	factory := gtkSignalListItemFactoryNew()
 	data := uintptr(p.index)
 	if c.Multiple {
 		data |= itemChecks
-		l.selection = gtkMultiSelectionNew(l.model)
+		l.selection = gtkMultiSelectionNew(l.sectionModel)
 		connect(l.selection, "selection-changed", onSelection, uintptr(p.index))
 	} else {
-		l.selection = gtkNoSelectionNew(l.model)
+		l.selection = gtkNoSelectionNew(l.sectionModel)
 	}
 	if c.Reorder {
 		data |= itemReorder
@@ -217,34 +212,88 @@ func (w *window) buildList(p *pane, c content) {
 	w.updateList(p, c, 0)
 }
 
+// setListHeaders installs a factory only when the list has sections. A flat
+// list otherwise gets a header for its one implicit section.
+func setListHeaders(l *listWidgets, sectioned bool) {
+	if l.sectioned == sectioned {
+		return
+	}
+	l.sectioned = sectioned
+	if !sectioned {
+		gtkListViewSetHeaderFactory(l.view, 0)
+		gtkSortListModelSetSectionSorter(l.sectionModel, 0)
+		return
+	}
+	// Sorting by section key preserves the source order within each section.
+	sorter := gtkCustomSorterNew(compareListSections, 0, 0)
+	gtkSortListModelSetSectionSorter(l.sectionModel, sorter)
+	gObjectUnref(sorter)
+	factory := gtkSignalListItemFactoryNew()
+	connect(factory, "setup", onListHeader, 0)
+	connect(factory, "bind", onListHeader, itemBind)
+	gtkListViewSetHeaderFactory(l.view, factory)
+	gObjectUnref(factory)
+}
+
+func listHeader(header, phase uintptr) {
+	if phase == itemBind {
+		key := gtkStringObjectGetString(gtkListHeaderGetItem(header))
+		_, title, _ := strings.Cut(key, ":")
+		gtkLabelSetText(gtkListHeaderGetChild(header), title)
+		return
+	}
+	label := newHeadingLabel()
+	gtkLabelSetXalign(label, 0)
+	gtkLabelSetEllipsize(label, ellipsizeEnd)
+	gtkWidgetAddCSSClass(label, "heading")
+	margins(label, 8, 6)
+	gtkListHeaderSetChild(header, label)
+}
+
 // updateList shows c in p's list widgets. owner is the window holding
 // them, or 0 while they are built.
 func (w *window) updateList(p *pane, c content, owner uintptr) {
 	l := p.list
-	focus := uintptr(0)
+	var searchFocused, restoreMoreFocus, restoreMoveFocus bool
 	if owner != 0 {
-		focus = gtkWindowGetFocus(owner)
+		// GTK can recycle the focused widget during the splice. Keep only
+		// the facts about focus needed after it.
+		focus := gtkWindowGetFocus(owner)
+		searchFocused = inside(focus, l.search)
+		if l.loadingMore && !c.Loading {
+			restoreMoreFocus = focus == 0 || !inside(focus, p.box) || inside(focus, l.more)
+		}
+		if l.focusRowID != "" && !c.Busy {
+			restoreMoveFocus = focusedQuery(p, focus) < 0 && (focus == 0 || !inside(focus, p.box) || inside(focus, l.view))
+		}
 	}
 	setLine(l.header, c.Header)
 	setLine(l.footer, c.Footer)
 	gtkLabelSetText(l.empty, c.Empty)
 
-	old := len(l.rows)
+	old := l.rowCount
 	at, removed, added := spliceItems(l.items, c.Items)
 	// The items bind from l.items, so they change before the model splice.
 	l.items = cloneListItems(c.Items)
-	l.rows = slices.Clone(c.Rows)
-	if removed > 0 || len(added) > 0 {
-		titles := make([]string, len(added))
-		for i, entry := range added {
-			titles[i] = entry.modelText()
-		}
-		array, first := cStrings(titles)
+	l.rowCount = len(c.Rows)
+	if sectioned := len(c.Sections) > 0; removed > 0 || len(added) > 0 || l.sectioned != sectioned {
 		was := w.reconciling
 		w.reconciling = true
-		gtkStringListSplice(l.model, uint32(at), uint32(removed), first)
+		if removed > 0 || len(added) > 0 {
+			keys := make([]string, len(added))
+			if sectioned {
+				for i, entry := range added {
+					// Fixed-width keys sort in section display order, even when two
+					// sections share a title. The header factory reads the suffix.
+					keys[i] = fmt.Sprintf("%016x:%s", entry.Section, entry.Header)
+				}
+			}
+			array, first := cStrings(keys)
+			gtkStringListSplice(l.model, uint32(at), uint32(removed), first)
+			runtime.KeepAlive(array)
+		}
+		setListHeaders(l, sectioned)
 		w.reconciling = was
-		runtime.KeepAlive(array)
 	}
 	gtkWidgetSetVisible(l.scroller, len(c.Rows) > 0)
 	gtkWidgetSetVisible(l.empty, len(c.Rows) == 0)
@@ -262,7 +311,7 @@ func (w *window) updateList(p *pane, c content, owner uintptr) {
 	// while the page loaded, so GTK took the focus from it.
 	if l.loadingMore && !c.Loading {
 		l.loadingMore = false
-		if len(c.Rows) > old && owner != 0 && (focus == 0 || !inside(focus, p.box) || inside(focus, l.more)) {
+		if len(c.Rows) > old && restoreMoreFocus {
 			if pos := itemPositionForRow(c.Items, old); pos >= 0 {
 				gtkWidgetGrabFocus(l.view)
 				gtkListViewScrollTo(l.view, uint32(pos), listScrollFocus, 0)
@@ -281,13 +330,15 @@ func (w *window) updateList(p *pane, c content, owner uintptr) {
 	if l.focusRowID != "" && !c.Busy {
 		targetID := l.focusRowID
 		l.focusRowID = ""
-		if owner != 0 && focusedQuery(p, focus) < 0 && (focus == 0 || !inside(focus, p.box) || inside(focus, l.view)) {
-			if pos := itemPositionForRowID(c.Items, targetID); pos >= 0 {
+		if restoreMoveFocus {
+			if pos := itemPositionForRowID(l.items, targetID); pos >= 0 {
 				gtkWidgetGrabFocus(l.view)
 				gtkListViewScrollTo(l.view, uint32(pos), listScrollFocus, 0)
 				w.afterPaint(l.view, func() {
 					if p.list == l {
-						gtkListViewScrollTo(l.view, uint32(pos), listScrollNone, 0)
+						if pos := itemPositionForRowID(l.items, targetID); pos >= 0 {
+							gtkListViewScrollTo(l.view, uint32(pos), listScrollNone, 0)
+						}
 					}
 				})
 			}
@@ -301,7 +352,7 @@ func (w *window) updateList(p *pane, c content, owner uintptr) {
 		// A frame writes the entry only when nothing typed is waiting and
 		// the entry does not have the focus, so a reply never replaces
 		// newer typing or moves the caret.
-		if l.typed == nil && !inside(focus, l.search) && gtkEditableGetText(l.search) != c.Search.Value {
+		if l.typed == nil && !searchFocused && gtkEditableGetText(l.search) != c.Search.Value {
 			was := w.reconciling
 			w.reconciling = true
 			gtkEditableSetText(l.search, c.Search.Value)
@@ -391,11 +442,9 @@ func (w *window) queryEvent(data uintptr) {
 			gtkEditableSetText(l.search, "")
 		case p.index == paneSheet:
 			w.controller.CloseSheet()
-		case len(l.rows) > 0:
-			if pos := firstRowItemPosition(l.items); pos >= 0 {
-				gtkListViewScrollTo(l.view, uint32(pos), listScrollFocus, 0)
-				gtkWidgetGrabFocus(l.view)
-			}
+		case len(l.items) > 0:
+			gtkListViewScrollTo(l.view, 0, listScrollFocus, 0)
+			gtkWidgetGrabFocus(l.view)
 		}
 	case queryFilter:
 		if index >= len(l.filters) {
@@ -461,9 +510,8 @@ func findIn(p *pane) bool {
 
 // item builds a list item's widgets (setup), fills them from l.items (bind),
 // or removes its map entries when GTK recycles or destroys it (teardown).
-// Each list item can render either a non-activatable section heading or a
-// row with title, detail, optional check button, optional row-actions menu,
-// and optional Move up / Move down buttons.
+// Each row has a title, detail, optional check button, optional row-actions
+// menu, and optional Move up / Move down buttons.
 func (w *window) item(item, data uintptr) {
 	p := w.pane(data & 1)
 	if p == nil || p.list == nil {
@@ -488,19 +536,9 @@ func (w *window) item(item, data uintptr) {
 	checks := data&itemChecks != 0
 	reorder := data&itemReorder != 0
 	if data&itemBind == 0 {
-		root := gtkBoxNew(orientationVertical, 0)
-
-		header := newHeadingLabel()
-		gtkLabelSetXalign(header, 0)
-		gtkLabelSetEllipsize(header, ellipsizeEnd)
-		gtkWidgetAddCSSClass(header, "heading")
-		margins(header, 8, 6)
-		gtkWidgetSetVisible(header, false)
-		gtkBoxAppend(root, header)
-
 		rowBox := gtkBoxNew(orientationHorizontal, 12)
 		margins(rowBox, 6, 6)
-		rw := &listRowWidgets{header: header, rowBox: rowBox}
+		rw := &listRowWidgets{}
 		if checks {
 			// The check button shows and changes whether the row is
 			// selected. Keyboard users select with the row's own keys, so it
@@ -554,9 +592,8 @@ func (w *window) item(item, data uintptr) {
 			rw.moveDown = down
 			gtkBoxAppend(rowBox, down)
 		}
-		gtkBoxAppend(root, rowBox)
 		l.itemWidgets[item] = rw
-		gtkListItemSetChild(item, root)
+		gtkListItemSetChild(item, rowBox)
 		return
 	}
 	rw := l.itemWidgets[item]
@@ -567,32 +604,11 @@ func (w *window) item(item, data uintptr) {
 	if !ok {
 		return
 	}
-	if entry.Kind == listItemHeader {
-		gtkLabelSetText(rw.header, entry.Header)
-		gtkWidgetSetVisible(rw.header, true)
-		gtkWidgetSetVisible(rw.rowBox, false)
-		gtkListItemSetActivatable(item, false)
-		gtkListItemSetSelectable(item, false)
-		gtkListItemSetFocusable(item, false)
-		if rw.check != 0 {
-			l.binding = true
-			gtkCheckButtonSetActive(rw.check, false)
-			l.binding = false
-		}
-		if rw.actions != 0 {
-			gtkMenuButtonSetMenuModel(rw.actions, 0)
-			gtkWidgetSetVisible(rw.actions, false)
-		}
-		return
-	}
-	gtkWidgetSetVisible(rw.header, false)
-	gtkWidgetSetVisible(rw.rowBox, true)
 	gtkLabelSetText(rw.title, entry.Title)
 	gtkLabelSetText(rw.detail, entry.Detail)
 	gtkWidgetSetVisible(rw.detail, entry.Detail != "")
 	gtkWidgetSetSensitive(rw.text, entry.interactive())
 	gtkListItemSetActivatable(item, entry.Enabled)
-	gtkListItemSetFocusable(item, true)
 	if rw.check != 0 {
 		gtkListItemSetSelectable(item, entry.Selectable)
 		gtkWidgetSetSensitive(rw.check, entry.Selectable)
@@ -691,7 +707,7 @@ func (w *window) rowMoved(button, data uintptr) {
 		return
 	}
 	entry, ok := listItemAt(l.items, gtkListItemGetPosition(item))
-	if !ok || entry.Kind != listItemRow {
+	if !ok {
 		return
 	}
 	move := entry.MoveUp
