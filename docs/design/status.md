@@ -25,6 +25,34 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android background audio and OS media controls
+
+Native Android builds can opt into bounded background audio and lock-screen
+[media controls](../android.md#background-audio-and-media-controls) with
+`--android-background-audio`. Without the flag, `media-controls/v1` is
+`unavailable` and the manifest omits `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and
+`MediaPlaybackService`. When enabled, Go screens publish or clear bounded Now
+Playing metadata and playback state through `device/mediacontrols` and receive
+filtered remote lock-screen, notification, and headset transport commands
+through `nativeui.AppEvents.SubscribeMediaControls()`. The adapter uses
+standard Android SDK `MediaSession`, `Notification.MediaStyle`, and a
+non-exported `mediaPlayback` foreground service without external dependencies,
+preserving `audio/v1` voice-note recording and playback unchanged.
+
+Go checks cover `device/mediacontrols` request/event validation and acceptance,
+`nativeui` capability/operation negotiation, explicit non-committing screen
+action admission, continuation refusal, draft preservation, `AppEvents` demand
+and background control delivery, CLI/manifest flag gating, and permission
+deduplication. Controlled JVM fixtures compile unmodified `MediaControls.java`,
+`MediaPlaybackService.java`, and `GofastrActivity.connect` against stubbed
+Android APIs covering publish, updates, `AllowedActions` filtering, remote
+callbacks, negative seek rejection, `clear` teardown, background survival while
+playing, disposal teardown, and legacy `hello` downgrade. The native Android
+renderer compiles against the Android SDK and generated Go bindings. Android
+emulator runs, physical-device lock-screen media controls, Bluetooth headset
+media-button handling, hardware background audio persistence, and TalkBack
+checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
