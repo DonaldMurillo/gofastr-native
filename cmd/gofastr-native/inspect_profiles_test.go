@@ -86,7 +86,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
 	passkeys := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/Passkeys.java"))
-	if len(passkeys) != 2 || !strings.Contains(androidHello, "caps.put(Passkeys.CAPABILITY,") {
+	if len(passkeys) != 2 ||
+		!strings.Contains(activity, "applyPasskeySupport(caps, operations);") ||
+		!strings.Contains(activity, `capabilities.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable")`) {
 		t.Fatal("could not find the Android passkeys capability declaration")
 	}
 	android[passkeys[1]] = "unavailable" // The default host has no configured relying party ID.
