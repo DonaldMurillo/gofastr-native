@@ -4,55 +4,80 @@ package winhost
 
 import (
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"golang.org/x/sys/windows"
 )
 
 func TestFolderImportSourceDisallowsConcurrentWrites(t *testing.T) {
-	root := t.TempDir()
-	const name = "source.txt"
-	path := filepath.Join(root, name)
-	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := openFolderRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
+	pick := files.FolderPick{Title: "Import", MaxFiles: 2, MaxBytes: 3, MaxTotalBytes: 6}
+	t.Run("overwrite after open", func(t *testing.T) {
+		root, scratch := t.TempDir(), t.TempDir()
+		const name = "source.txt"
+		writeFolderFixture(t, root, map[string][]byte{name: []byte("old")})
 
-	source, err := dir.openSource(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
-	if err := os.WriteFile(path, []byte("new"), 0600); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-		t.Fatalf("same-size overwrite while the source is open: %v", err)
-	}
-	if data, err := io.ReadAll(source); err != nil || string(data) != "old" {
-		t.Fatalf("source contents changed during the copy: %q, %v", data, err)
-	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+		id := t.Name()
+		var writeErr error
+		transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, func(name, mediaType string) error {
+			// BeginImport validates the name after the source has been opened and checked.
+			writer, err := os.OpenFile(filepath.Join(root, name), os.O_WRONLY, 0)
+			writeErr = err
+			if err == nil {
+				defer writer.Close()
+				if _, err := writer.WriteString("new"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return pick.Accept(name, mediaType)
+		})
+		defer filebridge.Release(id)
 
-	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
-	if opened, err := dir.openSource(name); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-		if opened != nil {
-			opened.Close()
+		if status := TransferFolderImport(id, root, scratch, pick); status != nativeui.EffectCompleted {
+			t.Fatalf("folder import status = %q, want completed", status)
 		}
-		t.Fatalf("open source with an existing writer: %v", err)
-	}
+		if !errors.Is(writeErr, windows.ERROR_SHARING_VIOLATION) {
+			t.Errorf("same-size overwrite error = %v, want sharing violation", writeErr)
+		}
+		_, data := readHandles(t, transfer.BorrowMultiImport())
+		if got := string(data[name]); got != "old" {
+			t.Errorf("imported bytes = %q, want old", got)
+		}
+	})
+
+	t.Run("existing writer rolls back earlier snapshot", func(t *testing.T) {
+		root, scratch := t.TempDir(), t.TempDir()
+		writeFolderFixture(t, root, map[string][]byte{"a.txt": []byte("one"), "b.txt": []byte("two")})
+		writer, err := os.OpenFile(filepath.Join(root, "b.txt"), os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+
+		id := t.Name()
+		firstAccepted := false
+		transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, func(name, mediaType string) error {
+			if name == "a.txt" {
+				firstAccepted = true
+			}
+			return pick.Accept(name, mediaType)
+		})
+		defer filebridge.Release(id)
+
+		if status := TransferFolderImport(id, root, scratch, pick); status != nativeui.EffectFailed || !firstAccepted {
+			t.Errorf("folder import status = %q, first file accepted = %t, want failure after first file", status, firstAccepted)
+		}
+		if transfer.BorrowMultiImport() != nil || transfer.SettleMultiImport(id) {
+			t.Error("folder import with an existing writer published handles")
+		}
+		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+			t.Errorf("scratch files survived rollback: %v, %v", entries, err)
+		}
+	})
 }
 
 func TestFolderChooserAvailabilityAndValidation(t *testing.T) {
