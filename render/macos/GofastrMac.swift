@@ -879,8 +879,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         // the content column alone, unless it has opened something there.
         detailItem.isCollapsed = screen.list == nil && detailStack.isEmpty
         if let open = detailStack.first {
-            // A grid reload owns its selection, even if a previous detail is still open.
-            if !reloading || screen.list?.grid == nil { content.select(route: open.screen.route) }
+            content.select(route: open.screen.route)
         } else {
             showSelectionCount()
         }
@@ -939,7 +938,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.setDetail([])
                 self.showSelectionCount()
             }, cancelled: {
-                self.content.select(route: self.detailStack.first?.screen.route)
+                self.content.select(route: self.detailStack.first?.screen.route, restoringCancelledSelection: true)
             })
         } else if let row = rows.first {
             select(row)
@@ -952,7 +951,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func select(_ row: MacRow) {
         guard !previewActive, row.opens, let destination = row.destination, detailStack.first?.screen.route != destination else { return }
         leaveDetail({ self.show(destination) }, cancelled: {
-            self.content.select(route: self.detailStack.first?.screen.route)
+            self.content.select(route: self.detailStack.first?.screen.route, restoringCancelledSelection: true)
         })
     }
 
@@ -1392,7 +1391,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         var extra = extra
         // An action on a list or grid acts on its selected rows.
-        if let key = session.screen.list?.selection?.key, !key.isEmpty, let activePane = pane(session) {
+        if let key = session.screen.list?.selection?.key, !key.isEmpty,
+           let activePane = pane(session), activePane.sendsPaneSelection {
             extra[key] = macSelectionValue(activePane.selectedRows.compactMap(\.id))
         }
         busy = true
