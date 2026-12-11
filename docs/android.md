@@ -515,6 +515,45 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 [OAuth service](authentication.md#android-oauth-setup) for authorization code
 flows with a registered callback.
 
+## Composers and dialer
+
+An explicit screen action can return a `nativeui.ServiceRequest` with
+`Handoff: &handoff.Request{Operation: handoff.Dial, Number: "+12025550101"}`
+from `device/handoff`. Register a `ServiceRespond` for the request's ID
+on the same route. Use
+`contract.OperationSupport(nativeui.CapabilitySystemHandoff, string(handoff.Dial))`
+to check for an installed handler. The `mail`, `sms`, and `dial` operations
+are discovered independently at connection time.
+
+| Operation | Prefill |
+| --- | --- |
+| `mail` | One optional plain ASCII mailbox with a dotted domain, plus an optional subject and body |
+| `sms` | One optional phone number and an optional body |
+| `dial` | One required phone number |
+
+Phone numbers take up to 15 ASCII digits with an optional leading `+`. The
+mailbox limit is 254 bytes. The part before `@` takes up to 64 bytes and
+allows letters, digits, `_`, `+`, and `-`, with periods between segments.
+Subjects take up to 256 UTF-8 bytes and bodies take up to 4096 UTF-8 bytes. Control
+characters, including tabs and line breaks, are invalid in subjects and
+bodies. The renderer encodes mail fields in `mailto:`, passes SMS text as
+an extra on `smsto:`, and uses `ACTION_DIAL` with `tel:`. These build in
+without call or SMS permissions. [Android common intents](https://developer.android.com/guide/components/intents-common)
+
+`completed` means Android accepted the handoff. The user reviews and confirms
+any sending or calling in the system app. Android supplies no result for
+sending, calling, or closing these apps, so closing them produces no second
+outcome. A missing handler returns `unsupported` and a blocked launch
+returns `denied`. If the initiating screen or draft changes before launch,
+or the activity pauses, the user has to choose the action again. The
+renderer uses the same Go draft and service settlement path as other device
+actions.
+
+In the native `examples/devicefeatures/featuresnative` app, **Composers and
+dialer** lists the available actions with sample details. Open each installed
+handler, review the fields, then return to the demo without sending a
+message or placing a call.
+
 ## Opening web URLs and receiving Android App Links
 
 A Go action can return a `nativeui.Result` with a `ServiceRequest` whose
