@@ -10,6 +10,11 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
+	"github.com/DonaldMurillo/gofastr-native/device/browser"
+	"github.com/DonaldMurillo/gofastr-native/device/calendar"
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
@@ -293,5 +298,140 @@ func TestServiceLiveAssetsAndBoundedAudioSSR(t *testing.T) {
 	routes.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/audio", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `data-gfw-audio-pending="audio-1"`) || strings.Contains(response.Body.String(), "data:audio") {
 		t.Fatalf("audio SSR must declare explicit, locally hydrated playback: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestIOSWebViewNegotiatedServicesThroughHTTPBoundary(t *testing.T) {
+	var queried bool
+	var settled []string
+	services := map[string]*nativeui.ServiceRequest{
+		"open-browser": {ID: "open-browser", Browser: &browser.Request{URL: "https://example.com", ReaderMode: true}},
+		"cal-status":   {ID: "cal-status", Calendar: &calendar.Request{Operation: calendar.Status}},
+		"loc-status":   {ID: "loc-status", Location: &location.Request{Operation: location.Status}},
+		"net-status":   {ID: "net-status", Network: &network.Request{Operation: network.Status}},
+		"dev-info":     {ID: "dev-info", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}},
+	}
+	results := map[string]*nativeui.ServiceResult{
+		"open-browser": {Status: nativeui.EffectCompleted},
+		"cal-status":   {Status: nativeui.EffectCompleted, Calendar: &calendar.Result{Authorization: "full"}},
+		"loc-status":   {Status: nativeui.EffectCompleted, Location: &location.Result{Permission: location.WhenInUse, ServicesEnabled: true, Precise: true}},
+		"net-status":   {Status: nativeui.EffectCompleted, Network: &network.Result{Connected: true, Transport: "wifi", ValidationUnknown: true}},
+		"dev-info":     {Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Info: &deviceinfo.Info{Platform: "ios", Manufacturer: "Apple", Model: "iPhone", OSVersion: "18.0", Locale: "en-US", AppVersion: "1.0"}}},
+	}
+	actions := make(map[string]nativeui.Handle, len(services))
+	continuations := make(map[string]nativeui.ServiceRespond, len(services))
+	screenActions := make([]nativeui.Action, 0, len(services))
+	for id, req := range services {
+		id, req := id, req
+		screenActions = append(screenActions, nativeui.Action{ID: id, Label: id})
+		actions[id] = func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Service: req}, nil
+		}
+		continuations[id] = func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+			if result.Status != nativeui.EffectCompleted {
+				t.Fatalf("%s settled with unexpected status %s", id, result.Status)
+			}
+			settled = append(settled, id)
+			return nativeui.Result{Announcement: "ok:" + id}, nil
+		}
+	}
+	app, err := nativeui.New("/", nativeui.Route{
+		Path: "/",
+		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			if contract, ok := nativeui.RendererContract(ctx); ok {
+				queried = true
+				for cap, op := range map[nativeui.Capability]string{
+					nativeui.CapabilityBrowser:    "open",
+					nativeui.CapabilityCalendar:   string(calendar.Edit),
+					nativeui.CapabilityLocation:   string(location.Current),
+					nativeui.CapabilityNetwork:    network.Status,
+					nativeui.CapabilityDeviceInfo: string(deviceinfo.ReadBattery),
+				} {
+					if got := contract.OperationSupport(cap, op); got != nativeui.SupportAvailable {
+						t.Fatalf("%s/%s support = %s, want available", cap, op, got)
+					}
+				}
+				if got := contract.OperationSupport(nativeui.CapabilityNetwork, network.Observe); got != nativeui.SupportUnavailable {
+					t.Fatalf("network observe support = %s, want unavailable", got)
+				}
+				if got := contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadLocale)); got != nativeui.SupportUnavailable {
+					t.Fatalf("deviceinfo locale support = %s, want unavailable", got)
+				}
+				if got := contract.Capabilities[nativeui.CapabilityIAP]; got != nativeui.SupportUnavailable {
+					t.Fatalf("iap capability = %s, want unavailable", got)
+				}
+			}
+			return nativeui.Screen{Title: "iOS WebView Services", Text: "Test iOS WebView services.", Actions: screenActions}, nil
+		},
+		Actions:  actions,
+		Services: continuations,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(command nativeui.Command) nativeui.Reply {
+		return rendererCommand(t, renderer, context.Background(), command)
+	}
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "webview",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityBrowser:    nativeui.SupportAvailable,
+			nativeui.CapabilityCalendar:   nativeui.SupportAvailable,
+			nativeui.CapabilityLocation:   nativeui.SupportAvailable,
+			nativeui.CapabilityNetwork:    nativeui.SupportAvailable,
+			nativeui.CapabilityDeviceInfo: nativeui.SupportAvailable,
+			nativeui.CapabilityIAP:        nativeui.SupportUnavailable,
+		},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityBrowser:    {"open"},
+			nativeui.CapabilityCalendar:   {string(calendar.Status), string(calendar.Add), string(calendar.Read), string(calendar.Edit), string(calendar.Calendars), string(calendar.Update), string(calendar.Delete)},
+			nativeui.CapabilityLocation:   {string(location.Status), string(location.Authorize), string(location.Current), string(location.Track)},
+			nativeui.CapabilityNetwork:    {network.Status},
+			nativeui.CapabilityDeviceInfo: {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
+		},
+	}})
+	if hello.Error != nil {
+		t.Fatal(hello.Error)
+	}
+	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+	if opened.Error != nil || !queried {
+		t.Fatalf("screen did not receive negotiated iOS WebView operations: %+v", opened)
+	}
+	for _, id := range []string{"open-browser", "cal-status", "loc-status", "net-status", "dev-info"} {
+		act := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "act-" + id, Action: id, Revision: 1}
+		if reply := send(act); reply.Error != nil {
+			t.Fatalf("action %s: %+v", id, reply.Error)
+		}
+		act.Kind = "complete"
+		admitted := send(act)
+		if admitted.Error != nil || admitted.ServiceID == "" {
+			t.Fatalf("admit %s: %+v", id, admitted)
+		}
+		settle := nativeui.Command{
+			Kind:          "service-result",
+			Connection:    hello.Connection,
+			Instance:      opened.Instance,
+			RequestID:     "res-" + id,
+			ServiceID:     admitted.ServiceID,
+			Revision:      1,
+			ServiceResult: results[id],
+		}
+		if reply := send(settle); reply.Error != nil {
+			t.Fatalf("settle %s: %+v", id, reply.Error)
+		}
+		settle.Kind = "complete"
+		done := send(settle)
+		if done.Error != nil || done.Response == nil || done.Response.Announcement != "ok:"+id {
+			t.Fatalf("complete %s: %+v", id, done)
+		}
+	}
+	if len(settled) != len(services) {
+		t.Fatalf("settled %d services, want %d: %v", len(settled), len(services), settled)
 	}
 }
