@@ -1561,7 +1561,10 @@ unavailable notices for corrupt, non-PDF, empty, zero-page,
 encrypted/password-locked, oversized-byte, and oversized-page inputs, and
 confirms in-flight render cancellation, timeout handling, zero retained
 preview state after dismissal of the preview sheet or owning window, and
-preservation of source editor drafts, selections, and focus. Cross-platform
+preservation of source editor drafts, selections, and focus. The stalled
+worker fixtures check that repeated switches replace the waiting payload,
+that timeout and owner loss release it before the running render resumes,
+and that only the latest waiting request reaches the decoder. Cross-platform
 Go tests (including Linux CI) verify `MacPDFBounds` against the shared Go
 policy in `render/internal/winhost` and `device/files.MaxBytes`, as well as
 `pdf-preview/v1` alignment with the `appkit` inspect profile. Live

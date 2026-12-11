@@ -204,6 +204,7 @@ expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
 ` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + `
+checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
 try checkPDFMultiPreviewCoordination()

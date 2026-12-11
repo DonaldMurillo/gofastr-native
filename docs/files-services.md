@@ -217,12 +217,12 @@ source page boxes up to 16,384 points per edge, a logical display target up
 to 768 points per edge, rendered bitmaps capped at 2,048 pixels per edge,
 and a 10-second per-page deadline. AppKit also enforces an AppKit-specific
 page-count cap (`maxPageCount = 1000`), which is not a shared Windows bound.
-Because `PDFKit` parsing and `drawPDFPage` on the serial queue
-(`dev.gofastr.macos.pdf`) cannot be interrupted mid-draw, hitting the
-10-second deadline cancels the request token and discards its late result,
-but a stalled or hostile page keeps that serial queue busy until it finishes
-and later previews wait behind it. **Previous page** and **Next page**
-controls (disabled at page boundaries), a `Page N of M` label, and
+`PDFKit` parsing and `drawPDFPage` can keep the worker busy past the
+10-second deadline. The deadline cancels the request and discards its late
+result. Each renderer's worker holds one running request and at most one
+waiting request. A newer request replaces the waiting payload, and a
+timeout or dismissal drops its waiting payload immediately. **Previous page**
+and **Next page** controls (disabled at page boundaries), a `Page N of M` label, and
 Left/Right Arrow or Page Up/Page Down keys (only when keyboard focus is
 inside the PDF viewer) navigate pages. Encrypted, password-locked, empty,
 zero-page, corrupt, or out-of-bounds PDFs show a clear unavailable message
