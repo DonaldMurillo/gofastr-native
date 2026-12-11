@@ -15,6 +15,8 @@
   const current = state => initialized.get(state.root) === state && !state.retired;
   const observedEffects = new Set();
   const collectionSelections = new Map();
+  let tableState = null;
+  let pendingReorderFocus = null;
   let connection;
   let pendingNavigation;
   let pendingAnnouncement = '';
@@ -33,8 +35,9 @@
     ...components.serialize(state.root.querySelectorAll('[data-gfw-query]'), 'gfwQuery'),
   });
   const currentValues = state => {
-    const current = components.listValues(state.config, values(state.form), queryValues(state), state.selected);
+    const current = components.listValues(state.config, values(state.form), queryValues(state), state.selected, state.tableSelected);
     if (state.actionRow) current.row = state.actionRow;
+    if (state.actionMove) Object.assign(current, state.actionMove);
     return current;
   };
   const equal = (first, second) => Object.keys(first).length === Object.keys(second).length &&
@@ -229,6 +232,7 @@
   }).then(discovered => request(root, { kind: 'hello', hello: {
     minimum: 1, maximum: 1, renderer: 'webview', capabilities: {
       'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
+      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available',
       'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
       'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
       'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
@@ -320,6 +324,19 @@
         root.dataset.gfwConfig = JSON.stringify(state.config);
         state.source = root.dataset.gfwConfig;
         syncSelection(state);
+      }
+    }
+    if (live && reply.screen?.table && !state.hasEditor) {
+      const tableContainer = root.querySelector('[data-gfw-table-content]');
+      if (tableContainer) {
+        state.config.table = reply.screen.table;
+        state.config.live = reply.screen.live;
+        state.tableOrder = components.reconcileTableOrder(reply.screen.table, state.tableOrder);
+        state.tableSelected = components.reconcileTableSelection(reply.screen.table, state.tableSelected);
+        collectionValues(state, reply.screen);
+        root.dataset.gfwConfig = JSON.stringify(state.config);
+        state.source = root.dataset.gfwConfig;
+        renderTable(state);
       }
     }
     if (reply.editor) {
@@ -431,6 +448,7 @@
           state.dataVersion = screen.live?.version || reply.dataVersion || '';
           state.revision = reply.revision || 0;
           state.actionRow = '';
+          state.actionMove = null;
           collectionValues(state, screen);
           state.queryPending = '';
           root.dataset.gfwConfig = JSON.stringify(state.config);
@@ -444,7 +462,7 @@
             const query = root.querySelector('[data-gfw-search]');
             if (query) query.setAttribute('action', screen.route.split('?')[0]);
           }
-          if (focusedRow && !active.isConnected) {
+          if (!restoreReorderFocus(root, state) && focusedRow && !active.isConnected) {
             const row = Array.from(root.querySelectorAll('[data-gfw-row]')).find(item => item.dataset.gfwRow === focusedRow);
             (row?.querySelector(active.hasAttribute?.('data-gfw-select') ? '[data-gfw-select]' : 'a') || root).focus?.({ preventScroll: true });
           }
@@ -588,19 +606,159 @@
     void command(root, state, 'ack', { requestId, receipt }).catch(() => {});
   };
 
+  const restoreReorderFocus = (root, state) => {
+    const pending = state.focusAfterReorder || (pendingReorderFocus?.route === state.config.route ? pendingReorderFocus : null);
+    if (!pending) return false;
+    state.focusAfterReorder = null;
+    pendingReorderFocus = null;
+    const row = Array.from(root.querySelectorAll('[data-gfw-row]')).find(item => item.dataset.gfwRow === pending.rowId);
+    if (!row) return false;
+    const buttons = Array.from(row.querySelectorAll('[data-gfw-reorder]'));
+    const preferred = buttons.find(button => button.dataset.gfwReorder === pending.direction && !button.disabled);
+    const fallback = buttons.find(button => !button.disabled);
+    const target = preferred || fallback || row.querySelector('a') || root;
+    target?.focus?.({ preventScroll: true });
+    return true;
+  };
+
+  const syncReorderControls = state => {
+    if (!current(state) || !state.config.list?.reorderAction) return;
+    const blocked = state.busy || !!state.queryPending || state.uncertain || modalOpen();
+    for (const button of state.root.querySelectorAll('[data-gfw-reorder]')) {
+      const rowId = button.dataset.gfwRowId;
+      const offset = button.dataset.gfwReorder === 'up' ? -1 : 1;
+      const neighbor = components.moveNeighbor(state.config.list, rowId, offset);
+      button.disabled = blocked || !neighbor;
+    }
+  };
+
+  const syncTableControls = state => {
+    if (!current(state) || !state.config.table) return;
+    const table = state.config.table;
+    const blocked = state.busy || !!state.queryPending || state.uncertain || modalOpen();
+    state.tableSelected = components.reconcileTableSelection(table, state.tableSelected);
+    tableState = { route: state.config.route, order: state.tableOrder, selected: state.tableSelected };
+    if (table.selection?.key) {
+      const encoded = JSON.stringify(state.tableSelected);
+      let input = Array.from(state.form.querySelectorAll('[data-gfw-field]')).find(field => field.dataset.gfwField === table.selection.key);
+      if (!input) {
+        input = document.createElement('input');
+        input.setAttribute('type', 'hidden');
+        input.setAttribute('name', table.selection.key);
+        input.setAttribute('data-gfw-field', table.selection.key);
+        state.form.append(input);
+      }
+      input.value = encoded;
+    }
+    for (const button of state.root.querySelectorAll('[data-gfw-table-sort]')) button.disabled = blocked;
+    const rowsById = new Map((table.rows || []).map(row => [row.id, row]));
+    for (const radio of state.root.querySelectorAll('[data-gfw-table-select]')) {
+      const row = rowsById.get(radio.dataset.gfwTableSelect);
+      radio.checked = !row?.disabled && state.tableSelected.includes(radio.dataset.gfwTableSelect);
+      radio.disabled = blocked || !!row?.disabled;
+    }
+    for (const tr of state.root.querySelectorAll('[data-gfw-table-row]')) {
+      const row = rowsById.get(tr.dataset.gfwTableRow);
+      if (row?.disabled) continue;
+      tr.setAttribute('aria-selected', String(state.tableSelected.includes(tr.dataset.gfwTableRow)));
+    }
+  };
+
+  const renderTable = (state, focusSortColumn = '') => {
+    if (!current(state) || !state.config.table || !live?.table) return;
+    const container = state.root.querySelector('[data-gfw-table-content]');
+    if (!container) return;
+    const rendered = live.table({ ...state.config, table: state.config.table }, state.tableOrder, state.tableSelected);
+    container.replaceChildren(...Array.from(rendered.children));
+    syncTableControls(state);
+    if (focusSortColumn) {
+      const sortButton = Array.from(state.root.querySelectorAll('[data-gfw-table-sort]')).find(button => button.dataset.gfwTableSort === focusSortColumn);
+      if (sortButton && !sortButton.disabled) sortButton.focus?.({ preventScroll: true });
+    }
+  };
+
+  const selectTableRow = (state, rowId) => {
+    if (!current(state) || !state.config.table || state.busy || state.queryPending || state.uncertain || modalOpen()) return false;
+    const row = (state.config.table.rows || []).find(item => item.id === rowId);
+    if (!row || row.disabled) return false;
+    state.tableSelected = [row.id];
+    syncTableControls(state);
+    return true;
+  };
+
+  const refreshTable = async (root, state) => {
+    if (!current(state) || !root.isConnected || state.busy || modalOpen() || state.uncertain || state.hasEditor) return;
+    const hello = await connect(root);
+    const reply = await request(root, { kind: 'open', connection: hello.connection, route: state.config.route, values: {} });
+    const discard = () => {
+      if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
+    };
+    if (!current(state) || !root.isConnected || state.busy || modalOpen() || state.uncertain || state.hasEditor || reply.error || !reply.screen?.table || reply.screen.form) {
+      discard();
+      return;
+    }
+    const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
+    const active = document.activeElement;
+    const focusedSort = active?.getAttribute?.('data-gfw-table-sort') || '';
+    const focusedRow = active?.closest?.('[data-gfw-table-row]')?.dataset.gfwTableRow || '';
+    const oldInstance = state.instance;
+    state.instance = reply.instance;
+    root.dataset.gfwInstance = reply.instance;
+    state.config.table = reply.screen.table;
+    state.config.route = reply.screen.route || state.config.route;
+    state.config.live = reply.screen.live;
+    state.dataVersion = reply.screen.live?.version || reply.dataVersion || '';
+    state.revision = reply.revision || 0;
+    state.tableOrder = components.reconcileTableOrder(reply.screen.table, state.tableOrder);
+    state.tableSelected = components.reconcileTableSelection(reply.screen.table, state.tableSelected);
+    collectionValues(state, reply.screen);
+    root.dataset.gfwConfig = JSON.stringify(state.config);
+    state.source = root.dataset.gfwConfig;
+    renderTable(state, focusedSort);
+    if (!focusedSort && focusedRow && !active?.isConnected) {
+      const row = Array.from(root.querySelectorAll('[data-gfw-table-row]')).find(item => item.dataset.gfwTableRow === focusedRow && item.dataset.gfwDisabled !== 'true');
+      (row?.querySelector(active?.hasAttribute?.('data-gfw-table-select') ? '[data-gfw-table-select]' : '[data-gfw-table-open]') || row || root).focus?.({ preventScroll: true });
+    }
+    window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+    if (oldInstance) void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
+  };
+
+  const toggleGridTile = (state, rowId) => {
+    if (!current(state) || !state.config.list?.selection || state.busy || state.queryPending || state.uncertain || modalOpen()) return false;
+    const rows = components.listRows(state.config.list);
+    const row = rows.find(item => item.id === rowId);
+    if (!row || row.disabled) return false;
+    const maximum = state.config.list.selection.maximum || 0;
+    if (state.selected.includes(rowId)) {
+      state.selected = state.selected.filter(item => item !== rowId);
+    } else {
+      if (maximum > 0 && state.selected.length >= maximum) return false;
+      state.selected = [...state.selected, rowId];
+    }
+    syncSelection(state);
+    return true;
+  };
+
   const syncSelection = state => {
     if (!current(state)) return;
+    syncReorderControls(state);
+    syncTableControls(state);
     const selection = state.config.list?.selection;
     if (!selection) return;
-    state.selected = components.reconcile(state.selected, state.config.list.rows, selection.maximum);
+    const allRows = components.listRows(state.config.list);
+    state.selected = components.reconcile(state.selected, allRows, selection.maximum);
     const identity = components.collectionIdentity(state.config, location.href);
     collectionSelections.delete(identity.key);
     collectionSelections.set(identity.key, { query: identity.query, selected: state.selected });
     if (collectionSelections.size > 32) collectionSelections.delete(collectionSelections.keys().next().value);
     for (const checkbox of state.root.querySelectorAll('[data-gfw-select]')) {
       checkbox.checked = state.selected.includes(checkbox.dataset.gfwSelect);
-      const row = state.config.list.rows.find(item => item.id === checkbox.dataset.gfwSelect);
+      const row = allRows.find(item => item.id === checkbox.dataset.gfwSelect);
       checkbox.disabled = state.busy || !!state.queryPending || state.uncertain || modalOpen() || !!row?.disabled || (!checkbox.checked && selection.maximum > 0 && state.selected.length >= selection.maximum);
+    }
+    for (const tile of state.root.querySelectorAll('[data-gfw-grid-tile]')) {
+      const row = allRows.find(item => item.id === tile.dataset.gfwGridTile);
+      tile.setAttribute('aria-selected', String(!row?.disabled && state.selected.includes(tile.dataset.gfwGridTile)));
     }
     const count = state.root.querySelector('[data-gfw-selection-count]');
     if (count) count.textContent = state.selected.length ? `${state.selected.length} selected` : 'Choose items';
@@ -726,7 +884,13 @@
       const state = { config, source, form, root, baseline: values(form, true, true), initialStatus: root.querySelector('[data-gfw-status]').textContent,
         busy: false, revision: 0, receipts: [], checkpointTimer: null, composing: retainRendering ? previous.composing : new Set(),
         rendering: retainRendering ? previous.rendering : undefined,
-        selected: components.reconcile(config.list?.selection?.selected, config.list?.rows || [], config.list?.selection?.maximum), actionRow: '' };
+        selected: components.reconcile(config.list?.selection?.selected, components.listRows(config.list), config.list?.selection?.maximum),
+        tableOrder: config.table ? (tableState?.route === config.route ? components.reconcileTableOrder(config.table, tableState.order) : components.initialTableOrder(config.table)) : null,
+        tableSelected: config.table ? (tableState?.route === config.route ? components.reconcileTableSelection(config.table, tableState.selected) : components.reconcileTableSelection(config.table, config.table.selection?.selected)) : [],
+        actionRow: '', actionMove: null };
+      if (config.table) tableState = { route: config.route, order: state.tableOrder, selected: state.tableSelected };
+      else tableState = null;
+      if (pendingReorderFocus && pendingReorderFocus.route !== config.route) pendingReorderFocus = null;
       const identity = components.collectionIdentity(config, location.href);
       const previousSelection = identity && collectionSelections.get(identity.key);
       if (identity && previousSelection?.query === identity.query) state.selected = previousSelection.selected;
@@ -771,7 +935,9 @@
         throw error;
       });
       void state.ready.catch(() => {});
+      if (config.table && root.querySelector('[data-gfw-table-content]')) renderTable(state);
       syncSelection(state);
+      restoreReorderFocus(root, state);
       initializeTabs(state);
     }
     for (const state of activeScreens) {
@@ -955,23 +1121,100 @@
       const identifier = event.target.dataset.gfwSelect;
       state.selected = event.target.checked ? [...state.selected, identifier] : state.selected.filter(item => item !== identifier);
       syncSelection(state);
+    } else if (event.target.matches('[data-gfw-table-select]')) {
+      if (state.busy || state.queryPending || state.uncertain || modalOpen()) { syncTableControls(state); return; }
+      selectTableRow(state, event.target.dataset.gfwTableSelect);
     } else if (event.target.matches('[data-gfw-filter]')) {
       if (event.target.type === 'checkbox') event.target.dataset.gfwOptionalEmpty = 'false';
       void updateQuery(root, state);
     }
   });
 
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.isComposing || !event.target.matches('input[data-gfw-field]:not([type="hidden"])') ||
-        ['checkbox', 'date', 'time'].includes(event.target.type)) return;
-    const root = event.target.closest('[data-gfw-screen]');
+  document.addEventListener('keydown', async (event) => {
+    const root = event.target.closest?.('[data-gfw-screen]');
     const state = root && initialized.get(root);
-    if (!state?.config.defaultAction) return;
+    if (!state || event.isComposing) return;
+    const tableRow = event.target.closest?.('[data-gfw-table-row]');
+    if (tableRow && state.config.table && !event.target.closest?.('[data-gfw-table-sort], [data-gfw-table-open]')) {
+      const rowId = tableRow.dataset.gfwTableRow;
+      const row = (state.config.table.rows || []).find(item => item.id === rowId);
+      if (event.key === 'Enter') {
+        if (!row || row.disabled || state.busy || state.uncertain || modalOpen()) return;
+        selectTableRow(state, row.id);
+        if (row.destination && local(state.config, row.destination)) {
+          event.preventDefault();
+          if (await leave(root, state)) navigate(root, state, row.destination);
+        }
+        return;
+      }
+      if (event.key === ' ' && !event.target.matches?.('[data-gfw-table-select]')) {
+        if (!row || row.disabled || state.busy || state.uncertain || modalOpen()) return;
+        event.preventDefault();
+        selectTableRow(state, row.id);
+        return;
+      }
+    }
+    const gridTile = event.target.closest?.('[data-gfw-grid-tile]');
+    if (gridTile && state.config.list?.grid) {
+      const rowId = gridTile.dataset.gfwGridTile;
+      const row = components.listRows(state.config.list).find(item => item.id === rowId);
+      if (event.key === ' ' && state.config.list.selection && !event.target.matches?.('[data-gfw-select]')) {
+        event.preventDefault();
+        toggleGridTile(state, rowId);
+        return;
+      }
+      if (event.key === 'Enter' && !event.target.closest?.('a[href], input, button')) {
+        if (!row || row.disabled || state.busy || state.uncertain || modalOpen()) return;
+        if (row.destination && !state.selecting && local(state.config, row.destination)) {
+          event.preventDefault();
+          if (await leave(root, state)) navigate(root, state, row.destination);
+        } else if (state.config.list.selection) {
+          event.preventDefault();
+          toggleGridTile(state, rowId);
+        }
+        return;
+      }
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+        const grid = gridTile.closest('[data-gfw-grid]');
+        const tiles = grid ? Array.from(grid.querySelectorAll('[data-gfw-grid-tile]')) : [];
+        const index = tiles.indexOf(gridTile);
+        if (index >= 0 && tiles.length > 1) {
+          const cols = Math.max(1, Number(grid.dataset.gfwGridColumns) || 1);
+          let nextIndex = index;
+          if (event.key === 'ArrowRight') nextIndex = Math.min(tiles.length - 1, index + 1);
+          else if (event.key === 'ArrowLeft') nextIndex = Math.max(0, index - 1);
+          else if (event.key === 'ArrowDown') nextIndex = Math.min(tiles.length - 1, index + cols);
+          else if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - cols);
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tiles.length - 1;
+          if (nextIndex !== index) {
+            event.preventDefault();
+            const target = tiles[nextIndex].querySelector('[data-gfw-grid-link], [data-gfw-select], [tabindex]') || tiles[nextIndex];
+            target.focus?.();
+          }
+          return;
+        }
+      }
+    }
+    if (event.key !== 'Enter' || !event.target.matches?.('input[data-gfw-field]:not([type="hidden"])') ||
+        ['checkbox', 'date', 'time'].includes(event.target.type)) return;
+    if (!state.config.defaultAction) return;
     const primary = Array.from(root.querySelectorAll('button[form="gfw-form"]')).find((button) => button.value === state.config.defaultAction);
     if (primary && !primary.disabled) {
       event.preventDefault();
       state.form.requestSubmit(primary);
     }
+  });
+
+  document.addEventListener('dblclick', async (event) => {
+    const root = event.target.closest?.('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    const tableRow = event.target.closest?.('[data-gfw-table-row]');
+    if (!state?.config.table || !tableRow || state.busy || state.uncertain || modalOpen()) return;
+    const row = (state.config.table.rows || []).find(item => item.id === tableRow.dataset.gfwTableRow);
+    if (!row || row.disabled || !row.destination || !local(state.config, row.destination)) return;
+    selectTableRow(state, row.id);
+    if (await leave(root, state)) navigate(root, state, row.destination);
   });
 
   document.addEventListener('gofastr:beforenavigate', (event) => {
@@ -1020,9 +1263,55 @@
     }
     if (event.target.closest('[data-gfw-select-loaded], [data-gfw-clear-selection]')) {
       if (state.busy || state.queryPending || state.uncertain || modalOpen()) return;
-      state.selected = event.target.closest('[data-gfw-clear-selection]') ? [] : components.reconcile(state.config.list.rows.map(row => row.id), state.config.list.rows, state.config.list.selection.maximum);
+      const allRows = components.listRows(state.config.list);
+      state.selected = event.target.closest('[data-gfw-clear-selection]') ? [] : components.reconcile(allRows.map(row => row.id), allRows, state.config.list.selection.maximum);
       syncSelection(state);
       return;
+    }
+    const sortButton = event.target.closest('[data-gfw-table-sort]');
+    if (sortButton && state.config.table) {
+      event.preventDefault();
+      if (state.busy || state.queryPending || state.uncertain || modalOpen()) return;
+      const colId = sortButton.dataset.gfwTableSort;
+      const nextOrder = components.nextTableOrder(state.config.table, state.tableOrder, colId);
+      if (!nextOrder) return;
+      state.tableOrder = nextOrder;
+      renderTable(state, colId);
+      return;
+    }
+    const tableOpen = event.target.closest('[data-gfw-table-open]');
+    if (tableOpen && state.config.table) {
+      const row = (state.config.table.rows || []).find(item => item.id === tableOpen.dataset.gfwTableOpen);
+      if (!row || row.disabled || state.busy || state.uncertain || modalOpen()) {
+        event.preventDefault();
+        return;
+      }
+      selectTableRow(state, row.id);
+    }
+    const tableRow = event.target.closest('[data-gfw-table-row]');
+    if (tableRow && state.config.table && !tableOpen && !event.target.closest('[data-gfw-table-select]')) {
+      const row = (state.config.table.rows || []).find(item => item.id === tableRow.dataset.gfwTableRow);
+      if (!row || row.disabled || state.busy || state.uncertain || modalOpen()) return;
+      selectTableRow(state, row.id);
+      if (!state.config.table.selection && row.destination && local(state.config, row.destination)) {
+        event.preventDefault();
+        if (await leave(root, state)) navigate(root, state, row.destination);
+      }
+      return;
+    }
+    const gridTile = event.target.closest('[data-gfw-grid-tile]');
+    if (gridTile && state.config.list?.grid && !event.target.closest('[data-gfw-select]')) {
+      const rowId = gridTile.dataset.gfwGridTile;
+      const row = components.listRows(state.config.list).find(item => item.id === rowId);
+      if (!row || row.disabled || state.busy || state.queryPending || state.uncertain || modalOpen()) {
+        if (event.target.closest('a[href]')) event.preventDefault();
+        return;
+      }
+      if (state.config.list.selection && (state.selecting || !row.destination)) {
+        event.preventDefault();
+        toggleGridTile(state, rowId);
+        return;
+      }
     }
     const discard = event.target.closest('[data-gfw-discard]');
     if (discard) {
@@ -1206,6 +1495,9 @@
       if (state.refreshAfterResponse && state.live) {
         state.refreshAfterResponse = false;
         void state.live.refresh({ live: true });
+      } else if (state.refreshTableAfterResponse) {
+        state.refreshTableAfterResponse = false;
+        void refreshTable(state.root, state).catch(() => {});
       } else state.live?.resume();
       release?.();
     };
@@ -1396,16 +1688,19 @@
       if (!reply.presentationId) throw new Error('The presentation has no issued identity. Your text is still here.');
       presentations.open({ root, presentation: result.presentation, presentationId: reply.presentationId, opener,
         respond: (choice, selected, originalOpener) => respond(root, state, reply.presentationId, choice, selected, originalOpener) });
+      syncSelection(state);
     }
     if (result.files) {
       if (!reply.fileId || !files) throw new Error('The file task has no issued identity or adapter. Your text is still here.');
       files.open({ root, files: result.files, fileId: reply.fileId, opener,
         respond: (fileResult, originalOpener) => respondFile(root, state, reply.fileId, fileResult, originalOpener) });
+      syncSelection(state);
     }
     if (result.service) {
       if (!reply.serviceId || !services) throw new Error('The service has no issued identity or adapter. Your text is still here.');
       services.open({ root, request: result.service, serviceId: reply.serviceId, opener,
         respond: (outcome, originalOpener) => respondService(root, state, reply.serviceId, outcome, originalOpener) });
+      syncSelection(state);
     }
     if (result.navigation) {
       pendingNavigation = { root, state, requestId, id: reply.effectIds?.navigation };
@@ -1429,6 +1724,8 @@
         state.refreshAfterResponse = true;
         pendingAnnouncement = '';
       } else navigate(root, state, state.config.route, { replace: true, force: true });
+    } else if (state.config.table && !result.presentation && !result.files && !result.service) {
+      state.refreshTableAfterResponse = true;
     }
   };
 
@@ -1454,10 +1751,25 @@
     }
     const rowButton = event.submitter?.hasAttribute('data-gfw-row-action') && event.submitter;
     if (rowButton) {
-      const row = state.config.list?.rows.find(item => item.id === rowButton.dataset.gfwRowId);
+      const row = components.listRows(state.config.list).find(item => item.id === rowButton.dataset.gfwRowId);
       if (!row || row.disabled || event.submitter.disabled || ![...(row.leadingActions || []), ...(row.trailingActions || [])].some(item => item.id === action)) return;
     }
-    state.actionRow = rowButton ? rowButton.dataset.gfwRowId : '';
+    const reorderButton = event.submitter?.hasAttribute('data-gfw-reorder') && event.submitter;
+    let actionMove = null;
+    if (reorderButton) {
+      if (state.config.list?.reorderAction !== action || reorderButton.disabled) return;
+      const direction = reorderButton.dataset.gfwReorder;
+      const rowId = reorderButton.dataset.gfwRowId;
+      const offset = direction === 'up' ? -1 : direction === 'down' ? 1 : 0;
+      const neighbor = components.moveNeighbor(state.config.list, rowId, offset);
+      const declared = direction === 'up' ? reorderButton.dataset.gfwMoveBefore : reorderButton.dataset.gfwMoveAfter;
+      if (!neighbor || neighbor !== declared) return;
+      actionMove = direction === 'up' ? { moveBefore: neighbor } : { moveAfter: neighbor };
+      state.focusAfterReorder = { rowId, direction };
+      pendingReorderFocus = { route: state.config.route, rowId, direction };
+    }
+    state.actionRow = rowButton ? rowButton.dataset.gfwRowId : reorderButton ? reorderButton.dataset.gfwRowId : '';
+    state.actionMove = actionMove;
     const requestId = crypto.randomUUID();
     const opener = event.submitter || document.activeElement;
     const finish = beginResponse(state);
@@ -1470,11 +1782,15 @@
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);
     } catch (error) {
+      state.focusAfterReorder = null;
+      pendingReorderFocus = null;
       if (current(state)) {
         formResult(state, false);
         status(root, error.message || 'Could not complete the action. Your text is still here.', true);
       }
     } finally {
+      state.actionRow = '';
+      state.actionMove = null;
       finish();
     }
   }, true);

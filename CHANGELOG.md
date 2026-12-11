@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The WebView renderer (`render/webview`) now advertises and renders shared
+  collections: sortable tables (`table/v1`) with deterministic UTF-8 text and
+  signed 64-bit integer sorting, stable tie-breaks, `aria-sort`, single-row
+  selection, and same-route refresh persistence; responsive CSS grids
+  (`grid/v1`) with bounded columns, multi-select caps, and keyboard/click
+  activation; sectioned lists (`sectioned-list/v1`) with semantic section
+  headings and empty-section omission; and accessible list reordering
+  (`list-reorder/v1`) with Move up and Move down buttons and focus restoration.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

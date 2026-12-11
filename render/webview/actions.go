@@ -62,11 +62,7 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 		return
 	}
 	if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
-		message := unavailableLegacyScreen(definition)
-		if list := definition.List; list != nil && list.ReorderAction != "" && input.Action == list.ReorderAction {
-			message = listReorderUnavailable
-		}
-		if message != "" {
+		if message := unavailableLegacyScreen(definition); message != "" {
 			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: message})
 			return
 		}
@@ -157,6 +153,12 @@ func readAction(request *http.Request) (actionRequest, error) {
 		if len(query["row"]) == 1 {
 			input.Values["row"] = query.Get("row")
 		}
+		if len(query["moveBefore"]) == 1 {
+			input.Values["moveBefore"] = query.Get("moveBefore")
+		}
+		if len(query["moveAfter"]) == 1 {
+			input.Values["moveAfter"] = query.Get("moveAfter")
+		}
 		for key, values := range request.PostForm {
 			if key == "_gfw_selection" {
 				input.Values[key] = selectionJSON(values)
@@ -192,6 +194,13 @@ func normalizeFormValues(screen nativeui.Screen, values map[string]string) {
 			}
 			values[screen.List.Selection.Key] = selected
 		}
+	}
+	if screen.Table != nil && screen.Table.Selection != nil {
+		selected := values["_gfw_selection"]
+		if selected == "" {
+			selected = "[]"
+		}
+		values[screen.Table.Selection.Key] = selected
 	}
 	delete(values, "_gfw_selection")
 	for _, field := range fields {

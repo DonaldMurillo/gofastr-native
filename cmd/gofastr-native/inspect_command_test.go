@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var slider, reorder inspectScreen
+		var slider, reorder, sections, table inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -776,6 +776,12 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/lists/reorder" {
 				reorder = screen
 			}
+			if screen.Pattern == "/lists/sections" {
+				sections = screen
+			}
+			if screen.Pattern == "/gallery/table" {
+				table = screen
+			}
 		}
 		if result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
@@ -784,15 +790,23 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if reorder.Status != "ok" || reorder.Outline == nil {
 				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
 			}
-		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
-			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
+		} else {
+			if slider.Status != "refused" || slider.Capability != "slider/v1" {
+				t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
+			}
+			if result.Profile == "webview" {
+				for name, screen := range map[string]inspectScreen{"reorder": reorder, "sections": sections, "table": table} {
+					if screen.Status != "ok" || screen.Outline == nil {
+						t.Errorf("webview did not open the Gallery %s screen: %+v", name, screen)
+					}
+				}
+			}
 		}
 	}
 	for pattern, capability := range map[string]string{
 		"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
 		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1",
-		"/lists/sections": "sectioned-list/v1", "/lists/reorder": "list-reorder/v1",
-		"/gallery/rich-text": "rich-text/v1", "/gallery/table": "table/v1",
+		"/gallery/rich-text": "rich-text/v1",
 	} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
@@ -808,7 +822,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 
 func TestInspectTableProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["table/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["table/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "webview") {
 			t.Errorf("%s: unexpected shared table support", profile.Name)
 		}
 	}
@@ -816,7 +830,7 @@ func TestInspectTableProfiles(t *testing.T) {
 
 func TestInspectGridProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "webview") {
 			t.Errorf("%s: unexpected collection grid support", profile.Name)
 		}
 	}
