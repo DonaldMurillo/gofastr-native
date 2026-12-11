@@ -48,6 +48,13 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   distinct action declared by the same screen and uses a plain-text label.
 - `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
   bold emphasis. Win32 and Windows GPU advertise `rich-text/v1`.
+- `nativeui.Screen.Video` holds a bounded `*video.Player` (`device/video`) for
+  foreground playback of either a relative app-private `.mp4`/`.webm`/`.m4v`
+  file or a credential-free `https://` stream. Go adds a strict `video/v1`
+  requirement and gates `open`/`render-media` on the required operation
+  (`play-local` or `play-stream`, plus `seek` when `InitialPositionMillis > 0`).
+  Native Android advertises `video/v1` with `play-local`, `play-stream`, and
+  `seek`. See [foreground video playback](../video.md).
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,

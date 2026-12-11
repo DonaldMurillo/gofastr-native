@@ -12,6 +12,11 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Foreground video playback (`device/video`, `video/v1`) adds `Screen.Video`
+  with `play-local`, `play-stream`, and `seek` operations, strict local-path
+  and HTTPS-stream validation, and a native Android `VideoPlayer` adapter with
+  transient audio focus, TalkBack descriptions, and deterministic fenced
+  release. See [foreground video playback](docs/video.md).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).

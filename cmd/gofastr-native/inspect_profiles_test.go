@@ -107,6 +107,17 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
 	}
+	videoSource := read("render/android/VideoPlayer.java")
+	videoCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(videoSource)
+	if len(videoCapability) != 2 || !strings.Contains(androidHello, `caps.put(VideoPlayer.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, "operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations())") {
+		t.Fatal("could not find the Android video capability and operations")
+	}
+	android[videoCapability[1]] = "available"
+	var videoOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(videoSource, "String PLAY_LOCAL", ";"), -1) {
+		videoOps = append(videoOps, match[1])
+	}
 	androidCalendar := regexp.MustCompile(`operations\.put\("calendar/v1", calendarProviderEnabled\(\)\s+\? Arrays\.asList\(([^)]+)\)\s+: Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
@@ -210,6 +221,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
 					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
+				}
+				if modes := profile.Operations[videoCapability[1]]; !slices.Equal(modes, videoOps) {
+					t.Errorf("video operations are %v in the profile and %v in the renderer", modes, videoOps)
 				}
 			}
 			if profile.Name == "uikit" {
