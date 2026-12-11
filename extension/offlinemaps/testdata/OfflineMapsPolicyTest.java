@@ -1,17 +1,29 @@
 package dev.gofastr.nativeui;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStreamWriter;
+import java.net.URL;
+import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.HttpsURLConnection;
 
 /** JVM fixture verifying unmodified OfflineMapsPolicy.java against controlled doubles. */
 public final class OfflineMapsPolicyTest {
@@ -41,6 +53,13 @@ public final class OfflineMapsPolicyTest {
         testMaxPacksAndMeteredPolicy(new File(base, "limits"));
         testCancelPauseOwnerLossDisposeCleanup(new File(base, "cancel"));
         testClearSweepsPacksAndOrphanTemps(new File(base, "clear"));
+        testFetchHttpsTileGuards();
+        testBusyGuard(new File(base, "busy"));
+        testCancelAfterLastTilePreventsCommit(new File(base, "precommit-cancel"));
+        testCommitTimeMaxPacksRecheck(new File(base, "commit-maxpacks"));
+        testReadMetadataIntegrity(new File(base, "metadata-integrity"));
+        testSafeMessageAndPathSanitization(new File(base, "sanitize"));
+        testInvalidPackIdTraversalRefused(new File(base, "traversal"));
         System.out.println("OfflineMapsPolicyTest PASS");
     }
 
@@ -348,6 +367,384 @@ public final class OfflineMapsPolicyTest {
         assertEq(2, cleared.sweptTempCount, "clear sweptTempCount");
         assertEq(0, countPackEntries(root), "0 packs after clear");
         assertEq(0, countTmpEntries(root), "0 tmp dirs after clear");
+    }
+
+    private static void testFetchHttpsTileGuards() throws Exception {
+        // 1. Non-HTTPS URL rejected before opening connection.
+        AtomicBoolean opened = new AtomicBoolean(false);
+        expectException(OfflineMapsPolicy.PolicyMessageException.class, () ->
+                OfflineMapsPolicy.fetchHttpsTile("http://tiles.example.com/0/0/0.png", 1024, () -> false, url -> {
+                    opened.set(true);
+                    throw new AssertionError("should not open non-https URL");
+                }), "http scheme rejected");
+        assertTrue(!opened.get(), "non-https URL must not open connection");
+
+        // 2. Non-HttpsURLConnection rejected.
+        expectException(OfflineMapsPolicy.PolicyMessageException.class, () ->
+                OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png", 1024, () -> false,
+                        url -> new URLConnection(new URL(url)) {
+                            @Override public void connect() {}
+                        }), "non-HttpsURLConnection rejected");
+
+        // 3. Redirect disabled + non-200 status (302 and 404) rejected.
+        FakeHttpsConnection redirectConn = new FakeHttpsConnection("https://tiles.example.com/0/0/0.png", 302, PNG_TILE.length,
+                new ByteArrayInputStream(PNG_TILE));
+        OfflineMapsPolicy.PolicyMessageException redirErr = expectException(
+                OfflineMapsPolicy.PolicyMessageException.class,
+                () -> OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png", 1024, () -> false, url -> redirectConn),
+                "302 redirect rejected");
+        assertTrue(redirErr.getMessage().contains("302"), "302 message includes status");
+        assertTrue(redirectConn.followRedirectsExplicitlyDisabled, "setInstanceFollowRedirects(false) must be called");
+        assertTrue(redirectConn.disconnected, "connection disconnected on 302");
+
+        FakeHttpsConnection notFoundConn = new FakeHttpsConnection("https://tiles.example.com/0/0/0.png", 404, 0,
+                new ByteArrayInputStream(new byte[0]));
+        expectException(OfflineMapsPolicy.PolicyMessageException.class,
+                () -> OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png", 1024, () -> false, url -> notFoundConn),
+                "404 rejected");
+        assertTrue(notFoundConn.disconnected, "connection disconnected on 404");
+
+        // 4. Declared Content-Length > maxBytes rejected without reading body.
+        AtomicBoolean streamOpened = new AtomicBoolean(false);
+        FakeHttpsConnection declaredTooBig = new FakeHttpsConnection("https://tiles.example.com/0/0/0.png", 200,
+                OfflineMapsPolicy.MAX_TILE_BYTES + 1L, new ByteArrayInputStream(PNG_TILE)) {
+            @Override public InputStream getInputStream() {
+                streamOpened.set(true);
+                return super.getInputStream();
+            }
+        };
+        expectException(OfflineMapsPolicy.TileTooLargeException.class,
+                () -> OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png",
+                        OfflineMapsPolicy.MAX_TILE_BYTES, () -> false, url -> declaredTooBig),
+                "declared Content-Length > 256 KiB rejected");
+        assertTrue(!streamOpened.get(), "declared-length cap must reject before reading stream");
+        assertTrue(declaredTooBig.disconnected, "connection disconnected on declared-length cap");
+
+        // 5. Streaming body > 256 KiB with Content-Length == -1 rejected.
+        byte[] streamingOversized = new byte[OfflineMapsPolicy.MAX_TILE_BYTES + 1];
+        System.arraycopy(PNG_TILE, 0, streamingOversized, 0, PNG_TILE.length);
+        FakeHttpsConnection streamTooBig = new FakeHttpsConnection("https://tiles.example.com/0/0/0.png", 200, -1L,
+                new ByteArrayInputStream(streamingOversized));
+        expectException(OfflineMapsPolicy.TileTooLargeException.class,
+                () -> OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png",
+                        OfflineMapsPolicy.MAX_TILE_BYTES, () -> false, url -> streamTooBig),
+                "streaming > 256 KiB rejected");
+        assertTrue(streamTooBig.disconnected, "connection disconnected on streaming cap");
+
+        // 6. Mid-stream cancellation throws CancelledException.
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        InputStream cancellingStream = new InputStream() {
+            int calls = 0;
+            @Override public int read() { return -1; }
+            @Override public int read(byte[] b, int off, int len) {
+                calls++;
+                if (calls == 1) {
+                    System.arraycopy(PNG_TILE, 0, b, off, PNG_TILE.length);
+                    cancelled.set(true);
+                    return PNG_TILE.length;
+                }
+                return -1;
+            }
+        };
+        FakeHttpsConnection cancelConn = new FakeHttpsConnection("https://tiles.example.com/0/0/0.png", 200, -1L, cancellingStream);
+        expectException(OfflineMapsPolicy.CancelledException.class,
+                () -> OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png",
+                        OfflineMapsPolicy.MAX_TILE_BYTES, cancelled::get, url -> cancelConn),
+                "mid-stream cancel throws CancelledException");
+        assertTrue(cancelConn.disconnected, "connection disconnected on cancel");
+
+        // 7. Valid 200 response returns exact bytes and disconnects.
+        FakeHttpsConnection okConn = new FakeHttpsConnection("https://tiles.example.com/0/0/0.png", 200, PNG_TILE.length,
+                new ByteArrayInputStream(PNG_TILE));
+        byte[] fetched = OfflineMapsPolicy.fetchHttpsTile("https://tiles.example.com/0/0/0.png",
+                OfflineMapsPolicy.MAX_TILE_BYTES, () -> false, url -> okConn);
+        assertTrue(Arrays.equals(PNG_TILE, fetched), "fetched tile bytes match");
+        assertTrue(okConn.followRedirectsExplicitlyDisabled, "redirects disabled on 200");
+        assertTrue(okConn.disconnected, "connection disconnected on 200");
+    }
+
+    private static void testBusyGuard(File root) throws Exception {
+        CountDownLatch inFetch = new CountDownLatch(1);
+        CountDownLatch releaseFetch = new CountDownLatch(1);
+        CountDownLatch firstDone = new CountDownLatch(1);
+        AtomicReference<OfflineMapsPolicy.Outcome> firstOutcome = new AtomicReference<>();
+
+        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+                root,
+                (url, max, cancelled) -> {
+                    inFetch.countDown();
+                    try {
+                        releaseFetch.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {}
+                    return PNG_TILE;
+                },
+                fixedNetwork(true, false));
+
+        OfflineMapsPolicy.Bounds b = new OfflineMapsPolicy.Bounds(0, 0, 0, 0);
+        OfflineMapsPolicy.DownloadRequest req = new OfflineMapsPolicy.DownloadRequest(
+                "Busy Test", VALID_URL, "© Example", b, 0, 0, 1024, false);
+
+        ExecutorService bg = Executors.newSingleThreadExecutor();
+        try {
+            policy.performDownload(req, "o1", bg, outcome -> {
+                firstOutcome.set(outcome);
+                firstDone.countDown();
+            });
+            assertTrue(inFetch.await(5, TimeUnit.SECONDS), "first download reached fetcher");
+
+            OfflineMapsPolicy.Outcome busyList = runSingle(sink -> policy.performList("o2", DIRECT, sink));
+            assertEq("failed", busyList.status, "overlapping list rejected as busy");
+            assertEq("Another offline map operation is already running.", busyList.message, "busy message");
+
+            releaseFetch.countDown();
+            assertTrue(firstDone.await(5, TimeUnit.SECONDS), "first download completed");
+            assertEq("completed", firstOutcome.get().status, "first download succeeded");
+        } finally {
+            bg.shutdownNow();
+        }
+    }
+
+    private static void testCancelAfterLastTilePreventsCommit(File root) {
+        AtomicReference<OfflineMapsPolicy> ref = new AtomicReference<>();
+        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+                root,
+                (url, max, cancelled) -> PNG_TILE,
+                fixedNetwork(true, false),
+                () -> {
+                    // Cancel after the final tile has been written, right before metadata/commit.
+                    ref.get().cancel();
+                    return 1_700_000_000_000L;
+                },
+                () -> sequentialId(1));
+        ref.set(policy);
+
+        OfflineMapsPolicy.Bounds b = new OfflineMapsPolicy.Bounds(0, 0, 0, 0);
+        OfflineMapsPolicy.DownloadRequest req = new OfflineMapsPolicy.DownloadRequest(
+                "Late Cancel", VALID_URL, "© Example", b, 0, 0, 1024, false);
+
+        OfflineMapsPolicy.Outcome out = runSingle(sink -> policy.performDownload(req, "o", DIRECT, sink));
+        assertEq("cancelled", out.status, "post-last-tile cancel status");
+        assertEq(0, countPackEntries(root), "post-last-tile cancel must NOT commit pack");
+        assertEq(0, countTmpEntries(root), "post-last-tile cancel must delete tmp dir");
+    }
+
+    private static void testCommitTimeMaxPacksRecheck(File root) throws IOException {
+        AtomicInteger idSeq = new AtomicInteger(0);
+        OfflineMapsPolicy.Bounds b = new OfflineMapsPolicy.Bounds(0, 0, 0, 0);
+        OfflineMapsPolicy seeder = new OfflineMapsPolicy(
+                root,
+                (url, max, cancelled) -> PNG_TILE,
+                fixedNetwork(true, false),
+                () -> 1_700_000_000_000L + idSeq.get(),
+                () -> sequentialId(idSeq.incrementAndGet()));
+        for (int i = 1; i <= OfflineMapsPolicy.MAX_PACKS - 1; i++) {
+            OfflineMapsPolicy.DownloadRequest r = new OfflineMapsPolicy.DownloadRequest(
+                    "Pack " + i, VALID_URL, "© Example", b, 0, 0, 1024, false);
+            assertEq("completed", runSingle(sink -> seeder.performDownload(r, "o", DIRECT, sink)).status, "seed " + i);
+        }
+        assertEq(OfflineMapsPolicy.MAX_PACKS - 1, countPackEntries(root), "7 packs seeded");
+
+        // While download #8 is fetching its tile, another pack fills slot #8 on disk.
+        OfflineMapsPolicy racing = new OfflineMapsPolicy(
+                root,
+                (url, max, cancelled) -> {
+                    writeSyntheticPack(root, sequentialId(99), "Concurrent Pack", "© Example",
+                            0, 0, 0, 0, 0, 0, 1, PNG_TILE.length, true, 1_700_000_000_099L);
+                    return PNG_TILE;
+                },
+                fixedNetwork(true, false),
+                () -> 1_700_000_000_100L,
+                () -> sequentialId(100));
+        OfflineMapsPolicy.DownloadRequest eighth = new OfflineMapsPolicy.DownloadRequest(
+                "Pack 8", VALID_URL, "© Example", b, 0, 0, 1024, false);
+        OfflineMapsPolicy.Outcome outcome = runSingle(sink -> racing.performDownload(eighth, "o", DIRECT, sink));
+        assertEq("failed", outcome.status, "commit-time MAX_PACKS recheck refuses 9th pack");
+        assertEq(OfflineMapsPolicy.MAX_PACKS, countPackEntries(root), "exactly 8 packs on disk");
+        assertEq(0, countTmpEntries(root), "refused pack cleans tmp dir");
+    }
+
+    private static void testReadMetadataIntegrity(File root) throws IOException {
+        // Write 1 valid pack plus 9 tampered packs, each violating a distinct readMetadata guard.
+        String validId = sequentialId(1);
+        writeSyntheticPack(root, validId, "Valid Pack", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 1_700_000_000_001L);
+
+        // 1. id != directory name
+        writeSyntheticPackDir(root, sequentialId(2), sequentialId(200), "Bad ID", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 1000L);
+        // 2. non-plain-text name (control char)
+        writeSyntheticPack(root, sequentialId(3), "Bad\u0007Name", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 1000L);
+        // 3. Unicode-whitespace-only name
+        writeSyntheticPack(root, sequentialId(4), "\u00A0\u2003", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 1000L);
+        // 4. non-plain-text attribution
+        writeSyntheticPack(root, sequentialId(5), "Ok", "Bad\nAttr", 0, 0, 0, 0, 0, 0, 1, 16, true, 1000L);
+        // 5. complete = false
+        writeSyntheticPack(root, sequentialId(6), "Incomplete", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, false, 1000L);
+        // 6. wrong tileCount
+        writeSyntheticPack(root, sequentialId(7), "Wrong Tiles", "© Example", 0, 0, 0, 0, 0, 0, 42, 16, true, 1000L);
+        // 7. bytesStored == 0
+        writeSyntheticPack(root, sequentialId(8), "Zero Bytes", "© Example", 0, 0, 0, 0, 0, 0, 1, 0, true, 1000L);
+        // 8. bytesStored > MAX_PACK_BYTES
+        writeSyntheticPack(root, sequentialId(9), "Huge Bytes", "© Example", 0, 0, 0, 0, 0, 0, 1, OfflineMapsPolicy.MAX_PACK_BYTES + 1, true, 1000L);
+        // 9. createdAtMillis <= 0
+        writeSyntheticPack(root, sequentialId(10), "Zero Time", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 0L);
+
+        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+                root, (url, max, cancelled) -> { throw new AssertionError("no network"); }, fixedNetwork(true, false));
+
+        OfflineMapsPolicy.Outcome listed = runSingle(sink -> policy.performList("o", DIRECT, sink));
+        assertEq("completed", listed.status, "list ignores tampered metadata");
+        assertEq(1, listed.packs.size(), "only the single valid pack is returned");
+        assertEq(validId, listed.packs.get(0).id, "valid pack returned");
+
+        for (int i = 2; i <= 10; i++) {
+            String badId = sequentialId(i);
+            OfflineMapsPolicy.Outcome st = runSingle(sink -> policy.performStatus(badId, "o", DIRECT, sink));
+            assertEq("completed", st.status, "status for tampered pack " + i);
+            assertTrue(!st.found && st.pack == null, "tampered pack " + i + " must not be reported as found");
+        }
+    }
+
+    private static void testSafeMessageAndPathSanitization(File root) {
+        // safeMessage rejects ://, control chars, >512 bytes, and passes safe text.
+        assertEq("fallback", OfflineMapsPolicy.safeMessage("Failed https://tiles.example.com/k?api_key=SECRET", "fallback"),
+                ":// filtered");
+        assertEq("fallback", OfflineMapsPolicy.safeMessage("Bad\u0007control", "fallback"), "control filtered");
+        StringBuilder longMsg = new StringBuilder();
+        for (int i = 0; i < 600; i++) longMsg.append('a');
+        assertEq("fallback", OfflineMapsPolicy.safeMessage(longMsg.toString(), "fallback"), ">512 filtered");
+        assertEq("Tile provider returned HTTP 404.",
+                OfflineMapsPolicy.safeMessage("Tile provider returned HTTP 404.", "fallback"), "safe message kept");
+
+        // Force a real tile-write IOException whose exception message contains the OS path and tile coords.
+        String packId = sequentialId(55);
+        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+                root,
+                (url, max, cancelled) -> {
+                    // Create the target tile file path as a directory so FileOutputStream throws an OS-path IOException.
+                    File collision = new File(root, packId + ".tmp/tiles/0/0/0.png");
+                    assertTrue(collision.mkdirs(), "create directory at tile file path");
+                    return PNG_TILE;
+                },
+                fixedNetwork(true, false),
+                () -> 1_700_000_000_000L,
+                () -> packId);
+
+        OfflineMapsPolicy.Bounds b = new OfflineMapsPolicy.Bounds(0, 0, 0, 0);
+        OfflineMapsPolicy.DownloadRequest req = new OfflineMapsPolicy.DownloadRequest(
+                "IO Failure", VALID_URL, "© Example", b, 0, 0, 1024, false);
+
+        OfflineMapsPolicy.Outcome out = runSingle(sink -> policy.performDownload(req, "o", DIRECT, sink));
+        assertEq("failed", out.status, "tile-write IOException fails download");
+        assertEq("Offline map download failed.", out.message, "fixed message returned on IOException");
+        assertTrue(!out.message.contains(root.getName()), "outcome message must not contain root path");
+        assertTrue(!out.message.contains(packId), "outcome message must not contain pack id/tmp path");
+        assertTrue(!out.message.contains("tiles"), "outcome message must not contain tile path");
+        assertTrue(!out.message.contains("0.png"), "outcome message must not contain tile coords");
+        assertEq(0, countTmpEntries(root), "IOException cleans tmp dir");
+    }
+
+    private static void testInvalidPackIdTraversalRefused(File root) throws IOException {
+        File nestedRoot = new File(root, "packs");
+        assertTrue(nestedRoot.mkdirs(), "create nested packs root");
+        File sibling = new File(root, "escape");
+        assertTrue(sibling.mkdirs(), "create sibling escape dir");
+        writeSyntheticPackDir(root, "escape", "../escape", "Secret", "© Example", 0, 0, 0, 0, 0, 0, 1, 16, true, 1000L);
+
+        OfflineMapsPolicy policy = new OfflineMapsPolicy(
+                nestedRoot, (url, max, cancelled) -> { throw new AssertionError("no network"); }, fixedNetwork(true, false));
+
+        OfflineMapsPolicy.Outcome st = runSingle(sink -> policy.performStatus("../escape", "o", DIRECT, sink));
+        assertEq("failed", st.status, "traversal status refused");
+        assertEq("Invalid packId.", st.message, "traversal status message");
+
+        OfflineMapsPolicy.Outcome del = runSingle(sink -> policy.performDelete("../escape", "o", DIRECT, sink));
+        assertEq("failed", del.status, "traversal delete refused");
+        assertEq("Invalid packId.", del.message, "traversal delete message");
+        assertTrue(sibling.isDirectory(), "traversal delete must not remove sibling directory");
+    }
+
+    private static void writeSyntheticPack(File root, String id, String name, String attribution,
+            double south, double west, double north, double east,
+            int minZoom, int maxZoom, int tileCount, long bytesStored,
+            boolean complete, long createdAtMillis) throws IOException {
+        writeSyntheticPackDir(root, id, id, name, attribution, south, west, north, east,
+                minZoom, maxZoom, tileCount, bytesStored, complete, createdAtMillis);
+    }
+
+    private static void writeSyntheticPackDir(File root, String dirName, String idProp, String name, String attribution,
+            double south, double west, double north, double east,
+            int minZoom, int maxZoom, int tileCount, long bytesStored,
+            boolean complete, long createdAtMillis) throws IOException {
+        File dir = new File(root, dirName);
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new IOException("mkdirs failed");
+        }
+        Properties props = new Properties();
+        props.setProperty("id", idProp);
+        props.setProperty("name", name);
+        props.setProperty("attribution", attribution);
+        props.setProperty("south", Double.toString(south));
+        props.setProperty("west", Double.toString(west));
+        props.setProperty("north", Double.toString(north));
+        props.setProperty("east", Double.toString(east));
+        props.setProperty("minZoom", Integer.toString(minZoom));
+        props.setProperty("maxZoom", Integer.toString(maxZoom));
+        props.setProperty("tileCount", Integer.toString(tileCount));
+        props.setProperty("bytesStored", Long.toString(bytesStored));
+        props.setProperty("complete", Boolean.toString(complete));
+        props.setProperty("createdAtMillis", Long.toString(createdAtMillis));
+        try (OutputStreamWriter writer = new OutputStreamWriter(
+                new FileOutputStream(new File(dir, "pack.meta")), StandardCharsets.UTF_8)) {
+            props.store(writer, null);
+        }
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private static <T extends Throwable> T expectException(Class<T> type, ThrowingRunnable work, String label) {
+        try {
+            work.run();
+        } catch (Throwable error) {
+            if (type.isInstance(error)) {
+                return type.cast(error);
+            }
+            throw new AssertionError(label + ": expected " + type.getSimpleName() + ", got " + error, error);
+        }
+        throw new AssertionError(label + ": expected " + type.getSimpleName() + " but succeeded");
+    }
+
+    private static class FakeHttpsConnection extends HttpsURLConnection {
+        final int statusCode;
+        final long contentLength;
+        final InputStream stream;
+        boolean followRedirectsExplicitlyDisabled;
+        boolean disconnected;
+
+        FakeHttpsConnection(String rawUrl, int statusCode, long contentLength, InputStream stream) throws IOException {
+            super(new URL(rawUrl));
+            this.statusCode = statusCode;
+            this.contentLength = contentLength;
+            this.stream = stream;
+        }
+
+        @Override public void setInstanceFollowRedirects(boolean followRedirects) {
+            super.setInstanceFollowRedirects(followRedirects);
+            if (!followRedirects) {
+                followRedirectsExplicitlyDisabled = true;
+            }
+        }
+
+        @Override public int getResponseCode() { return statusCode; }
+        @Override public long getContentLengthLong() { return contentLength; }
+        @Override public InputStream getInputStream() { return stream; }
+        @Override public void disconnect() { disconnected = true; }
+        @Override public boolean usingProxy() { return false; }
+        @Override public void connect() {}
+        @Override public String getCipherSuite() { return ""; }
+        @Override public Certificate[] getLocalCertificates() { return null; }
+        @Override public Certificate[] getServerCertificates() { return null; }
     }
 
     private interface Runner {

@@ -238,6 +238,7 @@ func TestRequestValidation(t *testing.T) {
 		{"status-bad-packId-traversal", `{"operation":"status","packId":"../etc/passwd"}`},
 		{"delete-with-extra", `{"operation":"delete","packId":"` + validPackID + `","maxBytes":1024}`},
 		{"download-missing-bounds-coord", `{"operation":"download","name":"A","tileTemplate":"` + validURL + `","attribution":"© A","bounds":{"south":0,"west":0,"north":1},"minZoom":0,"maxZoom":0,"maxBytes":1024}`},
+		{"download-bounds-unknown-field", `{"operation":"download","name":"A","tileTemplate":"` + validURL + `","attribution":"© A","bounds":{"south":0,"west":0,"north":1,"east":1,"path":"/data/x"},"minZoom":0,"maxZoom":0,"maxBytes":1024}`},
 		{"download-missing-minZoom", `{"operation":"download","name":"A","tileTemplate":"` + validURL + `","attribution":"© A","bounds":{"south":0,"west":0,"north":1,"east":1},"maxZoom":0,"maxBytes":1024}`},
 		{"unknown-operation", `{"operation":"export"}`},
 		{"trailing-json", `{"operation":"list"}{}`},
@@ -353,6 +354,45 @@ func TestResultDecodingAndAccept(t *testing.T) {
 	wrongNamePack := pack1
 	wrongNamePack.Name = "Other Region"
 
+	traversalPack := pack1
+	traversalPack.ID = "../../shared_prefs"
+
+	worldReq := dlReq
+	worldBounds := offlinemaps.Bounds{South: -offlinemaps.MaxLatitude, West: -180, North: offlinemaps.MaxLatitude, East: 180}
+	worldReq.Bounds = &worldBounds
+	worldReq.MinZoom = 0
+	worldReq.MaxZoom = 1
+	wrongRegionPack := samplePack(t, validPackID, worldReq, 4096)
+
+	shiftedReq := dlReq
+	shiftedBounds := offlinemaps.Bounds{South: 35.0, West: -120.0, North: 35.05, East: -119.95}
+	shiftedReq.Bounds = &shiftedBounds
+	wrongBoundsOnlyPack := samplePack(t, validPackID, shiftedReq, 4096)
+
+	wrongMinZoomReq := dlReq
+	wrongMinZoomReq.MinZoom = 11
+	wrongMinZoomPack := samplePack(t, validPackID, wrongMinZoomReq, 4096)
+
+	wrongMaxZoomReq := dlReq
+	wrongMaxZoomReq.MaxZoom = 11
+	wrongMaxZoomPack := samplePack(t, validPackID, wrongMaxZoomReq, 4096)
+
+	if err := traversalPack.Validate(); err == nil {
+		t.Fatalf("Pack.Validate accepted traversal ID %q", traversalPack.ID)
+	}
+	if err := dlReq.Accept(offlinemaps.Result{Operation: offlinemaps.Download, Pack: &wrongRegionPack}); err == nil {
+		t.Fatalf("Request.Accept accepted whole-world pack for local request")
+	}
+	if err := dlReq.Accept(offlinemaps.Result{Operation: offlinemaps.Download, Pack: &wrongBoundsOnlyPack}); err == nil {
+		t.Fatalf("Request.Accept accepted mismatched bounds pack")
+	}
+	if err := dlReq.Accept(offlinemaps.Result{Operation: offlinemaps.Download, Pack: &wrongMinZoomPack}); err == nil {
+		t.Fatalf("Request.Accept accepted mismatched minZoom pack")
+	}
+	if err := dlReq.Accept(offlinemaps.Result{Operation: offlinemaps.Download, Pack: &wrongMaxZoomPack}); err == nil {
+		t.Fatalf("Request.Accept accepted mismatched maxZoom pack")
+	}
+
 	ninePacks := make([]offlinemaps.Pack, offlinemaps.MaxPacks+1)
 	var nineBytes int64
 	for i := range ninePacks {
@@ -376,6 +416,12 @@ func TestResultDecodingAndAccept(t *testing.T) {
 		{"download-incomplete", *dlOp, mustJSON(map[string]any{"operation": "download", "pack": incompletePack})},
 		{"download-wrong-tile-count", *dlOp, mustJSON(map[string]any{"operation": "download", "pack": wrongTileCountPack})},
 		{"download-wrong-name", *dlOp, mustJSON(map[string]any{"operation": "download", "pack": wrongNamePack})},
+		{"download-wrong-region", *dlOp, mustJSON(map[string]any{"operation": "download", "pack": wrongRegionPack})},
+		{"download-wrong-bounds", *dlOp, mustJSON(map[string]any{"operation": "download", "pack": wrongBoundsOnlyPack})},
+		{"download-wrong-min-zoom", *dlOp, mustJSON(map[string]any{"operation": "download", "pack": wrongMinZoomPack})},
+		{"download-wrong-max-zoom", *dlOp, mustJSON(map[string]any{"operation": "download", "pack": wrongMaxZoomPack})},
+		{"download-bounds-unknown-field", *dlOp, `{"operation":"download","pack":{"id":"` + validPackID + `","name":"San Francisco Downtown","attribution":"© OpenStreetMap contributors","bounds":{"south":37.75,"west":-122.45,"north":37.8,"east":-122.4,"path":"/data/x"},"minZoom":10,"maxZoom":12,"tileCount":6,"bytesStored":4096,"complete":true,"createdAtMillis":1700000000000}}`},
+		{"list-traversal-pack-id", *listOp, mustJSON(map[string]any{"operation": "list", "packs": []offlinemaps.Pack{traversalPack}, "totalBytesStored": int64(4096)})},
 		{"list-too-many-packs", *listOp, mustJSON(map[string]any{"operation": "list", "packs": ninePacks, "totalBytesStored": nineBytes})},
 		{"list-duplicate-id", *listOp, mustJSON(map[string]any{"operation": "list", "packs": []offlinemaps.Pack{pack1, pack1}, "totalBytesStored": int64(8192)})},
 		{"list-wrong-total", *listOp, mustJSON(map[string]any{"operation": "list", "packs": []offlinemaps.Pack{pack1}, "totalBytesStored": int64(9999)})},
