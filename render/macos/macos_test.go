@@ -201,7 +201,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + tableChecks + `
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
@@ -209,6 +209,7 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+try checkTables(in: URL(fileURLWithPath: CommandLine.arguments[1]))
 print("ok")
 `
 
@@ -236,6 +237,7 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		}
 		files = append(files, path)
 	}
+	writeTableFixtures(t, dir)
 	main := filepath.Join(dir, "main.swift")
 	if err := os.WriteFile(main, []byte(checkProgram), 0o600); err != nil {
 		t.Fatal(err)
@@ -247,7 +249,7 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
+	out, err := exec.CommandContext(ctx, exe, dir).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "ok" {
 		t.Fatalf("check: %v\n%s", err, out)
 	}

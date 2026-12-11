@@ -72,7 +72,7 @@ The root has four tabs.
 | `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Win32 and Windows GPU) |
 | `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Win32 and Windows GPU) |
 | `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (Win32 and Windows GPU) |
-| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (Win32 and Windows GPU) |
+| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (AppKit, Win32 and Windows GPU) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
 | `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (Win32 and Windows GPU) |
 | `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Win32 and Windows GPU) |
@@ -103,10 +103,11 @@ The root has four tabs.
 
 The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
 
-In **Controls → Sortable table**, use Tab to reach a sortable header, then
-press Enter or Space to change the order. Use the arrow keys in the table to
-select a row. Press Enter to open its stock note. In a wide window, type a
-note, then sort or use **Refresh counts** while the editor is still open.
+In **Controls → Sortable table**, click a sortable column header on AppKit, or
+use Tab and press Enter or Space on Windows, to change the order. Use the arrow
+keys in the table to select a row. Press Enter (or double-click on AppKit) to
+open its stock note. In a wide window, type a note, then sort or use **Refresh
+counts** while the editor is still open.
 
 In **Sectioned list**, pick a task and choose **Reverse sections** to see
 the selection follow it. On Win32, right-click **Review budget** or use

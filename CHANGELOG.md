@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native macOS AppKit renders shared sortable tables (`Screen.Table`) and
+  advertises `table/v1`. Sortable column headers cycle ascending and descending
+  order locally for case-sensitive text and signed 64-bit integer columns,
+  preserve sort order, single-row selection, scroll position and focus across
+  same-route refreshes, and open declared row destinations on Return or
+  double-click.
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
