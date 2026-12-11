@@ -38,6 +38,10 @@ independent one-shot or periodic Go handlers. Declare their names with
 - Native editors keep their controls while saves, presentations, and media
   updates complete. Text, IME, and focus stay local. Go owns validation, drafts,
   save outcomes, and departure policy. Background snapshots persist through Go.
+- Read-only rich text (`rich-text/v1`) renders ordered literal UTF-8 spans with
+  optional bold emphasis in a selectable Android `TextView`, without interpreting
+  markup or auto-linking text. In-place refreshes preserve the mounted view and
+  clamp any active selection, and protected screens clear the view when locked.
 - Each tab retains its stack and scroll position. Media navigation checkpoints
   dirty buffers. Back and tab departure use Go's keep/discard policy. Android 13+
   Back callbacks call the same guard. Restarts reopen the current saved-state
