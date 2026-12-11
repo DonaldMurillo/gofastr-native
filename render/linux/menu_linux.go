@@ -1,6 +1,11 @@
 package linux
 
-import "github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+)
 
 // GTK 4 application menu bar (GtkPopoverMenuBar over GIO GMenu) and
 // focus-scoped keyboard shortcut dispatch (GtkEventControllerKey in the
@@ -29,17 +34,19 @@ func (w *window) syncAppMenu() {
 	}
 	next := projectAppMenu(w.frame, w.menuState())
 	if !next.visible() {
-		if w.appMenu.visible() {
+		wasVisible := w.appMenu.visible()
+		w.appMenu = next
+		if wasVisible {
 			gtkPopoverMenuBarSetMenuModel(w.menuBar, 0)
 		}
 		gtkWidgetSetVisible(w.menuBar, false)
 		gtkWidgetSetSensitive(w.menuBar, false)
 		gSimpleActionSetEnabled(w.menuAction, false)
-		w.appMenu = next
 		return
 	}
 	if !w.appMenu.sameStructure(next) {
-		model := buildGTKMenuModel(next)
+		w.menuGeneration++
+		model := buildGTKMenuModel(next, w.menuGeneration)
 		gtkPopoverMenuBarSetMenuModel(w.menuBar, model)
 		gObjectUnref(model)
 	}
@@ -51,8 +58,9 @@ func (w *window) syncAppMenu() {
 
 // buildGTKMenuModel builds a GIO GMenu hierarchy for m. Each MenuGroup
 // becomes a top-level submenu in GtkPopoverMenuBar, and each entry binds
-// to win.menu with its action ID and optional GTK accelerator display hint.
-func buildGTKMenuModel(m appMenu) uintptr {
+// to win.menu with its model generation, action ID and optional accelerator hint.
+func buildGTKMenuModel(m appMenu, generation uint64) uintptr {
+	prefix := strconv.FormatUint(generation, 10) + ":"
 	root := gMenuNew()
 	for _, group := range m.Groups {
 		sub := gMenuNew()
@@ -61,7 +69,7 @@ func buildGTKMenuModel(m appMenu) uintptr {
 			// When the menu is globally enabled, omit the action binding on
 			// an individually disabled entry so GTK renders it insensitive.
 			if !m.Enabled || !entry.Disabled {
-				gMenuItemSetActionValue(item, "win.menu", gVariantNewString(entry.ActionID))
+				gMenuItemSetActionValue(item, "win.menu", gVariantNewString(prefix+entry.ActionID))
 			}
 			if entry.Accel != "" {
 				gMenuItemSetAttributeValue(item, "accel", gVariantNewString(entry.Accel))
@@ -76,7 +84,11 @@ func buildGTKMenuModel(m appMenu) uintptr {
 }
 
 // activateAppMenu handles a win.menu activation from GtkPopoverMenuBar.
-func (w *window) activateAppMenu(actionID string) {
+func (w *window) activateAppMenu(target string) {
+	generation, actionID, ok := strings.Cut(target, ":")
+	if !ok || generation != strconv.FormatUint(w.menuGeneration, 10) {
+		return
+	}
 	dispatchAppMenu(w.controller, w.appMenu, w.frame, actionID, w.menuState())
 }
 

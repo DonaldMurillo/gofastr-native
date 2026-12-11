@@ -45,6 +45,11 @@ func TestGTKMenuShortcuts(t *testing.T) {
 		popup        func(popover uintptr)
 		popdown      func(popover uintptr)
 		isMapped     func(widget uintptr) bool
+		menuModel    func(bar uintptr) uintptr
+		menuLink     func(model uintptr, index int32, link string) uintptr
+		menuValue    func(model uintptr, index int32, attribute string, expectedType uintptr) uintptr
+		variantUnref func(variant uintptr)
+		activate     func(group uintptr, name string, target uintptr)
 	)
 	for _, symbol := range []struct {
 		fn   any
@@ -60,6 +65,11 @@ func TestGTKMenuShortcuts(t *testing.T) {
 		{&popup, "gtk_popover_popup"},
 		{&popdown, "gtk_popover_popdown"},
 		{&isMapped, "gtk_widget_get_mapped"},
+		{&menuModel, "gtk_popover_menu_bar_get_menu_model"},
+		{&menuLink, "g_menu_model_get_item_link"},
+		{&menuValue, "g_menu_model_get_item_attribute_value"},
+		{&variantUnref, "g_variant_unref"},
+		{&activate, "g_action_group_activate_action"},
 	} {
 		if err := bind(lib, symbol.fn, symbol.name); err != nil {
 			t.Fatal(err)
@@ -102,6 +112,50 @@ func TestGTKMenuShortcuts(t *testing.T) {
 	w.activate()
 	if !w.controller.Started() || !w.appMenu.visible() {
 		t.Fatal("could not open a window with a populated menu")
+	}
+
+	{
+		filterTarget := func() uintptr {
+			t.Helper()
+			submenu := menuLink(menuModel(w.menuBar), 0, "submenu")
+			if submenu == 0 {
+				t.Fatal("missing menu submenu")
+			}
+			defer gObjectUnref(submenu)
+			target := menuValue(submenu, 0, "target", 0)
+			if target == 0 {
+				t.Fatal("missing filter target")
+			}
+			return target
+		}
+		checkTarget := func(label string, target uintptr, want int) {
+			t.Helper()
+			before := activations
+			activate(w.win, "menu", target)
+			if got := activations - before; got != want {
+				t.Errorf("%s ran the action %d times, want %d", label, got, want)
+			}
+		}
+
+		retired := filterTarget()
+		defer variantUnref(retired)
+		checkTarget("original target", retired, 1)
+		w.controller.OpenRow(w.main.shown.Level, 0)
+		if w.frame.Panes[0].Heading != "Replacement Screen" {
+			t.Fatal("could not open the replacement screen")
+		}
+		checkTarget("retired target on replacement screen", retired, 0)
+		replacement := filterTarget()
+		defer variantUnref(replacement)
+		checkTarget("replacement target", replacement, 1)
+		w.controller.Back()
+		if w.frame.Panes[0].Heading != "Shortcut Test" {
+			t.Fatal("could not return to the original screen")
+		}
+		checkTarget("retired target after returning", retired, 0)
+		rebuilt := filterTarget()
+		defer variantUnref(rebuilt)
+		checkTarget("rebuilt target", rebuilt, 1)
 	}
 
 	// F12 marks the end of each input sequence after the shortcut has propagated.
@@ -200,11 +254,15 @@ func gtkMenuTestApp(t *testing.T, activations *int, declared *bool) App {
 		return nativeui.Route{
 			Path: path,
 			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				destination := "/"
+				if path == "/" {
+					destination = "/replacement"
+				}
 				screen := nativeui.Screen{
 					Title: title,
 					List: &nativeui.List{
 						SearchKey: "search", SearchPlaceholder: "Search rows",
-						Rows: []nativeui.Row{{ID: "one", Title: "One", Destination: "/"}},
+						Rows: []nativeui.Row{{ID: "one", Title: "One", Destination: destination}},
 					},
 				}
 				if *declared {
@@ -228,7 +286,7 @@ func gtkMenuTestApp(t *testing.T, activations *int, declared *bool) App {
 			},
 		}
 	}
-	app, err := nativeui.New("/", route("/", "Shortcut Test"), route("/sheet", "Search Sheet"))
+	app, err := nativeui.New("/", route("/", "Shortcut Test"), route("/sheet", "Search Sheet"), route("/replacement", "Replacement Screen"))
 	if err != nil {
 		t.Fatal(err)
 	}

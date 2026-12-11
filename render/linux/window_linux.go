@@ -39,6 +39,7 @@ type window struct {
 	menuBar           uintptr
 	menuAction        uintptr
 	menuActionHandler uint64
+	menuGeneration    uint64
 	appMenu           appMenu
 	frame             nativeframe.Frame
 	sidebar, rule     uintptr
