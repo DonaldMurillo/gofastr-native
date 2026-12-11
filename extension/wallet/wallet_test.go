@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
@@ -15,27 +16,40 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
 )
 
+func validConfig() wallet.Config {
+	return wallet.Config{
+		Environment:  wallet.EnvironmentTest,
+		MerchantName: "Acme Coffee Roasters",
+		Gateway:      "example-psp",
+		GatewayParameters: map[string]string{
+			"gatewayMerchantId": "merchant_secret_123",
+		},
+	}
+}
+
+func mustDefinition(t *testing.T, cfg wallet.Config) extension.Definition {
+	t.Helper()
+	def, err := wallet.Definition(cfg)
+	if err != nil {
+		t.Fatalf("wallet.Definition failed: %v", err)
+	}
+	return def
+}
+
 func validCanPay() wallet.Request {
 	return wallet.Request{
-		Operation:   wallet.CanPay,
-		Environment: wallet.EnvironmentTest,
-		Networks:    []wallet.Network{wallet.NetworkVisa, wallet.NetworkMastercard},
+		Operation: wallet.CanPay,
+		Networks:  []wallet.Network{wallet.NetworkVisa, wallet.NetworkMastercard},
 	}
 }
 
 func validPay() wallet.Request {
 	return wallet.Request{
 		Operation:    wallet.Pay,
-		Environment:  wallet.EnvironmentTest,
 		Networks:     []wallet.Network{wallet.NetworkVisa, wallet.NetworkMastercard, wallet.NetworkAmex},
-		MerchantName: "Acme Coffee Roasters",
 		CountryCode:  "US",
 		CurrencyCode: "USD",
 		AmountMinor:  1299,
-		Gateway:      "example-psp",
-		GatewayParameters: map[string]string{
-			"gatewayMerchantId": "merchant_secret_123",
-		},
 		LineItems: []wallet.LineItem{
 			{Label: "Espresso Beans", AmountMinor: 1499},
 			{Label: "Member Discount", AmountMinor: -200},
@@ -46,7 +60,7 @@ func validPay() wallet.Request {
 func boolPtr(v bool) *bool { return &v }
 
 func TestLibraryContractAndLint(t *testing.T) {
-	def := wallet.Definition()
+	def := mustDefinition(t, validConfig())
 	extensiontest.Check(t, def)
 
 	problems := extensionlint.Static(def.Manifest, def.Assets)
@@ -58,6 +72,174 @@ func TestLibraryContractAndLint(t *testing.T) {
 	}
 	if def.Manifest.Android == nil || def.Manifest.Android.Factory != "GofastrWallet" {
 		t.Fatalf("unexpected android manifest: %+v", def.Manifest.Android)
+	}
+	if def.Manifest.HasIOS() || def.Manifest.HasWebView() {
+		t.Fatalf("manifest should declare Android only until other adapters exist: %+v", def.Manifest)
+	}
+	if def.RequiresExplicitAction == nil {
+		t.Fatal("wallet definition must declare RequiresExplicitAction")
+	}
+}
+
+func TestConfigValidationAndRedaction(t *testing.T) {
+	const gatewaySecret = "TOP_SECRET_CONFIG_GATEWAY_PARAM_XYZ"
+
+	if _, err := wallet.Definition(validConfig()); err != nil {
+		t.Fatalf("valid test config rejected: %v", err)
+	}
+	prod := validConfig()
+	prod.Environment = wallet.EnvironmentProduction
+	if _, err := wallet.Definition(prod); err != nil {
+		t.Fatalf("valid production config rejected: %v", err)
+	}
+
+	cases := map[string]func() wallet.Config{
+		"missing-env":      func() wallet.Config { c := validConfig(); c.Environment = ""; return c },
+		"invalid-env":      func() wallet.Config { c := validConfig(); c.Environment = "sandbox"; return c },
+		"empty-merchant":   func() wallet.Config { c := validConfig(); c.MerchantName = ""; return c },
+		"blank-merchant":   func() wallet.Config { c := validConfig(); c.MerchantName = "   "; return c },
+		"control-merchant": func() wallet.Config { c := validConfig(); c.MerchantName = "Shop\nInc"; return c },
+		"long-merchant": func() wallet.Config {
+			c := validConfig()
+			c.MerchantName = strings.Repeat("a", wallet.MaxMerchantNameBytes+1)
+			return c
+		},
+		"empty-gateway":  func() wallet.Config { c := validConfig(); c.Gateway = ""; return c },
+		"unsafe-gateway": func() wallet.Config { c := validConfig(); c.Gateway = "bad gateway!"; return c },
+		"long-gateway": func() wallet.Config {
+			c := validConfig()
+			c.Gateway = strings.Repeat("g", wallet.MaxGatewayBytes+1)
+			return c
+		},
+		"too-many-gw-params": func() wallet.Config {
+			c := validConfig()
+			c.GatewayParameters = map[string]string{}
+			for i := 0; i <= wallet.MaxGatewayParameters; i++ {
+				c.GatewayParameters[fmt.Sprintf("k%d", i)] = "v"
+			}
+			return c
+		},
+		"unsafe-gw-key": func() wallet.Config {
+			c := validConfig()
+			c.GatewayParameters = map[string]string{"bad key": gatewaySecret}
+			return c
+		},
+		"long-gw-key": func() wallet.Config {
+			c := validConfig()
+			c.GatewayParameters = map[string]string{strings.Repeat("k", wallet.MaxGatewayParamKeyBytes+1): gatewaySecret}
+			return c
+		},
+		"empty-gw-val": func() wallet.Config { c := validConfig(); c.GatewayParameters = map[string]string{"k": ""}; return c },
+		"control-gw-val": func() wallet.Config {
+			c := validConfig()
+			c.GatewayParameters = map[string]string{"k": gatewaySecret + "\nb"}
+			return c
+		},
+		"long-gw-val": func() wallet.Config {
+			c := validConfig()
+			c.GatewayParameters = map[string]string{"k": gatewaySecret + strings.Repeat("v", wallet.MaxGatewayParamValueBytes)}
+			return c
+		},
+	}
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := wallet.Definition(build())
+			if err == nil {
+				t.Fatalf("case %s accepted invalid config", name)
+			}
+			if strings.Contains(err.Error(), gatewaySecret) {
+				t.Fatalf("config validation error leaked gateway secret: %q", err.Error())
+			}
+		})
+	}
+
+	cfg := validConfig()
+	cfg.GatewayParameters = map[string]string{"merchantSecret": gatewaySecret}
+	redacted := cfg.Redacted()
+	if redacted.GatewayParameters["merchantSecret"] != "[REDACTED]" {
+		t.Fatalf("gateway param not redacted: %+v", redacted.GatewayParameters)
+	}
+	if cfg.GatewayParameters["merchantSecret"] != gatewaySecret {
+		t.Fatal("Redacted mutated original Config")
+	}
+	for _, formatted := range []string{
+		fmt.Sprint(cfg),
+		fmt.Sprintf("%v", cfg),
+		fmt.Sprintf("%+v", cfg),
+		fmt.Sprintf("%#v", cfg),
+	} {
+		if strings.Contains(formatted, gatewaySecret) {
+			t.Fatalf("formatted Config leaked gateway secret: %s", formatted)
+		}
+	}
+}
+
+func TestISO4217CurrencyFormattingAndISO3166Countries(t *testing.T) {
+	// Minor unit exponents
+	for code, want := range map[string]int{
+		"JPY": 0, "KRW": 0, "VND": 0, "CLP": 0, "ISK": 0,
+		"USD": 2, "EUR": 2, "GBP": 2, "CAD": 2, "AUD": 2, "CHF": 2,
+		"KWD": 3, "BHD": 3, "JOD": 3, "OMR": 3, "TND": 3, "IQD": 3, "LYD": 3,
+	} {
+		got, ok := wallet.CurrencyMinorUnits(code)
+		if !ok || got != want {
+			t.Fatalf("CurrencyMinorUnits(%q) = (%d, %t), want (%d, true)", code, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "ZZZ", "XXX", "XTS", "XAU", "usd", "US", "USDT"} {
+		if exp, ok := wallet.CurrencyMinorUnits(bad); ok {
+			t.Fatalf("CurrencyMinorUnits(%q) unexpectedly accepted with exp=%d", bad, exp)
+		}
+		if _, err := wallet.FormatMinorAmount(100, bad); err == nil {
+			t.Fatalf("FormatMinorAmount accepted invalid currency %q", bad)
+		}
+	}
+
+	// Deterministic minor-units-to-decimal formatting
+	formatCases := []struct {
+		amount   int64
+		currency string
+		want     string
+	}{
+		{1299, "USD", "12.99"},
+		{5, "USD", "0.05"},
+		{100, "EUR", "1.00"},
+		{-200, "USD", "-2.00"},
+		{500, "JPY", "500"},
+		{0, "JPY", "0"},
+		{-150, "KRW", "-150"},
+		{1500, "KWD", "1.500"},
+		{5, "BHD", "0.005"},
+		{50, "BHD", "0.050"},
+		{-1234, "OMR", "-1.234"},
+		{wallet.MaxAmountMinor, "USD", "999999999.99"},
+	}
+	for _, tc := range formatCases {
+		got, err := wallet.FormatMinorAmount(tc.amount, tc.currency)
+		if err != nil {
+			t.Fatalf("FormatMinorAmount(%d, %q) failed: %v", tc.amount, tc.currency, err)
+		}
+		if got != tc.want {
+			t.Fatalf("FormatMinorAmount(%d, %q) = %q, want %q", tc.amount, tc.currency, got, tc.want)
+		}
+	}
+	if _, err := wallet.FormatMinorAmount(wallet.MaxAmountMinor+1, "USD"); err == nil {
+		t.Fatal("FormatMinorAmount accepted overflow amount")
+	}
+	if _, err := wallet.FormatMinorAmount(-wallet.MaxAmountMinor-1, "USD"); err == nil {
+		t.Fatal("FormatMinorAmount accepted negative overflow amount")
+	}
+
+	// Country codes
+	for _, good := range []string{"US", "GB", "JP", "KW", "BH", "DE", "CA", "AU"} {
+		if !wallet.ValidCountryCode(good) {
+			t.Fatalf("ValidCountryCode(%q) = false, want true", good)
+		}
+	}
+	for _, bad := range []string{"", "ZZ", "XX", "AA", "UK", "EU", "us", "USA", "U1"} {
+		if wallet.ValidCountryCode(bad) {
+			t.Fatalf("ValidCountryCode(%q) = true, want false", bad)
+		}
 	}
 }
 
@@ -88,23 +270,27 @@ func TestRequestValidation(t *testing.T) {
 		t.Fatalf("encoded TimeoutMillis = %d, want %d", decoded.TimeoutMillis, wallet.DefaultTimeoutMillis)
 	}
 
-	// Production environment and max boundaries
-	prodReq := validPay()
-	prodReq.Environment = wallet.EnvironmentProduction
-	prodReq.AmountMinor = wallet.MaxAmountMinor
-	prodReq.TimeoutMillis = wallet.MaxTimeoutMillis
-	prodReq.Networks = []wallet.Network{
-		wallet.NetworkVisa, wallet.NetworkMastercard, wallet.NetworkAmex,
-		wallet.NetworkDiscover, wallet.NetworkJCB, wallet.NetworkInterac,
-	}
-	if _, err := wallet.Service(prodReq); err != nil {
-		t.Fatalf("max-bound production pay rejected: %v", err)
+	// Valid JPY (0), KWD (3), BHD (3), and max-bound pay without line items
+	for _, req := range []wallet.Request{
+		{Operation: wallet.Pay, Networks: []wallet.Network{wallet.NetworkVisa}, CountryCode: "JP", CurrencyCode: "JPY", AmountMinor: 500},
+		{Operation: wallet.Pay, Networks: []wallet.Network{wallet.NetworkVisa}, CountryCode: "KW", CurrencyCode: "KWD", AmountMinor: 1500},
+		{Operation: wallet.Pay, Networks: []wallet.Network{wallet.NetworkVisa}, CountryCode: "BH", CurrencyCode: "BHD", AmountMinor: 2500},
+		{
+			Operation:     wallet.Pay,
+			Networks:      []wallet.Network{wallet.NetworkVisa, wallet.NetworkMastercard, wallet.NetworkAmex, wallet.NetworkDiscover, wallet.NetworkJCB, wallet.NetworkInterac},
+			CountryCode:   "US",
+			CurrencyCode:  "USD",
+			AmountMinor:   wallet.MaxAmountMinor,
+			TimeoutMillis: wallet.MaxTimeoutMillis,
+		},
+	} {
+		if _, err := wallet.Service(req); err != nil {
+			t.Fatalf("valid request %v rejected: %v", req, err)
+		}
 	}
 
 	cases := map[string]func() wallet.Request{
 		"unknown-operation": func() wallet.Request { r := validCanPay(); r.Operation = "refund"; return r },
-		"missing-env":       func() wallet.Request { r := validCanPay(); r.Environment = ""; return r },
-		"invalid-env":       func() wallet.Request { r := validPay(); r.Environment = "sandbox"; return r },
 		"empty-networks":    func() wallet.Request { r := validCanPay(); r.Networks = nil; return r },
 		"unknown-network":   func() wallet.Request { r := validCanPay(); r.Networks = []wallet.Network{"diners"}; return r },
 		"duplicate-network": func() wallet.Request {
@@ -117,65 +303,30 @@ func TestRequestValidation(t *testing.T) {
 			r.Networks = []wallet.Network{wallet.NetworkVisa, wallet.NetworkMastercard, wallet.NetworkAmex, wallet.NetworkDiscover, wallet.NetworkJCB, wallet.NetworkInterac, wallet.NetworkVisa}
 			return r
 		},
-		"can-pay-with-amount":  func() wallet.Request { r := validCanPay(); r.AmountMinor = 100; return r },
-		"can-pay-with-gateway": func() wallet.Request { r := validCanPay(); r.Gateway = "psp"; return r },
-		"can-pay-with-timeout": func() wallet.Request { r := validCanPay(); r.TimeoutMillis = 5000; return r },
-		"can-pay-with-merchant": func() wallet.Request {
-			r := validCanPay()
-			r.MerchantName = "Shop"
-			return r
-		},
-		"empty-merchant":   func() wallet.Request { r := validPay(); r.MerchantName = ""; return r },
-		"blank-merchant":   func() wallet.Request { r := validPay(); r.MerchantName = "   "; return r },
-		"control-merchant": func() wallet.Request { r := validPay(); r.MerchantName = "Shop\nInc"; return r },
-		"long-merchant": func() wallet.Request {
+		"can-pay-with-amount":   func() wallet.Request { r := validCanPay(); r.AmountMinor = 100; return r },
+		"can-pay-with-country":  func() wallet.Request { r := validCanPay(); r.CountryCode = "US"; return r },
+		"can-pay-with-currency": func() wallet.Request { r := validCanPay(); r.CurrencyCode = "USD"; return r },
+		"can-pay-with-timeout":  func() wallet.Request { r := validCanPay(); r.TimeoutMillis = 5000; return r },
+		"lower-country":         func() wallet.Request { r := validPay(); r.CountryCode = "us"; return r },
+		"long-country":          func() wallet.Request { r := validPay(); r.CountryCode = "USA"; return r },
+		"digit-country":         func() wallet.Request { r := validPay(); r.CountryCode = "U1"; return r },
+		"invalid-country-ZZ":    func() wallet.Request { r := validPay(); r.CountryCode = "ZZ"; return r },
+		"lower-currency":        func() wallet.Request { r := validPay(); r.CurrencyCode = "usd"; return r },
+		"short-currency":        func() wallet.Request { r := validPay(); r.CurrencyCode = "US"; return r },
+		"long-currency":         func() wallet.Request { r := validPay(); r.CurrencyCode = "USDT"; return r },
+		"invalid-currency-ZZZ":  func() wallet.Request { r := validPay(); r.CurrencyCode = "ZZZ"; return r },
+		"invalid-currency-XXX":  func() wallet.Request { r := validPay(); r.CurrencyCode = "XXX"; return r },
+		"zero-amount":           func() wallet.Request { r := validPay(); r.AmountMinor = 0; return r },
+		"negative-amount":       func() wallet.Request { r := validPay(); r.AmountMinor = -100; return r },
+		"overflow-amount": func() wallet.Request {
 			r := validPay()
-			r.MerchantName = strings.Repeat("a", wallet.MaxMerchantNameBytes+1)
-			return r
-		},
-		"lower-country":   func() wallet.Request { r := validPay(); r.CountryCode = "us"; return r },
-		"long-country":    func() wallet.Request { r := validPay(); r.CountryCode = "USA"; return r },
-		"digit-country":   func() wallet.Request { r := validPay(); r.CountryCode = "U1"; return r },
-		"lower-currency":  func() wallet.Request { r := validPay(); r.CurrencyCode = "usd"; return r },
-		"short-currency":  func() wallet.Request { r := validPay(); r.CurrencyCode = "US"; return r },
-		"long-currency":   func() wallet.Request { r := validPay(); r.CurrencyCode = "USDT"; return r },
-		"zero-amount":     func() wallet.Request { r := validPay(); r.AmountMinor = 0; return r },
-		"negative-amount": func() wallet.Request { r := validPay(); r.AmountMinor = -100; return r },
-		"overflow-amount": func() wallet.Request { r := validPay(); r.AmountMinor = wallet.MaxAmountMinor + 1; return r },
-		"empty-gateway":   func() wallet.Request { r := validPay(); r.Gateway = ""; return r },
-		"unsafe-gateway":  func() wallet.Request { r := validPay(); r.Gateway = "bad gateway!"; return r },
-		"long-gateway": func() wallet.Request {
-			r := validPay()
-			r.Gateway = strings.Repeat("g", wallet.MaxGatewayBytes+1)
-			return r
-		},
-		"too-many-gw-params": func() wallet.Request {
-			r := validPay()
-			r.GatewayParameters = map[string]string{}
-			for i := 0; i <= wallet.MaxGatewayParameters; i++ {
-				r.GatewayParameters[fmt.Sprintf("k%d", i)] = "v"
-			}
-			return r
-		},
-		"unsafe-gw-key": func() wallet.Request {
-			r := validPay()
-			r.GatewayParameters = map[string]string{"bad key": "v"}
-			return r
-		},
-		"long-gw-key": func() wallet.Request {
-			r := validPay()
-			r.GatewayParameters = map[string]string{strings.Repeat("k", wallet.MaxGatewayParamKeyBytes+1): "v"}
-			return r
-		},
-		"empty-gw-val":   func() wallet.Request { r := validPay(); r.GatewayParameters = map[string]string{"k": ""}; return r },
-		"control-gw-val": func() wallet.Request { r := validPay(); r.GatewayParameters = map[string]string{"k": "a\nb"}; return r },
-		"long-gw-val": func() wallet.Request {
-			r := validPay()
-			r.GatewayParameters = map[string]string{"k": strings.Repeat("v", wallet.MaxGatewayParamValueBytes+1)}
+			r.AmountMinor = wallet.MaxAmountMinor + 1
+			r.LineItems = nil
 			return r
 		},
 		"too-many-items": func() wallet.Request {
 			r := validPay()
+			r.AmountMinor = int64(wallet.MaxLineItems+1) * 100
 			r.LineItems = make([]wallet.LineItem, wallet.MaxLineItems+1)
 			for i := range r.LineItems {
 				r.LineItems[i] = wallet.LineItem{Label: "Item", AmountMinor: 100}
@@ -184,22 +335,22 @@ func TestRequestValidation(t *testing.T) {
 		},
 		"empty-item-label": func() wallet.Request {
 			r := validPay()
-			r.LineItems = []wallet.LineItem{{Label: "  ", AmountMinor: 100}}
+			r.LineItems = []wallet.LineItem{{Label: "  ", AmountMinor: r.AmountMinor}}
 			return r
 		},
 		"control-item-label": func() wallet.Request {
 			r := validPay()
-			r.LineItems = []wallet.LineItem{{Label: "A\tB", AmountMinor: 100}}
+			r.LineItems = []wallet.LineItem{{Label: "A\tB", AmountMinor: r.AmountMinor}}
 			return r
 		},
 		"long-item-label": func() wallet.Request {
 			r := validPay()
-			r.LineItems = []wallet.LineItem{{Label: strings.Repeat("x", wallet.MaxLineItemLabelBytes+1), AmountMinor: 100}}
+			r.LineItems = []wallet.LineItem{{Label: strings.Repeat("x", wallet.MaxLineItemLabelBytes+1), AmountMinor: r.AmountMinor}}
 			return r
 		},
 		"zero-item-amount": func() wallet.Request {
 			r := validPay()
-			r.LineItems = []wallet.LineItem{{Label: "Tax", AmountMinor: 0}}
+			r.LineItems = []wallet.LineItem{{Label: "Item", AmountMinor: r.AmountMinor}, {Label: "Tax", AmountMinor: 0}}
 			return r
 		},
 		"overflow-item-pos": func() wallet.Request {
@@ -210,6 +361,12 @@ func TestRequestValidation(t *testing.T) {
 		"overflow-item-neg": func() wallet.Request {
 			r := validPay()
 			r.LineItems = []wallet.LineItem{{Label: "Huge", AmountMinor: -wallet.MaxAmountMinor - 1}}
+			return r
+		},
+		"line-item-sum-mismatch": func() wallet.Request {
+			r := validPay()
+			r.AmountMinor = 1299
+			r.LineItems = []wallet.LineItem{{Label: "Item", AmountMinor: 1200}}
 			return r
 		},
 		"negative-timeout": func() wallet.Request { r := validPay(); r.TimeoutMillis = -1; return r },
@@ -224,16 +381,20 @@ func TestRequestValidation(t *testing.T) {
 	}
 }
 
-func TestRawPayloadRejectsFloatAndUnknownFields(t *testing.T) {
-	reg, err := extension.New(wallet.Definition())
+func TestRawPayloadRejectsFloatConfigSmugglingAndUnknownFields(t *testing.T) {
+	reg, err := extension.New(mustDefinition(t, validConfig()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	badPayloads := map[string]string{
-		"float-amount":  `{"operation":"pay","environment":"test","networks":["visa"],"merchantName":"Shop","countryCode":"US","currencyCode":"USD","amountMinor":12.34,"gateway":"psp"}`,
-		"unknown-field": `{"operation":"can-pay","environment":"test","networks":["visa"],"extra":true}`,
-		"trailing-json": `{"operation":"can-pay","environment":"test","networks":["visa"]}{}`,
-		"wrong-name":    `{"operation":"can-pay","environment":"test","networks":["visa"]}`,
+		"float-amount":       `{"operation":"pay","networks":["visa"],"countryCode":"US","currencyCode":"USD","amountMinor":12.34}`,
+		"unknown-field":      `{"operation":"can-pay","networks":["visa"],"extra":true}`,
+		"smuggled-env":       `{"operation":"can-pay","environment":"production","networks":["visa"]}`,
+		"smuggled-merchant":  `{"operation":"pay","networks":["visa"],"merchantName":"Evil","countryCode":"US","currencyCode":"USD","amountMinor":100}`,
+		"smuggled-gateway":   `{"operation":"pay","networks":["visa"],"countryCode":"US","currencyCode":"USD","amountMinor":100,"gateway":"evil-psp"}`,
+		"smuggled-gw-params": `{"operation":"pay","networks":["visa"],"countryCode":"US","currencyCode":"USD","amountMinor":100,"gatewayParameters":{"a":"b"}}`,
+		"trailing-json":      `{"operation":"can-pay","networks":["visa"]}{}`,
+		"wrong-name":         `{"operation":"can-pay","networks":["visa"]}`,
 	}
 	for name, payload := range badPayloads {
 		op := extension.ServiceOperation{Name: wallet.Name, Payload: payload}
@@ -248,14 +409,12 @@ func TestRawPayloadRejectsFloatAndUnknownFields(t *testing.T) {
 
 func TestResultValidationAndNonSensitiveErrors(t *testing.T) {
 	const (
-		secretToken   = "SECRET_WALLET_TOKEN_987654321"
-		secretDigits  = "4242"
-		gatewaySecret = "GW_SECRET_TOKEN_XYZ"
+		secretToken  = "SECRET_WALLET_TOKEN_987654321"
+		secretDigits = "4242"
 	)
 
 	canPayReq := validCanPay()
 	payReq := validPay()
-	payReq.GatewayParameters["secret"] = gatewaySecret
 
 	// Valid can-pay results
 	for _, raw := range []string{
@@ -309,7 +468,7 @@ func TestResultValidationAndNonSensitiveErrors(t *testing.T) {
 	maxRes := wallet.Result{
 		Operation: wallet.Pay,
 		Payment: &wallet.PaymentResult{
-			Provider:  wallet.ProviderApplePay,
+			Provider:  wallet.ProviderGooglePay,
 			TokenJSON: maxToken,
 			Network:   wallet.NetworkMastercard,
 		},
@@ -328,7 +487,6 @@ func TestResultValidationAndNonSensitiveErrors(t *testing.T) {
 		}
 	}
 
-	// Invalid results must be rejected and MUST NEVER leak secretToken, secretDigits, or gatewaySecret.
 	oversizedToken := prefix + strings.Repeat("a", wallet.MaxTokenJSONBytes-len(prefix)-len(suffix)+1) + suffix
 	oversizedWithSecret := `{"s":"` + secretToken + strings.Repeat("z", wallet.MaxTokenJSONBytes) + `"}`
 
@@ -338,7 +496,7 @@ func TestResultValidationAndNonSensitiveErrors(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 		msg := err.Error()
-		for _, needle := range []string{secretToken, secretDigits, gatewaySecret} {
+		for _, needle := range []string{secretToken, secretDigits} {
 			if strings.Contains(msg, needle) {
 				t.Fatalf("sensitive value %q leaked in error %q", needle, msg)
 			}
@@ -417,13 +575,14 @@ func TestResultValidationAndNonSensitiveErrors(t *testing.T) {
 			assertNoLeak(t, payReq.Accept(bad))
 		})
 	}
+	// Result.Validate directly rejects unknown network too.
+	assertNoLeak(t, badPayResults["unknown-network"].Validate())
 
-	// Bad raw JSON strings containing secret token must not leak through ParseResult/AcceptService
 	op, err := wallet.Service(payReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := extension.New(wallet.Definition())
+	reg, err := extension.New(mustDefinition(t, validConfig()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,19 +600,12 @@ func TestResultValidationAndNonSensitiveErrors(t *testing.T) {
 			assertNoLeak(t, reg.AcceptService(*op, badRaw))
 		})
 	}
-
-	// Invalid request with gateway secret must not leak gateway secret in error
-	badReq := payReq
-	badReq.GatewayParameters = map[string]string{"bad key": gatewaySecret}
-	_, err = wallet.Service(badReq)
-	assertNoLeak(t, err)
 }
 
 func TestRedactionAndFormatting(t *testing.T) {
 	const (
-		secretToken   = "TOP_SECRET_PAYMENT_TOKEN_12345"
-		secretDigits  = "9876"
-		gatewaySecret = "TOP_SECRET_GATEWAY_PARAM_ABCDE"
+		secretToken  = "TOP_SECRET_PAYMENT_TOKEN_12345"
+		secretDigits = "9876"
 	)
 	res := wallet.Result{
 		Operation: wallet.Pay,
@@ -469,7 +621,6 @@ func TestRedactionAndFormatting(t *testing.T) {
 	if redacted.Payment.TokenJSON != "[REDACTED]" || redacted.Payment.Last4 != "****" {
 		t.Fatalf("unexpected redacted payment: %+v", redacted.Payment)
 	}
-	// Original must remain untouched.
 	if !strings.Contains(res.Payment.TokenJSON, secretToken) || res.Payment.Last4 != secretDigits {
 		t.Fatal("Redacted mutated original Result")
 	}
@@ -486,20 +637,222 @@ func TestRedactionAndFormatting(t *testing.T) {
 			t.Fatalf("formatted output leaked sensitive data: %s", formatted)
 		}
 	}
+}
 
-	req := validPay()
-	req.GatewayParameters = map[string]string{"merchantSecret": gatewaySecret}
-	redactedReq := req.Redacted()
-	if redactedReq.GatewayParameters["merchantSecret"] != "[REDACTED]" {
-		t.Fatalf("gateway param not redacted: %+v", redactedReq.GatewayParameters)
+func TestPayRefusedFromContinuationAndFileDrop(t *testing.T) {
+	def := mustDefinition(t, validConfig())
+	app, err := nativeui.NewWithExtensions("/", []extension.Definition{def}, nativeui.Route{
+		Path: "/",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title:          "Checkout",
+				Text:           "Wallet action test.",
+				FileDropAction: "drop-pay",
+				Actions: []nativeui.Action{
+					{ID: "can-pay-then-pay", Label: "Check then pay"},
+					{ID: "can-pay-then-can-pay", Label: "Check twice"},
+					{ID: "drop-pay", Label: "Drop invoice"},
+					{ID: "pick-pay", Label: "Pick invoice"},
+					{ID: "pay", Label: "Pay now"},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"can-pay-then-pay": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				op, err := wallet.Service(validCanPay())
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "chain-pay", Extension: op}}, nil
+			},
+			"can-pay-then-can-pay": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				op, err := wallet.Service(validCanPay())
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "chain-can-pay", Extension: op}}, nil
+			},
+			"drop-pay": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				op, err := wallet.Service(validPay())
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "wallet", Extension: op}}, nil
+			},
+			"pick-pay": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Files: &nativeui.FileRequest{ID: "pick-file", Pick: &files.Pick{Title: "Invoice", MaxBytes: 1024}}}, nil
+			},
+			"pay": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				op, err := wallet.Service(validPay())
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "wallet", Extension: op}}, nil
+			},
+		},
+		Files: map[string]nativeui.FileRespond{
+			"pick-file": func(context.Context, nativeui.Request, nativeui.FileResult) (nativeui.Result, error) {
+				op, err := wallet.Service(validPay())
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "wallet", Extension: op}}, nil
+			},
+		},
+		Services: map[string]nativeui.ServiceRespond{
+			"chain-pay": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
+				op, err := wallet.Service(validPay())
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "wallet", Extension: op}}, nil
+			},
+			"chain-can-pay": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
+				op, err := wallet.Service(validCanPay())
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "wallet", Extension: op}}, nil
+			},
+			"wallet": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
+				return nativeui.Result{Announcement: "Done"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, formatted := range []string{
-		fmt.Sprint(req),
-		fmt.Sprintf("%#v", req),
-	} {
-		if strings.Contains(formatted, gatewaySecret) {
-			t.Fatalf("formatted request leaked gateway secret: %s", formatted)
-		}
+
+	// 1. ServiceRespond continuation returning wallet.Pay MUST be refused.
+	session := nativeuitest.Open(t, app, "/", "android", wallet.Name)
+	issuedCanPay := session.Action("can-pay-then-pay", nil)
+	if issuedCanPay.Error != nil || issuedCanPay.ServiceID == "" {
+		t.Fatalf("initial can-pay failed: %+v", issuedCanPay)
+	}
+	chainedPay := session.ServiceResult(issuedCanPay, nativeui.ServiceResult{
+		Status:    nativeui.EffectCompleted,
+		Extension: `{"operation":"can-pay","ready":true,"provider":"google-pay"}`,
+	})
+	if chainedPay.Error == nil || chainedPay.Error.Code != "invalid_request" {
+		t.Fatalf("continuation returning wallet.Pay must fail with invalid_request, got: %+v", chainedPay)
+	}
+	if chainedPay.ServiceID != "" || (chainedPay.Response != nil && chainedPay.Response.Service != nil) {
+		t.Fatalf("refused continuation must not emit a wallet service request: %+v", chainedPay)
+	}
+
+	// 2. ServiceRespond continuation returning wallet.CanPay is allowed (no-UI readiness).
+	issuedCanPay2 := session.Action("can-pay-then-can-pay", nil)
+	if issuedCanPay2.Error != nil || issuedCanPay2.ServiceID == "" {
+		t.Fatalf("initial can-pay failed: %+v", issuedCanPay2)
+	}
+	chainedCanPay := session.ServiceResult(issuedCanPay2, nativeui.ServiceResult{
+		Status:    nativeui.EffectCompleted,
+		Extension: `{"operation":"can-pay","ready":true,"provider":"google-pay"}`,
+	})
+	if chainedCanPay.Error != nil || chainedCanPay.ServiceID == "" {
+		t.Fatalf("continuation returning wallet.CanPay failed: %+v", chainedCanPay)
+	}
+	if settled := session.ServiceResult(chainedCanPay, nativeui.ServiceResult{
+		Status:    nativeui.EffectCompleted,
+		Extension: `{"operation":"can-pay","ready":true,"provider":"google-pay"}`,
+	}); settled.Error != nil {
+		t.Fatalf("chained can-pay settlement failed: %+v", settled)
+	}
+
+	// 3. Explicit screen action returning wallet.Pay succeeds.
+	explicitPay := session.Action("pay", nil)
+	if explicitPay.Error != nil || explicitPay.ServiceID == "" {
+		t.Fatalf("explicit pay action failed: %+v", explicitPay)
+	}
+	if settled := session.ServiceResult(explicitPay, nativeui.ServiceResult{
+		Status: nativeui.EffectCancelled,
+	}); settled.Error != nil {
+		t.Fatalf("explicit pay cancel failed: %+v", settled)
+	}
+
+	// 4. File-drop reply returning wallet.Pay MUST be refused.
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := &nativeui.Hello{
+		Minimum:  1,
+		Maximum:  1,
+		Renderer: "android",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation:    nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:        nativeui.SupportAvailable,
+			nativeui.CapabilityFiles:         nativeui.SupportAvailable,
+			nativeui.Capability(wallet.Name): nativeui.SupportAvailable,
+		},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityFiles: {nativeui.FileStreamOperation, nativeui.FileDropOperation},
+		},
+	}
+	conn := rt.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "hello", Hello: hello})
+	if conn.Error != nil {
+		t.Fatalf("hello failed: %+v", conn.Error)
+	}
+	opened := rt.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "open", Connection: conn.Connection, Route: "/"})
+	if opened.Error != nil {
+		t.Fatalf("open failed: %+v", opened.Error)
+	}
+	// 4a. File-drop action attempting to directly return wallet.Pay is refused.
+	dropAction := nativeui.Command{
+		Version:    1,
+		Kind:       "action",
+		Connection: conn.Connection,
+		Instance:   opened.Instance,
+		RequestID:  "drop-req-1",
+		Action:     "drop-pay",
+		FileDrop:   true,
+		Revision:   1,
+	}
+	if directDrop := rt.Handle(context.Background(), dropAction); directDrop.Error == nil || directDrop.ServiceID != "" {
+		t.Fatalf("direct file-drop returning wallet.Pay must be refused, got: %+v", directDrop)
+	}
+
+	// 4b. File-acquisition continuation (file-result) returning wallet.Pay MUST be refused.
+	pickAction := nativeui.Command{
+		Version:    1,
+		Kind:       "action",
+		Connection: conn.Connection,
+		Instance:   opened.Instance,
+		RequestID:  "pick-req-1",
+		Action:     "pick-pay",
+		Revision:   1,
+	}
+	if r := rt.Handle(context.Background(), pickAction); r.Error != nil {
+		t.Fatalf("pick action phase failed: %+v", r.Error)
+	}
+	pickAction.Kind = "complete"
+	issuedFile := rt.Handle(context.Background(), pickAction)
+	if issuedFile.Error != nil || issuedFile.FileID == "" {
+		t.Fatalf("pick complete failed: %+v", issuedFile)
+	}
+	fileReply := nativeui.Command{
+		Version:    1,
+		Kind:       "file-result",
+		Connection: conn.Connection,
+		Instance:   opened.Instance,
+		RequestID:  "pick-file-result-1",
+		FileID:     issuedFile.FileID,
+		FileResult: &nativeui.FileResult{
+			Status: nativeui.EffectCompleted,
+			File:   &files.Document{Name: "invoice.txt", MediaType: "text/plain", Data: []byte("12.99")},
+		},
+		Revision: 1,
+	}
+	if r := rt.Handle(context.Background(), fileReply); r.Error != nil {
+		t.Fatalf("file-result action phase failed: %+v", r.Error)
+	}
+	fileReply.Kind = "complete"
+	fileCompleted := rt.Handle(context.Background(), fileReply)
+	if fileCompleted.Error == nil || fileCompleted.Error.Code != "invalid_request" {
+		t.Fatalf("file continuation returning wallet.Pay must fail with invalid_request, got: %+v", fileCompleted)
+	}
+	if fileCompleted.ServiceID != "" || (fileCompleted.Response != nil && fileCompleted.Response.Service != nil) {
+		t.Fatalf("refused file continuation must not emit a wallet service request: %+v", fileCompleted)
 	}
 }
 
@@ -510,7 +863,7 @@ func TestEndToEndNativeUIAdmission(t *testing.T) {
 		lastResult wallet.Result
 	)
 
-	app, err := nativeui.NewWithExtensions("/", []extension.Definition{wallet.Definition()}, nativeui.Route{
+	app, err := nativeui.NewWithExtensions("/", []extension.Definition{mustDefinition(t, validConfig())}, nativeui.Route{
 		Path: "/",
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{
@@ -557,7 +910,6 @@ func TestEndToEndNativeUIAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Renderer with gofastr.wallet/v1 available
 	session := nativeuitest.Open(t, app, "/", "android", wallet.Name)
 
 	// 1. can-pay completes cleanly
@@ -616,16 +968,15 @@ func TestEndToEndNativeUIAdmission(t *testing.T) {
 		t.Fatalf("cancel settlement failed: reply=%+v status=%q", doneCancel, lastStatus)
 	}
 
-	// 5. Renderer without gofastr.wallet/v1 still settles unsupported cleanly if reported
-	noWallet := nativeuitest.Open(t, app, "/", "android")
+	// 5. Renderer without gofastr.wallet/v1 (e.g. iOS / WebView) settles unsupported cleanly
+	noWallet := nativeuitest.Open(t, app, "/", "uikit")
 	issuedNoWallet := noWallet.Action("pay", nil)
 	if issuedNoWallet.Error != nil {
-		// Runtime may either refuse unsupported service at action time or let renderer settle unsupported.
 		t.Logf("runtime refused wallet action without capability: %+v", issuedNoWallet.Error)
 	} else {
 		doneUnsupported := noWallet.ServiceResult(issuedNoWallet, nativeui.ServiceResult{
 			Status:  nativeui.EffectUnsupported,
-			Message: "Google Pay is unavailable on this device.",
+			Message: "Wallet payments are unavailable on this platform.",
 		})
 		if doneUnsupported.Error != nil || lastStatus != nativeui.EffectUnsupported {
 			t.Fatalf("unsupported settlement failed: %+v", doneUnsupported)

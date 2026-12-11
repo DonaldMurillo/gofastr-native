@@ -56,6 +56,8 @@ final class WalletPolicy {
 
     // Fixed non-sensitive messages: never echo token JSON, card digits, or gateway secrets.
     static final String ERR_INVALID_REQUEST = "The wallet request is invalid.";
+    static final String ERR_INVALID_CONFIG = "The wallet configuration is invalid.";
+    static final String ERR_ENVIRONMENT_MISMATCH = "The wallet provider environment does not match app configuration.";
     static final String ERR_UNAVAILABLE = "Google Pay is unavailable on this device.";
     static final String ERR_BUSY = "Another wallet payment request is already in progress.";
     static final String ERR_CANCELLED = "Wallet payment cancelled.";
@@ -66,6 +68,9 @@ final class WalletPolicy {
     private static final Set<String> ALLOWED_NETWORKS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "visa", "mastercard", "amex", "discover", "jcb", "interac"
     )));
+
+    private static final Map<String, Integer> ISO_4217_EXPONENTS = buildCurrencyExponents();
+    private static final Set<String> ISO_3166_ALPHA2 = buildCountryCodes();
 
     /** Handle returned by a provider to cancel an in-flight readiness check or payment sheet. */
     @FunctionalInterface
@@ -79,19 +84,56 @@ final class WalletPolicy {
         Runnable schedule(long delayMillis, Runnable action);
     }
 
+    /**
+     * Registration-time wallet configuration fixed once before app startup.
+     * Runtime requests never carry merchant, gateway, or environment fields.
+     */
+    public static final class ProviderConfig {
+        public final String environment;
+        public final String merchantName;
+        public final String gateway;
+        public final Map<String, String> gatewayParameters;
+
+        public ProviderConfig(
+            String environment,
+            String merchantName,
+            String gateway,
+            Map<String, String> gatewayParameters
+        ) {
+            this.environment = environment == null ? "" : environment;
+            this.merchantName = merchantName == null ? "" : merchantName;
+            this.gateway = gateway == null ? "" : gateway;
+            this.gatewayParameters = gatewayParameters == null
+                ? Collections.emptyMap()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(gatewayParameters));
+        }
+
+        @Override
+        public String toString() {
+            return "WalletPolicy.ProviderConfig{environment=" + environment
+                + ", merchantName=" + merchantName
+                + ", gateway=" + gateway
+                + ", gatewayParametersCount=" + gatewayParameters.size()
+                + "}";
+        }
+    }
+
     /** Pure-Java wallet provider seam adapted from Android Google Pay in GofastrWallet. */
     interface Provider {
+        /** Environment this provider is configured for ("test" or "production"). */
+        String environment();
+
         /** Synchronous, no-UI capability check. Never displays prompts or payment sheets. */
         boolean isSupported();
 
-        /** Provider token reported on readiness/completion (e.g., "google-pay"). */
+        /** Provider token reported on readiness/completion (must be "google-pay" on Android). */
         String providerName();
 
         /** No-UI readiness check. Must not present UI or prompts. */
-        Cancellable canPay(Request request, Consumer<ReadinessReply> callback);
+        Cancellable canPay(ProviderConfig config, Request request, Consumer<ReadinessReply> callback);
 
         /** Explicit foreground payment sheet request. */
-        Cancellable pay(Request request, Consumer<PaymentReply> callback);
+        Cancellable pay(ProviderConfig config, Request request, Consumer<PaymentReply> callback);
     }
 
     /** One display line item on a wallet payment sheet. */
@@ -108,61 +150,64 @@ final class WalletPolicy {
     /** Validated immutable wallet request. */
     public static final class Request {
         public final String operation;
-        public final String environment;
         public final List<String> networks;
-        public final String merchantName;
         public final String countryCode;
         public final String currencyCode;
         public final long amountMinor;
-        public final String gateway;
-        public final Map<String, String> gatewayParameters;
+        public final String decimalAmount;
+        public final int currencyExponent;
         public final List<LineItem> lineItems;
         public final int timeoutMillis;
 
         public Request(
             String operation,
-            String environment,
             List<String> networks,
-            String merchantName,
             String countryCode,
             String currencyCode,
             long amountMinor,
-            String gateway,
-            Map<String, String> gatewayParameters,
+            List<LineItem> lineItems,
+            int timeoutMillis
+        ) {
+            this(operation, networks, countryCode, currencyCode, amountMinor, "", 0, lineItems, timeoutMillis);
+        }
+
+        Request(
+            String operation,
+            List<String> networks,
+            String countryCode,
+            String currencyCode,
+            long amountMinor,
+            String decimalAmount,
+            int currencyExponent,
             List<LineItem> lineItems,
             int timeoutMillis
         ) {
             this.operation = operation;
-            this.environment = environment;
             this.networks = networks == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(networks));
-            this.merchantName = merchantName == null ? "" : merchantName;
             this.countryCode = countryCode == null ? "" : countryCode;
             this.currencyCode = currencyCode == null ? "" : currencyCode;
             this.amountMinor = amountMinor;
-            this.gateway = gateway == null ? "" : gateway;
-            this.gatewayParameters = gatewayParameters == null
-                ? Collections.emptyMap()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(gatewayParameters));
+            this.decimalAmount = decimalAmount == null ? "" : decimalAmount;
+            this.currencyExponent = currencyExponent;
             this.lineItems = lineItems == null
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(lineItems));
             this.timeoutMillis = timeoutMillis;
         }
 
-        public static Request canPay(String environment, List<String> networks) {
-            return new Request(OP_CAN_PAY, environment, networks, "", "", "", 0L, "", null, null, 0);
+        public static Request canPay(List<String> networks) {
+            return new Request(OP_CAN_PAY, networks, "", "", 0L, "", 0, null, 0);
         }
 
         @Override
         public String toString() {
             return "WalletPolicy.Request{operation=" + operation
-                + ", environment=" + environment
                 + ", networks=" + networks
                 + ", amountMinor=" + amountMinor
+                + ", decimalAmount=" + decimalAmount
                 + ", currencyCode=" + currencyCode
                 + ", countryCode=" + countryCode
-                + ", gateway=" + gateway
-                + ", gatewayParametersCount=" + gatewayParameters.size()
+                + ", lineItemsCount=" + lineItems.size()
                 + "}";
         }
     }
@@ -369,22 +414,24 @@ final class WalletPolicy {
         }
     }
 
+    private final ProviderConfig config;
     private final Provider provider;
     private final Timer timer;
     private InFlight active;
     private boolean disposed;
 
-    WalletPolicy(Provider provider, Timer timer) {
+    WalletPolicy(ProviderConfig config, Provider provider, Timer timer) {
+        this.config = validateConfig(config);
         this.provider = provider;
         this.timer = timer;
     }
 
     /**
-     * Reports whether the wallet provider is installed and supported. Never
-     * launches UI or prompts.
+     * Reports whether the wallet provider is configured, installed, and
+     * supported. Never launches UI or prompts.
      */
     boolean isAvailable() {
-        if (disposed || provider == null) {
+        if (disposed || config == null || provider == null) {
             return false;
         }
         try {
@@ -423,8 +470,16 @@ final class WalletPolicy {
             callback.accept(Outcome.failed(ERR_FAILED));
             return;
         }
+        if (config == null) {
+            callback.accept(Outcome.failed(ERR_INVALID_CONFIG));
+            return;
+        }
         if (!isAvailable()) {
             callback.accept(Outcome.unsupported(ERR_UNAVAILABLE));
+            return;
+        }
+        if (!config.environment.equals(safeProviderEnvironment())) {
+            callback.accept(Outcome.failed(ERR_ENVIRONMENT_MISMATCH));
             return;
         }
         Request request = validateRequest(rawRequest);
@@ -453,9 +508,9 @@ final class WalletPolicy {
         try {
             Cancellable handle;
             if (OP_CAN_PAY.equals(request.operation)) {
-                handle = provider.canPay(request, reply -> onReadinessReply(task, reply));
+                handle = provider.canPay(config, request, reply -> onReadinessReply(task, reply));
             } else {
-                handle = provider.pay(request, reply -> onPaymentReply(task, reply));
+                handle = provider.pay(config, request, reply -> onPaymentReply(task, reply));
             }
             if (!task.settled && active == task) {
                 task.providerCancel = handle;
@@ -621,6 +676,18 @@ final class WalletPolicy {
         }
     }
 
+    private String safeProviderEnvironment() {
+        if (provider == null) {
+            return "";
+        }
+        try {
+            String env = provider.environment();
+            return env == null ? "" : env;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private String safeProviderName() {
         if (provider == null) {
             return "";
@@ -643,38 +710,15 @@ final class WalletPolicy {
         }
     }
 
-    /**
-     * Validates raw and returns a normalized copy (with default timeout filled
-     * for Pay when 0), or null when any field violates policy bounds.
-     */
-    static Request validateRequest(Request raw) {
+    /** Validates registration-time merchant, gateway, and environment config. */
+    static ProviderConfig validateConfig(ProviderConfig raw) {
         if (raw == null) {
             return null;
         }
         if (!isValidEnvironment(raw.environment)) {
             return null;
         }
-        if (!isValidNetworks(raw.networks)) {
-            return null;
-        }
-        if (OP_CAN_PAY.equals(raw.operation)) {
-            if (!raw.merchantName.isEmpty() || !raw.countryCode.isEmpty() || !raw.currencyCode.isEmpty()
-                || raw.amountMinor != 0L || !raw.gateway.isEmpty() || !raw.gatewayParameters.isEmpty()
-                || !raw.lineItems.isEmpty() || raw.timeoutMillis != 0) {
-                return null;
-            }
-            return new Request(OP_CAN_PAY, raw.environment, raw.networks, "", "", "", 0L, "", null, null, 0);
-        }
-        if (!OP_PAY.equals(raw.operation)) {
-            return null;
-        }
         if (!isPlainNonBlank(raw.merchantName, MAX_MERCHANT_NAME_BYTES)) {
-            return null;
-        }
-        if (!isValidCountryCode(raw.countryCode) || !isValidCurrencyCode(raw.currencyCode)) {
-            return null;
-        }
-        if (raw.amountMinor <= 0L || raw.amountMinor > MAX_AMOUNT_MINOR) {
             return null;
         }
         if (!isSafeToken(raw.gateway, MAX_GATEWAY_BYTES)) {
@@ -691,14 +735,56 @@ final class WalletPolicy {
                 return null;
             }
         }
+        return new ProviderConfig(raw.environment, raw.merchantName, raw.gateway, raw.gatewayParameters);
+    }
+
+    /**
+     * Validates raw and returns a normalized copy (with default timeout,
+     * currency exponent, and decimal price string filled for Pay), or null
+     * when any field violates policy bounds.
+     */
+    static Request validateRequest(Request raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (!isValidNetworks(raw.networks)) {
+            return null;
+        }
+        if (OP_CAN_PAY.equals(raw.operation)) {
+            if (!raw.countryCode.isEmpty() || !raw.currencyCode.isEmpty()
+                || raw.amountMinor != 0L || !raw.lineItems.isEmpty() || raw.timeoutMillis != 0) {
+                return null;
+            }
+            return Request.canPay(raw.networks);
+        }
+        if (!OP_PAY.equals(raw.operation)) {
+            return null;
+        }
+        if (!isValidCountryCode(raw.countryCode)) {
+            return null;
+        }
+        int exponent = currencyMinorUnits(raw.currencyCode);
+        if (exponent < 0) {
+            return null;
+        }
+        if (raw.amountMinor <= 0L || raw.amountMinor > MAX_AMOUNT_MINOR) {
+            return null;
+        }
         if (raw.lineItems.size() > MAX_LINE_ITEMS) {
             return null;
         }
-        for (LineItem item : raw.lineItems) {
-            if (item == null || !isPlainNonBlank(item.label, MAX_LINE_ITEM_LABEL_BYTES)) {
-                return null;
+        if (!raw.lineItems.isEmpty()) {
+            long sum = 0L;
+            for (LineItem item : raw.lineItems) {
+                if (item == null || !isPlainNonBlank(item.label, MAX_LINE_ITEM_LABEL_BYTES)) {
+                    return null;
+                }
+                if (item.amountMinor == 0L || item.amountMinor < -MAX_AMOUNT_MINOR || item.amountMinor > MAX_AMOUNT_MINOR) {
+                    return null;
+                }
+                sum += item.amountMinor;
             }
-            if (item.amountMinor == 0L || item.amountMinor < -MAX_AMOUNT_MINOR || item.amountMinor > MAX_AMOUNT_MINOR) {
+            if (sum != raw.amountMinor) {
                 return null;
             }
         }
@@ -706,16 +792,15 @@ final class WalletPolicy {
         if (timeout < MIN_TIMEOUT_MILLIS || timeout > MAX_TIMEOUT_MILLIS) {
             return null;
         }
+        String decimalAmount = formatDecimalAmount(raw.amountMinor, raw.currencyCode);
         return new Request(
             OP_PAY,
-            raw.environment,
             raw.networks,
-            raw.merchantName,
             raw.countryCode,
             raw.currencyCode,
             raw.amountMinor,
-            raw.gateway,
-            raw.gatewayParameters,
+            decimalAmount,
+            exponent,
             raw.lineItems,
             timeout
         );
@@ -725,8 +810,9 @@ final class WalletPolicy {
         return ENV_TEST.equals(env) || ENV_PRODUCTION.equals(env);
     }
 
+    /** Android adapter accepts only Google Pay as an active provider. */
     static boolean isValidActiveProvider(String provider) {
-        return PROVIDER_GOOGLE_PAY.equals(provider) || PROVIDER_APPLE_PAY.equals(provider);
+        return PROVIDER_GOOGLE_PAY.equals(provider);
     }
 
     static boolean isValidReadinessProvider(String provider) {
@@ -751,12 +837,110 @@ final class WalletPolicy {
     }
 
     static boolean isValidCountryCode(String code) {
-        return code != null && code.length() == 2 && isAsciiUpper(code.charAt(0)) && isAsciiUpper(code.charAt(1));
+        return code != null && ISO_3166_ALPHA2.contains(code);
     }
 
     static boolean isValidCurrencyCode(String code) {
-        return code != null && code.length() == 3
-            && isAsciiUpper(code.charAt(0)) && isAsciiUpper(code.charAt(1)) && isAsciiUpper(code.charAt(2));
+        return currencyMinorUnits(code) >= 0;
+    }
+
+    static int currencyMinorUnits(String code) {
+        if (code == null) {
+            return -1;
+        }
+        Integer exp = ISO_4217_EXPONENTS.get(code);
+        return exp == null ? -1 : exp.intValue();
+    }
+
+    /**
+     * Deterministically converts an integer minor-unit amount into an ASCII
+     * decimal price string using the ISO 4217 minor-unit exponent for
+     * {@code currencyCode} (e.g., 1299 USD -> "12.99", 500 JPY -> "500",
+     * 1500 KWD -> "1.500"). Uses pure integer math without floating-point or
+     * locale-dependent separators.
+     */
+    public static String formatDecimalAmount(long amountMinor, String currencyCode) {
+        int exp = currencyMinorUnits(currencyCode);
+        if (exp < 0) {
+            throw new IllegalArgumentException("wallet: invalid currency code");
+        }
+        if (amountMinor < -MAX_AMOUNT_MINOR || amountMinor > MAX_AMOUNT_MINOR) {
+            throw new IllegalArgumentException("wallet: amountMinor out of bounds");
+        }
+        boolean negative = amountMinor < 0L;
+        long abs = negative ? -amountMinor : amountMinor;
+        StringBuilder sb = new StringBuilder(20);
+        if (negative) {
+            sb.append('-');
+        }
+        if (exp == 0) {
+            sb.append(abs);
+            return sb.toString();
+        }
+        long scale = exp == 2 ? 100L : 1000L;
+        long whole = abs / scale;
+        long frac = abs % scale;
+        sb.append(whole).append('.');
+        if (exp == 2) {
+            if (frac < 10L) {
+                sb.append('0');
+            }
+            sb.append(frac);
+        } else {
+            if (frac < 10L) {
+                sb.append("00");
+            } else if (frac < 100L) {
+                sb.append('0');
+            }
+            sb.append(frac);
+        }
+        return sb.toString();
+    }
+
+    private static Map<String, Integer> buildCurrencyExponents() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        putCurrencies(map, 0,
+            "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF");
+        putCurrencies(map, 3,
+            "BHD IQD JOD KWD LYD OMR TND");
+        putCurrencies(map, 2,
+            "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN "
+            + "BAM BBD BDT BGN BMD BND BOB BRL BSD BTN BWP BYN BZD "
+            + "CAD CDF CHF CNY COP CRC CUP CVE CZK "
+            + "DKK DOP DZD EGP ERN ETB EUR FJD FKP "
+            + "GBP GEL GHS GIP GMD GTQ GYD HKD HNL HTG HUF "
+            + "IDR ILS INR IRR JMD KES KGS KHR KPW KYD KZT "
+            + "LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN "
+            + "NAD NGN NIO NOK NPR NZD PAB PEN PGK PHP PKR PLN QAR RON RSD RUB "
+            + "SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL "
+            + "THB TJS TMT TOP TRY TTD TWD TZS UAH USD UYU UZS "
+            + "VED VES WST XCD XCG YER ZAR ZMW ZWG");
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static void putCurrencies(Map<String, Integer> target, int exponent, String codes) {
+        Integer value = Integer.valueOf(exponent);
+        for (String code : codes.split(" ")) {
+            target.put(code, value);
+        }
+    }
+
+    private static Set<String> buildCountryCodes() {
+        String joined =
+            "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ "
+            + "BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ "
+            + "CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ "
+            + "DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR "
+            + "GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY "
+            + "HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP "
+            + "KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY "
+            + "MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ "
+            + "NA NC NE NF NG NI NL NO NP NR NU NZ OM "
+            + "PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW "
+            + "SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ "
+            + "TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ "
+            + "VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
+        return Collections.unmodifiableSet(new HashSet<>(Arrays.asList(joined.split(" "))));
     }
 
     static boolean isValidLast4(String last4) {
@@ -808,10 +992,6 @@ final class WalletPolicy {
             }
         }
         return true;
-    }
-
-    private static boolean isAsciiUpper(char c) {
-        return c >= 'A' && c <= 'Z';
     }
 
     /**

@@ -161,13 +161,14 @@ var WebViewPermissions = []string{"camera", "geolocation"}
 // Callbacks must be bounded, safe for concurrent use and free of network or
 // OS work; they may run while the runtime holds a session lock.
 type Definition struct {
-	Manifest          Manifest
-	Assets            fs.ReadFileFS
-	Validate          func(FileOperation) (string, error)
-	Accept            func(FileOperation, files.Document) error
-	ValidateComponent func(Component) error
-	ValidateService   func(ServiceOperation) error
-	AcceptService     func(operation ServiceOperation, result string) error
+	Manifest               Manifest
+	Assets                 fs.ReadFileFS
+	Validate               func(FileOperation) (string, error)
+	Accept                 func(FileOperation, files.Document) error
+	ValidateComponent      func(Component) error
+	ValidateService        func(ServiceOperation) error
+	AcceptService          func(operation ServiceOperation, result string) error
+	RequiresExplicitAction func(ServiceOperation) bool
 }
 
 // Decode rejects unknown fields and extra JSON values in a bounded payload.
@@ -411,13 +412,14 @@ func complete(definition Definition) bool {
 	noFile := definition.Validate == nil && definition.Accept == nil
 	service := definition.ValidateService != nil && definition.AcceptService != nil
 	noService := definition.ValidateService == nil && definition.AcceptService == nil
+	noExplicitAction := definition.RequiresExplicitAction == nil
 	switch definition.Manifest.Kind {
 	case ComponentKind:
-		return definition.ValidateComponent != nil && noFile && noService
+		return definition.ValidateComponent != nil && noFile && noService && noExplicitAction
 	case ServiceKind:
-		return definition.ValidateComponent == nil && noFile && (service && definition.Manifest.OffersService() || noService && !definition.Manifest.OffersService())
+		return definition.ValidateComponent == nil && noFile && (service && definition.Manifest.OffersService() || noService && noExplicitAction && !definition.Manifest.OffersService())
 	default:
-		return file && definition.ValidateComponent == nil && noService
+		return file && definition.ValidateComponent == nil && noService && noExplicitAction
 	}
 }
 
@@ -626,6 +628,20 @@ func (registry *Registry) AcceptService(operation ServiceOperation, result strin
 		return fmt.Errorf("extension: service result for %q must be a JSON object of at most %d bytes", operation.Name, MaxServiceResult)
 	}
 	return registry.definitions[operation.Name].AcceptService(operation, result)
+}
+
+// RequiresExplicitAction reports whether a registered service operation must
+// originate from a direct user screen action rather than a continuation or
+// file-drop reply.
+func (registry *Registry) RequiresExplicitAction(operation ServiceOperation) bool {
+	if registry == nil {
+		return false
+	}
+	definition, exists := registry.definitions[operation.Name]
+	if !exists || !definition.Manifest.OffersService() || definition.RequiresExplicitAction == nil {
+		return false
+	}
+	return definition.RequiresExplicitAction(operation)
 }
 
 // jsonObject reports whether text is one valid JSON object, which every
