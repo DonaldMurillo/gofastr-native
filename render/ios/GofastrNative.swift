@@ -1035,6 +1035,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         sortableTable = tableView
     }
 
+    @discardableResult
+    func openReadOnlyRefresh<T>(keeping content: KeyPath<MobileScreen, T?>,
+                                completion: @escaping (Result<MobileReply, Error>) -> Void) -> Bool {
+        guard let source = instance else { return false }
+        let current = revision
+        host.open(screen.route) { [weak self, host] result in
+            guard let self, current == self.revision, self.instance == source else {
+                host.closeStale(result)
+                return
+            }
+            if case .success(let reply) = result, reply.error != nil || reply.screen?[keyPath: content] == nil {
+                host.closeStale(result)
+            }
+            completion(result)
+        }
+        return true
+    }
+
     private func refreshTable() {
         guard host.active, UIApplication.shared.applicationState == .active else { tableNeedsRefresh = true; return }
         guard !busy, !host.foreground.isActive, screen.table != nil else { return }
@@ -1043,36 +1061,29 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         listLoading = true
         tableNeedsRefresh = true
         let anchor = sortableTable?.scrollAnchor()
-        if instance != nil {
-            host.open(screen.route) { [weak self] result in
-                guard let self else { return }
-                guard current == self.revision else {
-                    self.host.closeStale(result)
-                    return
-                }
-                self.listLoading = false
-                if case .success(let reply) = result, let error = reply.error {
-                    self.status.text = error.message
-                    self.sortableTable?.sizeFooter()
-                    return
-                }
-                guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let freshTable = model.table else {
-                    self.status.text = "The table could not be refreshed. Retry this read; no action was repeated."
-                    self.sortableTable?.sizeFooter()
-                    return
-                }
-                self.send("close") { _ in }
-                self.instance = reply.instance
-                self.screen = model
-                self.tableNeedsRefresh = false
-                self.renderedMutationRevision = self.host.mutationRevision
-                self.tableState.reconcile(with: freshTable)
-                self.applyChrome()
-                self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
-                if let anchor { self.sortableTable?.restoreScroll(anchor) }
+        if openReadOnlyRefresh(keeping: \.table, completion: { [weak self] result in
+            guard let self else { return }
+            self.listLoading = false
+            if case .success(let reply) = result, let error = reply.error {
+                self.status.text = error.message
+                self.sortableTable?.sizeFooter()
+                return
             }
-            return
-        }
+            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let freshTable = model.table else {
+                self.status.text = "The table could not be refreshed. Retry this read; no action was repeated."
+                self.sortableTable?.sizeFooter()
+                return
+            }
+            self.send("close") { _ in }
+            self.instance = reply.instance
+            self.screen = model
+            self.tableNeedsRefresh = false
+            self.renderedMutationRevision = self.host.mutationRevision
+            self.tableState.reconcile(with: freshTable)
+            self.applyChrome()
+            self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
+            if let anchor { self.sortableTable?.restoreScroll(anchor) }
+        }) { return }
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             self.listLoading = false
@@ -1111,23 +1122,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard host.active, UIApplication.shared.applicationState == .active, !busy, !host.foreground.isActive, screen.richText != nil else { return }
         revision += 1
         let current = revision
-        if instance != nil {
-            host.open(screen.route) { [weak self] result in
-                guard let self else { return }
-                guard current == self.revision else {
-                    self.host.closeStale(result)
-                    return
-                }
-                guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let spans = model.richText else { return }
-                self.send("close") { _ in }
-                self.instance = reply.instance
-                self.screen = model
-                self.renderedMutationRevision = self.host.mutationRevision
-                self.applyChrome()
-                self.richTextView?.update(spans: spans)
+        if openReadOnlyRefresh(keeping: \.richText, completion: { [weak self] result in
+            guard let self else { return }
+            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let spans = model.richText else {
+                return
             }
-            return
-        }
+            self.send("close") { _ in }
+            self.instance = reply.instance
+            self.screen = model
+            self.renderedMutationRevision = self.host.mutationRevision
+            self.applyChrome()
+            self.richTextView?.update(spans: spans)
+        }) { return }
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             if case .success(let response) = result, let model = response.screen, let spans = model.richText {
