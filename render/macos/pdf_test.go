@@ -1,8 +1,143 @@
 package macos
 
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
+)
+
+func parseSwiftIntExpr(expr string) (int, error) {
+	expr = strings.TrimSpace(strings.ReplaceAll(expr, "_", ""))
+	if left, right, ok := strings.Cut(expr, "<<"); ok {
+		a, err := strconv.Atoi(strings.TrimSpace(left))
+		if err != nil {
+			return 0, err
+		}
+		b, err := strconv.Atoi(strings.TrimSpace(right))
+		if err != nil {
+			return 0, err
+		}
+		return a << b, nil
+	}
+	return strconv.Atoi(expr)
+}
+
+func extractSwiftEnumBody(source, enumName string) (string, error) {
+	marker := "enum " + enumName + " {"
+	start := strings.Index(source, marker)
+	if start < 0 {
+		return "", fmt.Errorf("missing %q", marker)
+	}
+	rest := source[start+len(marker):]
+	depth := 1
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return rest[:i], nil
+			}
+		}
+	}
+	return "", fmt.Errorf("unterminated enum %s", enumName)
+}
+
+// TestMacPDFBoundsMatchSharedPolicy runs on every OS (including Linux CI) to
+// keep the Swift PDF preview limits aligned with the shared Go policy.
+func TestMacPDFBoundsMatchSharedPolicy(t *testing.T) {
+	pdfSource, err := Sources.ReadFile("GofastrMacPDF.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filesSource, err := Sources.ReadFile("GofastrMacFiles.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	boundsBody, err := extractSwiftEnumBody(string(pdfSource), "MacPDFBounds")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	constPattern := regexp.MustCompile(`(?m)^\s*static\s+let\s+([A-Za-z0-9_]+)(?:\s*:\s*[^=]+)?\s*=\s*(.+?)\s*$`)
+	got := map[string]string{}
+	for _, match := range constPattern.FindAllStringSubmatch(boundsBody, -1) {
+		name, value := match[1], strings.TrimSpace(match[2])
+		if _, exists := got[name]; exists {
+			t.Fatalf("duplicate MacPDFBounds constant %q", name)
+		}
+		got[name] = value
+	}
+
+	if winhost.PDFRenderTimeout%time.Second != 0 {
+		t.Fatalf("winhost.PDFRenderTimeout (%v) must be whole seconds", winhost.PDFRenderTimeout)
+	}
+	wantInts := map[string]int{
+		"maxSourceEdge":  winhost.PDFMaxSourceEdge,
+		"targetEdge":     winhost.PDFTargetEdge,
+		"maxPixelEdge":   winhost.PDFMaxPixelEdge,
+		"timeoutSeconds": int(winhost.PDFRenderTimeout / time.Second),
+	}
+	for name, want := range wantInts {
+		raw, ok := got[name]
+		if !ok {
+			t.Fatalf("MacPDFBounds missing %q", name)
+		}
+		val, err := parseSwiftIntExpr(raw)
+		if err != nil {
+			t.Fatalf("MacPDFBounds.%s = %q: %v", name, raw, err)
+		}
+		if val != want {
+			t.Errorf("MacPDFBounds.%s = %d, want %d (shared Go policy)", name, val, want)
+		}
+	}
+
+	maxBytesExpr, ok := got["maxBytes"]
+	if !ok {
+		t.Fatal("MacPDFBounds missing maxBytes")
+	}
+	var swiftMaxBytes int
+	if maxBytesExpr == "MacFileAccess.maximumBytes" {
+		fileAccessBody, err := extractSwiftEnumBody(string(filesSource), "MacFileAccess")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fileMaxPattern := regexp.MustCompile(`(?m)^\s*static\s+let\s+maximumBytes(?:\s*:\s*[^=]+)?\s*=\s*(.+?)\s*$`)
+		match := fileMaxPattern.FindStringSubmatch(fileAccessBody)
+		if match == nil {
+			t.Fatal("MacFileAccess missing maximumBytes")
+		}
+		swiftMaxBytes, err = parseSwiftIntExpr(match[1])
+		if err != nil {
+			t.Fatalf("MacFileAccess.maximumBytes = %q: %v", match[1], err)
+		}
+	} else {
+		swiftMaxBytes, err = parseSwiftIntExpr(maxBytesExpr)
+		if err != nil {
+			t.Fatalf("MacPDFBounds.maxBytes = %q: %v", maxBytesExpr, err)
+		}
+	}
+	if swiftMaxBytes != files.MaxBytes {
+		t.Errorf("MacPDFBounds.maxBytes = %d, want %d (files.MaxBytes)", swiftMaxBytes, files.MaxBytes)
+	}
+
+	if sig, ok := got["signature"]; !ok || sig != `Data("%PDF-".utf8)` {
+		t.Errorf("MacPDFBounds.signature = %q, want %q", sig, `Data("%PDF-".utf8)`)
+	}
+}
+
 // Swift/AppKit checks for bounded PDF attachment previews (pdf-preview/v1).
 // They build minimal in-memory PDFs and exercise real PDFKit rasterization,
-// page controls, keyboard navigation, rejection paths, and cancellation.
+// explicit Preview PDF activation, single-viewer coordination, page controls,
+// viewer-scoped keyboard navigation, rejection paths, and cancellation.
 const pdfChecks = `
 func makeTestPDF(width: Int, height: Int, pages: [(Double, Double, Double)], rotation: Int = 0) -> Data {
     var out = Data("%PDF-1.4\n".utf8)
@@ -374,16 +509,24 @@ func checkPDFWiring() throws {
     body.setSelectedRange(selection)
     body.didChangeText()
 
-    // 1. Single-page PDF preview.
+    // 1. Single-page PDF preview (explicit Preview PDF activation; no parse on display alone).
     button("Single.pdf", in: detail.view)!.performClick(nil)
-    awaitUI("single-page PDF sheet opens and renders") {
+    awaitUI("single-page PDF sheet opens with explicit Preview PDF button") {
         guard let sheet = host.attachedSheet, sheet.title == "Single PDF",
               let content = sheet.contentView else { return false }
-        return visibleLabels(in: content).contains("Page 1 of 1")
+        return button("Preview PDF", in: content)?.isHiddenOrHasHiddenAncestor == false
     }
     let singleSheet = host.attachedSheet!
     let singleContent = singleSheet.contentView!
     let singlePreview = mediaViews(MacPDFPreviewView.self, in: singleContent).first!
+    expect(!singlePreview.hasRetainedState && !singlePreview.isLoading,
+           "showing single-page PDF sheet parses nothing before clicking Preview PDF")
+    expect(!visibleLabels(in: singleContent).contains("Page 1 of 1"),
+           "no page is rendered before clicking Preview PDF")
+    button("Preview PDF", in: singleContent)!.performClick(nil)
+    awaitUI("single-page PDF sheet renders after Preview PDF click") {
+        visibleLabels(in: singleContent).contains("Page 1 of 1")
+    }
     expect(button("Previous page", in: singleContent)?.isEnabled == false, "Previous page disabled on single-page PDF")
     expect(button("Next page", in: singleContent)?.isEnabled == false, "Next page disabled on single-page PDF")
     let singleImage = mediaViews(NSImageView.self, in: singleContent).first { $0.accessibilityLabel() == "Page 1 of 1" }
@@ -403,14 +546,19 @@ func checkPDFWiring() throws {
 
     // 2. Multi-page PDF preview through gofastr.media/v1 component, buttons + keyboard navigation.
     button("Multi.pdf", in: detail.view)!.performClick(nil)
-    awaitUI("multi-page PDF sheet renders page 1") {
+    awaitUI("multi-page PDF sheet opens with Preview PDF button") {
         guard let sheet = host.attachedSheet, sheet.title == "Multi PDF",
               let content = sheet.contentView else { return false }
-        return visibleLabels(in: content).contains("Page 1 of 3")
+        return button("Preview PDF", in: content)?.isHiddenOrHasHiddenAncestor == false
     }
     let multiSheet = host.attachedSheet!
     let multiContent = multiSheet.contentView!
     let multiPreview = mediaViews(MacPDFPreviewView.self, in: multiContent).first!
+    expect(!multiPreview.hasRetainedState, "multi-page PDF sheet holds no state before clicking Preview PDF")
+    button("Preview PDF", in: multiContent)!.performClick(nil)
+    awaitUI("multi-page PDF sheet renders page 1") {
+        visibleLabels(in: multiContent).contains("Page 1 of 3")
+    }
     let prevButton = button("Previous page", in: multiContent)!
     let nextButton = button("Next page", in: multiContent)!
 
@@ -461,15 +609,22 @@ func checkPDFWiring() throws {
     ]
     for item in rejectedCases {
         button(item.card, in: detail.view)!.performClick(nil)
-        awaitUI("rejected PDF sheet shows unavailable notice for " + item.card) {
+        awaitUI("rejected PDF sheet opens with Preview PDF button for " + item.card) {
             guard let sheet = host.attachedSheet, sheet.title == item.title,
                   let content = sheet.contentView else { return false }
-            return visibleLabels(in: content).contains(item.expectedNotice)
+            return button("Preview PDF", in: content)?.isHiddenOrHasHiddenAncestor == false
         }
         let sheet = host.attachedSheet!
         let content = sheet.contentView!
+        let preview = mediaViews(MacPDFPreviewView.self, in: content).first!
+        expect(!preview.hasRetainedState, "rejected PDF holds no state before clicking Preview PDF for " + item.card)
+        button("Preview PDF", in: content)!.performClick(nil)
+        awaitUI("rejected PDF sheet shows unavailable notice for " + item.card) {
+            visibleLabels(in: content).contains(item.expectedNotice)
+        }
         let shown = visibleLabels(in: content)
         expect(shown.contains(item.card), "file metadata stays visible for " + item.card)
+        expect(!preview.hasRetainedState, "rejected PDF retains no state after failure for " + item.card)
         expect(!mediaViews(NSImageView.self, in: content).contains { !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityLabel()?.hasPrefix("Page ") == true },
                "no PDF page image shown for " + item.card)
         expect(button("Next page", in: content)?.isHiddenOrHasHiddenAncestor != false,
@@ -481,6 +636,214 @@ func checkPDFWiring() throws {
         expect(body.string == unsaved && body.selectedRange() == selection,
                "draft and selection survive rejected PDF " + item.card)
     }
+}
+
+func checkPDFMultiPreviewCoordination() throws {
+    let pdfA = makeTestPDF(width: 300, height: 200, pages: [(1, 0, 0), (0, 0, 1)])
+    let pdfB = makeTestPDF(width: 400, height: 200, pages: [(0, 1, 0), (1, 0, 0)])
+    let pdfC = makeTestPDF(width: 240, height: 180, pages: [(0, 0, 1)])
+
+    let lock = NSLock()
+    var renderCount = 0
+    var gateActive = false
+    var lastToken: MacPDFCancelToken?
+    var renderStarted = DispatchSemaphore(value: 0)
+    var releaseRender = DispatchSemaphore(value: 0)
+
+    let worker = MacPDFWorker(timeout: 10.0) { data, index, scale, cancel in
+        lock.lock()
+        renderCount += 1
+        lastToken = cancel
+        let shouldGate = gateActive
+        lock.unlock()
+        if shouldGate {
+            renderStarted.signal()
+            _ = releaseRender.wait(timeout: .now() + 10)
+        }
+        return MacPDFRasterizer.render(data: data, pageIndex: index, backingScale: scale, cancel: cancel)
+    }
+
+    func json(_ object: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+    func pdfAttachment(_ id: String, _ name: String, _ bytes: Data, _ route: String) -> [String: Any] {
+        ["id": id, "name": name, "mediaType": "application/pdf", "size": bytes.count, "destination": route,
+         "detail": "PDF document · \(bytes.count) B", "icon": "file"]
+    }
+    func pdfDocument(_ name: String, _ bytes: Data) -> [String: Any] {
+        ["name": name, "mediaType": "application/pdf", "data": bytes.base64EncodedString()]
+    }
+
+    let cardA = pdfAttachment("a", "A.pdf", pdfA, "/multi")
+    let cardB = pdfAttachment("b", "B.pdf", pdfB, "/multi")
+    let cardC = pdfAttachment("c", "C.pdf", pdfC, "/multi")
+
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        func reply(_ values: [String: Any]) throws -> String {
+            try json(values.merging(["version": 1]) { current, _ in current })
+        }
+        switch input["kind"] as? String {
+        case "hello":
+            return try reply(["connection": "pdf-multi"])
+        case "open":
+            let route = input["route"] as! String
+            var screen: [String: Any] = ["route": route, "title": route]
+            switch route {
+            case "/":
+                screen["title"] = "Multi PDF List"
+                screen["list"] = ["rows": [["id": "multi", "title": "Several PDFs", "destination": "/multi"]]]
+            case "/multi":
+                screen["title"] = "Several PDFs"
+                screen["form"] = ["fields": [["key": "due", "label": "Due", "value": "2026-01-15", "kind": "date"]]]
+                screen["filePreview"] = ["file": cardA, "caption": "Preview A", "pdf": pdfDocument("A.pdf", pdfA)]
+                let payloadB = try json(["preview": ["file": cardB, "caption": "Preview B", "pdf": pdfDocument("B.pdf", pdfB)]])
+                let payloadC = try json(["preview": ["file": cardC, "caption": "Preview C", "pdf": pdfDocument("C.pdf", pdfC)]])
+                screen["components"] = [
+                    ["id": "media-b", "name": "gofastr.media/v1", "payload": payloadB, "destinations": ["preview": "/multi"]],
+                    ["id": "media-c", "name": "gofastr.media/v1", "payload": payloadC, "destinations": ["preview": "/multi"]],
+                ]
+            default:
+                expect(false, "unexpected multi-PDF route: " + route)
+            }
+            return try reply(["instance": "m:" + route, "screen": screen])
+        default:
+            return try reply([:])
+        }
+    })
+
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), pdfWorker: worker)
+    renderer.start(directory: filesTemp.path, title: "Multi PDF Fixture")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    defer {
+        lock.lock()
+        gateActive = false
+        lock.unlock()
+        releaseRender.signal()
+        releaseRender.signal()
+        if let sheet = host.attachedSheet { host.endSheet(sheet) }
+        host.orderOut(nil)
+        renderer.stop()
+    }
+    let split = host.contentViewController as! NSSplitViewController
+    let list = split.splitViewItems[1].viewController as! MacPaneController
+    let detail = split.splitViewItems[2].viewController as! MacPaneController
+
+    func button(_ label: String, in view: NSView) -> NSButton? {
+        mediaViews(NSButton.self, in: view).first { $0.accessibilityLabel() == label || $0.title == label }
+    }
+    func visibleLabels(in view: NSView) -> [String] {
+        mediaViews(NSTextField.self, in: view).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+    func sendKey(_ keyCode: UInt16, to window: NSWindow) -> Bool {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                     windowNumber: window.windowNumber, context: nil, characters: "",
+                                     charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode)!
+        return window.contentView?.performKeyEquivalent(with: event) == true
+    }
+
+    awaitUI("multi-PDF list ready") { mediaViews(MacTableView.self, in: list.view).first?.numberOfRows == 1 }
+    let table = mediaViews(MacTableView.self, in: list.view).first!
+    table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    awaitUI("three PDF viewers mounted on one screen") {
+        mediaViews(MacPDFPreviewView.self, in: detail.view).count == 3
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+    let viewers = mediaViews(MacPDFPreviewView.self, in: detail.view)
+    let viewerA = viewers[0]
+    let viewerB = viewers[1]
+    let viewerC = viewers[2]
+
+    // 1. Showing the screen starts ZERO PDF parses and holds ZERO bitmaps.
+    lock.lock()
+    let initialRenders = renderCount
+    lock.unlock()
+    expect(initialRenders == 0, "showing a screen with 3 PDFs starts zero parses (got \(initialRenders))")
+    for (idx, viewer) in viewers.enumerated() {
+        expect(!viewer.hasRetainedState && !viewer.isLoading && viewer.pageCount == 0,
+               "viewer \(idx) holds no decoded bytes or bitmap before clicking Preview PDF")
+        expect(button("Preview PDF", in: viewer)?.isHiddenOrHasHiddenAncestor == false,
+               "viewer \(idx) exposes explicit Preview PDF button")
+        expect(!mediaViews(NSImageView.self, in: viewer).contains { !$0.isHiddenOrHasHiddenAncestor && $0.image != nil },
+               "viewer \(idx) shows no bitmap before clicking Preview PDF")
+    }
+
+    // 2. Clicking Preview PDF on viewer A loads only viewer A.
+    button("Preview PDF", in: viewerA)!.performClick(nil)
+    awaitUI("viewer A loads page 1 of 2") {
+        visibleLabels(in: viewerA).contains("Page 1 of 2") && !viewerA.isLoading
+    }
+    lock.lock()
+    let rendersAfterA = renderCount
+    lock.unlock()
+    expect(rendersAfterA == 1, "clicking Preview PDF on viewer A starts exactly one parse (got \(rendersAfterA))")
+    expect(viewerA.hasRetainedState && !viewerB.hasRetainedState && !viewerC.hasRetainedState,
+           "only viewer A holds active state after previewing A")
+    if let imgA = mediaViews(NSImageView.self, in: viewerA).first?.image, let rgb = sampleCenterRGB(imgA) {
+        expect(rgb.0 > 235 && rgb.1 < 20 && rgb.2 < 20, "viewer A page 1 is red (got \(rgb))")
+    } else {
+        expect(false, "viewer A should hold a rasterized page 1 image")
+    }
+
+    // 3. Keyboard navigation only fires when first responder is inside the active PDF viewer.
+    let datePicker = mediaViews(NSDatePicker.self, in: detail.view).first!
+    expect(host.makeFirstResponder(datePicker), "focus NSDatePicker outside PDF viewer")
+    expect(!sendKey(124, to: host), "Right Arrow does not steal keys from focused NSDatePicker")
+    expect(!sendKey(121, to: host), "Page Down does not steal keys from focused NSDatePicker")
+    expect(viewerA.currentPageIndex == 0, "viewer A stays on page 1 when NSDatePicker is focused")
+    expect(host.makeFirstResponder(table), "focus table in list pane")
+    expect(!sendKey(121, to: host), "Page Down does not steal keys from focused table in another pane")
+    expect(viewerA.currentPageIndex == 0, "viewer A stays on page 1 when table is focused")
+    let nextA = button("Next page", in: viewerA)!
+    expect(host.makeFirstResponder(nextA), "focus Next page button inside viewer A")
+    expect(sendKey(124, to: host), "Right Arrow advances viewer A when first responder is inside viewer A")
+    awaitUI("viewer A advances to page 2 of 2") {
+        visibleLabels(in: viewerA).contains("Page 2 of 2") && !viewerA.isLoading
+    }
+    expect(viewerA.currentPageIndex == 1, "viewer A moved to page 2")
+
+    // 4. Clicking Preview PDF on viewer B clears viewer A and keeps only viewer B active.
+    button("Preview PDF", in: viewerB)!.performClick(nil)
+    awaitUI("viewer B loads page 1 of 2") {
+        visibleLabels(in: viewerB).contains("Page 1 of 2") && !viewerB.isLoading
+    }
+    expect(!viewerA.hasRetainedState, "switching to viewer B clears viewer A's document and bitmap")
+    expect(button("Preview PDF", in: viewerA)?.isHiddenOrHasHiddenAncestor == false,
+           "viewer A restores Preview PDF button when cleared")
+    expect(mediaViews(NSImageView.self, in: viewerA).allSatisfy { $0.image == nil && $0.isHidden },
+           "viewer A releases its page bitmap when cleared")
+    expect(viewerB.hasRetainedState && !viewerC.hasRetainedState,
+           "only viewer B keeps active state")
+    if let imgB = mediaViews(NSImageView.self, in: viewerB).first?.image, let rgb = sampleCenterRGB(imgB) {
+        expect(rgb.0 < 20 && rgb.1 > 235 && rgb.2 < 20, "viewer B page 1 is green (got \(rgb))")
+    } else {
+        expect(false, "viewer B should hold a rasterized page 1 image")
+    }
+
+    // 5. Switching to viewer A while viewer C's render is in flight cancels viewer C and leaves only viewer A active.
+    renderStarted = DispatchSemaphore(value: 0)
+    releaseRender = DispatchSemaphore(value: 0)
+    lock.lock()
+    gateActive = true
+    lock.unlock()
+    button("Preview PDF", in: viewerC)!.performClick(nil)
+    expect(!viewerB.hasRetainedState, "starting viewer C immediately clears viewer B")
+    expect(renderStarted.wait(timeout: .now() + 5) == .success, "viewer C in-flight render started")
+    lock.lock()
+    let tokenC = lastToken
+    gateActive = false
+    lock.unlock()
+    button("Preview PDF", in: viewerA)!.performClick(nil)
+    expect(tokenC?.isCancelled == true, "activating viewer A cancels viewer C's in-flight render")
+    expect(!viewerC.hasRetainedState, "viewer C retains no state after cancellation")
+    releaseRender.signal()
+    awaitUI("viewer A finishes loading after cancelling viewer C") {
+        visibleLabels(in: viewerA).contains("Page 1 of 2") && !viewerA.isLoading
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    expect(viewerA.hasRetainedState && !viewerB.hasRetainedState && !viewerC.hasRetainedState,
+           "only viewer A retains active state after in-flight switch")
 }
 
 func checkPDFCancellationAndCleanup() throws {
@@ -589,13 +952,18 @@ func checkPDFCancellationAndCleanup() throws {
 
     // Case 1: Close preview sheet via Escape while page 1 render is in flight.
     button("Slow.pdf", in: detail.view)!.performClick(nil)
-    awaitUI("slow PDF sheet appears with loading status") {
+    awaitUI("slow PDF sheet opens with Preview PDF button") {
         guard let sheet = host.attachedSheet, let content = sheet.contentView else { return false }
-        return visibleLabels(in: content).contains("Loading PDF page…")
+        return button("Preview PDF", in: content)?.isHiddenOrHasHiddenAncestor == false
     }
-    expect(renderStarted.wait(timeout: .now() + 5) == .success, "background PDF worker started")
     let sheet = host.attachedSheet!
     let previewView = mediaViews(MacPDFPreviewView.self, in: sheet.contentView!).first!
+    expect(!previewView.hasRetainedState, "slow PDF sheet does not start render before Preview PDF click")
+    button("Preview PDF", in: sheet.contentView!)!.performClick(nil)
+    awaitUI("slow PDF sheet shows loading status") {
+        visibleLabels(in: sheet.contentView!).contains("Loading PDF page…")
+    }
+    expect(renderStarted.wait(timeout: .now() + 5) == .success, "background PDF worker started")
     let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                   windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}",
                                   charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
@@ -623,8 +991,10 @@ func checkPDFCancellationAndCleanup() throws {
     let ownerSheet = host.attachedSheet!
     button("Slow.pdf", in: ownerSheet.contentView!)!.performClick(nil)
     awaitUI("nested PDF preview sheet presented") { ownerSheet.attachedSheet?.title == "Slow PDF" }
+    let nestedContent = ownerSheet.attachedSheet!.contentView!
+    let nestedPreview = mediaViews(MacPDFPreviewView.self, in: nestedContent).first!
+    button("Preview PDF", in: nestedContent)!.performClick(nil)
     expect(renderStarted.wait(timeout: .now() + 5) == .success, "nested PDF worker started")
-    let nestedPreview = mediaViews(MacPDFPreviewView.self, in: ownerSheet.attachedSheet!.contentView!).first!
     host.endSheet(ownerSheet)
     awaitUI("owning app sheet ended") { host.attachedSheet == nil }
     lock.lock()
@@ -646,6 +1016,8 @@ func checkPDFCancellationAndCleanup() throws {
     let doc = MacPDFDocument(name: "Slow.pdf", mediaType: "application/pdf", data: validPDF.base64EncodedString())
     let windowPreview = MacPDFPreviewView(pdf: doc, matching: attachment, worker: gatedWorker)
     standaloneWindow.contentView = windowPreview
+    expect(!windowPreview.hasRetainedState, "standalone preview holds no state before Preview PDF click")
+    button("Preview PDF", in: windowPreview)!.performClick(nil)
     expect(renderStarted.wait(timeout: .now() + 5) == .success, "standalone window PDF worker started")
     standaloneWindow.contentView = nil
     standaloneWindow.close()
@@ -670,6 +1042,7 @@ func checkPDFCancellationAndCleanup() throws {
         return MacPDFRasterizer.render(data: data, pageIndex: index, backingScale: scale, cancel: cancel)
     }
     let timeoutPreview = MacPDFPreviewView(pdf: doc, matching: attachment, worker: slowWorker)
+    button("Preview PDF", in: timeoutPreview)!.performClick(nil)
     expect(timeoutStarted.wait(timeout: .now() + 5) == .success, "timeout worker started")
     awaitUI("timeout cancels render and reports error") {
         visibleLabels(in: timeoutPreview).contains("Could not preview this PDF page.")

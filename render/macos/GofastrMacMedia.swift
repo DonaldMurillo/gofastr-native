@@ -137,6 +137,7 @@ final class MacMediaView: NSScrollView {
     }
     var onOpen: ((NSButton, String) -> Void)?
     var pdfWorker = MacPDFWorker()
+    var pdfCoordinator = MacPDFCoordinator()
     private var targets: [NSButton: String] = [:]
     private var pdfPreviews: [MacPDFPreviewView] = []
     private let cards = NSStackView()
@@ -241,7 +242,7 @@ final class MacMediaView: NSScrollView {
                 scroll.heightAnchor.constraint(equalToConstant: 180).isActive = true
                 append(scroll)
             } else if let pdf = preview.pdf {
-                let viewer = MacPDFPreviewView(pdf: pdf, matching: preview.file, worker: pdfWorker)
+                let viewer = MacPDFPreviewView(pdf: pdf, matching: preview.file, worker: pdfWorker, coordinator: pdfCoordinator)
                 pdfPreviews.append(viewer)
                 append(viewer)
             } else if !imageShown {
