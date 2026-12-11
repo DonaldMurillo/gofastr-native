@@ -22,6 +22,7 @@ import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -186,6 +187,20 @@ final class MediaLibraryPolicy {
 
         boolean canRead(String kind) {
             return scope(kind) != SCOPE_NONE;
+        }
+
+        boolean grantsStillCover(String kind, Predicate<String> granted) {
+            if (sdkInt < 33) {
+                return !grantedReadExternal || granted.test(PERM_READ_EXTERNAL_STORAGE);
+            }
+            return (!matchesKind(kind, KIND_PHOTO) || grantCovers(KIND_PHOTO, PERM_READ_MEDIA_IMAGES, granted))
+                    && (!matchesKind(kind, KIND_VIDEO) || grantCovers(KIND_VIDEO, PERM_READ_MEDIA_VIDEO, granted));
+        }
+
+        private boolean grantCovers(String kind, String fullPermission, Predicate<String> granted) {
+            int scope = scope(kind);
+            return scope == SCOPE_NONE || granted.test(fullPermission)
+                    || (scope == SCOPE_SELECTED && granted.test(PERM_READ_MEDIA_VISUAL_USER_SELECTED));
         }
     }
 
@@ -395,7 +410,8 @@ final class MediaLibraryPolicy {
         final boolean hasMore;
         final ThumbnailResult thumbnail;
         final int released;
-        private BooleanSupplier publicationCheck;
+        private BooleanSupplier verifyRead;
+        private BooleanSupplier verifyGrants;
 
         private Outcome(
                 String status,
@@ -457,16 +473,6 @@ final class MediaLibraryPolicy {
         static Outcome failed(String message) {
             return new Outcome("failed", message == null ? "" : message, "", "", null, null, false, null, 0);
         }
-
-        Outcome beforePublication(BooleanSupplier check) {
-            publicationCheck = check;
-            return this;
-        }
-
-        Outcome forPublication() {
-            return publicationCheck == null || publicationCheck.getAsBoolean()
-                    ? this : Outcome.denied("Media library permission was revoked.");
-        }
     }
 
     static final class OperationHandle {
@@ -474,24 +480,34 @@ final class MediaLibraryPolicy {
         final String operation;
         final Object owner;
         private final Consumer<Outcome> callback;
-        private final AtomicBoolean settled = new AtomicBoolean(false);
+        private final Consumer<Runnable> post;
+        private final Consumer<Runnable> execute;
+        private final Predicate<String> hasPermission;
+        private Outcome pendingOutcome;
+        private boolean cancellationQueued;
+        private volatile boolean settled;
         volatile boolean awaitingSystemUi;
         volatile boolean awaitingPicker;
         volatile boolean pickerObservedPause;
         volatile boolean cancelled;
         private volatile Runnable onCancel;
 
-        OperationHandle(long generation, String operation, Object owner, boolean awaitingPicker, Consumer<Outcome> callback) {
+        OperationHandle(long generation, String operation, Object owner, boolean awaitingPicker,
+                Consumer<Runnable> post, Consumer<Runnable> execute,
+                Predicate<String> hasPermission, Consumer<Outcome> callback) {
             this.generation = generation;
             this.operation = operation;
             this.owner = owner;
             this.awaitingPicker = awaitingPicker;
             this.awaitingSystemUi = awaitingPicker;
+            this.post = post;
+            this.execute = execute;
+            this.hasPermission = hasPermission;
             this.callback = callback;
         }
 
         boolean isCancelled() {
-            return cancelled || settled.get();
+            return cancelled || settled;
         }
 
         void setCancelAction(Runnable action) {
@@ -869,31 +885,28 @@ final class MediaLibraryPolicy {
                 || (matchesKind(kind, KIND_VIDEO) && before.scope(KIND_VIDEO) > after.scope(KIND_VIDEO));
     }
 
-    private boolean canPublishRead(String kind, PermissionSnapshot before, Supplier<PermissionSnapshot> afterCheck) {
+    synchronized String classifyAccess(OperationHandle handle, String kind, PermissionSnapshot snapshot) {
+        return isInactive(handle) ? ACCESS_UNAVAILABLE : classifyAccess(kind, snapshot);
+    }
+
+    private boolean canPublishRead(
+            OperationHandle handle, String kind, PermissionSnapshot before, Supplier<PermissionSnapshot> afterCheck) {
         PermissionSnapshot after = afterCheck.get();
-        classifyAccess(kind, after);
+        classifyAccess(handle, kind, after);
         return !scopeNarrowed(kind, before, after);
     }
 
     private Outcome guardPublication(
-            Outcome outcome, String kind, PermissionSnapshot before, Supplier<PermissionSnapshot> afterCheck,
-            BooleanSupplier selectedRowsVisible) {
-        if (afterCheck == null) {
-            return outcome;
+            OperationHandle handle, Outcome outcome, String kind, PermissionSnapshot before,
+            Supplier<PermissionSnapshot> afterCheck, BooleanSupplier selectedRowsVisible) {
+        if (afterCheck != null) {
+            outcome.verifyRead = () -> canPublishRead(handle, kind, before, afterCheck)
+                    && !handle.isCancelled() && selectedRowsVisible.getAsBoolean();
         }
-        return outcome.beforePublication(() -> {
-            boolean verified = false;
-            try {
-                verified = canPublishRead(kind, before, afterCheck) && selectedRowsVisible.getAsBoolean();
-                return verified;
-            } catch (RuntimeException error) {
-                return false;
-            } finally {
-                if (!verified) {
-                    clearStoreHandles();
-                }
-            }
-        });
+        if (handle.hasPermission != null) {
+            outcome.verifyGrants = () -> before.grantsStillCover(kind, handle.hasPermission);
+        }
+        return outcome;
     }
 
     private static void trackSelectedRow(
@@ -918,6 +931,12 @@ final class MediaLibraryPolicy {
     }
 
     OperationHandle beginOperation(String operation, Object owner, boolean awaitingPicker, Consumer<Outcome> callback) {
+        return beginOperation(operation, owner, awaitingPicker, Runnable::run, Runnable::run, null, callback);
+    }
+
+    OperationHandle beginOperation(String operation, Object owner, boolean awaitingPicker,
+            Consumer<Runnable> post, Consumer<Runnable> execute, Predicate<String> hasPermission,
+            Consumer<Outcome> callback) {
         OperationHandle handle;
         boolean busy = false;
         boolean wasDisposed = false;
@@ -929,7 +948,8 @@ final class MediaLibraryPolicy {
                 busy = true;
                 handle = null;
             } else {
-                handle = new OperationHandle(sequence.incrementAndGet(), operation, owner, awaitingPicker, callback);
+                handle = new OperationHandle(sequence.incrementAndGet(), operation, owner, awaitingPicker,
+                        post, execute, hasPermission, callback);
                 activeOperation = handle;
             }
         }
@@ -938,7 +958,7 @@ final class MediaLibraryPolicy {
         }
         if (busy) {
             if (callback != null) {
-                callback.accept(Outcome.failed("Another media library operation is already in progress."));
+                post.accept(() -> callback.accept(Outcome.failed("Another media library operation is already in progress.")));
             }
             return null;
         }
@@ -1039,9 +1059,9 @@ final class MediaLibraryPolicy {
             outcome = stageBatch(handle, requestedKind, maxItemBytes, maxTotalBytes, sources, targets, batch);
             if (outcome.items != null) {
                 synchronized (this) {
-                    if (!isInactive(handle)) {
+                    if (queueOutcome(handle, outcome)) {
                         stagedAssets.putAll(batch);
-                        committed = finishOperation(handle);
+                        committed = true;
                     }
                 }
             }
@@ -1058,7 +1078,7 @@ final class MediaLibraryPolicy {
             stagingInProgress.set(false);
         }
         if (committed) {
-            deliverOutcome(handle, outcome);
+            postOutcome(handle, outcome);
         } else if (outcome.items == null) {
             settle(handle, outcome);
         }
@@ -1165,7 +1185,7 @@ final class MediaLibraryPolicy {
         if (isInactive(handle)) {
             return;
         }
-        String access = classifyAccess(requestedKind, snapshot);
+        String access = classifyAccess(handle, requestedKind, snapshot);
         settle(handle, Outcome.accessStatus(access));
     }
 
@@ -1184,7 +1204,7 @@ final class MediaLibraryPolicy {
             settle(handle, Outcome.failed("Invalid list-albums request."));
             return;
         }
-        String access = classifyAccess(requestedKind, before);
+        String access = classifyAccess(handle, requestedKind, before);
         if (ACCESS_UNAVAILABLE.equals(access)) {
             settle(handle, Outcome.unsupported("Media library is unavailable."));
             return;
@@ -1258,7 +1278,7 @@ final class MediaLibraryPolicy {
         if (isInactive(handle)) {
             return;
         }
-        if (afterCheck != null && !canPublishRead(requestedKind, before, afterCheck)) {
+        if (afterCheck != null && !canPublishRead(handle, requestedKind, before, afterCheck)) {
             settle(handle, Outcome.denied("Media library permission was revoked."));
             return;
         }
@@ -1275,7 +1295,7 @@ final class MediaLibraryPolicy {
                 knownAlbums.put(e.getKey(), e.getValue());
             }
         }
-        settle(handle, guardPublication(Outcome.listAlbums(access, albums), requestedKind, before, afterCheck,
+        settle(handle, guardPublication(handle, Outcome.listAlbums(access, albums), requestedKind, before, afterCheck,
                 () -> selectedRowsVisible(selectedRows, visible)));
     }
 
@@ -1299,7 +1319,7 @@ final class MediaLibraryPolicy {
             settle(handle, Outcome.failed("Invalid browse-album request."));
             return;
         }
-        String access = classifyAccess(requestedKind, before);
+        String access = classifyAccess(handle, requestedKind, before);
         if (ACCESS_UNAVAILABLE.equals(access)) {
             settle(handle, Outcome.unsupported("Media library is unavailable."));
             return;
@@ -1399,7 +1419,7 @@ final class MediaLibraryPolicy {
         if (isInactive(handle)) {
             return;
         }
-        if (afterCheck != null && !canPublishRead(requestedKind, before, afterCheck)) {
+        if (afterCheck != null && !canPublishRead(handle, requestedKind, before, afterCheck)) {
             settle(handle, Outcome.denied("Media library permission was revoked."));
             return;
         }
@@ -1416,7 +1436,7 @@ final class MediaLibraryPolicy {
                 knownStoreItems.put(e.getKey(), e.getValue());
             }
         }
-        settle(handle, guardPublication(Outcome.browseAlbum(access, page, hasMore), requestedKind, before, afterCheck,
+        settle(handle, guardPublication(handle, Outcome.browseAlbum(access, page, hasMore), requestedKind, before, afterCheck,
                 () -> selectedRowsVisible(selectedRows, visible)));
     }
 
@@ -1451,7 +1471,7 @@ final class MediaLibraryPolicy {
         PermissionSnapshot before = null;
         if (storeRef != null) {
             before = beforeCheck == null ? null : beforeCheck.get();
-            String access = classifyAccess(storeRef.kind, before);
+            String access = classifyAccess(handle, storeRef.kind, before);
             if (ACCESS_UNAVAILABLE.equals(access)) {
                 settle(handle, Outcome.unsupported("Media library is unavailable."));
                 return;
@@ -1481,7 +1501,7 @@ final class MediaLibraryPolicy {
             data = loader == null ? null : loader.load(storeRef, staged, maxDimension, maxBytes);
             if (storeRef != null && afterCheck != null && !isInactive(handle)) {
                 PermissionSnapshot after = afterCheck.get();
-                classifyAccess(storeRef.kind, after);
+                classifyAccess(handle, storeRef.kind, after);
                 if (scopeNarrowed(storeRef.kind, before, after)
                         || (after.scope(storeRef.kind) == SCOPE_SELECTED
                                 && (selectedItems == null || !selectedItems.contains(storeRef)))) {
@@ -1518,7 +1538,7 @@ final class MediaLibraryPolicy {
         }
         Outcome outcome = Outcome.thumbnail(new ThumbnailResult(assetId, data));
         boolean selected = storeRef != null && before.scope(storeRef.kind) == SCOPE_SELECTED;
-        settle(handle, storeRef == null ? outcome : guardPublication(outcome, storeRef.kind, before, afterCheck,
+        settle(handle, storeRef == null ? outcome : guardPublication(handle, outcome, storeRef.kind, before, afterCheck,
                 () -> !selected || (selectedItems != null && selectedItems.contains(storeRef))));
     }
 
@@ -1669,7 +1689,7 @@ final class MediaLibraryPolicy {
             activeOperation = null;
             if (toCancel != null) {
                 toCancel.cancelled = true;
-                toCancel.settled.set(true);
+                toCancel.settled = true;
             }
         }
         if (toCancel != null) {
@@ -1715,25 +1735,95 @@ final class MediaLibraryPolicy {
     }
 
     // Called under the policy lock so staging commit and cancellation cannot race.
-    private boolean finishOperation(OperationHandle handle) {
-        if (disposed || activeOperation != handle || !handle.settled.compareAndSet(false, true)) {
+    private boolean queueOutcome(OperationHandle handle, Outcome outcome) {
+        if (handle == null || disposed || activeOperation != handle) {
             return false;
         }
-        activeOperation = null;
+        if ("cancelled".equals(outcome.status)) {
+            if (handle.cancellationQueued) {
+                return false;
+            }
+            handle.cancellationQueued = true;
+            handle.cancelled = true;
+        } else {
+            if (handle.cancelled || handle.pendingOutcome != null) {
+                return false;
+            }
+            handle.pendingOutcome = outcome;
+        }
         return true;
     }
 
     private void settle(OperationHandle handle, Outcome outcome) {
         synchronized (this) {
-            if (handle == null || (handle.cancelled && !"cancelled".equals(outcome.status))
-                    || !finishOperation(handle)) {
+            if (!queueOutcome(handle, outcome)) {
                 return;
             }
         }
-        deliverOutcome(handle, outcome);
+        postOutcome(handle, outcome);
     }
 
-    private void deliverOutcome(OperationHandle handle, Outcome outcome) {
+    private void postOutcome(OperationHandle handle, Outcome outcome) {
+        handle.post.accept(() -> {
+            if (outcome.verifyRead == null) {
+                publish(handle, outcome, true);
+                return;
+            }
+            if (isInactive(handle)) {
+                return;
+            }
+            // Revalidate after the first delivery post. Provider work must stay off main.
+            try {
+                handle.execute.accept(() -> {
+                    if (isInactive(handle)) {
+                        return;
+                    }
+                    boolean verified = verify(outcome.verifyRead);
+                    handle.post.accept(() -> publish(handle, outcome, verified));
+                });
+            } catch (RuntimeException error) {
+                publish(handle, outcome, false);
+            }
+        });
+    }
+
+    private static boolean verify(BooleanSupplier check) {
+        try {
+            return check == null || check.getAsBoolean();
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    private void publish(OperationHandle handle, Outcome outcome, boolean verified) {
+        boolean cancelled = "cancelled".equals(outcome.status);
+        if (!cancelled && isInactive(handle)) {
+            return;
+        }
+        boolean authorized = verified && verify(outcome.verifyGrants);
+        List<File> discard = Collections.emptyList();
+        synchronized (this) {
+            if (disposed || activeOperation != handle || (handle.cancelled && !cancelled)) {
+                return;
+            }
+            if (!authorized) {
+                clearStoreHandles();
+                outcome = Outcome.denied("Media library permission was revoked.");
+            }
+            Outcome pending = handle.pendingOutcome;
+            if (cancelled && pending != null && OP_PICK_MEDIA.equals(pending.operation)) {
+                discard = new ArrayList<>();
+                for (MediaItem item : pending.items) {
+                    discard.add(stagedAssets.remove(item.id).file);
+                }
+            }
+            handle.pendingOutcome = null;
+            handle.settled = true;
+            activeOperation = null;
+        }
+        for (File file : discard) {
+            file.delete();
+        }
         if (handle.callback != null) {
             handle.callback.accept(outcome);
         }

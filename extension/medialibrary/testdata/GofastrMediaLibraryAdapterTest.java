@@ -14,6 +14,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -48,6 +49,12 @@ public final class GofastrMediaLibraryAdapterTest {
                 case "QueuedSelectedAlbums": testQueuedSelectedResult("list-albums"); break;
                 case "QueuedSelectedItems": testQueuedSelectedResult("browse-album"); break;
                 case "QueuedSelectedThumbnail": testQueuedSelectedResult("thumbnail"); break;
+                case "PauseQueuedAlbums": testPauseQueuedResult("list-albums"); break;
+                case "PauseQueuedItems": testPauseQueuedResult("browse-album"); break;
+                case "PauseQueuedThumbnail": testPauseQueuedResult("thumbnail"); break;
+                case "PauseQueuedPicker": testPauseQueuedPicker(); break;
+                case "SelectedPermissionQueriesOnWorker": testSelectedQueriesOnWorker(false); break;
+                case "SelectedPublicationQueriesOnWorker": testSelectedQueriesOnWorker(true); break;
                 case "SelectedItemRevalidation": testSelectedItemRevalidation(); break;
                 case "PickerFailures": testPickerWorkerFailuresAndCancellation(); break;
                 case "CursorBudget": testSkippedCursorRowsConsumeBudget(); break;
@@ -80,8 +87,9 @@ public final class GofastrMediaLibraryAdapterTest {
         boolean deferPost;
         List<String> lastPermissionRequest;
         Consumer<Uri> pendingPicker;
-        Runnable pendingPost;
+        final ArrayDeque<Runnable> pendingPosts = new ArrayDeque<>();
         Runnable deferredWork;
+        boolean onWorker;
 
         FakeHost(Activity activity) {
             this.activity = activity;
@@ -97,25 +105,50 @@ public final class GofastrMediaLibraryAdapterTest {
             if (rejectWork) {
                 throw new IllegalStateException("private executor details");
             }
+            Runnable background = () -> {
+                boolean previous = onWorker;
+                onWorker = true;
+                try {
+                    work.run();
+                } finally {
+                    onWorker = previous;
+                }
+            };
             if (runAsync) {
-                deferredWork = work;
+                deferredWork = background;
             } else {
-                work.run();
+                background.run();
             }
         }
 
         @Override
         public void post(Runnable work) {
             postCount.incrementAndGet();
+            Runnable main = () -> {
+                boolean previous = onWorker;
+                onWorker = false;
+                try {
+                    work.run();
+                } finally {
+                    onWorker = previous;
+                }
+            };
             if (deferPost) {
-                pendingPost = work;
+                pendingPosts.addLast(main);
             } else {
-                work.run();
+                main.run();
+            }
+        }
+
+        void drainPosts() {
+            while (!pendingPosts.isEmpty()) {
+                pendingPosts.removeFirst().run();
             }
         }
 
         @Override
         public void requestExtensionPermissions(String[] names, java.util.function.Consumer<Map<String, Boolean>> done) {
+            assertTrue(!onWorker, "permission prompt runs on main");
             permissionRequests.incrementAndGet();
             lastPermissionRequest = Arrays.asList(names.clone());
             Map<String, Boolean> grants = new LinkedHashMap<>();
@@ -383,6 +416,7 @@ public final class GofastrMediaLibraryAdapterTest {
         JSONObject concurrentOut = performSync(instanceC, hostB, new JSONObject().put("operation", "access-status").put("kind", "photo"));
         assertEq("failed", concurrentOut.getString("status"), "second instance hits shared busy guard");
 
+        hostB.runAsync = false;
         hostB.deferredWork.run();
         assertEq(1, firstOut.size(), "first operation completed");
         assertEq("completed", firstOut.get(0).getString("status"), "first op succeeded");
@@ -605,27 +639,30 @@ public final class GofastrMediaLibraryAdapterTest {
                 "a later video selection is recognized");
     }
 
+    private static JSONObject selectedReadRequest(String operation, String album, String item) throws Exception {
+        switch (operation) {
+            case "list-albums": return albums("photo");
+            case "browse-album": return browse(album);
+            case "thumbnail": return thumbnail(item);
+            default: throw new AssertionError(operation);
+        }
+    }
+
     private static void testQueuedSelectedResult(String operation) throws Exception {
         ContentResolver resolver = sampleResolver();
         Fixture fixture = new Fixture(resolver);
         fixture.selectPhotos();
         String album = firstAlbum(fixture);
         String item = firstItem(fixture, album);
-        JSONObject request;
-        switch (operation) {
-            case "list-albums": request = albums("photo"); break;
-            case "browse-album": request = browse(album); break;
-            case "thumbnail": request = thumbnail(item); break;
-            default: throw new AssertionError(operation);
-        }
+        JSONObject request = selectedReadRequest(operation, album, item);
 
         fixture.host.deferPost = true;
         List<JSONObject> results = new ArrayList<>();
         fixture.adapter.perform(fixture.host, request, results::add);
-        assertTrue(fixture.host.pendingPost != null, "worker queued a result");
+        assertTrue(!fixture.host.pendingPosts.isEmpty(), "worker queued a result");
         assertEq(0, results.size(), "worker has not published the result");
         resolver.imageRows.remove(0);
-        fixture.host.pendingPost.run();
+        fixture.host.drainPosts();
         fixture.host.deferPost = false;
 
         assertEq(1, results.size(), "queued operation settles once");
@@ -636,6 +673,121 @@ public final class GofastrMediaLibraryAdapterTest {
         JSONObject refreshed = fixture.perform(albums("photo")).getJSONObject("result");
         assertEq("partial", refreshed.getString("access"), "photo access remains partial");
         assertEq(1, refreshed.getJSONArray("albums").getJSONObject(0).getInt("itemCount"), "surviving row remains visible");
+    }
+
+    private static void testPauseQueuedResult(String operation) throws Exception {
+        Fixture fixture = new Fixture(sampleResolver());
+        fixture.selectPhotos();
+        String album = firstAlbum(fixture);
+        JSONObject request = selectedReadRequest(operation, album, firstItem(fixture, album));
+        List<JSONObject> results = new ArrayList<>();
+        fixture.host.deferPost = true;
+        for (boolean verified : new boolean[]{false, true}) {
+            results.clear();
+            fixture.adapter.perform(fixture.host, request, results::add);
+            assertTrue(!fixture.host.pendingPosts.isEmpty(), "worker queued a result");
+            if (verified) {
+                fixture.host.pendingPosts.removeFirst().run();
+                assertTrue(!fixture.host.pendingPosts.isEmpty(), "worker queued final publication");
+                assertEq(0, results.size(), "verification does not publish directly");
+            }
+            fixture.app.dispatchPaused(fixture.activity);
+            fixture.app.dispatchResumed(fixture.activity);
+            fixture.host.drainPosts();
+
+            assertEq(1, results.size(), "queued operation settles once");
+            assertEq("cancelled", results.get(0).getString("status"), "owner pause cancels queued " + operation);
+            assertTrue(!results.get(0).has("result"), "cancellation carries no media data");
+        }
+        fixture.host.deferPost = false;
+        assertEq("completed", fixture.perform(request).getString("status"), "resumed owner can make a fresh request");
+    }
+
+    private static void testPauseQueuedPicker() throws Exception {
+        ContentResolver resolver = sampleResolver();
+        resolver.streamBytes = SAMPLE_JPEG;
+        Fixture fixture = new Fixture(resolver);
+        fixture.host.chooseResult = Uri.parse("content://picker/asset");
+        fixture.host.deferPost = true;
+        List<JSONObject> results = new ArrayList<>();
+        fixture.adapter.perform(fixture.host, pick(4096), results::add);
+        assertTrue(!fixture.host.pendingPosts.isEmpty(), "picker queued a staged result");
+        fixture.app.dispatchPaused(fixture.activity);
+        fixture.app.dispatchResumed(fixture.activity);
+        fixture.host.drainPosts();
+
+        assertEq(1, results.size(), "staged pick settles once");
+        assertEq("cancelled", results.get(0).getString("status"), "pause cancels the staged result");
+        assertTrue(!results.get(0).has("result"), "cancellation carries no asset handle");
+        fixture.host.deferPost = false;
+        assertEq(0, fixture.perform(release("")).getJSONObject("result").getInt("released"),
+                "cancelled picker left no staged assets");
+    }
+
+    private static void testSelectedQueriesOnWorker(boolean publicationOnly) throws Exception {
+        Fixture[] active = {null};
+        AtomicInteger queries = new AtomicInteger();
+        ContentResolver resolver = new ContentResolver() {
+            private void recordQuery() {
+                if (active[0] != null) {
+                    assertTrue(active[0].host.onWorker, "MediaStore queries run on a worker");
+                    queries.incrementAndGet();
+                }
+            }
+
+            @Override
+            public Cursor query(Uri uri, String[] projection, android.os.Bundle args, CancellationSignal signal) {
+                recordQuery();
+                return super.query(uri, projection, args, signal);
+            }
+
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order,
+                    CancellationSignal signal) {
+                recordQuery();
+                return super.query(uri, projection, selection, args, order, signal);
+            }
+        };
+        resolver.imageRows.addAll(sampleResolver().imageRows);
+        Fixture fixture = new Fixture(resolver);
+        fixture.selectPhotos();
+        String album = firstAlbum(fixture);
+        JSONObject status = new JSONObject().put("operation", "access-status").put("kind", "photo");
+        if (publicationOnly) {
+            fixture.host.deferPost = true;
+            List<JSONObject> results = new ArrayList<>();
+            fixture.adapter.perform(fixture.host, browse(album), results::add);
+            active[0] = fixture;
+            fixture.host.drainPosts();
+            assertEq(1, results.size(), "queued read settles once");
+            assertEq("completed", results.get(0).getString("status"), "verified read completes");
+
+            results.clear();
+            fixture.adapter.perform(fixture.host, browse(album), results::add);
+            fixture.host.runAsync = true;
+            fixture.host.pendingPosts.removeFirst().run();
+            assertTrue(fixture.host.deferredWork != null, "delivery queued a verification worker");
+            int beforePause = queries.get();
+            fixture.app.dispatchPaused(fixture.activity);
+            fixture.host.drainPosts();
+            fixture.host.deferredWork.run();
+            fixture.host.drainPosts();
+            assertEq(beforePause, queries.get(), "cancelled verification skips MediaStore");
+            assertEq(1, results.size(), "cancelled read settles once");
+            assertEq("cancelled", results.get(0).getString("status"), "pause cancels queued verification");
+        } else {
+            active[0] = fixture;
+            assertEq("partial", fixture.perform(status).getJSONObject("result").getString("access"),
+                    "selected access is detected");
+            assertEq("completed", fixture.perform(browse(album)).getString("status"), "selected browse completes");
+            Fixture prompted = new Fixture(resolver);
+            active[0] = prompted;
+            prompted.host.autoGrantPermissions = true;
+            prompted.host.grantPartialOnly = true;
+            assertEq("partial", prompted.perform(albums("photo")).getJSONObject("result").getString("access"),
+                    "selected access is detected after the main-thread permission prompt");
+        }
+        assertTrue(queries.get() > 0, "the request exercised selected-media queries");
     }
 
     private static void testNarrowingDuringStoreReads() throws Exception {
@@ -694,9 +846,20 @@ public final class GofastrMediaLibraryAdapterTest {
         List<JSONObject> results = new ArrayList<>();
         fixture.adapter.perform(fixture.host, albums("photo"), results::add);
         fixture.selectPhotos();
-        fixture.host.pendingPost.run();
+        fixture.host.drainPosts();
         assertEq(1, results.size(), "queued result settles once");
         assertEq("denied", results.get(0).getString("status"), "queued delivery rechecks permission");
+
+        fixture.grant(photo);
+        results.clear();
+        fixture.adapter.perform(fixture.host, albums("photo"), results::add);
+        fixture.host.pendingPosts.removeFirst().run();
+        assertEq(0, results.size(), "verification queues final publication");
+        fixture.selectPhotos();
+        fixture.host.drainPosts();
+        assertEq(1, results.size(), "verified result settles once");
+        assertEq("denied", results.get(0).getString("status"), "final delivery rechecks the grant after worker verification");
+        assertTrue(!results.get(0).has("result"), "revocation carries no media data");
     }
 
     private static void testSelectedItemRevalidation() throws Exception {
