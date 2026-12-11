@@ -1002,8 +1002,8 @@ func checkSecondaryWindowsShouldTerminate(in dir: URL) throws {
     let leaves = leaveLog
     let stopCount = stops
     lock.unlock()
-    expect(leaves.count == 1 && leaves[0].connection == draftConn && leaves[0].choice == "discard",
-           "Discard sent leave(choice=discard) on dirty secondary connection")
+    expect(leaves.count == 1 && leaves[0].connection == draftConn && leaves[0].choice == "discard-on-close",
+           "Quit sends a recoverable discard on the dirty secondary connection")
     expect(allOpened.count == 3 && allDisconnected == allOpened && disconnectedCount == 3 && remainingActive.isEmpty,
            "Discard quit sent disconnect for every secondary and primary connection")
     expect(stopCount == 1, "backend stopped once on termination")

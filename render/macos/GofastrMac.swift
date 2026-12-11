@@ -2330,7 +2330,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     func discardForClose(_ session: MacSession) throws {
-        let reply = try? closeCommand("leave", for: session, choice: "discard")
+        let reply = try? closeCommand("leave", for: session, choice: "discard-on-close")
         if let error = reply?.error { throw error }
         guard let editor = reply?.editor, editor.canLeave, !editor.pending, !editor.unknown else {
             throw MacFailure(message: "The draft could not be discarded. Try again.")
