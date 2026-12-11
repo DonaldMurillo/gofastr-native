@@ -214,6 +214,7 @@ var (
 	gtkListItemGetChild               func(item uintptr) uintptr
 	gtkListItemSetChild               func(item, child uintptr)
 	gtkListItemSetActivatable         func(item uintptr, activatable bool)
+	gtkListItemSetFocusable           func(item uintptr, focusable bool)
 
 	gtkShortcutControllerNew              func() uintptr
 	gtkShortcutControllerAddShortcut      func(controller, shortcut uintptr)
@@ -252,6 +253,7 @@ var (
 	gtkButtonSetLabel                func(button uintptr, label string)
 	gtkCallbackActionNew             func(callback, data, destroy uintptr) uintptr
 	gtkWindowGetType                 func() uintptr
+	gtkLabelGetType                  func() uintptr
 	gtkAccessibleRoleGetType         func() uintptr
 	gValueInit                       func(value *gValue, gtype uintptr) *gValue
 	gValueSetEnum                    func(value *gValue, v int32)
@@ -439,6 +441,7 @@ func loadGTK() error {
 		{&gtkListItemGetChild, "gtk_list_item_get_child"},
 		{&gtkListItemSetChild, "gtk_list_item_set_child"},
 		{&gtkListItemSetActivatable, "gtk_list_item_set_activatable"},
+		{&gtkListItemSetFocusable, "gtk_list_item_set_focusable"},
 		{&gtkShortcutControllerNew, "gtk_shortcut_controller_new"},
 		{&gtkShortcutControllerAddShortcut, "gtk_shortcut_controller_add_shortcut"},
 		{&gtkShortcutTriggerParseString, "gtk_shortcut_trigger_parse_string"},
@@ -472,6 +475,7 @@ func loadGTK() error {
 		{&gtkButtonSetLabel, "gtk_button_set_label"},
 		{&gtkCallbackActionNew, "gtk_callback_action_new"},
 		{&gtkWindowGetType, "gtk_window_get_type"},
+		{&gtkLabelGetType, "gtk_label_get_type"},
 		{&gtkAccessibleRoleGetType, "gtk_accessible_role_get_type"},
 		{&gValueInit, "g_value_init"},
 		{&gValueSetEnum, "g_value_set_enum"},
@@ -575,6 +579,29 @@ func newDialogWindow(role string) uintptr {
 	runtime.KeepAlive(names)
 	gValueUnset(&value)
 	return window
+}
+
+// newHeadingLabel makes a GtkLabel whose accessible role is "heading",
+// falling back to an ordinary label if GTK does not know the role.
+func newHeadingLabel() uintptr {
+	roleType := gtkAccessibleRoleGetType()
+	class := gTypeClassRef(roleType)
+	defer gTypeClassUnref(class)
+	nick := gEnumGetValueByNick(class, "heading")
+	if nick == nil {
+		return gtkLabelNew("")
+	}
+	var value gValue
+	gValueInit(&value, roleType)
+	gValueSetEnum(&value, nick.value)
+	names, first := cStrings([]string{"accessible-role"})
+	widget := gObjectNewWithProperties(gtkLabelGetType(), 1, first, &value)
+	runtime.KeepAlive(names)
+	gValueUnset(&value)
+	if widget == 0 {
+		return gtkLabelNew("")
+	}
+	return widget
 }
 
 // textIter has room for a GtkTextIter, which callers allocate: 14

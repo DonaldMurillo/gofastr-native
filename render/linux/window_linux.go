@@ -145,11 +145,13 @@ var (
 	onQuery       uintptr
 	onQueryNotify uintptr
 	// onSelection handles GtkSelectionModel::selection-changed,
-	// onItemSelected a list item's notify::selected, and onRowCheck a
-	// row's check button's GtkCheckButton::toggled.
+	// onItemSelected a list item's notify::selected, onRowCheck a
+	// row's check button's GtkCheckButton::toggled, and onRowMove a
+	// row's Move up / Move down GtkButton::clicked.
 	onSelection    uintptr
 	onItemSelected uintptr
 	onRowCheck     uintptr
+	onRowMove      uintptr
 	// onShortcut is the GtkShortcutFunc of the window's shortcuts that
 	// are not actions.
 	onShortcut uintptr
@@ -165,14 +167,18 @@ var (
 
 // Handler user data.
 const (
-	actionBack      = 1
-	actionRun       = 2
-	actionSheetBack = 3
-	actionSheetRun  = 4
+	actionBack           = 1
+	actionRun            = 2
+	actionSheetBack      = 3
+	actionSheetRun       = 4
+	actionRowAction      = 5
+	actionSheetRowAction = 6
 
-	// A list factory's data is the pane, then itemBind, then itemChecks.
-	itemBind   = 2
-	itemChecks = 4
+	// A list factory's data is the pane (bit 0), then the phase and options.
+	itemBind     = 1 << 1
+	itemTeardown = 1 << 2
+	itemChecks   = 1 << 3
+	itemReorder  = 1 << 4
 
 	shortcutFind          = 1
 	shortcutSheetFind     = 2
@@ -221,6 +227,14 @@ func makeHandlers() {
 			if parameter != 0 && w.sheet != nil {
 				w.controller.Action(w.sheet.pane.shown.Level, gVariantGetString(parameter, 0))
 			}
+		case actionRowAction:
+			if parameter != 0 && w.sheet == nil {
+				w.runRowAction(w.main, gVariantGetString(parameter, 0))
+			}
+		case actionSheetRowAction:
+			if parameter != 0 && w.sheet != nil {
+				w.runRowAction(w.sheet.pane, gVariantGetString(parameter, 0))
+			}
 		}
 	})
 	onTabChanged = purego.NewCallback(func(stack, spec, data uintptr) {
@@ -234,9 +248,8 @@ func makeHandlers() {
 			return
 		}
 		if p := w.pane(data); p != nil && p.list != nil {
-			index := int(uint32(position))
-			if index < len(p.list.rows) && p.list.rows[index].Enabled {
-				w.controller.OpenRow(p.shown.Level, index)
+			if rowIndex, ok := activatableRowAt(p.list.items, uint32(position)); ok {
+				w.controller.OpenRow(p.shown.Level, rowIndex)
 			}
 		}
 	})
@@ -278,6 +291,11 @@ func makeHandlers() {
 	onRowCheck = purego.NewCallback(func(check, data uintptr) {
 		if w := current; w != nil {
 			w.rowChecked(check, data)
+		}
+	})
+	onRowMove = purego.NewCallback(func(button, data uintptr) {
+		if w := current; w != nil {
+			w.rowMoved(button, data)
 		}
 	})
 	onShortcut = purego.NewCallback(func(widget, args, data uintptr) uintptr {
@@ -413,9 +431,12 @@ func (w *window) activate() {
 	gActionMapAddAction(w.win, w.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
+	rowAction := gSimpleActionNew("row-action", stringType)
 	gVariantTypeFree(stringType)
 	connect(run, "activate", onAction, actionRun)
 	gActionMapAddAction(w.win, run)
+	connect(rowAction, "activate", onAction, actionRowAction)
+	gActionMapAddAction(w.win, rowAction)
 
 	// Alt+Left goes back and Ctrl+F finds, as in other GNOME apps. The
 	// capture phase sees them before a focused list or entry.
@@ -557,8 +578,10 @@ func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
 	case p.form != nil && fresh && w.focusForm(p, c.Form.focusField()):
 	case p.form != nil && focusInside && w.focusForm(p, field):
 	case p.list != nil && len(c.Rows) > 0 && (fresh || focusInside):
-		gtkListViewScrollTo(p.list.view, 0, listScrollFocus, 0)
-		gtkWidgetGrabFocus(p.list.view)
+		if pos := firstRowItemPosition(c.Items); pos >= 0 {
+			gtkListViewScrollTo(p.list.view, uint32(pos), listScrollFocus, 0)
+			gtkWidgetGrabFocus(p.list.view)
+		}
 	case (focusInside || fresh && p.index == paneSheet) && back != 0:
 		gtkWidgetGrabFocus(back)
 	}

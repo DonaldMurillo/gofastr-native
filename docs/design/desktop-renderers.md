@@ -253,7 +253,10 @@ and its draft in place.
 Win32 uses standard buttons with accessible labels and the target row as
 their description. Windows GPU exposes the buttons with UI Automation's
 Invoke pattern and keeps the row's identity, selection and focus when its
-index changes. See the [Go contract](component-contracts.md#list-reordering).
+index changes. Linux GTK 4 places accessible Move up and Move down buttons
+(`Move <title> up` / `Move <title> down`) on each row, disables invalid
+boundary, disabled-row, busy, and modal moves, and returns focus to the moved
+row after refresh. See the [Go contract](component-contracts.md#list-reordering).
 
 ### Keyboard shortcuts for screen actions
 
@@ -332,7 +335,7 @@ dynamically and is not redistributed.
 | Window and navigation | `GtkApplicationWindow` with a `GtkHeaderBar`; Back button and Alt+Left |
 | Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
 | `Tabs` | `GtkStackSidebar` |
-| `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
+| `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, `GtkMultiSelection` with check buttons for multiple selection, non-activatable/non-selectable/non-focusable section headings with per-row action menus (`sectioned-list/v1`), and per-row Move up / Move down buttons (`list-reorder/v1`) |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
 

@@ -155,6 +155,9 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		}
+		if renderer == "gtk" {
+			setSupport(caps, "available", "sectioned-list", "list-reorder")
+		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files", "secondary-windows")
 		}
