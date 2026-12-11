@@ -296,13 +296,14 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	live := values
 	if err != nil {
 		var invalid *ActionError
-		if session.contract.Renderer != "appkit" || pending.definition.Share == nil || session.screen.Form == nil ||
+		observedAppKitShare := session.contract.Renderer == "appkit" && pending.definition.Share != nil
+		if (!observedAppKitShare && outcome.Status != EffectCancelled) || session.screen.Form == nil ||
 			!errors.As(err, &invalid) || invalid.Code != "validation" {
 			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
 			return reply
 		}
-		// The host has already observed the outcome. Settle it against the
-		// admitted action if the current form is invalid, keeping the newer draft.
+		// Settle a cancellation or observed AppKit share against the
+		// admitted values if the current form is invalid. Keep the live draft.
 		// The live non-form target must still match the admitted one.
 		live = maps.Clone(pending.values)
 		maps.Copy(live, command.Values)

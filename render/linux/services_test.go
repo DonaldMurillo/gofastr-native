@@ -874,11 +874,20 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 	if surf.asked != 1 || backend.readCancelCount != 1 {
 		t.Fatalf("sheet close must cancel once and ask about its draft: questions=%d, cancellations=%d", surf.asked, backend.readCancelCount)
 	}
-	surf.keep = "discard"
 	c.Action(sheetLevel, "open")
+	c.Edit(sheetLevel, "url", "")
 	c.CloseSheet()
-	if c.Frame(false).Sheet != nil || backend.launchCancelCnt != 1 || len(calls) != 7 || calls[6].Outcome.Status != nativeui.EffectCancelled {
-		t.Fatalf("sheet close did not settle its pending URL and resume: calls=%d, cancels=%d", len(calls), backend.launchCancelCnt)
+	kept, _ := c.State(sheetLevel)
+	if c.Busy() || c.Frame(false).Sheet == nil || !kept.Dirty || kept.Values["url"] != "" ||
+		backend.launchCancelCnt != 1 || len(calls) != 7 || calls[6].Outcome.Status != nativeui.EffectCancelled ||
+		calls[6].Request.Values["url"] != "https://example.org/docs" || surf.asked != 2 {
+		t.Fatalf("sheet close did not settle its URL and preserve the invalid draft: state=%+v, calls=%d, cancels=%d, prompts=%d",
+			kept, len(calls), backend.launchCancelCnt, surf.asked)
+	}
+	surf.keep = "discard"
+	c.CloseSheet()
+	if c.Frame(false).Sheet != nil {
+		t.Fatal("second sheet close did not discard its draft and finish")
 	}
 	backend.launchDone(uriLaunchInput{ok: true})
 	if len(calls) != 7 {
@@ -886,9 +895,10 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 	}
 	backend.activeOwner = mainWin
 	c.Action(0, "open")
+	c.Edit(0, "url", "")
 	closed := false
 	c.Close(func() { closed = true })
-	if !closed || surf.asked != 3 || backend.launchCancelCnt != 2 || len(calls) != 8 || calls[7].Outcome.Status != nativeui.EffectCancelled {
+	if !closed || surf.asked != 4 || backend.launchCancelCnt != 2 || len(calls) != 8 || calls[7].Outcome.Status != nativeui.EffectCancelled {
 		t.Fatalf("window close did not settle its pending URL and check drafts: closed=%v, questions=%d, cancels=%d", closed, surf.asked, backend.launchCancelCnt)
 	}
 }
