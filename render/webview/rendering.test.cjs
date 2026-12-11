@@ -242,7 +242,7 @@ test('inline list refresh propagates components and preserves their keyed instan
   let watch;
   const fixture = await connected(async (command, _, signal) => {
     if (command.kind === 'watch') return new Promise(resolve => { watch = resolve; signal.addEventListener('abort', () => resolve({})); });
-    if (command.kind === 'open') return { instance: 'instance-2', screen: { route: '/items', list, live: { version: 'v2' }, components: [snapshot({ attachments: [audio()] })] } };
+    if (command.kind === 'open-collection') return { instance: 'instance-2', screen: { route: '/items', list, live: { version: 'v2' }, components: [snapshot({ attachments: [audio()] })] } };
     return {};
   }, { list, config: { componentExtensions: [name] }, openScreen: { list, live: { version: 'v1' }, components: [snapshot({ attachments: [audio()] })] }, beforeRuntime: loadMedia });
   const player = fixture.root.querySelector('audio'), source = player.src;

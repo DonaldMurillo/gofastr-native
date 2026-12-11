@@ -249,15 +249,8 @@ type clientConfig struct {
 	Live                *nativeui.Live        `json:"live,omitempty"`
 }
 
-func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, failure *nativeui.ActionError, effects *nativeui.Result) render.HTML {
+func (renderer *Renderer) pageActions(screen nativeui.Screen) (mobileui.Page, []nativeui.Action, string) {
 	page := mobileui.Page{Platform: renderer.platform, Title: screen.Title, Subtitle: screen.Prompt, Editor: !screen.LargeTitle}
-	var images, attachments render.HTML
-	if len(screen.Components) == 0 || len(screen.Images) != 0 {
-		images = imageGallery(screen.Images)
-	}
-	if len(screen.Components) == 0 || len(screen.Attachments) != 0 {
-		attachments = attachmentList(screen.Attachments)
-	}
 	tabRoot := false
 	for _, tab := range screen.Tabs {
 		if strings.Split(screen.Route, "?")[0] == strings.Split(tab.Route, "?")[0] {
@@ -302,14 +295,27 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 			overflow = append(overflow, action)
 		}
 	}
+	defaultAction := ""
+	if primary >= 0 {
+		defaultAction = screen.Actions[primary].ID
+	}
+	return page, overflow, defaultAction
+}
+
+func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, failure *nativeui.ActionError, effects *nativeui.Result) render.HTML {
+	page, overflow, defaultAction := renderer.pageActions(screen)
+	var images, attachments render.HTML
+	if len(screen.Components) == 0 || len(screen.Images) != 0 {
+		images = imageGallery(screen.Images)
+	}
+	if len(screen.Components) == 0 || len(screen.Attachments) != 0 {
+		attachments = attachmentList(screen.Attachments)
+	}
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
 		List: screen.List, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
-		ComponentExtensions: renderer.componentExtensions, Components: screen.Components}
+		ComponentExtensions: renderer.componentExtensions, Components: screen.Components, DefaultAction: defaultAction}
 	if renderer.mapTiles != nil {
 		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
-	}
-	if primary >= 0 {
-		config.DefaultAction = screen.Actions[primary].ID
 	}
 	if effects != nil {
 		config.Committed = effects.ClearDraft

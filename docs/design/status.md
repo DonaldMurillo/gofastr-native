@@ -1325,12 +1325,16 @@ invalid capabilities.
   existing DOM nodes and selection on unchanged refreshes. A full screen
   snapshot clears omitted progress and replaces the page if its content kind
   changes.
+- Collection refreshes update rows, hidden values, and action controls before
+  binding the new list instance. A late collection read that encounters an
+  editor leaves the destination editor's draft ownership intact.
 
 Node unit tests in `render/webview/form_controls_richtext.test.cjs`, Go
 HTTP/runtime Gallery integration tests in `render/webview/rendering_test.go`
 and `render/webview/webview_test.go`, headless Chromium refresh tests in
-`render/webview/refresh_browser_test.go`, and synthetic profile alignment
-checks in `cmd/gofastr-native` cover these behaviors. Interactive browser,
+`render/webview/refresh_browser_test.go`, draft ownership tests in `nativeui`,
+and synthetic profile alignment checks in `cmd/gofastr-native` cover these
+behaviors. Interactive browser,
 WebView2, WKWebView, Android WebView visual checks, and screen-reader checks
 are **NOT RUN**.
 

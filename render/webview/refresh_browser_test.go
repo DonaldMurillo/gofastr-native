@@ -17,7 +17,7 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 		t.Skip("no Chromium found; set SIM_CHROME")
 	}
 	progress := nativeui.Progress{Label: "Copying", Value: 1, Max: 2}
-	var noticeStep, editorStep atomic.Int32
+	var noticeStep, editorStep, listStep atomic.Int32
 	advance := func(step *atomic.Int32) map[string]nativeui.Handle {
 		return map[string]nativeui.Handle{"advance": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 			step.Add(1)
@@ -54,6 +54,16 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 			}}}
 			if editorStep.Load() == 1 {
 				screen.Progress = &progress
+			}
+			return screen, nil
+		}},
+		nativeui.Route{Path: "/items", Actions: advance(&listStep), Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			screen := nativeui.Screen{Title: "Items", LargeTitle: true, List: &nativeui.List{}}
+			if listStep.Load() == 0 {
+				screen.List.Rows = []nativeui.Row{{ID: "item", Title: "Before", Destination: "/edit"}}
+				screen.Actions = actions
+			} else {
+				screen.List.Rows = []nativeui.Row{{ID: "item", Title: "After", Destination: "/edit"}}
 			}
 			return screen, nil
 		}},
@@ -111,6 +121,21 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 			})()`),
 			click(), poll(progressVisible+sameEditor),
 			click(), poll(progressHidden+sameEditor),
+		)
+	})
+	t.Run("collection", func(t *testing.T) {
+		check(t, "/items",
+			chromedp.Evaluate[chromedp.Void](`(() => {
+				window.listForm = document.querySelector('[data-gfw-form]');
+				window.listInstance = document.querySelector('[data-gfw-instance]').dataset.gfwInstance;
+			})()`),
+			click(), poll(`document.querySelector('[data-gfw-row="item"] h2')?.textContent === 'After' &&
+				document.querySelector('[data-gfw-instance]').dataset.gfwInstance !== window.listInstance`),
+			chromedp.Evaluate[chromedp.Void](`(() => {
+				if (document.querySelector('button[form="gfw-form"][value="advance"]')) throw new Error('Advance is still visible');
+				if (window.listForm !== document.querySelector('[data-gfw-form]')) throw new Error('Collection form was replaced');
+				if (JSON.parse(document.querySelector('[data-gfw-config]').dataset.gfwConfig).defaultAction) throw new Error('Advance remains the default action');
+			})()`),
 		)
 	})
 }

@@ -198,7 +198,7 @@ test('renderer live refresh sends current query, replaces only list rows, preser
   let watchResolve;
   const fixture = await connected(async (command, _, signal) => {
     if (command.kind === 'watch') return new Promise(resolve => { watchResolve = resolve; signal.addEventListener('abort', () => resolve({ error: { code: 'cancelled', message: 'Cancelled' } })); });
-    if (command.kind === 'open') return { instance: 'instance-2', screen: { route: '/items?q=current', live: { version: 'epoch:2' }, list: {
+    if (command.kind === 'open-collection') return { instance: 'instance-2', screen: { route: '/items?q=current', live: { version: 'epoch:2' }, list: {
       ...initial, rows: [{ id: 'keep', title: 'Updated <plain>', subtitle: 'New', destination: '/items' }, { id: 'new', title: 'New note', destination: '/items' }], footer: '2 notes' } } };
     return {};
   }, { list: initial, openScreen: { live: { version: 'epoch:1' } }, beforeRuntime(value) {
@@ -220,9 +220,9 @@ test('renderer live refresh sends current query, replaces only list rows, preser
   assert.equal(fixture.root.querySelector('h2').textContent, 'Notes');
   assert.equal(fixture.scrolls.at(-1).top, 345);
   assert.equal(fixture.commands.some(command => command.kind === 'close' && command.instance === 'instance-1'), true);
-  const count = fixture.commands.filter(command => command.kind === 'open').length;
+  const count = fixture.commands.filter(command => command.kind === 'open-collection').length;
   fixture.mutate(); await flush();
-  assert.equal(fixture.commands.filter(command => command.kind === 'open').length, count);
+  assert.equal(fixture.commands.filter(command => command.kind === 'open-collection').length, count);
   fixture.depart();
 });
 
@@ -230,11 +230,10 @@ test('collection reads hide omitted progress and navigate before binding a diffe
   const initial = list();
   let reads = 0;
   const fixture = await connected(async command => {
-    if (command.kind !== 'open') return {};
-    const screen = ++reads === 1
-      ? { list: { ...initial, rows: [{ id: 'keep', title: 'Updated note' }] } }
-      : { richText: [{ text: 'The collection is closed.' }] };
-    return { instance: 'fresh-' + reads, screen: { route: '/items', title: 'Notes', ...screen } };
+    if (command.kind !== 'open-collection') return {};
+    if (++reads === 1) return { instance: 'fresh-1', screen: { route: '/items', title: 'Notes',
+      list: { ...initial, rows: [{ id: 'keep', title: 'Updated note' }] } } };
+    return { screen: { route: '/items', form: {} } };
   }, {
     list: initial,
     openScreen: { route: '/items', title: 'Notes', progress: { label: 'Copying', value: 1, max: 2 } },
@@ -257,7 +256,43 @@ test('collection reads hide omitted progress and navigate before binding a diffe
   await flush();
   assert.equal(fixture.root.dataset.gfwInstance, 'fresh-1');
   assert.equal(fixture.navigations.at(-1)?.[0], '/items');
-  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'fresh-2'));
+  assert.equal(fixture.commands.some(command => command.kind === 'close' && command.instance === 'fresh-1'), false);
+  fixture.depart();
+});
+
+test('collection refresh retires the previous primary action and default action with its rows', async () => {
+  const initial = list();
+  const fixture = await connected(async command => {
+    if (command.kind === 'action' || command.kind === 'complete') return { response: { result: {} } };
+    if (['open', 'open-collection'].includes(command.kind)) return {
+      instance: 'updated-list',
+      screen: { route: '/items', list: { ...initial, rows: [{ id: 'keep', title: 'After' }] } },
+      collectionActions: { html: '<header class="gfm-nav"></header>' },
+    };
+    return {};
+  }, {
+    list: initial,
+    config: { defaultAction: 'show' },
+    openScreen: { route: '/items', actions: [{ id: 'show', label: 'Advance', primary: true }] },
+    beforeRuntime(f) {
+      const nav = f.document.createElement('header'); nav.className = 'gfm-nav';
+      nav.append(f.opener); f.screen.append(nav);
+      f.context.DOMParser = class {
+        parseFromString(html) {
+          assert.equal(html, '<header class="gfm-nav"></header>');
+          const container = f.document.createElement('div');
+          const next = f.document.createElement('header'); next.className = 'gfm-nav';
+          container.append(next);
+          return container;
+        }
+      };
+    },
+  });
+  await fixture.launch();
+  assert.equal(fixture.root.dataset.gfwInstance, 'updated-list');
+  assert.match(fixture.root.querySelector('[data-gfw-row="keep"]').textContent, /After/);
+  assert.equal(fixture.opener.isConnected, false);
+  assert.equal(JSON.parse(fixture.root.dataset.gfwConfig).defaultAction, undefined);
   fixture.depart();
 });
 
@@ -307,7 +342,7 @@ test('paging updates hidden route values so later actions cannot submit the prec
   let opens = 0;
   const fixture = await connected(async command => {
     if (command.kind === 'leave') return { editor: { canLeave: true } };
-    if (command.kind === 'open') return { instance: 'fresh-' + ++opens, screen: { route: '/items?page=2', list: { ...initial, paging: { key: 'page', next: '' } }, values: { page: '2' } } };
+    if (command.kind === 'open-collection') return { instance: 'fresh-' + ++opens, screen: { route: '/items?page=2', list: { ...initial, paging: { key: 'page', next: '' } }, values: { page: '2' } } };
     return { response: {} };
   }, { list: initial, config: { route: '/items?page=1' }, openScreen: { route: '/items?page=1', values: { page: '1' } }, beforeRuntime(value) {
     const page = value.document.createElement('input'); page.setAttribute('type', 'hidden'); page.setAttribute('data-gfw-field', 'page'); page.value = '1'; value.form.append(page);
@@ -322,7 +357,7 @@ test('paging updates hidden route values so later actions cannot submit the prec
 test('collection refresh adopts and retires opaque action values with its current toolbar', async () => {
   let refreshes = 0;
   const fixture = await connected(async command => {
-    if (command.kind === 'open') {
+    if (command.kind === 'open-collection') {
       refreshes++;
       return { instance: 'fresh-' + refreshes, screen: { route: '/items', list: list(), values: refreshes === 1 ? { undo: 'receipt-opaque' } : {},
         actions: refreshes === 1 ? [{ id: 'undo', label: 'Undo last change', commit: true }] : [] } };
@@ -348,7 +383,7 @@ test('collection refresh adopts and retires opaque action values with its curren
 test('renderer ignores a late refresh after retirement and closes its unused instance', async () => {
   let resolve;
   const fixture = await connected(async command => {
-    if (command.kind === 'open') return new Promise(value => { resolve = value; });
+    if (command.kind === 'open-collection') return new Promise(value => { resolve = value; });
     return {};
   }, { list: list() });
   fixture.root.querySelector('[data-gfw-live-retry]').click(); await flush();
@@ -356,6 +391,23 @@ test('renderer ignores a late refresh after retirement and closes its unused ins
   resolve({ instance: 'late-instance', screen: { route: '/items', list: list() } }); await flush();
   assert.equal(fixture.commands.some(command => command.kind === 'close' && command.instance === 'late-instance'), true);
   assert.notEqual(fixture.root.dataset.gfwInstance, 'late-instance');
+});
+
+test('a collection read that returns an editor after navigation starts cannot open it', async () => {
+  let finishRead;
+  const fixture = await connected(async command => {
+    if (['open', 'open-collection'].includes(command.kind)) return new Promise(resolve => { finishRead = resolve; });
+    return {};
+  }, { list: list(), config: { routes: [{ path: '/items' }, { path: '/edit' }] } });
+  fixture.root.querySelector('[data-gfw-live-retry]').click();
+  await flush();
+  assert.equal(await fixture.window.__gofastr_webview.openRoute('/edit'), true);
+  finishRead({ screen: { route: '/items', form: {} } });
+  await flush();
+  assert.deepEqual(fixture.navigations.map(([route]) => route), ['/edit']);
+  assert.equal(fixture.root.dataset.gfwInstance, 'instance-1');
+  assert.deepEqual(fixture.commands.filter(command => command.route === '/items').map(command => command.kind), ['open', 'open-collection']);
+  fixture.depart();
 });
 
 test('refreshed semantic rows keep menus, disabled states, safe text and paging query', () => {

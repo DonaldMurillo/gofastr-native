@@ -358,6 +358,7 @@
       const collection = root.querySelector('[data-gfw-collection-content]');
       if (collection) {
         const rendered = live.rows({ ...reply.screen, route: reply.screen.route || state.config.route });
+        showCollectionActions(root, state, reply.collectionActions);
         collection.replaceChildren(...Array.from(rendered.children));
         state.config.list = reply.screen.list;
         state.config.live = reply.screen.live;
@@ -452,40 +453,73 @@
   const focusKey = element => JSON.stringify([element.tagName, element.getAttribute('name'), element.getAttribute('value'),
     element.getAttribute('href'), element.getAttribute('aria-label'), element.dataset?.gfwField, element.textContent.trim().slice(0, 80)]);
 
+  const showCollectionActions = (root, state, actions) => {
+    if (!actions) return;
+    const nav = root.querySelector('.gfm-nav');
+    const floating = root.querySelector('.gfm-fab');
+    const next = new DOMParser().parseFromString(runtime?._html?.(actions.html) ?? actions.html, 'text/html');
+    const nextNav = next.querySelector('.gfm-nav');
+    const nextFloating = next.querySelector('.gfm-fab');
+    if (!nav || !nextNav) throw new Error('The collection actions are unavailable.');
+    const page = nav.parentElement;
+    const active = document.activeElement;
+    const focused = active && (nav.contains(active) || floating?.contains(active)) ? focusKey(active) : '';
+    // Keep the current controls, including an open More menu, when unchanged.
+    if (nav.querySelector('[data-gfw-header-menu]')?.open) {
+      const menu = nextNav.querySelector('[data-gfw-header-menu]');
+      if (menu) menu.open = true;
+    }
+    if (!nav.isEqualNode?.(nextNav)) {
+      page.insertBefore(nextNav, nav);
+      nav.remove();
+    }
+    if (!floating?.isEqualNode(nextFloating)) {
+      floating?.remove();
+      if (nextFloating) page.append(nextFloating);
+    }
+    if (actions.defaultAction) state.config.defaultAction = actions.defaultAction;
+    else delete state.config.defaultAction;
+    if (focused && !active.isConnected) {
+      const control = Array.from(page.querySelectorAll('button, a, summary')).find(item => focusKey(item) === focused);
+      if (control) control.focus({ preventScroll: true });
+    }
+  };
+
   const startCollection = (root, state) => {
-    const allowed = () => current(state) && root.isConnected && !state.busy && !modalOpen() && !state.uncertain && !state.composing.size && !state.hasEditor;
-    const identity = () => JSON.stringify([state.instance, state.revision, state.config.route, queryValues(state)]);
+    const allowed = () => current(state) && root.isConnected && !state.busy && !state.leaving && !historyBarrier?.pending &&
+      !modalOpen() && !state.uncertain && !state.composing.size && !state.hasEditor;
+    const identity = () => JSON.stringify([state.instance, state.revision, state.navigationEpoch, state.config.route, queryValues(state)]);
     state.live = live.create({ root, version: state.dataVersion, allowed, identity,
       watch: (dataVersion, signal) => command(root, state, 'watch', { dataVersion, values: queryValues(state) }, { signal }),
       refresh: async (signal, options) => {
         const before = identity();
         const destination = options.route || components.queryRoute(state.config, queryValues(state), location.href, false);
         const hello = await connect(root);
-        const reply = await request(root, { kind: 'open', connection: hello.connection, route: destination, values: {} }, { signal });
+        if (!allowed() || signal.aborted || before !== identity()) return '';
+        const reply = await request(root, { kind: 'open-collection', connection: hello.connection, route: destination, values: {} }, { signal });
         const discard = () => {
           if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
         };
         if (!allowed() || signal.aborted || before !== identity()) { discard(); return ''; }
         if (reply.error || !reply.screen) { discard(); throw new Error(reply.error?.message || 'The collection could not be read.'); }
-        if (screenContentKind(reply.screen) !== 'list') {
-          discard();
-          navigate(root, state, destination, { replace: true, force: true });
-          return state.dataVersion;
-        }
         const commit = () => {
           if (!allowed() || signal.aborted || before !== identity()) { discard(); return ''; }
           const screen = reply.screen;
+          if (screenContentKind(screen) !== 'list' || !!screen.list.selection !== !!state.config.list.selection) {
+            discard();
+            navigate(root, state, screen.route || destination, { replace: true, force: true });
+            return state.dataVersion;
+          }
           const collection = root.querySelector('[data-gfw-collection-content]');
-          if (!collection) { discard(); throw new Error('The collection display is unavailable.'); }
+          if (!collection || !reply.instance) throw new Error('The collection display is unavailable.');
           const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
           const active = document.activeElement;
           const focusedRow = active?.closest?.('[data-gfw-row]')?.dataset.gfwRow;
           const oldInstance = state.instance;
           resetSwipe();
           const rendered = live.rows(screen);
+          showCollectionActions(root, state, reply.collectionActions);
           collection.replaceChildren(...Array.from(rendered.children));
-          state.instance = reply.instance;
-          root.dataset.gfwInstance = reply.instance;
           state.config.list = screen.list;
           state.config.route = screen.route;
           state.config.live = screen.live;
@@ -513,6 +547,8 @@
             (row?.querySelector(active.hasAttribute?.('data-gfw-select') ? '[data-gfw-select]' : 'a') || root).focus?.({ preventScroll: true });
           }
           window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+          state.instance = reply.instance;
+          root.dataset.gfwInstance = reply.instance;
           void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
           return state.dataVersion;
         };

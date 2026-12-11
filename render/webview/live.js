@@ -122,8 +122,9 @@
       const before = identity();
       const active = controller = new AbortController();
       show('loading', 'Loading the current collection…');
+      let next;
       try {
-        const next = await refresh(active.signal, options);
+        next = await refresh(active.signal, options);
         if (retired || epoch !== generation || active.signal.aborted || !visible() || before !== identity()) {
           next?.dispose?.();
           return false;
@@ -133,6 +134,7 @@
         show('idle');
         return true;
       } catch (error) {
+        next?.dispose?.();
         if (epoch === generation && !retired && !active.signal.aborted) {
           failure = true;
           show('error', error.message || 'Collection read failed. Retry reads only; no action will be repeated.');
