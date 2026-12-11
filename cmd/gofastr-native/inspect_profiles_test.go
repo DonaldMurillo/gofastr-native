@@ -112,7 +112,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android calendar operation declaration")
 	}
 	bookmarkOp := regexp.MustCompile(`static final String OPERATION = "([a-z-]+)"`).FindStringSubmatch(read("render/android/DocumentBookmarks.java"))
-	if len(bookmarkOp) != 2 || !strings.Contains(activity, `Arrays.asList("stream", DocumentBookmarks.OPERATION)`) {
+	if len(bookmarkOp) != 2 || !strings.Contains(activity, `fileOps.add("stream");`) || !strings.Contains(activity, `if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);`) {
 		t.Fatal("could not find the Android files/v1 bookmarks operation declaration")
 	}
 	androidFilesOps := []string{"stream", bookmarkOp[1]}
