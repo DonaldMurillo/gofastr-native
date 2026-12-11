@@ -38,7 +38,8 @@ capabilities (`navigation/v1`, `editor/v1`, `drafts/v1`, `sheets/v1`,
 `progress/v1`, `rich-text/v1`), and can retry `hello` with fewer capabilities
 when the runtime recognizes `"tui"`. Runtimes that predate `"tui"` require an
 app rebuild. The renderer advertises `clipboard/v1` (`write`/`read`) when host
-clipboard callbacks or bounded OSC 52 writes are configured. Live clipboard
+clipboard callbacks or bounded OSC 52 writes are configured. Mouse selection
+uses the same write opt-in and limits as the clipboard service. Live clipboard
 operations require a terminal focus-gain report and stop on focus loss. See
 [Terminal renderer](../tui-renderer.md).
 
@@ -50,9 +51,9 @@ unsupported service settlement, wide/narrow resize relayout, and end-to-end
 multi-route flows on the real Notes and Gallery apps (list navigation, search,
 paging, form validation, save, dirty-draft leave prompts, draft recovery across
 reopen, sheets, tabs, tables and sectioned lists). Linux PTY tests verified
-clipboard focus updates through a consuming input hook and terminal and app
-cleanup after panics. Interactive real-TTY runs (Windows Terminal, macOS
-Terminal.app, Linux terminal emulators) and screen-reader checks are **NOT RUN**.
+clipboard focus updates through a consuming input hook, mouse copy opt-in and
+focus checks, and terminal restoration before app cleanup on a disconnect
+panic. Interactive real-TTY runs and screen-reader checks are **NOT RUN**.
 
 ## Android store review handoff
 

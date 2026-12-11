@@ -79,7 +79,7 @@ type Options struct {
 	// Defaults to DefaultSplitWidth when <= 0.
 	SplitWidth int
 
-	// ClipboardWrite handles explicit clipboard/v1 write requests when non-nil.
+	// ClipboardWrite handles clipboard/v1 write requests and live mouse copy.
 	// Only advertised when configured, and invoked only while the terminal is
 	// focused in the foreground.
 	ClipboardWrite func(text string) bool
@@ -94,7 +94,7 @@ type Options struct {
 	EnableOSC52Write bool
 
 	// OSC52Write receives a validated, bounded OSC 52 escape sequence for
-	// clipboard/v1 write requests when ClipboardWrite is nil.
+	// clipboard/v1 write requests and live mouse copy when ClipboardWrite is nil.
 	OSC52Write func(sequence string) bool
 
 	// AppOptions are forwarded to tui/app.Run when Run starts a live terminal.
@@ -185,8 +185,9 @@ func Run(app App, opts Options) (err error) {
 	runOpts.NoDefaultKeys = true
 	runOpts.Start = func(a *tuiapp.App) {
 		running = a
+		// Apply the same clipboard policy to mouse copy and service requests.
+		write := session.DesktopServices().WriteClipboard
 		a.Tree().OnCopy = func(text string) {
-			write := session.DesktopServices().WriteClipboard
 			if write != nil && write(text) && runOpts.Copied != nil {
 				runOpts.Copied(a, text)
 			}
@@ -242,6 +243,7 @@ func Run(app App, opts Options) (err error) {
 	})
 
 	if runOpts.Terminal != nil {
+		// The underlying loop leaves a supplied terminal open on normal exit.
 		session.bridge.restoreTerminal = func() { runOpts.Terminal.Close() }
 	}
 

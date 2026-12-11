@@ -129,9 +129,8 @@ func testRunPanic(t *testing.T, stage string) {
 			if stage == "disconnect" {
 				restored, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS)
 				if err != nil {
-					return err
-				}
-				if *restored != *before {
+					t.Errorf("read terminal settings during Stop: %v", err)
+				} else if *restored != *before {
 					t.Error("Stop ran before the terminal was restored")
 				}
 			}
@@ -196,6 +195,8 @@ func TestRunClipboardRequiresFocus(t *testing.T) {
 		{"focused", "\x1b[I", true, nativeui.EffectCompleted},
 		{"focused without copy opt-in", "\x1b[I", false, nativeui.EffectCompleted},
 		{"after focus loss", "\x1b[I\x1b[O", true, nativeui.EffectDenied},
+		{"default clipboard before focus", "", false, ""},
+		{"default clipboard after focus loss", "\x1b[I\x1b[O", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			master, slave := openTestPTY(t)
@@ -253,47 +254,53 @@ func TestRunClipboardRequiresFocus(t *testing.T) {
 			}()
 			signals := make(chan os.Signal, 1)
 			done := make(chan error, 1)
-			dir := t.TempDir()
-			go func() {
-				done <- Run(app, Options{
-					DataDir:          dir,
-					EnableOSC52Write: tc.optIn,
-					ClipboardRead: func() (string, error) {
-						calls++
-						return "from clipboard", nil
+			opts := Options{
+				DataDir:          t.TempDir(),
+				EnableOSC52Write: tc.optIn,
+				AppOptions: tuiapp.Options{
+					Terminal:     terminal,
+					Signals:      signals,
+					ProbeTimeout: time.Millisecond,
+					Unhandled: func(_ *tuiapp.App, e input.Event) bool {
+						if _, ok := e.(input.Focus); ok {
+							focusReports++
+							return true
+						}
+						return false
 					},
-					AppOptions: tuiapp.Options{
-						Terminal:     terminal,
-						Signals:      signals,
-						ProbeTimeout: time.Millisecond,
-						Unhandled: func(_ *tuiapp.App, e input.Event) bool {
-							if _, ok := e.(input.Focus); ok {
-								focusReports++
-								return true
-							}
-							return false
-						},
-					},
-				})
-			}()
+				},
+			}
+			if tc.want != "" {
+				opts.ClipboardRead = func() (string, error) {
+					calls++
+					return "from clipboard", nil
+				}
+			}
+			go func() { done <- Run(app, opts) }()
 			select {
 			case <-ready:
 			case <-time.After(3 * time.Second):
 				t.Fatal("Paste button was not drawn")
 			}
 			const dragStatusBar = "\x1b[<0;1;24M\x1b[<32;13;24M\x1b[<0;13;24m"
-			if _, err := master.WriteString(tc.events + dragStatusBar + "\t\r"); err != nil {
+			keys := "q"
+			if tc.want != "" {
+				keys = "\t\r" // Activate Paste after the mouse release.
+			}
+			if _, err := master.WriteString(tc.events + dragStatusBar + keys); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case result := <-results:
-				if result.Status != tc.want {
-					t.Errorf("clipboard read status = %q, want %q", result.Status, tc.want)
+			if tc.want != "" {
+				select {
+				case result := <-results:
+					if result.Status != tc.want {
+						t.Errorf("clipboard read status = %q, want %q", result.Status, tc.want)
+					}
+				case <-time.After(3 * time.Second):
+					t.Error("clipboard request did not settle")
 				}
-			case <-time.After(3 * time.Second):
-				t.Error("clipboard request did not settle")
+				signals <- os.Interrupt
 			}
-			signals <- os.Interrupt
 			select {
 			case err := <-done:
 				if err != nil {
@@ -306,8 +313,9 @@ func TestRunClipboardRequiresFocus(t *testing.T) {
 			slave.Close()
 			select {
 			case raw := <-exitedOutput:
-				if copied := strings.Contains(raw, "\x1b]52;c;"); copied != (tc.optIn && tc.want == nativeui.EffectCompleted) {
-					t.Errorf("mouse clipboard write = %t (opt-in %t, focus outcome %q)", copied, tc.optIn, tc.want)
+				wantCopy := tc.optIn && tc.want == nativeui.EffectCompleted
+				if copied := strings.Contains(raw, "\x1b]52;c;"); copied != wantCopy {
+					t.Errorf("mouse clipboard write = %t, want %t", copied, wantCopy)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("PTY output did not drain")

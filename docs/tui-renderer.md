@@ -24,7 +24,8 @@ service flows through the versioned `nativeui` JSON command contract
   It drops operation-gated capabilities such as `clipboard/v1` when dropping
   their operations. An incompatible protocol version ends negotiation.
 - Shutdown drains in-flight commands and sends a clean `disconnect` command
-  before stopping the app.
+  before stopping the app. If disconnect panics, `Run` restores the terminal
+  before calling `App.Stop`, including when the caller supplied the terminal.
 - Unsupported capabilities and device services are not advertised and settle
   cleanly as `unsupported`.
 
@@ -39,6 +40,8 @@ caller explicitly configures `Options.ClipboardWrite`, `Options.OSC52Write`,
   (`MaxOSC52Bytes`), valid UTF-8, with no NUL bytes (`EncodeOSC52`).
 - Live clipboard reads and writes require a terminal focus-gain report.
   Losing focus disables both until the terminal reports focus again.
+- Copying a mouse selection uses the same write opt-in, text limits, and
+  focus checks as a clipboard service request.
 
 ## Screen mapping
 
@@ -100,9 +103,10 @@ more, table sorting, sectioned lists, form editing, validation errors, masked
 secure-text fields, dirty-draft leave prompts, draft recovery across reopen,
 sheets, destructive and multi-select presentations, resize relayout, busy
 gating, clipboard/OSC 52 callbacks, background focus refusal, unsupported
-service settlement and clean `disconnect`. Linux PTY tests verify that a
-consuming input hook cannot block focus updates and that panics restore the
-terminal settings and run app cleanup.
+service settlement and clean `disconnect`. Linux PTY tests cover focus reports
+consumed by the input hook and mouse selection with default and opt-in clipboard
+settings. They also verify that the terminal is restored when `App.Stop` starts
+after a disconnect panic.
 
 **NOT RUN**:
 
