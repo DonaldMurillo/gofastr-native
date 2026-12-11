@@ -84,6 +84,9 @@ the owning screen and Activity are in the foreground and always calls
 `NfcAdapter.disableReaderMode` on completion, timeout, Back, Cancel, screen
 departure, `onPause`, `onStop`, or `onDestroy`.
 Callbacks delivered after the request ends skip tag I/O.
+If a callback is already handling a tag, Android disables reader mode and
+dismisses the dialog immediately. The cancellation result follows once that
+callback has finished using the tag connection.
 
 Outcomes use the standard `nativeui.EffectStatus` values:
 

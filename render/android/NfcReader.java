@@ -22,7 +22,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -168,9 +167,18 @@ final class NfcReader {
     }
 
     private void handleTag(ReadTask task, Tag tag) {
-        if (!task.state.compareAndSet(ReadState.WAITING, ReadState.READING)) return;
-        JSONObject outcome = readTag(task, tag);
-        if (outcome != null && !task.retired()) host.main.post(() -> finish(task, outcome));
+        if (!task.beginRead()) return;
+        JSONObject outcome = null;
+        try {
+            outcome = readTag(task, tag);
+        } finally {
+            task.endRead();
+            JSONObject result = outcome;
+            host.main.post(() -> {
+                if (task.retired()) settle(task);
+                else if (result != null) finish(task, result);
+            });
+        }
     }
 
     private JSONObject readTag(ReadTask task, Tag tag) {
@@ -385,22 +393,32 @@ final class NfcReader {
     }
 
     void dispose() {
-        if (active != null) release(active);
+        if (active == null) return;
+        active.outcome = null;
+        finish(active, null);
     }
 
     private void finish(ReadTask task, JSONObject outcome) {
-        if (active != task) return;
-        release(task);
-        task.callback.accept(outcome);
+        if (active != task || task.retired()) return;
+        task.outcome = outcome;
+        if (!release(task)) settle(task);
     }
 
-    private void release(ReadTask task) {
-        // Reader callbacks can outlive reader mode.
-        task.state.set(ReadState.RETIRED);
+    private void settle(ReadTask task) {
+        if (active != task) return;
         active = null;
+        if (task.outcome != null) task.callback.accept(task.outcome);
+    }
+
+    private boolean release(ReadTask task) {
+        // Stop admitting callbacks before disabling reader mode. An admitted callback
+        // may already be between a retirement check and a tag call. Let it close
+        // the connection before settling, without waiting on tag I/O on main.
+        boolean reading = task.retire();
         if (task.deadline != null) host.main.removeCallbacks(task.deadline);
         disableReader(task);
         if (task.dialog != null) task.dialog.dismiss();
+        return reading;
     }
 
     private void disableReader(ReadTask task) {
@@ -447,7 +465,7 @@ final class NfcReader {
         }
     }
 
-    private enum ReadState { WAITING, READING, RETIRED }
+    private enum ReadState { WAITING, READING, READ_FINISHED, RETIRED }
 
     private static final class ReadTask {
         final NfcAdapter adapter;
@@ -456,12 +474,29 @@ final class NfcReader {
         final int timeoutMillis;
         final int maxRecords;
         final int maxRecordBytes;
-        final AtomicReference<ReadState> state = new AtomicReference<>(ReadState.WAITING);
+        private volatile ReadState state = ReadState.WAITING;
         boolean readerActive;
         AlertDialog dialog;
         Runnable deadline;
+        JSONObject outcome;
 
-        boolean retired() { return state.get() == ReadState.RETIRED; }
+        boolean retired() { return state == ReadState.RETIRED; }
+
+        synchronized boolean beginRead() {
+            if (state != ReadState.WAITING) return false;
+            state = ReadState.READING;
+            return true;
+        }
+
+        synchronized void endRead() {
+            if (state == ReadState.READING) state = ReadState.READ_FINISHED;
+        }
+
+        synchronized boolean retire() {
+            boolean reading = state == ReadState.READING;
+            state = ReadState.RETIRED;
+            return reading;
+        }
 
         ReadTask(JSONObject request, NfcAdapter adapter, Object owner, Consumer<JSONObject> callback) {
             this.adapter = adapter;
