@@ -136,6 +136,10 @@ final class HealthConnectPolicy {
             this.endTime = endTime;
             this.maxRecords = maxRecords;
         }
+
+        boolean containsSample(Instant time) {
+            return time != null && !time.isBefore(startTime) && time.isBefore(endTime);
+        }
     }
 
     static final class WriteSpec {
@@ -341,6 +345,9 @@ final class HealthConnectPolicy {
         if (strictEnd ? !end.isAfter(start) : end.isBefore(start)) {
             throw new IllegalArgumentException("Invalid record time range.");
         }
+        if (TYPE_WEIGHT.equals(type) && !start.equals(end)) {
+            throw new IllegalArgumentException("Weight write requires equal start and end times.");
+        }
         Duration span = Duration.between(start, end);
         if (span.compareTo(Duration.ofSeconds(MAX_WINDOW_SECONDS)) > 0) {
             throw new IllegalArgumentException("Record time span exceeds 31 days.");
@@ -366,8 +373,8 @@ final class HealthConnectPolicy {
                 }
                 return;
             case TYPE_HEART_RATE:
-                if (forWrite && value < 1.0) {
-                    throw new IllegalArgumentException("Heart rate write value must be at least 1 bpm.");
+                if (forWrite && (value < 1.0 || Math.rint(value) != value)) {
+                    throw new IllegalArgumentException("Heart rate write value must be a whole number of bpm of at least 1.");
                 }
                 if (value > MAX_HEART_RATE_BPM) {
                     throw new IllegalArgumentException("Heart rate value exceeds bound.");
@@ -414,6 +421,10 @@ final class HealthConnectPolicy {
                 continue;
             }
             if (rec.startTime == null || rec.endTime == null || rec.endTime.isBefore(rec.startTime)) {
+                continue;
+            }
+            if (TYPE_HEART_RATE.equals(query.type)
+                && (!rec.startTime.equals(rec.endTime) || !query.containsSample(rec.startTime))) {
                 continue;
             }
             if (rec.startTime.getEpochSecond() < 0 || rec.endTime.getEpochSecond() < 0) {
@@ -488,37 +499,29 @@ final class HealthConnectPolicy {
     }
 
     /**
-     * Enforces single-settlement, per-type permission checks, and cancellation
-     * on pause, owner loss, or disposal.
+     * Enforces single settlement and per-type permissions. Submitted writes
+     * settle only when the provider answers.
      */
     static final class Coordinator {
         private static final class ActiveTask {
-            final long generation;
             final Consumer<Outcome> callback;
             final Runnable onSettled;
             boolean awaitingPermission;
+            boolean submittedWrite;
             boolean settled;
 
-            ActiveTask(long generation, Consumer<Outcome> callback, Runnable onSettled) {
-                this.generation = generation;
+            ActiveTask(Consumer<Outcome> callback, Runnable onSettled) {
                 this.callback = callback;
                 this.onSettled = onSettled;
             }
         }
 
         private final Provider provider;
-        private long nextGeneration;
         private ActiveTask active;
         private boolean disposed;
 
         Coordinator(Provider provider) {
             this.provider = provider;
-        }
-
-        boolean isBusy() {
-            synchronized (this) {
-                return active != null && !active.settled;
-            }
         }
 
         boolean isAwaitingPermission() {
@@ -527,28 +530,34 @@ final class HealthConnectPolicy {
             }
         }
 
-        void perform(Request request, Consumer<Outcome> callback, Runnable onSettled) {
+        void perform(Request request, boolean admittedAction, Consumer<Outcome> callback, Runnable onSettled) {
+            if (OP_AUTHORIZE.equals(request.operation) && !admittedAction) {
+                deliver(new ActiveTask(callback, onSettled),
+                    Outcome.error(STATUS_CANCELLED, "Health Connect authorization requires a foreground user action."));
+                return;
+            }
             ActiveTask previous = null;
-            ActiveTask task;
+            ActiveTask task = new ActiveTask(callback, onSettled);
+            Outcome rejected = null;
             synchronized (this) {
                 if (disposed) {
-                    task = null;
+                    rejected = Outcome.error(STATUS_CANCELLED, "Health service is disposed.");
+                } else if (active != null && active.submittedWrite) {
+                    rejected = Outcome.error(STATUS_FAILED, "A health write is still pending.");
                 } else {
                     if (active != null && !active.settled) {
                         previous = active;
                         previous.settled = true;
                     }
-                    task = new ActiveTask(++nextGeneration, callback, onSettled);
                     active = task;
                 }
             }
+            if (rejected != null) {
+                deliver(task, rejected);
+                return;
+            }
             if (previous != null) {
                 deliver(previous, Outcome.error(STATUS_CANCELLED, "Superseded by a newer health operation."));
-            }
-            if (task == null) {
-                if (onSettled != null) onSettled.run();
-                callback.accept(Outcome.error(STATUS_CANCELLED, "Health service is disposed."));
-                return;
             }
             if (provider == null || provider.sdkInt() < MIN_API_LEVEL) {
                 settle(task, Outcome.error(STATUS_UNSUPPORTED, "Health Connect requires Android 14 or newer."));
@@ -661,6 +670,10 @@ final class HealthConnectPolicy {
                 settle(task, Outcome.error(STATUS_DENIED, "Health Connect write permission is required."));
                 return;
             }
+            synchronized (this) {
+                if (!isCurrentLocked(task)) return;
+                task.submittedWrite = true;
+            }
             provider.writeRecord(
                 spec,
                 rawId -> {
@@ -679,11 +692,11 @@ final class HealthConnectPolicy {
             );
         }
 
-        /** Cancels non-prompt in-flight work when the activity pauses. */
+        /** Cancels reads on pause. Permission dialogs and submitted writes stay pending. */
         void onPause() {
             ActiveTask cancelled = null;
             synchronized (this) {
-                if (active != null && !active.settled && !active.awaitingPermission) {
+                if (active != null && !active.settled && !active.awaitingPermission && !active.submittedWrite) {
                     cancelled = active;
                     active.settled = true;
                     active = null;
@@ -694,17 +707,17 @@ final class HealthConnectPolicy {
             }
         }
 
-        /** Cancels any active operation when the hosting owner is lost. */
+        /** Cancels work that can still be abandoned when the hosting owner is lost. */
         void onOwnerLost() {
             cancelActive("Health operation cancelled.");
         }
 
-        /** Cancels active work and prevents future operations on this coordinator. */
+        /** Cancels abandonable work and prevents future operations on this coordinator. */
         void dispose() {
             ActiveTask cancelled = null;
             synchronized (this) {
                 disposed = true;
-                if (active != null && !active.settled) {
+                if (active != null && !active.settled && !active.submittedWrite) {
                     cancelled = active;
                     active.settled = true;
                     active = null;
@@ -718,7 +731,7 @@ final class HealthConnectPolicy {
         private void cancelActive(String message) {
             ActiveTask cancelled = null;
             synchronized (this) {
-                if (active != null && !active.settled) {
+                if (active != null && !active.settled && !active.submittedWrite) {
                     cancelled = active;
                     active.settled = true;
                     active = null;
@@ -736,7 +749,7 @@ final class HealthConnectPolicy {
         private void settle(ActiveTask task, Outcome outcome) {
             boolean shouldDeliver;
             synchronized (this) {
-                shouldDeliver = !disposed && active == task && !task.settled;
+                shouldDeliver = active == task && !task.settled;
                 if (shouldDeliver) {
                     task.settled = true;
                     active = null;

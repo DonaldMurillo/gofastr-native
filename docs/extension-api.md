@@ -55,7 +55,7 @@ it. Unknown fields and trailing content are rejected.
 | `android.factory` | A Java class with a public no-argument constructor. Use a fully qualified name in your own package, such as `acme.steps.v1.AcmeStepsV1Service`. A bare name means package `dev.gofastr.nativeui`, which only built-in extensions should use. |
 | `android.sources` | Up to 16 Java files. |
 | `android.bind` | Up to 4 package-relative Go packages that gomobile binds beside the app, so the library's Java can call the library's Go. |
-| `android.permissions` | `android.permission.*` entries merged into the app manifest. |
+| `android.permissions` | `android.permission.*` entries merged into the app manifest. Health Connect permissions require the app to [supply a privacy policy activity](health.md#android-privacy-policy-activity). |
 | `android.services` | Library-owned `android.app.Service` classes (qualified names allowed), with an optional `foregroundServiceType` such as `camera|location`. |
 | `webview.script` | One bundled JavaScript file. Never a URL. |
 | `webview.permissions` | Browser features the script uses: `camera`, `geolocation`. |
@@ -149,6 +149,12 @@ Return a `Map<String,List<String>>` keyed by capability. Use lowercase names
 starting with a letter and containing only letters, digits and hyphens. Keep
 permission checks in the service request flow. The default method reports no
 details.
+
+An Android `ServiceFactory` that launches a permission prompt can override
+`perform(host, request, boolean admittedAction, result)`. The renderer passes
+`true` when it dispatches an extension service from a current foreground user
+action. Check this flag and start the prompt synchronously within that call.
+The default overload delegates to the three-argument method.
 
 `ExtensionHost` provides:
 
