@@ -16,6 +16,7 @@ func TestAndroidClipboardWiring(t *testing.T) {
 		"GofastrActivity.java": {
 			`clipboardModes = services.clipboardOperations()`,
 			`operations.put("clipboard/v1", clipboardModes)`,
+			`private volatile long clipboardGeneration;`,
 			`kind.equals("action") ? clipboardOwner(f) : null`,
 			`if (!focused && current != null && !current.modal) clipboardGeneration++`,
 			`if (!focused && current == frame) clipboardGeneration++`,
@@ -51,9 +52,16 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			}
 		}
 		if file == "GofastrActivity.java" {
-			pause := androidJavaSection(t, string(source), "    @Override protected void onPause()", "    @Override protected void onSaveInstanceState(")
-			if !strings.Contains(pause, "clipboardGeneration++;") {
-				t.Error("pausing must invalidate pending clipboard reads")
+			for _, lifecycle := range []struct{ name, start, end string }{
+				{"pause", "    @Override protected void onPause()", "    @Override protected void onSaveInstanceState("},
+				{"destroy", "    @Override protected void onDestroy()", "    JSONObject command("},
+				{"navigation", "    private void open(", "    private void show("},
+				{"presentation", "    private void present(", "    private void watch("},
+			} {
+				section := androidJavaSection(t, string(source), lifecycle.start, lifecycle.end)
+				if !strings.Contains(section, "clipboardGeneration++;") {
+					t.Errorf("%s must invalidate pending clipboard reads", lifecycle.name)
+				}
 			}
 		}
 	}

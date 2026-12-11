@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import javax.imageio.ImageIO;
 
 public class AndroidClipboardFixture {
@@ -18,12 +19,16 @@ public class AndroidClipboardFixture {
     }
 
     private boolean foreground, destroyed, navigationPending;
-    private long clipboardGeneration;
+    private volatile long clipboardGeneration;
     private boolean finishing;
     private Object presentation;
     private Frame current = new Frame();
+    private final Thread mainThread = Thread.currentThread();
 
-    private boolean isFinishing() { return finishing; }
+    private boolean isFinishing() {
+        check(Thread.currentThread() == mainThread, "worker checked activity state");
+        return finishing;
+    }
 
     private void runAll() throws Exception {
         File cacheRoot = Files.createTempDirectory("android-clipboard-fixture").toFile();
@@ -35,7 +40,7 @@ public class AndroidClipboardFixture {
         }
     }
 
-    private static JSONObject performSync(ClipboardAccess clipboard, JSONObject request, BooleanSupplier owner) {
+    private static JSONObject performSync(ClipboardAccess clipboard, JSONObject request, ClipboardAccess.Owner owner) {
         JSONObject[] box = new JSONObject[1];
         clipboard.perform(request, owner, value -> {
             check(box[0] == null, "clipboard callback fired more than once");
@@ -63,36 +68,36 @@ public class AndroidClipboardFixture {
         check(manager.reads == 0 && manager.writes == 0, "discovery touched contents");
         ClipboardAccess unavailable = new ClipboardAccess(new Context(null, resolver, cacheRoot), Runnable::run, Runnable::run);
         check(unavailable.operations().isEmpty(), "missing manager advertised support");
-        expect(performSync(unavailable, read, () -> true), "unsupported", null);
+        expect(performSync(unavailable, read, new ClipboardAccess.Owner(() -> true, () -> true)), "unsupported", null);
 
         String sample = "caf\u00e9\n\ud83d\ude03";
         manager.clip = ClipData.newPlainText("", sample);
         expect(performSync(clipboard, read, null), "cancelled", null);
         Frame source = current;
-        BooleanSupplier background = clipboardOwner(source);
+        ClipboardAccess.Owner background = clipboardOwner(source);
         foreground = true;
         expect(performSync(clipboard, read, background), "cancelled", null);
         source.scroll.focused = false;
-        BooleanSupplier unfocused = clipboardOwner(source);
+        ClipboardAccess.Owner unfocused = clipboardOwner(source);
         source.scroll.focused = true;
         expect(performSync(clipboard, read, unfocused), "cancelled", null);
-        BooleanSupplier focusLost = clipboardOwner(source);
+        ClipboardAccess.Owner focusLost = clipboardOwner(source);
         clipboardGeneration++;
         expect(performSync(clipboard, read, focusLost), "cancelled", null);
-        BooleanSupplier screenChanged = clipboardOwner(source);
+        ClipboardAccess.Owner screenChanged = clipboardOwner(source);
         current = new Frame();
         expect(performSync(clipboard, read, screenChanged), "cancelled", null);
         current = source;
-        BooleanSupplier instanceChanged = clipboardOwner(source);
+        ClipboardAccess.Owner instanceChanged = clipboardOwner(source);
         source.instance = "reopened";
         expect(performSync(clipboard, read, instanceChanged), "cancelled", null);
-        BooleanSupplier covered = clipboardOwner(source);
+        ClipboardAccess.Owner covered = clipboardOwner(source);
         presentation = new Object();
         expect(performSync(clipboard, read, covered), "cancelled", null);
         presentation = null;
         check(manager.reads == 0, "an unowned action opened the clipboard");
 
-        BooleanSupplier owner = clipboardOwner(source);
+        ClipboardAccess.Owner owner = clipboardOwner(source);
         expect(performSync(clipboard, read, owner), "completed", sample);
         check(manager.reads == 1, "read did not fetch exactly one clip");
         manager.onRead = () -> clipboardGeneration++;
@@ -147,7 +152,7 @@ public class AndroidClipboardFixture {
         ClipboardAccess clipboard = new ClipboardAccess(context, Runnable::run, Runnable::run);
         foreground = true;
         Frame source = current;
-        BooleanSupplier owner = clipboardOwner(source);
+        ClipboardAccess.Owner owner = clipboardOwner(source);
 
         byte[] png1 = encodePNG(4, 3, new Color(20, 120, 220));
         byte[] png2 = encodePNG(6, 5, new Color(200, 50, 90));
@@ -164,7 +169,7 @@ public class AndroidClipboardFixture {
         expectImage(performSync(clipboard, write1, null), "cancelled", null);
         expectImage(performSync(clipboard, readImage, null), "cancelled", null);
         foreground = false;
-        BooleanSupplier bgOwner = clipboardOwner(source);
+        ClipboardAccess.Owner bgOwner = clipboardOwner(source);
         foreground = true;
         expectImage(performSync(clipboard, write1, bgOwner), "cancelled", null);
         expectImage(performSync(clipboard, readImage, bgOwner), "cancelled", null);
@@ -250,7 +255,7 @@ public class AndroidClipboardFixture {
         Queue<Runnable> mainQueue = new ArrayDeque<>();
         ClipboardAccess asyncClipboard = new ClipboardAccess(context, workerQueue::add, mainQueue::add);
         int writesBefore = manager.writes;
-        BooleanSupplier asyncOwner = clipboardOwner(source);
+        ClipboardAccess.Owner asyncOwner = clipboardOwner(source);
         JSONObject[] asyncOut = new JSONObject[1];
         asyncClipboard.perform(write1, asyncOwner, value -> asyncOut[0] = value);
         check(workerQueue.size() == 1, "write-image did not enqueue worker");
@@ -374,13 +379,43 @@ public class AndroidClipboardFixture {
         expectImage(performSync(clipboard, readImage, owner), "failed", null);
         manager.onRead = () -> {};
 
-        // Focus lost during async read-image worker discards image bytes and returns cancelled.
         manager.clip = new ClipData(new String[]{"image/png"}, new ClipData.Item(null, resolver.register("image/png", png1), null));
+        int typeQueries = resolver.typeQueries;
+        int streamOpens = resolver.streamOpens;
+        asyncOwner = clipboardOwner(source);
+        asyncOut[0] = null;
+        asyncClipboard.perform(readImage, asyncOwner, value -> {
+            check(Thread.currentThread() == mainThread, "read-image cancelled off main thread");
+            check(asyncOut[0] == null, "read-image callback fired more than once");
+            asyncOut[0] = value;
+        });
+        check(workerQueue.size() == 1, "read-image did not enqueue worker");
+        source.scroll.focused = false;
+        clipboardGeneration++;
+        CompletableFuture.runAsync(workerQueue.remove()).get();
+        check(resolver.typeQueries == typeQueries && resolver.streamOpens == streamOpens,
+            "read-image touched the provider after losing focus in the queue");
+        check(mainQueue.size() == 1, "read-image did not post cancellation to main");
+        source.scroll.focused = true;
+        mainQueue.remove().run();
+        expectImage(asyncOut[0], "cancelled", null);
+
+        // A provider type lookup can outlast the focus period.
+        owner = clipboardOwner(source);
+        resolver.onTypeQuery = () -> clipboardGeneration++;
+        expectImage(performSync(clipboard, readImage, owner), "cancelled", null);
+        resolver.onTypeQuery = () -> {};
+        check(resolver.typeQueries == typeQueries + 1 && resolver.streamOpens == streamOpens,
+            "read-image opened the stream after losing focus during the type lookup");
+
+        // Focus loss after provider access still cancels delivery.
         asyncOwner = clipboardOwner(source);
         asyncOut[0] = null;
         asyncClipboard.perform(readImage, asyncOwner, value -> asyncOut[0] = value);
         check(workerQueue.size() == 1, "read-image did not enqueue worker");
-        workerQueue.poll().run();
+        CompletableFuture.runAsync(workerQueue.remove()).get();
+        check(resolver.typeQueries == typeQueries + 2 && resolver.streamOpens == streamOpens + 1,
+            "focused read-image did not read the provider");
         check(mainQueue.size() == 1, "read-image did not post to main");
         clipboardGeneration++; // Focus lost before delivery!
         mainQueue.poll().run();
@@ -508,7 +543,7 @@ public class AndroidClipboardFixture {
         root.delete();
     }
 
-    private static void verifyClip(ClipboardAccess clipboard, ClipboardManager manager, BooleanSupplier owner,
+    private static void verifyClip(ClipboardAccess clipboard, ClipboardManager manager, ClipboardAccess.Owner owner,
                                    ClipData clip, String status, String text) {
         int reads = manager.reads;
         manager.clip = clip;
@@ -598,6 +633,8 @@ public class AndroidClipboardFixture {
         final Map<Uri, String> types = new HashMap<>();
         final Map<Uri, byte[]> blobs = new HashMap<>();
         final Map<Uri, RuntimeException> errors = new HashMap<>();
+        int typeQueries, streamOpens;
+        Runnable onTypeQuery = () -> {};
 
         ContentResolver(File cacheRoot) { this.cacheRoot = cacheRoot; }
 
@@ -614,6 +651,8 @@ public class AndroidClipboardFixture {
         }
 
         String getType(Uri uri) {
+            typeQueries++;
+            onTypeQuery.run();
             if (errors.containsKey(uri)) throw errors.get(uri);
             if (types.containsKey(uri)) return types.get(uri);
             if (uri != null && uri.path.endsWith(".png")) return "image/png";
@@ -621,6 +660,7 @@ public class AndroidClipboardFixture {
         }
 
         InputStream openInputStream(Uri uri) throws IOException {
+            streamOpens++;
             if (errors.containsKey(uri)) throw errors.get(uri);
             if (blobs.containsKey(uri)) return new ByteArrayInputStream(blobs.get(uri));
             File staged = fileFor(uri);

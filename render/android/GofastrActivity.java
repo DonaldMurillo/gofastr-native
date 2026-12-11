@@ -80,7 +80,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private FrameLayout viewport;
     private Frame current;
     private boolean destroyed, started, foreground, topResumed, navigationPending;
-    private long clipboardGeneration;
+    private volatile long clipboardGeneration;
     private long foregroundGeneration;
     private int watchGeneration;
     private int privacyGeneration;
@@ -273,9 +273,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return statusBar.run(operation, admittedAction);
     }
     @Override public void onWindowFocusChanged(boolean focused) {
+        if (!focused && current != null && !current.modal) clipboardGeneration++;
         super.onWindowFocusChanged(focused);
         if (!focused && services != null) services.brightness.invalidate();
-        if (!focused && current != null && !current.modal) clipboardGeneration++;
         if (events != null) events.motionVisibility(foreground && focused);
     }
 
@@ -305,12 +305,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
 
     @Override protected void onPause() {
+        clipboardGeneration++;
         keepAwake.pause();
         foreground=false;
         endForegroundScreen();
         releaseOrientation();
         services.brightness.invalidate();
-        clipboardGeneration++;
         if (events != null) events.motionVisibility(false);
         stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
@@ -395,6 +395,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return route;
     }
     @Override protected void onDestroy() {
+        clipboardGeneration++;
         keepAwake.dispose();
         destroyed=true; stopWatch();
         statusBar.clearOverride();
@@ -522,6 +523,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private void open(String route,Map<String,String> values,String kind,Frame reuse) {
         if(navigationPending || destroyed) return;
+        clipboardGeneration++;
         navigationPending=true; stopWatch();
         int generation=privacyGeneration;
         JSONObject request=JSON.object("kind","open","connection",connection,"route",route,"revision",0,"values",new JSONObject(values));
@@ -568,9 +570,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void close(Frame frame) { frame.dispose(); if(!frame.instance.isEmpty()) retire(frame.instance); }
     private void show(Frame frame) {
         if(frame.retired)return;
+        if(current!=frame)clipboardGeneration++;
         if(current != frame) endForegroundScreen();
         if (current != frame) releaseOrientation();
-        if(current!=frame)clipboardGeneration++;
         if(frame.screen.has("protection"))getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         stopWatch();
@@ -586,8 +588,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Dialog dialog=new Dialog(this){
                     @Override public void onBackPressed(){GofastrActivity.this.back();}
                     @Override public void onWindowFocusChanged(boolean focused) {
-                        super.onWindowFocusChanged(focused);
                         if (!focused && current == frame) clipboardGeneration++;
+                        super.onWindowFocusChanged(focused);
                     }
                 };
                 dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);dialog.setCancelable(false);dialog.setCanceledOnTouchOutside(false);
@@ -758,12 +760,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return foreground && !destroyed && !isFinishing() && f == current && !f.retired
             && !navigationPending && presentation == null && f.scroll.isAttachedToWindow() && f.scroll.hasWindowFocus();
     }
-    private BooleanSupplier clipboardOwner(Frame f) {
+    private ClipboardAccess.Owner clipboardOwner(Frame f) {
+        if (!clipboardWindowFocused(f)) return null;
         long generation = clipboardGeneration;
         String instance = f.instance;
-        boolean focused = clipboardWindowFocused(f);
-        return () -> focused && generation == clipboardGeneration && instance.equals(f.instance)
-            && clipboardWindowFocused(f);
+        return new ClipboardAccess.Owner(() -> generation == clipboardGeneration,
+            () -> instance.equals(f.instance) && clipboardWindowFocused(f));
     }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected) {
         mutate(f,kind,extras,extra,accepted,rejected,null);
@@ -779,7 +781,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         KeepAwake.Scope scope=keepAwake.capture(f);
         // Keep the originating focus period through Go admission and result settlement.
         long generation = brightnessReceipt == null ? eligibleBrightnessGeneration(f) : brightnessReceipt;
-        BooleanSupplier clipboardOwner = kind.equals("action") ? clipboardOwner(f) : null;
+        ClipboardAccess.Owner clipboardOwner = kind.equals("action") ? clipboardOwner(f) : null;
         long orientationLease = orientationReceipt == null
             ? orientation.actionLease("action".equals(kind) && orientationForeground(f))
             : orientationReceipt;
@@ -848,7 +850,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // This reply was deferred across a pause, which ended its keep-awake scope.
         apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null,ScreenOrientation.INELIGIBLE,false);
     }
-    private void apply(Frame f,JSONObject response,JSONObject reply,long actionGeneration,long generation,boolean brightnessResult,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,boolean orientationReceipt) {
+    private void apply(Frame f,JSONObject response,JSONObject reply,long actionGeneration,long generation,boolean brightnessResult,KeepAwake.Scope scope,ClipboardAccess.Owner clipboardOwner,long orientationLease,boolean orientationReceipt) {
         if(f.retired)return;
         if (orientationReceipt && (!orientationForeground(f) || !orientation.owns(orientationLease))) {
             Map<String,String> ids = JSON.values(reply.optJSONObject("effectIds"));
@@ -867,7 +869,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         boolean clipboardOwned = ClipboardAccess.requiresOwner(service);
         // Settle an admitted clipboard read or image write even if its window was hidden while Go ran.
         // A later resume cannot grant focus to that old action.
-        if (clipboardOwned && (clipboardOwner == null || !clipboardOwner.getAsBoolean())) {
+        if (clipboardOwned && (clipboardOwner == null || !clipboardOwner.ownsWindow())) {
             settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled(service));
             return;
         }
@@ -909,7 +911,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void applyMutation(Frame frame, JSONObject response, JSONObject reply, JSONObject sent, long actionGeneration, long generation,
-            boolean brightnessResult, KeepAwake.Scope scope, BooleanSupplier clipboardOwner, long orientationLease, boolean orientationReceipt) {
+            boolean brightnessResult, KeepAwake.Scope scope, ClipboardAccess.Owner clipboardOwner, long orientationLease, boolean orientationReceipt) {
         JSONObject service = response.optJSONObject("service");
         if (service != null && service.has("handoff")) {
             String id = reply.optString("serviceId");
@@ -965,6 +967,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONArray choices=JSON.array(model,"choices");
         for(int i=0;i<choices.length();i++) { JSONObject choice=choices.optJSONObject(i); Button b=button(choice.optString("label"),"native.presentation.choice."+choice.optString("id"),v->respond.accept(choice.optString("id"))); b.setEnabled(!choice.optBoolean("disabled")); body.addView(b); }
         dialog.setOnCancelListener(d->{ if(presentation==dialog)presentation=null; respond.accept(""); });
+        clipboardGeneration++;
         presentation=dialog; dialog.show();if(model.optString("kind").equals("sheet") && dialog.getWindow()!=null){dialog.getWindow().setGravity(Gravity.BOTTOM);dialog.getWindow().setLayout(-1,-2);}identify(scroller,"native.presentation");
     }
     private void stopWatch() { watchGeneration++; }

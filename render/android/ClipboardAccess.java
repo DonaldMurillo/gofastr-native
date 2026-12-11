@@ -60,6 +60,22 @@ final class ClipboardAccess {
 
     private enum PngStatus { VALID, INVALID, ANIMATED }
 
+    static final class Owner {
+        private final BooleanSupplier generationCurrent;
+        private final BooleanSupplier windowFocused;
+
+        Owner(BooleanSupplier generationCurrent, BooleanSupplier windowFocused) {
+            this.generationCurrent = generationCurrent;
+            this.windowFocused = windowFocused;
+        }
+
+        // The generation comes from the activity's volatile field. Workers must only read that field.
+        boolean isCurrent() { return generationCurrent.getAsBoolean(); }
+
+        // The focus check reads Android view state and runs on the main thread.
+        boolean ownsWindow() { return isCurrent() && windowFocused.getAsBoolean(); }
+    }
+
     ClipboardAccess(Context context, Executor workers, Executor main) {
         this.context = context;
         this.manager = context.getSystemService(ClipboardManager.class);
@@ -86,12 +102,12 @@ final class ClipboardAccess {
         return clipboard == null ? "" : clipboard.optString("operation");
     }
 
-    void perform(JSONObject request, BooleanSupplier owner, Consumer<JSONObject> done) {
+    void perform(JSONObject request, Owner owner, Consumer<JSONObject> done) {
         switch (request.optString("operation")) {
             case READ:
-                if (disposed || owner == null || !owner.getAsBoolean()) { done.accept(cancelled()); return; }
+                if (disposed || owner == null || !owner.ownsWindow()) { done.accept(cancelled()); return; }
                 JSONObject result = access(this::readText);
-                done.accept(owner.getAsBoolean() ? result : cancelled());
+                done.accept(owner.ownsWindow() ? result : cancelled());
                 return;
             case "":
             case WRITE:
@@ -155,8 +171,8 @@ final class ClipboardAccess {
         return Services.outcome("completed", text.isEmpty() ? "Clipboard cleared." : "Copied to clipboard.");
     }
 
-    private void readImage(BooleanSupplier owner, Consumer<JSONObject> done) {
-        if (disposed || owner == null || !owner.getAsBoolean()) {
+    private void readImage(Owner owner, Consumer<JSONObject> done) {
+        if (disposed || owner == null || !owner.ownsWindow()) {
             done.accept(cancelledForOperation(READ_IMAGE));
             return;
         }
@@ -174,7 +190,7 @@ final class ClipboardAccess {
             done.accept(readImageFailed());
             return;
         }
-        if (disposed || !owner.getAsBoolean()) {
+        if (disposed || !owner.ownsWindow()) {
             done.accept(cancelledForOperation(READ_IMAGE));
             return;
         }
@@ -197,7 +213,7 @@ final class ClipboardAccess {
         try {
             workers.execute(() -> {
                 if (disposed) return;
-                JSONObject outcome = decodeClipboardImage(resolver, description, uri);
+                JSONObject outcome = decodeClipboardImage(owner, resolver, description, uri);
                 postOwned(owner, done, READ_IMAGE, outcome);
             });
         } catch (RuntimeException e) {
@@ -205,7 +221,8 @@ final class ClipboardAccess {
         }
     }
 
-    private JSONObject decodeClipboardImage(ContentResolver resolver, ClipDescription description, Uri uri) {
+    private JSONObject decodeClipboardImage(Owner owner, ContentResolver resolver, ClipDescription description, Uri uri) {
+        if (!owner.isCurrent()) return cancelledForOperation(READ_IMAGE);
         String mimeType;
         try {
             mimeType = resolveImageMimeType(description, resolver, uri);
@@ -215,6 +232,7 @@ final class ClipboardAccess {
             return readImageFailed();
         }
         if (mimeType == null) return noImage();
+        if (disposed || !owner.isCurrent()) return cancelledForOperation(READ_IMAGE);
         byte[] raw;
         try {
             InputStream input = resolver.openInputStream(uri);
@@ -252,8 +270,8 @@ final class ClipboardAccess {
         );
     }
 
-    private void writeImage(JSONObject image, BooleanSupplier owner, Consumer<JSONObject> done) {
-        if (disposed || owner == null || !owner.getAsBoolean()) {
+    private void writeImage(JSONObject image, Owner owner, Consumer<JSONObject> done) {
+        if (disposed || owner == null || !owner.ownsWindow()) {
             done.accept(cancelledForOperation(WRITE_IMAGE));
             return;
         }
@@ -296,7 +314,7 @@ final class ClipboardAccess {
                     File candidate = staged;
                     staged = null;
                     main.execute(() -> {
-                        if (disposed || !owner.getAsBoolean()) {
+                        if (disposed || !owner.ownsWindow()) {
                             TransferProvider.remove(candidate);
                             if (!disposed) done.accept(cancelledForOperation(WRITE_IMAGE));
                             return;
@@ -324,10 +342,10 @@ final class ClipboardAccess {
         }
     }
 
-    private void postOwned(BooleanSupplier owner, Consumer<JSONObject> done, String operation, JSONObject outcome) {
+    private void postOwned(Owner owner, Consumer<JSONObject> done, String operation, JSONObject outcome) {
         main.execute(() -> {
             if (disposed) return;
-            done.accept(owner.getAsBoolean() ? outcome : cancelledForOperation(operation));
+            done.accept(owner.ownsWindow() ? outcome : cancelledForOperation(operation));
         });
     }
 
