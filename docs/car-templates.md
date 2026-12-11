@@ -106,14 +106,15 @@ SDK API 24+ with zero external Play or Jetpack dependencies:
   picks up a new bridge on its next call.
 - Capability discovery (`capabilities` and `supportedOperations`) never starts
   a session or prompts. When a host bridge reports projection available, all
-  eight operations are advertised. When no host bridge is active and
-  `UiModeManager` reports `Configuration.UI_MODE_TYPE_CAR`, read-only `status`
-  is advertised and stack mutations settle as `unsupported`. Otherwise the
-  capability is reported as `unavailable`.
+  eight operations are advertised. Without projection, only `status` is
+  advertised while `UiModeManager` reports `Configuration.UI_MODE_TYPE_CAR`
+  or an active session awaits `onDisconnected`. Otherwise the capability is
+  reported as `unavailable`.
 - If projection becomes unavailable before `onDisconnected`, `status` reports
-  `disconnected` with no session ID and zero stack depth. Car UI mode still
-  sets the status `available` field to `true`. The disconnect callback clears
-  the session and stack and queues the disconnect event.
+  `disconnected` with no session ID and zero stack depth. The status result's
+  `available` field is `true` in car UI mode and `false` outside it. The
+  disconnect callback clears the session and stack and queues the disconnect
+  event.
 
 ## Verification status
 
@@ -128,8 +129,9 @@ Verified automatically:
   (`extension/car/testdata/CarTemplatePolicyTest.java`).
 - The JVM catalog test compiles the installed factory and exercises stale
   callbacks, synchronous disconnect, bridge replacement, and teardown during
-  `perform`. Go validates the status returned by the catalog when projection
-  availability drops before the disconnect callback
+  `perform`. When projection availability drops before the disconnect callback,
+  the test checks that `status` passes the capability gate outside car UI mode.
+  Go validates the returned snapshot
   (`cmd/gofastr-native/android_car_test.go`).
 - `GofastrCar.java` and `CarTemplatePolicy.java` compilation with
   `javac --release 11` against `android.jar` and adapter API 2, plus
