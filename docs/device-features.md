@@ -16,6 +16,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Locale and time zone | `deviceinfo.ReadLocale`, `AppEvents.SubscribeLocale` | Activity language and system time zone snapshots and foreground changes | Unavailable |
 | [Thermal status](deviceinfo.md#thermal-status-on-android) | `deviceinfo.ReadThermal`, `AppEvents.SubscribeThermal` | Pressure snapshot and foreground changes on API 29 and later | Unavailable |
 | Status-bar icons | `ServiceRequest.StatusBar` | [Foreground screen override](android.md#status-bar-appearance) (`status-bar/v1`) | Unavailable |
+| Store review | `ServiceRequest.StoreReview` | [Foreground store handoff](store-review.md) when an app store is installed (`store-review/v1`) | Unavailable |
 | In-app browser | `ServiceRequest.Browser` | [Custom Tabs](android.md#in-app-browsing) when a provider is installed (`browser/v1`) | SFSafariViewController (`browser/v1`) |
 | Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`), see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | `UIApplication.open` completion (`open-url/v1`), see [iOS](ios-web-links.md) |
 | Receive shares | `ServiceRequest.IncomingShare` | SEND intents and a private inbox | Share extension and App Group inbox |
