@@ -21,14 +21,19 @@ func TestLocationFlagsAndValidation(t *testing.T) {
 		{"blank purpose", "ios-sim", "native", []string{"--location", "--location-usage", "  "}, "requires --location-usage"},
 		{"control", "ios-sim", "native", []string{"--location", "--location-usage", "Show\nnearby"}, "without control characters"},
 		{"oversized", "ios-sim", "native", []string{"--location", "--location-usage", strings.Repeat("a", 513)}, "at most 512"},
-		{"webview", "ios-sim", "webview", []string{"--location", "--location-usage", "Nearby"}, "require --renderer native"},
+		{"ios webview", "ios-sim", "webview", []string{"--location", "--location-usage", "Nearby"}, ""},
+		{"ios webview missing purpose", "ios-sim", "webview", []string{"--location"}, "requires --location-usage"},
 		{"android", "android-emu", "native", []string{"--location", "--location-usage", "Nearby"}, ""},
 		{"android without purpose", "android-emu", "native", []string{"--location"}, ""},
 		{"android purpose only", "android-emu", "native", []string{"--location-usage", "Nearby"}, "requires --location"},
 		{"android webview", "android-emu", "webview", []string{"--location"}, "require --renderer native"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			args := []string{"build", "--platform", test.platform, "--pkg", nativePkg, "--renderer", test.renderer, "--dry-run"}
+			pkg := nativePkg
+			if test.renderer == "webview" {
+				pkg = notesPkg
+			}
+			args := []string{"build", "--platform", test.platform, "--pkg", pkg, "--renderer", test.renderer, "--dry-run"}
 			code, stdout, stderr := runCLI(t, append(args, test.flags...)...)
 			if test.want == "" {
 				if code != 0 {
@@ -53,6 +58,23 @@ func TestLocationPlistAndReleaseReport(t *testing.T) {
 	a.Location, a.LocationUsage = true, "Show places <nearby> & directions."
 	if err := validateDeviceFeatures(a, "ios-device"); err != nil {
 		t.Fatal(err)
+	}
+	web := a
+	web.Renderer = "webview"
+	for _, platform := range []string{"ios-sim", "ios-device"} {
+		if err := validateDeviceFeatures(web, platform); err != nil {
+			t.Fatalf("%s webview location validation failed: %v", platform, err)
+		}
+	}
+	webPlist, err := render("templates/ios/Info.plist.tmpl", web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wellFormed(t, "webview location plist", webPlist)
+	for _, expected := range []string{"<key>GofastrLocation</key><true/>", "NSLocationWhenInUseUsageDescription"} {
+		if !bytes.Contains(webPlist, []byte(expected)) {
+			t.Fatalf("missing %s in webview plist: %s", expected, webPlist)
+		}
 	}
 	plist, err := render("templates/ios/Info.plist.tmpl", a)
 	if err != nil {
