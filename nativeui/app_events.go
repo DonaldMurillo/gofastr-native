@@ -205,6 +205,8 @@ type appEventSource struct {
 	locale        *appEventWatch
 	thermal       *appEventWatch
 	mediaControls *appEventWatch
+	publication   string
+	mediaUpdate   *mediaControlsPending
 	motion        *motionSource
 }
 
@@ -233,6 +235,9 @@ func (source *appEventSource) close() {
 	}
 	if source.mediaControls != nil {
 		close(source.mediaControls.changed)
+	}
+	if source.mediaUpdate != nil {
+		source.mediaUpdate.result <- ServiceResult{Status: EffectCancelled, Message: "The media controls source is closed."}
 	}
 }
 

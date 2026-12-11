@@ -226,7 +226,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         events.visibility(appVisible);
                         if (canObserveMediaControls) {
                             mediaControlsEvents = new MediaControls.EventRelay(connection, this::command, main::post, snapshots, mediaControlsWaits,
-                                    services::observeMediaControls);
+                                    services.mediaControls, reply.optBoolean("mediaControlsUpdates"));
                             mediaControlsEvents.start();
                         }
                     }

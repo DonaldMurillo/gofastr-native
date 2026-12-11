@@ -12,10 +12,11 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -50,13 +51,16 @@ final class MediaControls {
     private final Context context;
     private final BooleanSupplier enabled;
 
+    // Android delivers lifecycle, service and MediaSession callbacks on main.
+    private static MediaControls publisher;
     private MediaSession session;
-    private boolean active;
+    private volatile String sessionId;
+    private Consumer<JSONObject> publishing;
     private boolean backgroundAudio;
-    private String currentState = "";
+    private boolean updatesEnabled;
     private long currentDurationMillis;
     private Set<String> allowedActions = Collections.emptySet();
-    private Consumer<JSONObject> observer;
+    private BiConsumer<String, JSONObject> observer;
     private long lastTimestampNanos;
     private boolean disposed;
 
@@ -69,28 +73,48 @@ final class MediaControls {
         return Arrays.asList(PUBLISH, CLEAR, OBSERVE_CONTROLS);
     }
 
-    synchronized JSONObject perform(JSONObject request, boolean admittedAction) {
-        if (disposed || !enabled.getAsBoolean()) {
-            return outcome("unsupported", "Background audio and media controls are disabled for this build.");
-        }
-        if (!admittedAction) {
-            return outcome("cancelled", "The media controls action is no longer active.");
-        }
-        if (request == null) {
-            return outcome("failed", "The media controls request is invalid.");
-        }
-        String operation = request.optString("operation", "");
-        if (CLEAR.equals(operation)) {
-            clearInternal();
-            return JSON.object("status", "completed");
-        }
-        if (!PUBLISH.equals(operation)) {
-            return outcome("unsupported", "Unsupported media controls operation.");
-        }
-        return publishInternal(request);
+    void enableUpdates() {
+        updatesEnabled = true;
     }
 
-    private JSONObject publishInternal(JSONObject request) {
+    void perform(JSONObject request, boolean admittedAction, Consumer<JSONObject> settled) {
+        if (disposed || !enabled.getAsBoolean()) {
+            settled.accept(outcome("unsupported", "Background audio and media controls are disabled for this build."));
+        } else if (!admittedAction) {
+            settled.accept(outcome("cancelled", "The media controls action is no longer active."));
+        } else {
+            apply(request, updatesEnabled, settled);
+        }
+    }
+
+    void update(String publication, JSONObject request, Consumer<JSONObject> settled) {
+        if (!updatesEnabled || publisher != this || !backgroundAudio || !publication.equals(sessionId)) {
+            settled.accept(outcome("cancelled", "This media controls publication has ended."));
+        } else if (request != null && PUBLISH.equals(request.optString("operation"))
+                && !request.optBoolean("backgroundAudio")) {
+            settled.accept(outcome("failed", "A background media update must retain background audio."));
+        } else {
+            apply(request, false, settled);
+        }
+    }
+
+    private void apply(JSONObject request, boolean reportPublication, Consumer<JSONObject> settled) {
+        if (request == null) {
+            settled.accept(outcome("failed", "The media controls request is invalid."));
+        } else if (CLEAR.equals(request.optString("operation"))) {
+            clearInternal();
+            settled.accept(JSON.object("status", "completed"));
+        } else if (!PUBLISH.equals(request.optString("operation"))) {
+            settled.accept(outcome("unsupported", "Unsupported media controls operation."));
+        } else if (publishing != null) {
+            settled.accept(outcome("cancelled", "Another media controls publication is already pending."));
+        } else {
+            JSONObject rejection = publishInternal(request, reportPublication, settled);
+            if (rejection != null) settled.accept(rejection);
+        }
+    }
+
+    private JSONObject publishInternal(JSONObject request, boolean reportPublication, Consumer<JSONObject> settled) {
         Object rawTitle = request.opt("title");
         if (!(rawTitle instanceof String)) {
             return outcome("failed", "Media controls publish requires a title.");
@@ -123,101 +147,115 @@ final class MediaControls {
             return outcome("failed", "Media controls allowed actions are invalid.");
         }
         boolean background = request.optBoolean("backgroundAudio", false);
-
-        if (session == null) {
-            session = new MediaSession(context, "gofastr-media");
-            session.setCallback(new SessionCallback());
+        if (STATE_STOPPED.equals(state)) {
+            clearInternal();
+            return JSON.object("status", "completed");
         }
 
+        try {
+            configureSession(title, artist, album, androidState, positionMillis, durationMillis, playbackRate, actions);
+        } catch (RuntimeException failure) {
+            Log.w("gofastr-native", "Could not configure media session", failure);
+            clearInternal();
+            return outcome("failed", "Android could not configure the media session.");
+        }
+        String generation = sessionId;
+        MediaPlaybackService.Snapshot snapshot = new MediaPlaybackService.Snapshot(
+                title, artist, album, actions, session.getSessionToken(), generation,
+                command -> emitControl(generation, command, -1L),
+                () -> { if (generation.equals(sessionId)) clearInternal(); });
+        publishing = settled;
+        Consumer<Boolean> onPublication = success -> {
+            if (publishing != settled || !generation.equals(sessionId)) return;
+            publishing = null;
+            if (!success) {
+                clearInternal();
+                settled.accept(outcome("failed", "Android could not run the media playback service."));
+                return;
+            }
+            try {
+                session.setActive(true);
+            } catch (RuntimeException failure) {
+                Log.w("gofastr-native", "Could not activate media session", failure);
+                clearInternal();
+                settled.accept(outcome("failed", "Android could not activate the media session."));
+                return;
+            }
+            MediaPlaybackService.cancelOtherStart(generation);
+            if (publisher != null && publisher != this) publisher.clearInternal();
+            publisher = this;
+            allowedActions = Collections.unmodifiableSet(actions);
+            currentDurationMillis = durationMillis;
+            backgroundAudio = background;
+            settled.accept(background && reportPublication
+                    ? JSON.object("status", "completed", "mediaControlsId", generation)
+                    : JSON.object("status", "completed"));
+        };
+        if (background && (STATE_PLAYING.equals(state) || STATE_BUFFERING.equals(state))) {
+            MediaPlaybackService.startOrUpdate(context, snapshot, onPublication);
+        } else if (background) {
+            onPublication.accept(MediaPlaybackService.pauseIfRunning(snapshot));
+        } else {
+            MediaPlaybackService.stop(generation);
+            onPublication.accept(true);
+        }
+        return null;
+    }
+
+    private void configureSession(String title, String artist, String album, int androidState, long positionMillis,
+                                  long durationMillis, double playbackRate, Set<String> actions) {
+        if (session == null) {
+            session = new MediaSession(context, "gofastr-media");
+            sessionId = UUID.randomUUID().toString();
+            session.setCallback(new SessionCallback(sessionId));
+        }
         MediaMetadata.Builder metadata = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title);
         if (!artist.isEmpty()) metadata.putString(MediaMetadata.METADATA_KEY_ARTIST, artist);
         if (!album.isEmpty()) metadata.putString(MediaMetadata.METADATA_KEY_ALBUM, album);
         if (durationMillis > 0) metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, durationMillis);
         session.setMetadata(metadata.build());
-
-        long actionMask = toActionMask(actions);
-        PlaybackState playbackState = new PlaybackState.Builder()
-                .setActions(actionMask)
+        session.setPlaybackState(new PlaybackState.Builder()
+                .setActions(toActionMask(actions))
                 .setState(androidState, positionMillis, (float) playbackRate)
-                .build();
-        session.setPlaybackState(playbackState);
-
-        this.allowedActions = Collections.unmodifiableSet(actions);
-        this.currentState = state;
-        this.currentDurationMillis = durationMillis;
-        this.backgroundAudio = background;
-
-        if (STATE_STOPPED.equals(state)) {
-            this.active = false;
-            session.setActive(false);
-            MediaPlaybackService.stop(context);
-        } else {
-            this.active = true;
-            session.setActive(true);
-            MediaPlaybackService.Snapshot snapshot = new MediaPlaybackService.Snapshot(
-                    title, artist, album, state, actions, session.getSessionToken(), this::onNotificationCommand);
-            if (background && (STATE_PLAYING.equals(state) || STATE_BUFFERING.equals(state))) {
-                MediaPlaybackService.startOrUpdate(context, snapshot);
-            } else if (background && STATE_PAUSED.equals(state)) {
-                MediaPlaybackService.updateIfRunning(context, snapshot);
-            } else {
-                MediaPlaybackService.stop(context);
-            }
-        }
-        return JSON.object("status", "completed");
+                .build());
     }
 
-    synchronized Runnable observe(Consumer<JSONObject> listener) {
+    Runnable observe(BiConsumer<String, JSONObject> listener) {
         if (disposed || !enabled.getAsBoolean() || listener == null) {
             return null;
         }
         observer = listener;
         return () -> {
-            synchronized (MediaControls.this) {
-                if (observer == listener) {
-                    observer = null;
-                }
+            if (observer == listener) {
+                observer = null;
             }
         };
     }
 
     /**
      * Releases foreground-only sessions when the activity pauses or stops.
-     * Background audio sessions survive onPause/onStop ONLY while explicitly
-     * published with backgroundAudio=true and state playing/buffering.
+     * Background publications remain available for playback updates while hidden.
      */
-    synchronized void pause() {
-        releaseIfNotBackgroundPlaying();
+    void pause() {
+        if (!backgroundAudio && publishing == null) clearInternal();
     }
 
-    synchronized void stopped() {
-        releaseIfNotBackgroundPlaying();
+    void stopped() {
+        pause();
     }
 
-    synchronized void dispose() {
+    void dispose() {
         disposed = true;
         observer = null;
         clearInternal();
     }
 
-    synchronized boolean hasActiveSession() {
-        return active && session != null;
-    }
-
-    private void releaseIfNotBackgroundPlaying() {
-        if (!active) return;
-        boolean survivesBackground = backgroundAudio
-                && (STATE_PLAYING.equals(currentState) || STATE_BUFFERING.equals(currentState));
-        if (!survivesBackground) {
-            clearInternal();
-        }
-    }
-
     private void clearInternal() {
-        active = false;
+        if (publisher == this) publisher = null;
+        String generation = sessionId;
+        sessionId = null;
         backgroundAudio = false;
-        currentState = "";
         currentDurationMillis = 0L;
         allowedActions = Collections.emptySet();
         if (session != null) {
@@ -229,49 +267,42 @@ final class MediaControls {
             } catch (RuntimeException ignored) {}
             session = null;
         }
-        MediaPlaybackService.stop(context);
-    }
-
-    private void onNotificationCommand(String command) {
-        if (ACTION_PLAY.equals(command) || ACTION_PAUSE.equals(command) || ACTION_STOP.equals(command)
-                || ACTION_NEXT.equals(command) || ACTION_PREVIOUS.equals(command)) {
-            emitControl(command, -1L);
+        if (generation != null) MediaPlaybackService.stop(generation);
+        Consumer<JSONObject> pending = publishing;
+        publishing = null;
+        if (pending != null) {
+            pending.accept(outcome("cancelled", "This media controls publication has ended."));
         }
     }
 
-    private void emitControl(String command, long seekPositionMillis) {
-        Consumer<JSONObject> target;
-        JSONObject event;
-        synchronized (this) {
-            if (disposed || !active || observer == null) return;
-            if (!allowedActions.contains(command)) return;
-            long clampedSeek = 0L;
-            if (ACTION_SEEK.equals(command)) {
-                if (seekPositionMillis < 0L) return;
-                clampedSeek = currentDurationMillis > 0L
-                        ? Math.min(seekPositionMillis, currentDurationMillis)
-                        : seekPositionMillis;
-            }
-            long now = SystemClock.elapsedRealtimeNanos();
-            if (now <= 0L) now = 1L;
-            if (now <= lastTimestampNanos) now = lastTimestampNanos + 1L;
-            lastTimestampNanos = now;
-
-            event = ACTION_SEEK.equals(command)
-                    ? JSON.object("command", command, "seekPositionMillis", clampedSeek, "timestampNanos", now)
-                    : JSON.object("command", command, "timestampNanos", now);
-            target = observer;
+    private void emitControl(String generation, String command, long seekPositionMillis) {
+        if (publisher != this || !generation.equals(sessionId) || observer == null
+                || !allowedActions.contains(command)) return;
+        long clampedSeek = 0L;
+        if (ACTION_SEEK.equals(command)) {
+            if (seekPositionMillis < 0L) return;
+            clampedSeek = currentDurationMillis > 0L
+                    ? Math.min(seekPositionMillis, currentDurationMillis)
+                    : seekPositionMillis;
         }
-        target.accept(event);
+        long now = Math.max(SystemClock.elapsedRealtimeNanos(), lastTimestampNanos + 1L);
+        lastTimestampNanos = now;
+        observer.accept(generation, ACTION_SEEK.equals(command)
+                ? JSON.object("command", command, "seekPositionMillis", clampedSeek, "timestampNanos", now)
+                : JSON.object("command", command, "timestampNanos", now));
     }
 
     private final class SessionCallback extends MediaSession.Callback {
-        @Override public void onPlay() { emitControl(ACTION_PLAY, -1L); }
-        @Override public void onPause() { emitControl(ACTION_PAUSE, -1L); }
-        @Override public void onStop() { emitControl(ACTION_STOP, -1L); }
-        @Override public void onSkipToNext() { emitControl(ACTION_NEXT, -1L); }
-        @Override public void onSkipToPrevious() { emitControl(ACTION_PREVIOUS, -1L); }
-        @Override public void onSeekTo(long pos) { emitControl(ACTION_SEEK, pos); }
+        private final String session;
+
+        SessionCallback(String session) { this.session = session; }
+
+        @Override public void onPlay() { emitControl(session, ACTION_PLAY, -1L); }
+        @Override public void onPause() { emitControl(session, ACTION_PAUSE, -1L); }
+        @Override public void onStop() { emitControl(session, ACTION_STOP, -1L); }
+        @Override public void onSkipToNext() { emitControl(session, ACTION_NEXT, -1L); }
+        @Override public void onSkipToPrevious() { emitControl(session, ACTION_PREVIOUS, -1L); }
+        @Override public void onSeekTo(long pos) { emitControl(session, ACTION_SEEK, pos); }
     }
 
     private static JSONObject outcome(String status, String message) {
@@ -369,20 +400,22 @@ final class MediaControls {
         private final String connection;
         private final AppEventRelay.Call call;
         private final Executor main, control, waits;
-        private final Function<Consumer<JSONObject>, Runnable> observe;
-        private boolean closed, waiting;
+        private final MediaControls controls;
+        private volatile boolean closed;
+        private boolean waiting;
         private long generation;
         private volatile Object lease;
         private Runnable cancel;
 
         EventRelay(String connection, AppEventRelay.Call call, Executor main, Executor control, Executor waits,
-                   Function<Consumer<JSONObject>, Runnable> observe) {
+                   MediaControls controls, boolean allowUpdates) {
             this.connection = connection;
             this.call = call;
             this.main = main;
             this.control = control;
             this.waits = waits;
-            this.observe = observe;
+            this.controls = controls;
+            if (allowUpdates) controls.enableUpdates();
         }
 
         void start() {
@@ -390,7 +423,7 @@ final class MediaControls {
         }
 
         private void poll() {
-            if (observe == null || closed || waiting) return;
+            if (closed || waiting) return;
             waiting = true;
             long cursor = generation;
             waits.execute(() -> {
@@ -398,14 +431,14 @@ final class MediaControls {
                         "kind", "media-controls-interest",
                         "connection", connection,
                         "eventGeneration", cursor));
-                JSONObject demand = reply == null ? null : reply.optJSONObject("mediaControlsWatch");
-                main.execute(() -> interest(demand));
+                main.execute(() -> interest(reply));
             });
         }
 
-        private void interest(JSONObject demand) {
+        private void interest(JSONObject reply) {
             waiting = false;
             if (closed) return;
+            JSONObject demand = reply == null ? null : reply.optJSONObject("mediaControlsWatch");
             if (demand == null) {
                 stopObserver();
                 return;
@@ -418,6 +451,17 @@ final class MediaControls {
                     startObserver(next);
                 }
             }
+            JSONObject update = reply.optJSONObject("mediaControlsUpdate");
+            if (update != null) {
+                controls.update(update.optString("publication"), update.optJSONObject("request"), result ->
+                        control.execute(() -> {
+                            if (!closed) send(JSON.object(
+                                    "kind", "media-controls-result",
+                                    "connection", connection,
+                                    "mediaUpdateId", update.optString("id"),
+                                    "serviceResult", result));
+                        }));
+            }
             poll();
         }
 
@@ -425,10 +469,10 @@ final class MediaControls {
             Object currentLease = new Object();
             lease = currentLease;
             try {
-                cancel = observe.apply(event -> {
+                cancel = controls.observe((session, event) -> {
                     if (lease != currentLease) return;
                     control.execute(() -> {
-                        if (lease == currentLease) {
+                        if (lease == currentLease && session.equals(controls.sessionId)) {
                             send(JSON.object(
                                     "kind", "media-controls-event",
                                     "connection", connection,

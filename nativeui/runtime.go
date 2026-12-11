@@ -268,6 +268,9 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
 		reply.MediaControlEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
+		reply.MediaControlsUpdates = reply.MediaControlEvents &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Publish)) == SupportAvailable &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Clear)) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
@@ -293,7 +296,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)
-	case "media-controls-interest", "media-controls-event":
+	case "media-controls-interest", "media-controls-event", "media-controls-result":
 		return runtime.options.Events.handleMediaControls(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)

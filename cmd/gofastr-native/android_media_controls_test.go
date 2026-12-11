@@ -141,7 +141,7 @@ func TestAndroidMediaControlsHostWiringAndLegacyHello(t *testing.T) {
 	for _, tc := range []struct {
 		name, start, end, call string
 	}{
-		{"Services run dispatch", "void run(", "private void openURL(", `else if(request.has("mediaControls")) finish(mediaControls.perform(request.optJSONObject("mediaControls"), admittedAction && foreground));`},
+		{"Services run dispatch", "void run(", "private void openURL(", `else if(request.has("mediaControls")) mediaControls.perform(request.optJSONObject("mediaControls"), admittedAction && foreground, taskCallback(this::finish));`},
 		{"Services pause", "void pause()", "void stopped()", "mediaControls.pause();"},
 		{"Services stopped", "void stopped()", "void ownerLost(", "mediaControls.stopped();"},
 		{"Services dispose", "void dispose()", "void activityResult(", "mediaControls.dispose();"},
@@ -259,9 +259,7 @@ public class SystemClock {
 }`,
 		"android/util/Log.java": `package android.util;
 public class Log {
-    public static void w(String tag, String message, Throwable error) {
-        throw new AssertionError(message, error);
-    }
+    public static void w(String tag, String message, Throwable error) {}
 }`,
 		"android/content/pm/ServiceInfo.java": `package android.content.pm;
 public class ServiceInfo {
@@ -295,12 +293,20 @@ public class Context {
     public static final String NOTIFICATION_SERVICE = "notification";
     public final List<Intent> startedServices = new ArrayList<>();
     public final List<Intent> startedForegroundServices = new ArrayList<>();
-    public final List<Intent> stoppedServices = new ArrayList<>();
-    public final NotificationManager notificationManager = new NotificationManager();
+    public boolean refuseLaunch;
+    public boolean missingService;
+    public NotificationManager notificationManager = new NotificationManager();
     public final PackageManager packageManager = new PackageManager();
-    public void startService(Intent intent) { startedServices.add(intent); }
-    public void startForegroundService(Intent intent) { startedForegroundServices.add(intent); }
-    public boolean stopService(Intent intent) { stoppedServices.add(intent); return true; }
+    public ComponentName startService(Intent intent) {
+        if (refuseLaunch) throw new SecurityException("/private/service-launch");
+        startedServices.add(intent);
+        return missingService ? null : new ComponentName();
+    }
+    public ComponentName startForegroundService(Intent intent) {
+        if (refuseLaunch) throw new SecurityException("/private/service-launch");
+        startedForegroundServices.add(intent);
+        return missingService ? null : new ComponentName();
+    }
     public Object getSystemService(String name) {
         if (NOTIFICATION_SERVICE.equals(name)) return notificationManager;
         return null;
@@ -308,6 +314,8 @@ public class Context {
     public PackageManager getPackageManager() { return packageManager; }
     public String getPackageName() { return "dev.gofastr.test"; }
 }`,
+		"android/content/ComponentName.java": `package android.content;
+public class ComponentName {}`,
 		"android/graphics/drawable/Icon.java": `package android.graphics.drawable;
 import android.content.Context;
 public class Icon {
@@ -342,9 +350,10 @@ import java.util.List;
 public class NotificationManager {
     public static final int IMPORTANCE_LOW = 2;
     public final List<NotificationChannel> channels = new ArrayList<>();
-    public Notification lastNotified;
+    public final java.util.Map<Integer, Notification> notifications = new java.util.HashMap<>();
     public void createNotificationChannel(NotificationChannel ch) { channels.add(ch); }
-    public void notify(int id, Notification n) { lastNotified = n; }
+    public void notify(int id, Notification n) { notifications.put(id, n); }
+    public void cancel(int id) { notifications.remove(id); }
 }`,
 		"android/app/Notification.java": `package android.app;
 import android.content.Context;
@@ -408,7 +417,9 @@ public abstract class Service extends Context {
     private Context delegate;
     public Notification foregroundNotification;
     public int foregroundType;
+    public int foregroundId;
     public boolean stoppedSelf;
+    public boolean refusePromotion;
     public void attachContext(Context ctx) { this.delegate = ctx; }
     @Override public Object getSystemService(String name) { return delegate != null ? delegate.getSystemService(name) : super.getSystemService(name); }
     @Override public android.content.pm.PackageManager getPackageManager() { return delegate != null ? delegate.getPackageManager() : super.getPackageManager(); }
@@ -417,10 +428,21 @@ public abstract class Service extends Context {
     public int onStartCommand(Intent intent, int flags, int startId) { return START_NOT_STICKY; }
     public void onTaskRemoved(Intent rootIntent) {}
     public void onDestroy() {}
-    public void startForeground(int id, Notification n) { this.foregroundNotification = n; }
-    public void startForeground(int id, Notification n, int type) { this.foregroundNotification = n; this.foregroundType = type; }
-    public void stopForeground(int flags) { if (flags == STOP_FOREGROUND_REMOVE) this.foregroundNotification = null; }
+    public void startForeground(int id, Notification n) {
+        if (refusePromotion) throw new SecurityException("/private/service-promotion");
+        this.foregroundNotification = n;
+        this.foregroundId = id;
+        ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(id, n);
+    }
+    public void startForeground(int id, Notification n, int type) { startForeground(id, n); this.foregroundType = type; }
+    public void stopForeground(int flags) {
+        if (flags == STOP_FOREGROUND_REMOVE) {
+            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(foregroundId);
+        }
+        this.foregroundNotification = null;
+    }
     public void stopSelf() { this.stoppedSelf = true; }
+    public void stopSelf(int startId) { stopSelf(); }
 }`,
 		"android/media/MediaMetadata.java": `package android.media;
 import java.util.LinkedHashMap;
