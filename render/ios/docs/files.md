@@ -92,3 +92,36 @@ dirty-editor IME/caret retention, and navigation blocking. Automated typecheckin
 and Foundation checks do not establish those UIKit/provider behaviors. Never
 assign an adaptive `presentationController.delegate` to `UIAlertController`;
 that runtime assertion remains guarded in the presentation adapter.
+
+## PDF previews and system printing
+
+`GofastrPDFPreview.swift` implements `pdf-preview/v1` for both direct
+`Screen.FilePreview` views and `gofastr.media/v1` (`GofastrMedia.swift`).
+It validates `FilePreview.PDF` against attachment metadata (`application/pdf`,
+plain leaf filename, matching size, `<= 1 MiB`, `%PDF-`), parses in-memory
+bytes via `CoreGraphics` (`CGDataProvider` + `CGPDFDocument`) on a dedicated
+serial worker with a 10-second per-page timeout, and rasterizes one page at a
+time onto an opaque white background capped at 2,048 pixels per edge. It never
+mounts `PDFKit` or `PDFView`. Encrypted (`isEncrypted`), corrupt, zero-page,
+`> 1,000`-page, and `> 16,384`-point-page inputs display an accessible
+unavailable notice. Detaching from the window, disappearing, or closing the
+screen cancels pending renders and releases page bitmaps.
+
+`GofastrPrint.swift` implements `print/v1` (`pdf` operation) through
+`GofastrServiceRunner` and the shared `MobileForegroundCoordinator` slot. It
+advertises `print/v1` as `available` (with operation `pdf`) only when
+`UIPrintInteractionController.isPrintingAvailable` is true, validates the
+in-memory PDF via `CoreGraphics` before presenting `UIPrintInteractionController`
+through the injectable `MobilePrintPresenter` seam, sanitizes the job name to
+`<= 128` UTF-8 bytes without control characters, enforces a single active print
+task and single settlement, and cancels/dismisses cleanly on owning screen
+departure, sheet close, or app backgrounding. `MobileHelloNegotiation` strips
+`pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations` cleanly when
+connecting to older Go runtimes.
+
+`render/ios/pdf_print_test.go` exercises real CoreGraphics multi-page parsing,
+pixel verification, 2,048 px cap, >16,384 pt / >1,000-page / encrypted /
+corrupt / oversized refusal, worker cancellation and timeout, print presenter
+policy and lifecycle checks, legacy `hello` downgrade, and optimized iOS
+Simulator SDK UIKit compilation. Interactive iOS Simulator UI runs, physical
+iOS device AirPrint / printing runs, and VoiceOver checks are **NOT RUN**.

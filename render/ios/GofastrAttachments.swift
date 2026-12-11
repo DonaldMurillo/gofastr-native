@@ -5,6 +5,7 @@ struct MobileFilePreview: Decodable, Equatable {
     let caption: String?
     let previewTitle: String?
     let text: String?
+    var pdf: MobileFileExport? = nil
 }
 
 struct MobileAttachment: Decodable, Equatable {

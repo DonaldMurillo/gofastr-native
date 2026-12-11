@@ -29,6 +29,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
     private var networkSnapshot: GofastrNetworkSnapshot?
+    private var printController: MobilePrintController?
     private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] presented in
         guard let self, self.controller === presented else { return }
         self.cancel()
@@ -47,7 +48,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     static func nativeCapabilities() -> [String: String] {
-        capabilities().merging(["open-url/v1": "available", "ar/v1": "available"]) { _, native in native }
+        capabilities().merging([
+            "open-url/v1": "available",
+            "ar/v1": "available",
+            "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
+        ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
     }
 
@@ -113,6 +118,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         guard Thread.isMainThread else { DispatchQueue.main.async { self.cancel() }; return }
         guard let token = settlement.active else { return }
         if let ar = controller as? MobileARPlacementController { ar.cancel(); return }
+        if let printController { printController.cancel(); return }
         if let imageScanner { imageScanner.cancel(); return }
         if let scanner = (controller as? UINavigationController)?.viewControllers.first as? MobileScannerController { scanner.cancel(); return }
         if let speech = (controller as? UINavigationController)?.viewControllers.first as? MobileSpeechController { speech.cancel(); return }
@@ -135,11 +141,12 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
         if let ar = request.ar { performAR(ar, token: token); return }
+        if let printRequest = request.print { performPrint(printRequest, token: token); return }
         if request.network != nil {
             let snapshot = GofastrNetworkSnapshot()
             networkSnapshot = snapshot
@@ -481,11 +488,32 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         presenter.present(placement, animated: true)
     }
 
+    private func performPrint(_ request: MobilePrintRequest, token: UUID) {
+        let anchor = presenter?.viewIfLoaded
+        let printSession = MobilePrintController(
+            presenter: UIKitPrintPresenter(anchorView: anchor),
+            isForegroundActive: { [weak self] in
+                guard let presenter = self?.presenter,
+                      let window = presenter.viewIfLoaded?.window,
+                      presenter.presentedViewController == nil else { return false }
+                return window.windowScene?.activationState == .foregroundActive ||
+                    (window.windowScene == nil && UIApplication.shared.applicationState == .active)
+            }
+        )
+        printController = printSession
+        printSession.perform(request) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.printController = nil
+            self.finish(token, result)
+        }
+    }
+
     private func finish(_ token: UUID, _ result: MobileServiceResult) {
         precondition(Thread.isMainThread)
         guard settlement.finish(token) else { return }
         networkSnapshot?.cancel()
         networkSnapshot = nil
+        printController = nil
         scheduling = false
         cancellingSchedule = false
         let completion = self.completion
@@ -592,9 +620,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let directory { queue.async { try? FileManager.default.removeItem(at: directory) } }
         let presented = controller
         let authentication = authentication
+        let activePrint = printController
         let recording = (presented as? UINavigationController)?.viewControllers.first as? MobileAudioRecorderController
         if Thread.isMainThread {
             (presented as? MobileARPlacementController)?.cancel()
+            activePrint?.cancel()
             ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
             authentication?.cancel()
             recording?.shutdown()
@@ -602,6 +632,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         } else {
             DispatchQueue.main.async {
                 (presented as? MobileARPlacementController)?.cancel()
+                activePrint?.cancel()
                 ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
                 authentication?.cancel()
                 recording?.shutdown()
