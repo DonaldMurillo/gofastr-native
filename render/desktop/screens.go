@@ -194,6 +194,7 @@ func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after f
 	}
 	if chooseFile != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+		renderer.FolderPick = true
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
 	}
