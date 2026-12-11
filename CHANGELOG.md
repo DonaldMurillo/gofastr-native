@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Added the `extension/geocoding` compiled service extension
+  (`gofastr.geocoding/v1`) for bounded forward and reverse geocoding with a
+  zero-dependency native Android `android.location.Geocoder` adapter
+  (`GofastrGeocoding.java` and `GeocodingPolicy.java`, API 33+ async
+  `GeocodeListener` with API 24–32 background-executor fallback). Discovery
+  checks `Geocoder.isPresent()` without network lookups and declares only
+  `android.permission.INTERNET` (no location permissions). See
+  [geocoding](docs/geocoding.md).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
