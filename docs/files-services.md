@@ -146,10 +146,55 @@ application owns every handle after successful settlement and must close
 each one. The runtime revokes the whole set if the continuation or its
 result fails, or if the owner disappears before settlement.
 
-Folder selection, multi-file selection on other renderers, restart-persistent
-grants and their expiration or revocation, outgoing shares, byte progress
-reporting, and recovery after process death remain in
-[#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
+## Import a folder on Windows
+
+Win32 and Windows GPU advertise `FileFolderImportOperation` (`folder-import`)
+alongside `stream` under `files/v1`. Check `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation)`
+for `nativeui.SupportAvailable` before offering a folder import action.
+
+Return a `FolderPick` from an explicit, non-committing screen action and
+register its ID in `Route.Files`:
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "import-folder",
+    FolderPick: &files.FolderPick{
+        Title: "Choose folder", Extensions: []string{".txt", ".md"},
+        MaxFiles: 16, MaxBytes: 16 << 20, MaxTotalBytes: 64 << 20,
+        Recursive: true,
+    },
+}}, nil
+```
+
+`Title` must be non-empty plain UTF-8 up to 200 bytes. `MaxFiles` must be 1
+through `files.MaxFolderFiles` (32), `MaxBytes` must be 1 through
+`files.MaxFolderFileBytes` (64 MiB), and `MaxTotalBytes` must be at least
+`MaxBytes` and at most `files.MaxFolderTotalBytes` (256 MiB). Optional
+`Extensions` must be lowercase `.ext` suffixes. When `Recursive` is false, only
+direct regular files in the selected folder are imported; when `Recursive` is
+true, subdirectories up to `files.MaxFolderDepth` (4) levels deep are walked
+and imported handle names are sanitized relative POSIX paths (`sub/notes.txt`).
+
+Windows opens the native folder chooser via `IFileOpenDialog`
+(`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
+parented to the owning window or modal sheet, then scans and copies matching
+files off the UI thread behind a cancellable progress dialog. The host never
+exposes OS folder paths to Go. Symlinks, Windows reparse points, directory
+cycles, non-regular files, empty folders (or folders with zero matching files),
+over-count batches, oversized files, combined-byte overflow, and mid-copy file
+mutations or cancellations fail the whole batch without finalizing the
+transfer and immediately release earlier snapshots.
+
+On completion, the Go continuation receives `FileResult.Handles` sorted
+deterministically by relative POSIX name, reusing the multi-import ownership
+and revocation model. Cancelling, failing, or closing the owning window or
+sheet revokes pending snapshots and preserves unsaved form drafts and focus.
+
+Folder selection on non-Windows renderers, multi-file selection on other
+renderers, restart-persistent grants and their expiration or revocation,
+outgoing shares, byte progress reporting, and recovery after process death
+remain in [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
 ## File cards in a screen
