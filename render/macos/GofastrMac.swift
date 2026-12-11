@@ -161,6 +161,7 @@ struct MacScreen: Decodable {
     let title: String
     let prompt: String?
     let text: String?
+    let richText: MacRichText?
     let actions: [MacAction]?
     let list: MacList?
     let form: MacForm?
@@ -197,6 +198,7 @@ struct MacAction: Decodable {
 }
 
 struct MacList: Decodable {
+    let grid: MacGridLayout?
     let header: String?
     let footer: String?
     let empty: String?
@@ -708,7 +710,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
-                            "sharing/v1": "available"]
+                            "sharing/v1": "available", "grid/v1": "available", "rich-text/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
@@ -1121,6 +1123,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func connectMedia(_ pane: MacPaneController) {
         let column = pane.column
         pane.canSelectRows = { [weak self] in self?.allowsInteraction(in: column) == true }
+        pane.canInteract = { [weak self] in
+            guard let self else { return false }
+            return !self.busy && self.allowsInteraction(in: column)
+        }
         pane.media.onOpen = { [weak self] button, route in self?.openMedia(route, card: button, in: column) }
     }
 
@@ -1351,9 +1357,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             return renewActionSession(session, in: column) { self.perform(action, extra: extra, from: column) }
         }
         var extra = extra
-        // An action on the list acts on its selected rows.
-        if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
-            extra[key] = macSelectionValue(content.selectedRows.compactMap(\.id))
+        // An action on a list or grid acts on its selected rows.
+        if let key = session.screen.list?.selection?.key, !key.isEmpty, let activePane = pane(session) {
+            extra[key] = macSelectionValue(activePane.selectedRows.compactMap(\.id))
         }
         busy = true
         session.checkpoint?.cancel()
@@ -1814,8 +1820,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         case .pop(.content), .reload:
             if column == .detail, !session.isForm, detailStack.last === session {
                 let route = session.screen.route
+                let query = listQuery(session)
                 reloadContent {
-                    self.open(route, failed: { _ in }) { self.setDetail(Array(self.detailStack.dropLast()) + [$0]) }
+                    self.open(route, values: { query }, failed: { _ in }) { self.setDetail(Array(self.detailStack.dropLast()) + [$0]) }
                 }
             } else {
                 if session.isForm { refreshMedia(session) }
