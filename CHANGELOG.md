@@ -21,6 +21,11 @@ This repository holds two Go modules, tagged separately:
   thermal reads remain unadvertised on Windows. See
   [device information](docs/deviceinfo.md) and
   [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
 - Native Android screens can prefill the system email composer, SMS composer,
   or dialer. Go apps can discover each operation through `system-handoff/v1`. See
   [composers and dialer](docs/android.md#composers-and-dialer).
