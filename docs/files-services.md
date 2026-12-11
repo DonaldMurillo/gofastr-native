@@ -137,7 +137,9 @@ a bookmark request from a continuation is refused.
   app-private storage, and returns `FileResult.Bookmark` (`ID`, canonical leaf
   `Name`, `MediaType`, `Size`, `Status`) and `FileResult.GrantStatus` (`active`).
   If the OS refuses a persistable grant, the request settles as `denied` or
-  `unsupported` without storing a broken entry.
+  `unsupported` without storing a broken entry. The host publishes the grant
+  and bookmark only while the originating screen still owns the picker.
+  Updates that exceed the 256 KiB store limit fail and preserve saved bookmarks.
 - **`files.ReopenBookmark`**: verifies the opaque identifier and live persisted
   read grant, then streams a fresh bounded snapshot through the stream bridge
   into `FileResult.Handle`. Reopening works after an app restart as long as the
@@ -151,8 +153,8 @@ a bookmark request from a continuation is refused.
 - **`files.ListBookmarks`**: returns stored opaque bookmarks in
   `FileResult.Bookmarks` with live `Status` (`active` or `revoked`) verified
   without reading file bytes.
-- **`files.ForgetBookmark`**: releases the OS persistable read grant (ignoring
-  already-revoked grants) and removes the stored entry.
+- **`files.ForgetBookmark`**: removes the stored entry. When a forget or reopen
+  removes the last bookmark for the URI, the host releases its OS read grant.
 
 Raw `content://` URIs and filesystem paths never cross into Go replies or
 errors. Other renderers do not advertise `bookmarks` and refuse bookmark

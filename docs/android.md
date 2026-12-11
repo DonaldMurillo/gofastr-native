@@ -686,8 +686,9 @@ package visibility and adds no external storage permission.
 `takePersistableUriPermission`, `getPersistedUriPermissions`, and
 `releasePersistableUriPermission`) with zero external dependencies on API 24+.
 Mappings from opaque `bm-<32 hex>` IDs to provider URIs and canonical leaf
-metadata live in app-private storage (capped at 32 entries) and never cross into
-Go replies or error messages.
+metadata live in app-private storage (capped at 32 entries and 256 KiB) and
+never cross into Go replies or error messages. The picker publishes the grant
+and bookmark only while the originating screen still owns the request.
 
 Reopening a bookmark checks the live persisted read grant before opening the
 provider stream, then copies bounded bytes off the UI thread through
@@ -695,8 +696,10 @@ provider stream, then copies bounded bytes off the UI thread through
 disposal aborts the in-flight stream and releases the bridge transfer. Revoked
 grants report `denied` with `grantStatus: "revoked"`, deleted or missing
 documents report `failed` with `grantStatus: "expired"`, and stale entries are
-pruned without opening a partial snapshot. Older Go runtimes that reject the
-`bookmarks` operation fall back to `files/v1` `stream` during `hello`.
+pruned without opening a partial snapshot. Pruning or forgetting a bookmark
+releases its read grant once no bookmark refers to the same URI. Older Go
+runtimes that reject the `bookmarks` operation fall back to `files/v1` `stream`
+during `hello`.
 
 Verification covers Go contract and runtime tests, controlled JVM SAF fixture
 tests against unmodified `DocumentBookmarks.java`, and Android SDK compilation

@@ -216,7 +216,9 @@ public class Activity extends Context {
     public int lastRequestCode;
     public Intent lastIntent;
     public RuntimeException startException;
+    public java.util.concurrent.Executor ui = Runnable::run;
     public Activity(File base) { super(base); }
+    public void runOnUiThread(Runnable task) { ui.execute(task); }
     public void startActivityForResult(Intent intent, int requestCode) {
         if (startException != null) throw startException;
         launches++;
@@ -340,6 +342,7 @@ public class ContentResolver {
     public RuntimeException releaseException;
     public Exception openException;
     public InputStream customStream;
+    public Runnable queryHook = () -> {};
 
     public void putDocument(Uri uri, String name, String mediaType, long declaredSize, byte[] bytes) {
         docs.put(uri, new Doc(name, mediaType, declaredSize, bytes));
@@ -362,6 +365,7 @@ public class ContentResolver {
         return new ArrayList<>(persisted);
     }
     public Cursor query(Uri uri, String[] projection, String sel, String[] selArgs, String sort) {
+        queryHook.run();
         Doc doc = docs.get(uri);
         if (doc == null) return null;
         return new Cursor(doc.name, doc.declaredSize);
@@ -380,6 +384,26 @@ public class ContentResolver {
         return new ByteArrayInputStream(doc.bytes);
     }
 }`,
+		"ErrnoException.java": `package android.system;
+public class ErrnoException extends Exception {
+    public ErrnoException(Throwable cause) { super(cause); }
+}`,
+		"Os.java": `package android.system;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+public final class Os {
+    public static boolean rejectRename;
+    public static void rename(String source, String target) throws ErrnoException {
+        try {
+            if (rejectRename) throw new IOException("Rename rejected");
+            Files.move(Path.of(source), Path.of(target), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            throw new ErrnoException(e);
+        }
+    }
+}`,
 		"JSONObject.java": orgJSONObjectStub,
 		"JSONArray.java":  orgJSONArrayStub,
 	}
@@ -395,8 +419,12 @@ public class ContentResolver {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android bookmarks fixture: %v\n%s", err, output)
 	}
-	if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidBookmarksFixture", work).CombinedOutput(); err != nil {
-		t.Fatalf("Android bookmarks fixture failed: %v\n%s", err, output)
+	for _, scenario := range []string{"existing", "owner-loss", "settlement", "expiry", "oversized-store", "failed-replacement"} {
+		t.Run(scenario, func(t *testing.T) {
+			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidBookmarksFixture", work, scenario).CombinedOutput(); err != nil {
+				t.Fatalf("Android bookmarks fixture failed: %v\n%s", err, output)
+			}
+		})
 	}
 }
 

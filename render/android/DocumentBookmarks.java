@@ -9,6 +9,8 @@ import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.system.ErrnoException;
+import android.system.Os;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -29,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -42,14 +45,16 @@ final class DocumentBookmarks {
     private static final Pattern BOOKMARK_ID = Pattern.compile("^[a-z0-9][a-z0-9._-]{0,63}$");
     private static final Pattern MEDIA_TYPE = Pattern.compile("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?:;[^\\r\\n\\x00-\\x1f]*)?");
     private static final SecureRandom RANDOM = new SecureRandom();
+    // Activity instances share the app's bookmark store and OS grants.
+    private static final Object STORE_LOCK = new Object();
+    private static long storeVersion;
 
     private final Activity host;
     private final StreamFiles.Bridge bridge;
     private final Executor worker;
     private final File storeFile;
     private final File cacheDir;
-    private final Object storeLock = new Object();
-
+    // The UI thread owns picker results, cancellation, and final publication.
     private PendingPick pendingPick;
     private ActiveReopen activeReopen;
     private volatile boolean disposed;
@@ -115,7 +120,7 @@ final class DocumentBookmarks {
     }
 
     private void startPick(JSONObject pick, Object owner, Consumer<JSONObject> settle) {
-        if (pick == null) {
+        if (pick == null || pendingPick != null) {
             settle.accept(JSON.object("status", "failed"));
             return;
         }
@@ -125,7 +130,7 @@ final class DocumentBookmarks {
             settle.accept(JSON.object("status", "failed"));
             return;
         }
-        synchronized (storeLock) {
+        synchronized (STORE_LOCK) {
             if (loadEntriesLocked().size() >= MAX_BOOKMARKS) {
                 settle.accept(JSON.object("status", "failed"));
                 return;
@@ -148,103 +153,124 @@ final class DocumentBookmarks {
         try {
             host.startActivityForResult(intent, PICK_REQUEST_CODE);
         } catch (ActivityNotFoundException e) {
-            pendingPick = null;
-            pending.settleOnce(JSON.object("status", "unsupported"));
+            finishPick(pending, JSON.object("status", "unsupported"));
         } catch (SecurityException e) {
-            pendingPick = null;
-            pending.settleOnce(JSON.object("status", "denied"));
+            finishPick(pending, JSON.object("status", "denied"));
         } catch (RuntimeException e) {
-            pendingPick = null;
-            pending.settleOnce(JSON.object("status", "failed"));
+            finishPick(pending, JSON.object("status", "failed"));
         }
     }
 
     boolean activityResult(int code, int status, Intent data) {
         if (code != PICK_REQUEST_CODE || pendingPick == null) return false;
         PendingPick active = pendingPick;
-        pendingPick = null;
-        if (disposed || active.cancelled) return true;
+        if (active.resultReceived) return true;
+        active.resultReceived = true;
+        if (active.cancelled) {
+            pendingPick = null;
+            return true;
+        }
         if (status != Activity.RESULT_OK) {
-            active.settleOnce(JSON.object("status", "cancelled"));
+            finishPick(active, JSON.object("status", "cancelled"));
             return true;
         }
         Uri uri = data == null ? null : data.getData();
         if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
-            active.settleOnce(JSON.object("status", "failed"));
+            finishPick(active, JSON.object("status", "failed"));
             return true;
         }
-        worker.execute(() -> completePick(active, uri));
+        try {
+            worker.execute(() -> completePick(active, uri));
+        } catch (RejectedExecutionException e) {
+            finishPick(active, JSON.object("status", "failed"));
+        }
         return true;
     }
 
     private void completePick(PendingPick active, Uri uri) {
         if (disposed || active.cancelled) return;
-        ContentResolver resolver = host.getContentResolver();
-        String uriString = uri.toString();
-        boolean alreadyHeld;
-        synchronized (storeLock) {
-            alreadyHeld = containsUriLocked(loadEntriesLocked(), uriString);
-        }
-        try {
-            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (SecurityException e) {
-            active.settleOnce(JSON.object("status", "denied", "grantStatus", "revoked"));
-            return;
-        } catch (UnsupportedOperationException e) {
-            active.settleOnce(JSON.object("status", "unsupported"));
-            return;
-        } catch (RuntimeException e) {
-            active.settleOnce(JSON.object("status", "failed"));
-            return;
-        }
-        if (!hasPersistedReadGrant(resolver, uri)) {
-            if (!alreadyHeld) releaseQuietly(resolver, uri);
-            active.settleOnce(JSON.object("status", "denied", "grantStatus", "revoked"));
-            return;
-        }
-        Metadata metadata;
-        try {
-            metadata = queryMetadata(resolver, uri, null);
-        } catch (SecurityException e) {
-            if (!alreadyHeld) releaseQuietly(resolver, uri);
-            active.settleOnce(JSON.object("status", "denied", "grantStatus", "revoked"));
-            return;
-        } catch (Exception e) {
-            if (!alreadyHeld) releaseQuietly(resolver, uri);
-            active.settleOnce(JSON.object("status", "failed"));
-            return;
-        }
-        if (metadata == null || !acceptExtension(active.extensions, metadata.name)
-                || (metadata.size >= 0L && metadata.size > active.maxBytes)) {
-            if (!alreadyHeld) releaseQuietly(resolver, uri);
-            active.settleOnce(JSON.object("status", "failed"));
-            return;
-        }
         Entry saved;
-        synchronized (storeLock) {
-            if (disposed || active.cancelled) {
-                if (!alreadyHeld) releaseQuietly(resolver, uri);
-                return;
+        File staged;
+        long version;
+        try {
+            // The picker supplies temporary read access for metadata validation.
+            Metadata metadata = queryMetadata(host.getContentResolver(), uri, null);
+            if (metadata == null || !acceptExtension(active.extensions, metadata.name)
+                    || (metadata.size >= 0L && metadata.size > active.maxBytes)) {
+                throw new IOException("Document does not meet bookmark bounds");
             }
-            Map<String, Entry> entries = loadEntriesLocked();
-            if (entries.size() >= MAX_BOOKMARKS) {
-                if (!alreadyHeld) releaseQuietly(resolver, uri);
-                active.settleOnce(JSON.object("status", "failed"));
-                return;
+            if (disposed || active.cancelled) return;
+            Map<String, Entry> entries;
+            synchronized (STORE_LOCK) {
+                entries = loadEntriesLocked();
+                version = storeVersion;
             }
+            if (entries.size() >= MAX_BOOKMARKS) throw new IOException("Bookmark store is full");
             String bookmarkId = newBookmarkId();
             while (entries.containsKey(bookmarkId)) bookmarkId = newBookmarkId();
-            saved = new Entry(bookmarkId, uriString, metadata.name, metadata.mediaType, Math.max(0L, metadata.size));
+            saved = new Entry(bookmarkId, uri.toString(), metadata.name, metadata.mediaType, Math.max(0L, metadata.size));
             entries.put(bookmarkId, saved);
+            staged = stageEntries(entries);
+        } catch (SecurityException e) {
+            host.runOnUiThread(() -> finishPick(active, JSON.object("status", "denied", "grantStatus", "revoked")));
+            return;
+        } catch (Exception e) {
+            host.runOnUiThread(() -> finishPick(active, JSON.object("status", "failed")));
+            return;
+        }
+        host.runOnUiThread(() -> {
             try {
-                saveEntriesLocked(entries);
-            } catch (IOException e) {
-                if (!alreadyHeld) releaseQuietly(resolver, uri);
-                active.settleOnce(JSON.object("status", "failed"));
-                return;
+                // Publish the grant and store on the same thread that settles the picker.
+                if (pendingPick == active && !active.cancelled) {
+                    finishPick(active, publishPick(uri, saved, staged, version));
+                }
+            } finally {
+                staged.delete();
+            }
+        });
+    }
+
+    private JSONObject publishPick(Uri uri, Entry saved, File staged, long version) {
+        synchronized (STORE_LOCK) {
+            if (version != storeVersion) return JSON.object("status", "failed");
+            ContentResolver resolver = host.getContentResolver();
+            boolean releaseGrant = false;
+            try {
+                boolean alreadyHeld = hasPersistedReadGrant(resolver, uri);
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                releaseGrant = !alreadyHeld;
+                if (!hasPersistedReadGrant(resolver, uri)) {
+                    return JSON.object("status", "denied", "grantStatus", "revoked");
+                }
+                replaceEntriesLocked(staged);
+                releaseGrant = false;
+                return JSON.object("status", "completed", "grantStatus", "active", "bookmark", saved.toJSON("active"));
+            } catch (SecurityException e) {
+                return JSON.object("status", "denied", "grantStatus", "revoked");
+            } catch (UnsupportedOperationException e) {
+                return JSON.object("status", "unsupported");
+            } catch (IOException | RuntimeException e) {
+                return JSON.object("status", "failed");
+            } finally {
+                if (releaseGrant) releaseQuietly(resolver, uri);
             }
         }
-        active.settleOnce(JSON.object("status", "completed", "grantStatus", "active", "bookmark", saved.toJSON("active")));
+    }
+
+    private void finishPick(PendingPick active, JSONObject outcome) {
+        if (pendingPick != active || active.cancelled) return;
+        pendingPick = null;
+        active.settle.accept(outcome);
+    }
+
+    private boolean cancelPick() {
+        PendingPick active = pendingPick;
+        if (active == null || active.cancelled) return false;
+        active.cancelled = true;
+        // Consume a late result before reusing the request code.
+        if (active.resultReceived) pendingPick = null;
+        active.settle.accept(JSON.object("status", "cancelled"));
+        return true;
     }
 
     private void startReopen(String id, JSONObject reopen, Object owner, Consumer<JSONObject> settle) {
@@ -275,7 +301,7 @@ final class DocumentBookmarks {
                 return;
             }
             Entry entry;
-            synchronized (storeLock) {
+            synchronized (STORE_LOCK) {
                 entry = loadEntriesLocked().get(bookmarkId);
             }
             if (entry == null) {
@@ -413,9 +439,10 @@ final class DocumentBookmarks {
         worker.execute(() -> {
             if (disposed) return;
             try {
-                Set<Uri> persisted = persistedReadUris(host.getContentResolver());
+                Set<Uri> persisted;
                 List<Entry> entries;
-                synchronized (storeLock) {
+                synchronized (STORE_LOCK) {
+                    persisted = persistedReadUris(host.getContentResolver());
                     entries = new ArrayList<>(loadEntriesLocked().values());
                 }
                 JSONArray list = new JSONArray();
@@ -445,23 +472,9 @@ final class DocumentBookmarks {
         }
         worker.execute(() -> {
             if (disposed) return;
-            Entry removed;
-            boolean stillReferenced = false;
-            synchronized (storeLock) {
-                Map<String, Entry> entries = loadEntriesLocked();
-                removed = entries.remove(bookmarkId);
-                if (removed != null) {
-                    stillReferenced = containsUriLocked(entries, removed.uri);
-                    try {
-                        saveEntriesLocked(entries);
-                    } catch (IOException e) {
-                        settle.accept(JSON.object("status", "failed"));
-                        return;
-                    }
-                }
-            }
-            if (removed != null && !stillReferenced) {
-                releaseQuietly(host.getContentResolver(), Uri.parse(removed.uri));
+            if (!removeEntry(bookmarkId)) {
+                settle.accept(JSON.object("status", "failed"));
+                return;
             }
             settle.accept(JSON.object("status", "completed", "grantStatus", "revoked"));
         });
@@ -469,21 +482,13 @@ final class DocumentBookmarks {
 
     boolean cancel() {
         ActiveReopen reopen;
-        PendingPick pick;
         synchronized (this) {
             reopen = activeReopen;
-            pick = pendingPick;
-            if (pick != null) pendingPick = null;
         }
-        boolean handled = false;
+        boolean handled = cancelPick();
         if (reopen != null) {
             reopen.cancel(bridge, worker);
             reopen.settleOnce(JSON.object("status", "cancelled"));
-            handled = true;
-        }
-        if (pick != null) {
-            pick.cancelled = true;
-            pick.settleOnce(JSON.object("status", "cancelled"));
             handled = true;
         }
         return handled;
@@ -503,39 +508,29 @@ final class DocumentBookmarks {
     void ownerLost(Object owner) {
         if (owner == null) return;
         ActiveReopen reopen = null;
-        PendingPick pick = null;
         synchronized (this) {
             if (activeReopen != null && activeReopen.owner == owner) reopen = activeReopen;
-            if (pendingPick != null && pendingPick.owner == owner) {
-                pick = pendingPick;
-                pendingPick = null;
-            }
         }
+        if (pendingPick != null && pendingPick.owner == owner) cancelPick();
         if (reopen != null) {
             reopen.cancel(bridge, worker);
             reopen.settleOnce(JSON.object("status", "cancelled"));
-        }
-        if (pick != null) {
-            pick.cancelled = true;
-            pick.settleOnce(JSON.object("status", "cancelled"));
         }
     }
 
     void dispose() {
         disposed = true;
         ActiveReopen reopen;
-        PendingPick pick;
         synchronized (this) {
             reopen = activeReopen;
             activeReopen = null;
-            pick = pendingPick;
-            pendingPick = null;
         }
+        if (pendingPick != null) pendingPick.cancelled = true;
+        pendingPick = null;
         if (reopen != null) {
             reopen.cancel(bridge, worker);
             releaseBridge(reopen);
         }
-        if (pick != null) pick.cancelled = true;
     }
 
     private void releaseBridge(ActiveReopen task) {
@@ -644,21 +639,26 @@ final class DocumentBookmarks {
         return out.toString();
     }
 
-    private void removeEntry(String bookmarkId) {
-        synchronized (storeLock) {
+    private boolean removeEntry(String bookmarkId) {
+        synchronized (STORE_LOCK) {
             Map<String, Entry> entries = loadEntriesLocked();
-            if (entries.remove(bookmarkId) != null) {
-                try {
-                    saveEntriesLocked(entries);
-                } catch (IOException ignored) {
-                }
+            Entry removed = entries.remove(bookmarkId);
+            if (removed == null) return true;
+            try {
+                saveEntriesLocked(entries);
+            } catch (IOException e) {
+                return false;
             }
+            if (!containsUriLocked(entries, removed.uri)) {
+                releaseQuietly(host.getContentResolver(), Uri.parse(removed.uri));
+            }
+            return true;
         }
     }
 
     private Entry updateEntryMetadata(String bookmarkId, String name, String mediaType, long size, Entry fallback) {
         Entry updated = new Entry(bookmarkId, fallback.uri, name, mediaType, Math.max(0L, size));
-        synchronized (storeLock) {
+        synchronized (STORE_LOCK) {
             Map<String, Entry> entries = loadEntriesLocked();
             if (entries.containsKey(bookmarkId)) {
                 entries.put(bookmarkId, updated);
@@ -708,8 +708,17 @@ final class DocumentBookmarks {
     }
 
     private void saveEntriesLocked(Map<String, Entry> entries) throws IOException {
-        File parent = storeFile.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
+        File staged = stageEntries(entries);
+        try {
+            replaceEntriesLocked(staged);
+        } finally {
+            staged.delete();
+        }
+    }
+
+    private File stageEntries(Map<String, Entry> entries) throws IOException {
+        File parent = storeFile.getAbsoluteFile().getParentFile();
+        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
             throw new IOException("Could not create bookmark storage directory");
         }
         JSONArray array = new JSONArray();
@@ -728,21 +737,27 @@ final class DocumentBookmarks {
         }
         JSONObject root = JSON.object("bookmarks", array);
         byte[] encoded = root.toString().getBytes(StandardCharsets.UTF_8);
-        File tmp = new File(parent, storeFile.getName() + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(encoded);
-            out.flush();
-            out.getFD().sync();
+        if (encoded.length > MAX_STORE_BYTES) throw new IOException("Bookmark store exceeds its byte limit");
+        File staged = File.createTempFile("document-bookmarks-", ".tmp", parent);
+        boolean ready = false;
+        try {
+            try (FileOutputStream out = new FileOutputStream(staged)) {
+                out.write(encoded);
+                out.getFD().sync();
+            }
+            ready = true;
+            return staged;
+        } finally {
+            if (!ready) staged.delete();
         }
-        if (!tmp.renameTo(storeFile)) {
-            if (storeFile.exists() && !storeFile.delete()) {
-                tmp.delete();
-                throw new IOException("Could not replace bookmark store");
-            }
-            if (!tmp.renameTo(storeFile)) {
-                tmp.delete();
-                throw new IOException("Could not save bookmark store");
-            }
+    }
+
+    private void replaceEntriesLocked(File staged) throws IOException {
+        try {
+            Os.rename(staged.getAbsolutePath(), storeFile.getAbsolutePath());
+            storeVersion++;
+        } catch (ErrnoException e) {
+            throw new IOException("Could not replace bookmark store", e);
         }
     }
 
@@ -807,21 +822,13 @@ final class DocumentBookmarks {
         final long maxBytes;
         final Consumer<JSONObject> settle;
         volatile boolean cancelled;
-        private boolean settled;
+        boolean resultReceived;
 
         PendingPick(Object owner, List<String> extensions, long maxBytes, Consumer<JSONObject> settle) {
             this.owner = owner;
             this.extensions = extensions;
             this.maxBytes = maxBytes;
             this.settle = settle;
-        }
-
-        void settleOnce(JSONObject outcome) {
-            synchronized (this) {
-                if (settled) return;
-                settled = true;
-            }
-            settle.accept(outcome);
         }
     }
 
