@@ -44,6 +44,8 @@ const (
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
 	CapabilityOpenURL         Capability = "open-url/v1"
+	CapabilitySystemHandoff   Capability = "system-handoff/v1"
+	CapabilityAppSettings     Capability = "app-settings/v1"
 	CapabilityKeepAwake       Capability = "keep-awake/v1"
 	CapabilityAudio           Capability = "audio/v1"
 	CapabilityLive            Capability = "live/v1"
@@ -84,6 +86,9 @@ const (
 
 // CapabilitySecondaryWindows lets a screen open a declared route in another window.
 const CapabilitySecondaryWindows Capability = "secondary-windows/v1"
+
+// CapabilityStoreReview hands off a review request for the running app to the OS or store.
+const CapabilityStoreReview Capability = "store-review/v1"
 
 // Support distinguishes a service from an explicitly disclosed fallback.
 type Support string
@@ -177,6 +182,10 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: multi-file import requires streamed files")
 	}
+	if contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: document scanning requires streamed files")
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
@@ -238,7 +247,7 @@ func BuiltinCapabilities() []Capability {
 }
 
 var builtinCapabilities = map[Capability]bool{
-	CapabilityAnnouncement: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
+	CapabilityAnnouncement: true, CapabilityAppSettings: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
 	CapabilityBluetoothLE: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
@@ -247,7 +256,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,
 	CapabilityWindowBrightness: true,
 }
 
