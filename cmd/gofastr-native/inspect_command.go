@@ -167,6 +167,8 @@ func inspectProfiles() []inspectProfile {
 			}
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+			setSupport(caps, "available", "network")
+			profile.Operations[string(nativeui.CapabilityNetwork)] = []string{network.Status}
 			// Assume a Windows OCR recognizer is installed for this profile.
 			setSupport(caps, "available", "ocr")
 			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}

@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
+- Native Android screens can prefill the system email composer, SMS composer,
+  or dialer. Go apps can discover each operation through `system-handoff/v1`. See
+  [composers and dialer](docs/android.md#composers-and-dialer).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned

@@ -5,6 +5,7 @@ import (
 	"maps"
 
 	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -33,6 +34,9 @@ type DesktopServices struct {
 	RecognizeText func(context.Context, ocr.Request, func(ocr.Result, error))
 	// ShareFiles handles requests that include documents, with the same answer contract.
 	ShareFiles func(request sharing.Request, answer func(nativeui.EffectStatus))
+	// NetworkStatus takes a network snapshot off the window thread and
+	// answers once on the controller's thread.
+	NetworkStatus func(answer func(network.Result, error))
 }
 
 func (services DesktopServices) advertise(hello *nativeui.Hello) {
@@ -73,6 +77,9 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.PrintPDF != nil {
 		add(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)
 	}
+	if services.NetworkStatus != nil {
+		add(nativeui.CapabilityNetwork, network.Status)
+	}
 }
 
 func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
@@ -109,6 +116,8 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 			return
 		}
 		answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Link handed to the system."})
+	case request.Network != nil:
+		services.networkStatus(*request.Network, answer)
 	default:
 		answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: unsupportedEffect(nativeui.Result{Service: &request})})
 	}

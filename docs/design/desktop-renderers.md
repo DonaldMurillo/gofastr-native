@@ -215,6 +215,10 @@ also advertises `ocr/v1` with `recognize`, runs recognition off the UI
 thread with a cancellable status-bar control, and preserves drafts,
 selection and focus; see
 [local text recognition](../files-services.md#local-text-recognition-on-windows).
+Both Win32 and Windows GPU also advertise `network/v1` with the one-shot
+`status` operation backed by the Windows Network List Manager and default
+route table (see [network status](../network-status.md)); macOS and Linux
+desktop renderers leave `network/v1` unavailable.
 The renderer keeps each screen's buffer and revision, checkpoints 250 ms
 after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
