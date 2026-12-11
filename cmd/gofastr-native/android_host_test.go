@@ -20,6 +20,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar = true
+	a.AndroidDocumentScan = true
 	a.BluetoothLE = true
 	a.OAuthRedirect, err = parseAndroidOAuthRedirect(testAndroidOAuthRedirect, a.URLScheme)
 	if err != nil {
@@ -45,7 +46,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "DeviceLocale", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "ScreenOrientation", "StatusBar", "SectionedLists", "SectionedLists$Api28"} {
+	for _, class := range []string{"DeviceLocation", "DeviceLocale", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "ScreenOrientation", "StatusBar", "SectionedLists", "SectionedLists$Api28", "DocumentScan", "DocumentScanPdf"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
