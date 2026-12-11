@@ -2,6 +2,7 @@
 package hostfiles
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
@@ -14,12 +15,23 @@ import (
 
 // TransferDocument imports or exports a bounded document at the selected path.
 func TransferDocument(path string, request nativeui.FileRequest) nativeui.FileResult {
+	return TransferDocumentWithCommit(path, request, nil)
+}
+
+// TransferDocumentWithCommit lets the host arbitrate the final rename of
+// a bounded export against cancellation.
+func TransferDocumentWithCommit(path string, request nativeui.FileRequest, commit func(func() error) error) nativeui.FileResult {
 	if pick := request.Pick; pick != nil {
 		if document := readPickedFile(path, *pick); document != nil {
 			return nativeui.FileResult{Status: nativeui.EffectCompleted, File: document}
 		}
-	} else if document := request.Export; document != nil && document.Validate() == nil && saveFile(path, document.Data) == nil {
-		return nativeui.FileResult{Status: nativeui.EffectCompleted}
+	} else if document := request.Export; document != nil && document.Validate() == nil {
+		switch err := saveFile(path, document.Data, commit); {
+		case err == nil:
+			return nativeui.FileResult{Status: nativeui.EffectCompleted}
+		case errors.Is(err, context.Canceled):
+			return nativeui.FileResult{Status: nativeui.EffectCancelled}
+		}
 	}
 	return nativeui.FileResult{Status: nativeui.EffectFailed}
 }
@@ -52,11 +64,11 @@ func readPickedFile(path string, pick files.Pick) *files.Document {
 	return document
 }
 
-func saveFile(path string, data []byte) error {
+func saveFile(path string, data []byte, commit func(func() error) error) error {
 	return writeFile(path, func(file *os.File) error {
 		_, err := file.Write(data)
 		return err
-	}, nil)
+	}, commit)
 }
 
 // writeFile writes beside the selected destination before replacing it,

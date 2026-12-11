@@ -64,14 +64,13 @@ type window struct {
 	afterRuns map[uintptr]func()
 	// painted runs once the next frame is painted; paintClock and
 	// paintHandler are the frame clock and the after-paint handler then.
-	painted        []func()
-	paintClock     uintptr
-	paintHandler   uint64
-	dialogs        map[uintptr]func(int)
-	nextDialog     uintptr
-	fileDialogs    map[uintptr]*gtkFileDialogPending
-	nativeDialogs  map[uintptr]*gtkNativeDialogPending
-	nextFileDialog uintptr
+	painted       []func()
+	paintClock    uintptr
+	paintHandler  uint64
+	dialogs       map[uintptr]func(int)
+	nextDialog    uintptr
+	fileDialogs   map[uintptr]*gtkFileDialogPending
+	nativeDialogs map[uintptr]*gtkNativeDialogPending
 	// reconciling is set while the window writes values into widgets,
 	// so their signals report no edits.
 	reconciling bool
@@ -169,10 +168,11 @@ var (
 	onDialogClose uintptr
 	// onPainted handles GdkFrameClock::after-paint for afterPaint.
 	onPainted uintptr
-	// onFileChosen handles GAsyncReadyCallback of gtk_file_dialog_open and
-	// gtk_file_dialog_save; onFileResponse handles GtkNativeDialog::response
+	// onFileOpened and onFileSaved handle the separate GtkFileDialog async
+	// operations. onFileResponse handles GtkNativeDialog::response
 	// for the GtkFileChooserNative fallback.
-	onFileChosen   uintptr
+	onFileOpened   uintptr
+	onFileSaved    uintptr
 	onFileResponse uintptr
 )
 
@@ -372,18 +372,15 @@ func makeHandlers() {
 			}
 		}
 	})
-	onFileChosen = purego.NewCallback(func(dialog, result, data uintptr) {
-		if w := current; w != nil {
-			w.finishGTKFileDialog(dialog, result, data)
-		} else if dialog != 0 {
-			gObjectUnref(dialog)
-		}
+	onFileOpened = purego.NewCallback(func(dialog, result, data uintptr) {
+		finishGTKFileDialog(dialog, result, data, gtkFileDialogOpenFinish)
+	})
+	onFileSaved = purego.NewCallback(func(dialog, result, data uintptr) {
+		finishGTKFileDialog(dialog, result, data, gtkFileDialogSaveFinish)
 	})
 	onFileResponse = purego.NewCallback(func(native, response, data uintptr) {
 		if w := current; w != nil {
 			w.finishGTKFileChooserNative(native, int32(response), data)
-		} else if native != 0 {
-			gObjectUnref(native)
 		}
 	})
 }

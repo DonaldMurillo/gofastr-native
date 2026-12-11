@@ -1,28 +1,33 @@
 package linux
 
 import (
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+// GTK can dispatch a callback after its window's application loop has stopped.
+var nextFileDialog atomic.Uintptr
+
 // gtkFileDialogPending tracks one in-flight GtkFileDialog async operation.
 type gtkFileDialogPending struct {
-	kind        fileDialogKind
+	owner       *window
+	id          uintptr
 	cancellable uintptr
 	parent      uintptr
 	done        func(path string, status nativeui.EffectStatus)
-	cancelled   bool
 }
 
 func (p *gtkFileDialogPending) Cancel() {
-	if p.cancelled {
+	cancellable := p.cancellable
+	if cancellable == 0 {
 		return
 	}
-	p.cancelled = true
-	if p.cancellable != 0 {
-		gCancellableCancel(p.cancellable)
-	}
+	delete(p.owner.fileDialogs, p.id)
+	p.cancellable = 0
+	gCancellableCancel(cancellable)
+	gObjectUnref(cancellable)
 }
 
 // gtkNativeDialogPending tracks one in-flight GtkFileChooserNative fallback.
@@ -174,34 +179,28 @@ func (w *window) openGTKFileDialog(parent uintptr, spec fileDialogSpec, done fun
 	}
 
 	cancellable := gCancellableNew()
-	w.nextFileDialog++
-	id := w.nextFileDialog
+	id := nextFileDialog.Add(1)
 	pending := &gtkFileDialogPending{
-		kind:        spec.Kind,
+		owner:       w,
+		id:          id,
 		cancellable: cancellable,
 		parent:      parent,
 		done:        done,
 	}
 	w.fileDialogs[id] = pending
 	if spec.Kind == fileDialogSave {
-		gtkFileDialogSave(dialog, parent, cancellable, onFileChosen, id)
+		gtkFileDialogSave(dialog, parent, cancellable, onFileSaved, id)
 	} else {
-		gtkFileDialogOpen(dialog, parent, cancellable, onFileChosen, id)
+		gtkFileDialogOpen(dialog, parent, cancellable, onFileOpened, id)
 	}
+	// GTK's GTask holds its own references to the dialog and cancellable.
+	gObjectUnref(dialog)
 	return pending
 }
 
-func (w *window) finishGTKFileDialog(dialog, result, data uintptr) {
-	pending := w.fileDialogs[data]
-	delete(w.fileDialogs, data)
-
+func finishGTKFileDialog(dialog, result, id uintptr, finish func(dialog, result, err uintptr) uintptr) {
 	var failure uintptr
-	var gFile uintptr
-	if pending != nil && pending.kind == fileDialogSave {
-		gFile = gtkFileDialogSaveFinish(dialog, result, uintptr(unsafe.Pointer(&failure)))
-	} else {
-		gFile = gtkFileDialogOpenFinish(dialog, result, uintptr(unsafe.Pointer(&failure)))
-	}
+	gFile := finish(dialog, result, uintptr(unsafe.Pointer(&failure)))
 
 	var path string
 	status := nativeui.EffectCancelled
@@ -225,19 +224,21 @@ func (w *window) finishGTKFileDialog(dialog, result, data uintptr) {
 		}
 		gErrorFree(failure)
 	}
-	gObjectUnref(dialog)
-
+	w := current
+	if w == nil {
+		return
+	}
+	pending := w.fileDialogs[id]
 	if pending == nil {
 		return
 	}
-	if pending.cancellable != 0 {
-		gObjectUnref(pending.cancellable)
-		pending.cancellable = 0
-	}
+	delete(w.fileDialogs, id)
+	gObjectUnref(pending.cancellable)
+	pending.cancellable = 0
 	if !w.closing && pending.parent != 0 && w.top() == pending.parent {
 		gtkWindowPresent(pending.parent)
 	}
-	if !pending.cancelled && pending.done != nil {
+	if pending.done != nil {
 		pending.done(path, status)
 	}
 }
@@ -266,8 +267,7 @@ func (w *window) openGTKFileChooserNative(parent uintptr, spec fileDialogSpec, d
 		}
 	}
 
-	w.nextFileDialog++
-	id := w.nextFileDialog
+	id := nextFileDialog.Add(1)
 	pending := &gtkNativeDialogPending{
 		id:     id,
 		native: native,
@@ -282,6 +282,9 @@ func (w *window) openGTKFileChooserNative(parent uintptr, spec fileDialogSpec, d
 
 func (w *window) finishGTKFileChooserNative(native uintptr, response int32, data uintptr) {
 	pending := w.nativeDialogs[data]
+	if pending == nil {
+		return
+	}
 	delete(w.nativeDialogs, data)
 
 	var path string
@@ -300,10 +303,6 @@ func (w *window) finishGTKFileChooserNative(native uintptr, response int32, data
 		}
 	}
 	gObjectUnref(native)
-
-	if pending == nil {
-		return
-	}
 	pending.native = 0
 	if !w.closing && pending.parent != 0 && w.top() == pending.parent {
 		gtkWindowPresent(pending.parent)
