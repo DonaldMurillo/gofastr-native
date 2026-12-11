@@ -102,6 +102,80 @@ func TestDesktopTextToSpeechAdmissionAndOutcomes(t *testing.T) {
 	}
 }
 
+func TestDesktopSpeechCannotRestartFromCancellation(t *testing.T) {
+	for _, renderer := range []string{"win32", "gpu"} {
+		t.Run(renderer, func(t *testing.T) {
+			definition := &ServiceRequest{ID: "device", Speech: &speech.Request{Operation: speech.Speak, Text: "Hello"}}
+			runtime, command := speechTestFixture(t, definition, func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+				if outcome.Status != EffectCancelled {
+					t.Errorf("continuation got %q, want cancelled", outcome.Status)
+				}
+				return Result{Service: definition}, nil
+			}, Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation:   SupportAvailable,
+					CapabilityEditor:       SupportAvailable,
+					CapabilityTextToSpeech: SupportAvailable,
+				},
+				Operations: map[Capability][]string{CapabilityTextToSpeech: {string(speech.Speak)}},
+			})
+			shown := admitService(t, runtime, command)
+			command.Kind, command.RequestID, command.ServiceID = "service-result", "cancelled", shown.ServiceID
+			command.ServiceResult = &ServiceResult{Status: EffectCancelled}
+			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind, command.ServiceID, command.ServiceResult = "complete", "", nil
+			reply := serviceCommand(t, t.Context(), runtime, command)
+			if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" ||
+				reply.Response == nil || reply.Response.Service != nil {
+				t.Fatalf("cancellation continuation must not admit playback: %+v", reply)
+			}
+			// The refusal must release the cancelled task so a new action can speak.
+			command.Kind, command.RequestID, command.Action = "action", "speak-again", "start"
+			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil || reply.ServiceID == "" || reply.ServiceID == shown.ServiceID {
+				t.Fatalf("new explicit action was not admitted: %+v", reply)
+			}
+		})
+	}
+}
+
+func TestUIKitSpeechRefusesAdvertisedOperations(t *testing.T) {
+	for _, request := range []speech.Request{{Operation: speech.Speak, Text: "Hello"}, {Operation: speech.Recognize}} {
+		t.Run(string(request.Operation), func(t *testing.T) {
+			refused := func(context.Context, Request, ServiceResult) (Result, error) {
+				t.Error("refused speech invoked its continuation")
+				return Result{}, nil
+			}
+			runtime, command := speechTestFixture(t, &ServiceRequest{ID: "device", Speech: &request}, refused,
+				Hello{Minimum: 1, Maximum: 1, Renderer: "uikit",
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation:        SupportAvailable,
+						CapabilityEditor:            SupportAvailable,
+						CapabilityTextToSpeech:      SupportAvailable,
+						CapabilitySpeechRecognition: SupportAvailable,
+					},
+					Operations: map[Capability][]string{
+						CapabilityTextToSpeech:      {string(speech.Speak)},
+						CapabilitySpeechRecognition: {string(speech.Recognize)},
+					},
+				})
+			command.Kind, command.RequestID, command.Action = "action", "start", "start"
+			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
+				t.Fatalf("UIKit speech must be refused: %+v", reply)
+			}
+		})
+	}
+}
+
 func TestDesktopSpeechRefusesRecognizeAndUnadvertisedRenderers(t *testing.T) {
 	baseCaps := func() map[Capability]Support {
 		return map[Capability]Support{

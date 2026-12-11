@@ -100,6 +100,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("unsupported", message)
 			return
 		}
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Text-to-speech requests require an explicit screen action.")
+			return
+		}
 	}
 	if definition.BackgroundJob != nil && session.contract.Renderer != "android" {
 		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")

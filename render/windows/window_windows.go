@@ -1769,10 +1769,14 @@ func (w *window) requestClose() {
 	w.checkClose(w.close, func() {})
 }
 
+func (w *window) busyForClose() bool {
+	return w.controller != nil && w.controller.Busy() && !w.controller.SpeakingText()
+}
+
 func (w *window) checkClose(proceed, cancelled func()) {
 	app := w.appWindows
 	multiWindowClose := app != nil && (app.quitting || app.secondary == w)
-	if w.closing || w.checkingClose || (multiWindowClose && w.controller.Busy() && !w.controller.SpeakingText()) {
+	if w.closing || w.checkingClose || (multiWindowClose && w.busyForClose()) {
 		cancelled()
 		return
 	}

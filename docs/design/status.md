@@ -1338,13 +1338,15 @@ the fixture's live list. NOT RUN in this window on Windows.
 
 Win32 and Windows GPU advertise `text-to-speech/v1` with the `speak` operation
 when a Windows SAPI5 voice is available; `speech-recognition/v1` remains
-unadvertised and refused. Synthesis runs off the UI thread through pure-Go
-SAPI5 COM (`ISpVoice`) with `SPF_IS_NOT_XML | SPF_ASYNC`, matches optional
-BCP 47 `Language` tags against installed SAPI5 voices (`unsupported` when no
-voice matches), and purges active playback with `SPF_PURGEBEFORESPEAK` on
-cancel, navigation, modal sheets, window close, or shutdown. Stale completions
-from inactive screens settle as `cancelled` without disturbing the current
-screen, draft, selection, or focus. See
+unadvertised and refused. An explicit screen action starts synthesis off the UI
+thread through pure-Go SAPI5 COM (`ISpVoice`) with `SPF_IS_NOT_XML | SPF_ASYNC`.
+The worker matches optional BCP 47 `Language` tags against installed SAPI5
+voices and returns `unsupported` if no voice matches. Cancellation purges
+active playback with `SPF_PURGEBEFORESPEAK` on navigation, modal sheets,
+minimizing or hiding the window, window close, or shutdown. The next utterance
+waits for the previous worker to release its voice. Stale completions from
+inactive screens settle as `cancelled` without disturbing the current screen,
+draft, selection, or focus. See
 [Windows foreground speech](../speech.md#windows-win32-and-gpu).
 
 Portable tests verify request validation, flag sanitization, purge-on-cancel,
@@ -3069,11 +3071,11 @@ exited before boot because it did not support the launcher's `-no-metrics`
 argument. Physical-device and accessibility acceptance are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
-single-utterance dictation through UIKit and native Android. UIKit requires both
-purpose strings for dictation and waits for authorization after an explicit
-action. Executable Swift checks cover the wire format, authorization, denial,
-cancellation and backgrounding with a mocked provider. iOS simulator and
-physical-device acceptance for snapshots and speech are **NOT RUN**.
+single-utterance dictation through native Android. The Go screen runtime
+refuses both speech operations for UIKit. Executable Swift checks cover the
+UIKit adapter's wire format, authorization, denial, cancellation and
+backgrounding with a mocked provider. iOS simulator and physical-device
+acceptance for snapshots and speech are **NOT RUN**.
 
 The [Notes integrations](../../examples/notes/docs/device-features.md) add reviewed shared
 imports, explicitly selected note widgets, and biometric-protected text notes.

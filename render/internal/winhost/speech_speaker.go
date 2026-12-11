@@ -16,8 +16,8 @@ func SpeechSpeaker(lifetime context.Context, workers *sync.WaitGroup, post func(
 }
 
 // SpeechSpeakerWith builds a DesktopServices.SpeakText handler around speak so
-// lifetime cancellation, WaitGroup accounting, and UI-thread posting are
-// portable and testable on every platform.
+// playback, lifetime cancellation, and UI-thread posting can be tested on
+// every platform. Each handler runs one utterance at a time.
 func SpeechSpeakerWith(
 	lifetime context.Context,
 	workers *sync.WaitGroup,
@@ -27,6 +27,7 @@ func SpeechSpeakerWith(
 	if speak == nil {
 		speak = SpeakText
 	}
+	playback := make(chan struct{}, 1)
 	return func(ctx context.Context, request speech.Request, answer func(nativeui.ServiceResult)) {
 		runCtx, cancel := context.WithCancel(ctx)
 		stop := func() bool { return false }
@@ -42,7 +43,22 @@ func SpeechSpeakerWith(
 			}
 			defer stop()
 			defer cancel()
-			outcome := SpeechOutcome(speak(runCtx, request))
+			// The preceding utterance must finish purging and releasing its voice.
+			var err error
+			select {
+			case <-runCtx.Done():
+				err = runCtx.Err()
+			case playback <- struct{}{}:
+				err = runCtx.Err()
+				if err == nil && lifetime != nil {
+					err = lifetime.Err()
+				}
+				if err == nil {
+					err = speak(runCtx, request)
+				}
+				<-playback
+			}
+			outcome := SpeechOutcome(err)
 			if post != nil {
 				post(func() { answer(outcome) })
 				return

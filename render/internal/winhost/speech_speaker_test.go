@@ -6,11 +6,63 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
+
+func TestSpeechSpeakerWaitsForCancelledPlaybackToReleaseVoice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, cancelFirst := context.WithCancel(t.Context())
+		var workers sync.WaitGroup
+		var started []string
+		var released bool
+		releaseVoice := make(chan struct{})
+		defer func() {
+			cancelFirst()
+			close(releaseVoice)
+		}()
+		speaker := SpeechSpeakerWith(t.Context(), &workers, nil, func(ctx context.Context, request speech.Request) error {
+			started = append(started, request.Text)
+			if request.Text == "First" {
+				<-ctx.Done()
+				<-releaseVoice
+				return ctx.Err()
+			}
+			if !released {
+				t.Error("second utterance started before the cancelled voice was released")
+			}
+			return nil
+		})
+		firstResult := make(chan nativeui.ServiceResult, 1)
+		speaker(first, speech.Request{Operation: speech.Speak, Text: "First"}, func(result nativeui.ServiceResult) { firstResult <- result })
+		synctest.Wait()
+		if len(started) != 1 || started[0] != "First" {
+			t.Fatalf("first utterance never started: %v", started)
+		}
+		cancelFirst()
+		synctest.Wait()
+
+		secondResult := make(chan nativeui.ServiceResult, 1)
+		speaker(t.Context(), speech.Request{Operation: speech.Speak, Text: "Second"}, func(result nativeui.ServiceResult) { secondResult <- result })
+		synctest.Wait()
+		if len(started) != 1 {
+			t.Fatalf("playback overlapped cancellation cleanup: %v", started)
+		}
+		// Let the first worker finish cleanup while the next one waits.
+		released = true
+		releaseVoice <- struct{}{}
+		workers.Wait()
+		if result := <-firstResult; result.Status != nativeui.EffectCancelled {
+			t.Fatalf("first result = %+v, want cancelled", result)
+		}
+		if result := <-secondResult; result.Status != nativeui.EffectCompleted || len(started) != 2 || started[1] != "Second" {
+			t.Fatalf("second playback did not finish: started=%v result=%+v", started, result)
+		}
+	})
+}
 
 func TestSpeechSpeakerLifetimeCancelWaitAndPost(t *testing.T) {
 	lifetime, cancelLifetime := context.WithCancel(context.Background())
