@@ -226,6 +226,41 @@ test('renderer live refresh sends current query, replaces only list rows, preser
   fixture.depart();
 });
 
+test('collection reads hide omitted progress and navigate before binding a different content kind', async () => {
+  const initial = list();
+  let reads = 0;
+  const fixture = await connected(async command => {
+    if (command.kind !== 'open') return {};
+    const screen = ++reads === 1
+      ? { list: { ...initial, rows: [{ id: 'keep', title: 'Updated note' }] } }
+      : { richText: [{ text: 'The collection is closed.' }] };
+    return { instance: 'fresh-' + reads, screen: { route: '/items', title: 'Notes', ...screen } };
+  }, {
+    list: initial,
+    openScreen: { route: '/items', title: 'Notes', progress: { label: 'Copying', value: 1, max: 2 } },
+    beforeRuntime(f) {
+      const link = f.document.createElement('a');
+      link.setAttribute('href', '/items');
+      link.setAttribute('data-gfw-refresh', '');
+      f.root.append(link);
+      f.refresh = link;
+    },
+  });
+  const progress = fixture.root.querySelector('[data-gfw-progress]');
+  fixture.refresh.click();
+  await flush();
+  assert.equal(progress.hidden, true);
+  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-1');
+  assert.ok(fixture.root.querySelector('[data-gfw-row="keep"]').textContent.includes('Updated note'));
+
+  fixture.refresh.click();
+  await flush();
+  assert.equal(fixture.root.dataset.gfwInstance, 'fresh-1');
+  assert.equal(fixture.navigations.at(-1)?.[0], '/items');
+  assert.ok(fixture.commands.some(command => command.kind === 'close' && command.instance === 'fresh-2'));
+  fixture.depart();
+});
+
 test('renderer aborts a long poll before navigation lifecycle commands, not after the watch resolves', async () => {
   let watchSignal;
   const fixture = await connected(async (command, _, signal) => {

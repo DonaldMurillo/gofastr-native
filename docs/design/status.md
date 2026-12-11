@@ -1312,23 +1312,27 @@ invalid capabilities.
   `"Show <label>"` / `"Hide <label>"`), re-masks on `visibilitychange`,
   `pagehide`, and navigation, excludes values from `sessionStorage` drafts,
   checkpoints, non-action commands, and HTML validation responses, and clears
-  and re-masks when an action succeeds or ends with an unknown outcome.
+  and re-masks when an action succeeds or its outcome cannot be confirmed.
 - `slider/v1` renders `<input type="range">` with `min`, `max`, `step`,
   clamping and snapping, a live `<output>` readout, `aria-label` and
   `aria-valuetext`, and disabled/busy gating during in-flight actions.
 - `progress/v1` renders a semantic `<progress>` bar (determinate with clamped
   `value`/`max` and summary text, or indeterminate with `value` omitted per the
-  HTML specification) that updates in place across action refreshes.
+  HTML specification). Action refreshes can add, update, or remove progress
+  above an open editor while preserving its buffer.
 - `rich-text/v1` renders coalesced literal text nodes and `<strong>` runs via
   DOM APIs without `innerHTML`, skips malformed span entries, and preserves
-  existing DOM nodes and selection on unchanged refreshes.
+  existing DOM nodes and selection on unchanged refreshes. A full screen
+  snapshot clears omitted progress and replaces the page if its content kind
+  changes.
 
 Node unit tests in `render/webview/form_controls_richtext.test.cjs`, Go
 HTTP/runtime Gallery integration tests in `render/webview/rendering_test.go`
-and `render/webview/webview_test.go`, and synthetic profile alignment checks in
-`cmd/gofastr-native` cover these behaviors. Interactive browser, WebView2,
-WKWebView, Android WebView visual checks, and screen-reader checks are
-**NOT RUN**.
+and `render/webview/webview_test.go`, headless Chromium refresh tests in
+`render/webview/refresh_browser_test.go`, and synthetic profile alignment
+checks in `cmd/gofastr-native` cover these behaviors. Interactive browser,
+WebView2, WKWebView, Android WebView visual checks, and screen-reader checks
+are **NOT RUN**.
 
 ### List reordering
 
