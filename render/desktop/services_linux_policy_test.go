@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1030,6 +1031,9 @@ func TestExecLinuxCommandDeadlineWithInheritedStdout(t *testing.T) {
 }
 
 func TestLinuxOpenURLCompletesWhileHandlerIsRunning(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux GIO desktop-entry dispatch")
+	}
 	gio, err := exec.LookPath("gio")
 	if err != nil {
 		t.Skip("gio unavailable")
