@@ -72,6 +72,13 @@ func TestClipboardImageRequiresMatchingOperation(t *testing.T) {
 					reply.ServiceID != "" || reply.Response.Service != nil {
 					t.Fatalf("unsupported operation was admitted: %+v", reply)
 				}
+				if request.Image != nil {
+					session := runtime.sessions[command.Instance]
+					rec := session.actions[command.RequestID]
+					if rec != nil && rec.response.Service != nil && rec.response.Service.Clipboard != nil && rec.response.Service.Clipboard.Image != nil {
+						t.Fatalf("unsupported write-image retained image bytes in action record: %+v", rec.response.Service.Clipboard)
+					}
+				}
 				// Replaying complete after an unsupported write-image still returns unsupported without retaining image bytes.
 				if reply := serviceCommand(t, ctx, runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" ||
 					reply.ServiceID != "" || reply.Response.Service != nil {
@@ -130,6 +137,14 @@ func TestAndroidClipboardImageAdmissionAndPrivacy(t *testing.T) {
 			admitted.Response.Service.Clipboard == nil || admitted.Response.Service.Clipboard.Image == nil ||
 			!bytes.Equal(admitted.Response.Service.Clipboard.Image.Data, content.Data) {
 			t.Fatalf("admitted write-image missing PNG bytes: %+v", admitted)
+		}
+		// Admitted write-image clears the retained Service payload from session.actions immediately.
+		session := runtime.sessions[opened.Instance]
+		if session == nil || session.actions[command.RequestID] == nil {
+			t.Fatalf("missing action record for %q", command.RequestID)
+		}
+		if rec := session.actions[command.RequestID]; rec.response.Service != nil {
+			t.Fatalf("admitted write-image retained service payload in action record: %+v", rec.response.Service)
 		}
 		// Duplicate complete while unresolved still returns the active service definition.
 		activeReplay := serviceCommand(t, ctx, runtime, command)

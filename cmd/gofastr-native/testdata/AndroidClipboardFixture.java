@@ -309,8 +309,21 @@ public class AndroidClipboardFixture {
         BufferedImage decodedWebp = ImageIO.read(new ByteArrayInputStream(transcodedFromWebp));
         check(decodedWebp != null && decodedWebp.getWidth() == 7 && decodedWebp.getHeight() == 5, "transcoded WebP dimensions mismatch");
 
-        // Corrupt, bad CRC, padded, truncated, oversized PNG, oversized dimensions, >4MiB stream, empty/null stream -> failed.
+        // Oversized JPEG and WebP must be rejected by inJustDecodeBounds without any full bitmap decode.
         byte[] oversizedJpeg = encodeJPEG(2049, 2, Color.GREEN);
+        BitmapFactory.fullDecodes = 0;
+        manager.clip = new ClipData(new String[]{"image/jpeg"}, new ClipData.Item(null, resolver.register("image/jpeg", oversizedJpeg), null));
+        expectImage(performSync(clipboard, readImage, owner), "failed", null);
+        check(BitmapFactory.fullDecodes == 0, "oversized JPEG triggered full bitmap decode: " + BitmapFactory.fullDecodes);
+
+        byte[] oversizedWebp = buildWebP("VP8 ", new byte[]{2, 0, 4, 9});
+        BitmapFactory.syntheticImages.put(Arrays.hashCode(oversizedWebp), new BufferedImage(2049, 2, BufferedImage.TYPE_INT_ARGB));
+        BitmapFactory.fullDecodes = 0;
+        manager.clip = new ClipData(new String[]{"image/webp"}, new ClipData.Item(null, resolver.register("image/webp", oversizedWebp), null));
+        expectImage(performSync(clipboard, readImage, owner), "failed", null);
+        check(BitmapFactory.fullDecodes == 0, "oversized WebP triggered full bitmap decode: " + BitmapFactory.fullDecodes);
+
+        // Corrupt, bad CRC, padded, truncated, oversized PNG, oversized dimensions, >4MiB stream, empty/null stream -> failed.
         byte[] fiveMiB = new byte[(5 << 20)];
         System.arraycopy(jpeg, 0, fiveMiB, 0, jpeg.length);
         for (byte[] badStream : new byte[][]{
@@ -701,6 +714,7 @@ public class AndroidClipboardFixture {
 
     private static final class BitmapFactory {
         static final Map<Integer, BufferedImage> syntheticImages = new HashMap<>();
+        static int fullDecodes;
         static final class Options {
             boolean inJustDecodeBounds;
             int outWidth, outHeight;
@@ -716,6 +730,7 @@ public class AndroidClipboardFixture {
                 opts.outHeight = image.getHeight();
                 if (opts.inJustDecodeBounds) return null;
             }
+            fullDecodes++;
             return new Bitmap(image);
         }
         static Bitmap decodeByteArray(byte[] data, int offset, int length) {
