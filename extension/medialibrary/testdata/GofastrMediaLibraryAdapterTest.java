@@ -12,6 +12,7 @@ import android.os.CancellationSignal;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -37,6 +39,19 @@ public final class GofastrMediaLibraryAdapterTest {
 
     public static void main(String[] args) throws Exception {
         Build.VERSION.SDK_INT = 34;
+        if (args.length != 0) {
+            switch (args[0]) {
+                case "MinimumAPIThumbnail": testMinimumAPIThumbnail(); break;
+                case "PermissionGroups": testSeparatePermissionGroups(); break;
+                case "NarrowingDuringReads": testNarrowingDuringStoreReads(); break;
+                case "SelectedItemRevalidation": testSelectedItemRevalidation(); break;
+                case "PickerFailures": testPickerWorkerFailuresAndCancellation(); break;
+                case "CursorBudget": testSkippedCursorRowsConsumeBudget(); break;
+                case "StagingQuota": testProcessWideStagingLimits(); break;
+                default: throw new AssertionError("Unknown case " + args[0]);
+            }
+            return;
+        }
         testCapabilityAndOperationAdvertisement();
         testResumedActivityGate();
         testPermissionPromptAndDenialFlow();
@@ -56,6 +71,11 @@ public final class GofastrMediaLibraryAdapterTest {
         boolean grantPartialOnly;
         Uri chooseResult;
         boolean chooseCancel;
+        boolean deferPicker;
+        boolean rejectWork;
+        boolean deferPost;
+        Consumer<Uri> pendingPicker;
+        Runnable pendingPost;
         Runnable deferredWork;
 
         FakeHost(Activity activity) {
@@ -69,6 +89,9 @@ public final class GofastrMediaLibraryAdapterTest {
 
         @Override
         public void execute(Runnable work) {
+            if (rejectWork) {
+                throw new IllegalStateException("private executor details");
+            }
             if (runAsync) {
                 deferredWork = work;
             } else {
@@ -79,7 +102,11 @@ public final class GofastrMediaLibraryAdapterTest {
         @Override
         public void post(Runnable work) {
             postCount.incrementAndGet();
-            work.run();
+            if (deferPost) {
+                pendingPost = work;
+            } else {
+                work.run();
+            }
         }
 
         @Override
@@ -99,6 +126,10 @@ public final class GofastrMediaLibraryAdapterTest {
 
         @Override
         public void choose(Intent intent, java.util.function.Consumer<Uri> picked) {
+            if (deferPicker) {
+                pendingPicker = picked;
+                return;
+            }
             if (chooseCancel) {
                 activity.getApplication().dispatchPaused(activity);
                 activity.getApplication().dispatchResumed(activity);
@@ -413,6 +444,382 @@ public final class GofastrMediaLibraryAdapterTest {
         String msg = res.optString("message", "");
         if (msg.contains("/storage") || msg.contains("DCIM") || msg.contains("secret.jpg")) {
             throw new AssertionError("path leaked into wire error message: " + msg);
+        }
+    }
+
+    private static final class Fixture {
+        final Application app = new Application();
+        final Activity activity;
+        final FakeHost host;
+        final GofastrMediaLibrary adapter = new GofastrMediaLibrary();
+
+        Fixture(ContentResolver resolver) throws IOException {
+            activity = newActivity(app, Files.createTempDirectory("ml-regression-").toFile(), resolver);
+            host = new FakeHost(activity);
+            adapter.capabilities(host);
+            app.dispatchResumed(activity);
+        }
+
+        JSONObject perform(JSONObject request) throws Exception {
+            return performSync(adapter, host, request);
+        }
+
+        void grant(String permission) {
+            activity.grantedPermissions.add(permission);
+        }
+
+        void selectPhotos() {
+            activity.grantedPermissions.remove(MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES);
+            grant(MediaLibraryPolicy.PERM_READ_MEDIA_VISUAL_USER_SELECTED);
+        }
+    }
+
+    private static JSONObject albums(String kind) throws Exception {
+        return new JSONObject().put("operation", "list-albums").put("kind", kind).put("maxAlbums", 5);
+    }
+
+    private static String firstAlbum(Fixture fixture) throws Exception {
+        return fixture.perform(albums("photo")).getJSONObject("result")
+                .getJSONArray("albums").getJSONObject(0).getString("id");
+    }
+
+    private static JSONObject browse(String albumId) throws Exception {
+        return new JSONObject().put("operation", "browse-album").put("albumId", albumId)
+                .put("kind", "photo").put("limit", 5);
+    }
+
+    private static String firstItem(Fixture fixture, String albumId) throws Exception {
+        return fixture.perform(browse(albumId)).getJSONObject("result")
+                .getJSONArray("items").getJSONObject(0).getString("id");
+    }
+
+    private static JSONObject thumbnail(String assetId) throws Exception {
+        return new JSONObject().put("operation", "thumbnail").put("assetId", assetId)
+                .put("maxDimension", 128).put("maxBytes", 4096);
+    }
+
+    private static JSONObject pick(int bytes) throws Exception {
+        return new JSONObject().put("operation", "pick-media").put("kind", "photo")
+                .put("maxItems", 1).put("maxItemBytes", bytes).put("maxTotalBytes", bytes);
+    }
+
+    private static JSONObject release(String assetId) throws Exception {
+        return new JSONObject().put("operation", "release").put("assetId", assetId);
+    }
+
+    private static void testMinimumAPIThumbnail() throws Exception {
+        int previous = Build.VERSION.SDK_INT;
+        Build.VERSION.SDK_INT = 24;
+        try {
+            ContentResolver resolver = sampleResolver();
+            resolver.streamBytes = SAMPLE_JPEG;
+            Fixture fixture = new Fixture(resolver);
+            fixture.grant(MediaLibraryPolicy.PERM_READ_EXTERNAL_STORAGE);
+            String item = firstItem(fixture, firstAlbum(fixture));
+            int encodes = android.util.Base64.encodes;
+            JSONObject thumbnail = fixture.perform(thumbnail(item)).getJSONObject("result").getJSONObject("thumbnail");
+            assertEq(java.util.Base64.getEncoder().encodeToString(SAMPLE_JPEG), thumbnail.getString("dataBase64"),
+                    "API 24 thumbnail exports standard padded Base64");
+            assertEq(encodes + 1, android.util.Base64.encodes, "API 24 thumbnail uses the Android encoder");
+        } finally {
+            Build.VERSION.SDK_INT = previous;
+        }
+    }
+
+    private static void testSeparatePermissionGroups() throws Exception {
+        String photo = MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES;
+        String video = MediaLibraryPolicy.PERM_READ_MEDIA_VIDEO;
+        List<String> queries = new ArrayList<>();
+        Fixture[] owner = new Fixture[1];
+        ContentResolver resolver = new ContentResolver() {
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order,
+                    CancellationSignal signal) {
+                boolean videoQuery = uri.toString().contains("/video/");
+                queries.add(videoQuery ? "video" : "photo");
+                if (videoQuery && !owner[0].activity.grantedPermissions.contains(video)) {
+                    throw new SecurityException("video collection is private");
+                }
+                return super.query(uri, projection, selection, args, order, signal);
+            }
+        };
+        resolver.imageRows.addAll(sampleResolver().imageRows);
+        resolver.videoRows.addAll(sampleResolver().videoRows);
+        Fixture fixture = new Fixture(resolver);
+        owner[0] = fixture;
+        fixture.grant(photo);
+
+        assertEq("completed", fixture.perform(albums("photo")).getString("status"), "photo-only access works");
+        queries.clear();
+        JSONObject mixed = fixture.perform(albums("mixed"));
+        assertEq("completed", mixed.getString("status"), "mixed request can read the granted collection");
+        assertEq("partial", mixed.getJSONObject("result").getString("access"), "mixed access is partial");
+        assertEq(Collections.singletonList("photo"), queries, "mixed request only queries the granted collection");
+
+        JSONObject status = fixture.perform(new JSONObject().put("operation", "access-status").put("kind", "video"));
+        assertEq("none", status.getJSONObject("result").getString("access"), "photo grant does not mark video asked");
+        fixture.host.autoGrantPermissions = true;
+        assertEq("completed", fixture.perform(albums("video")).getString("status"), "first video request can prompt");
+        assertEq(1, fixture.host.permissionRequests.get(), "one video permission prompt");
+    }
+
+    private static void testNarrowingDuringStoreReads() throws Exception {
+        Runnable[] onRead = {null};
+        ContentResolver resolver = new ContentResolver() {
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order,
+                    CancellationSignal signal) {
+                Cursor cursor = super.query(uri, projection, selection, args, order, signal);
+                if (onRead[0] != null) {
+                    onRead[0].run();
+                }
+                return cursor;
+            }
+
+            @Override
+            public android.graphics.Bitmap loadThumbnail(Uri uri, android.util.Size size, CancellationSignal signal)
+                    throws IOException {
+                onRead[0].run();
+                return super.loadThumbnail(uri, size, signal);
+            }
+        };
+        resolver.imageRows.addAll(sampleResolver().imageRows);
+        Fixture fixture = new Fixture(resolver);
+        String photo = MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES;
+        fixture.grant(photo);
+        String album = firstAlbum(fixture);
+
+        onRead[0] = fixture::selectPhotos;
+        assertEq("denied", fixture.perform(albums("photo")).getString("status"), "narrowed list is discarded");
+        assertEq("failed", fixture.perform(browse(album)).getString("status"), "old album handle was invalidated");
+
+        onRead[0] = null;
+        fixture.grant(photo);
+        String refreshedAlbum = firstAlbum(fixture);
+        onRead[0] = fixture::selectPhotos;
+        assertEq("denied", fixture.perform(browse(refreshedAlbum)).getString("status"), "narrowed page is discarded");
+
+        onRead[0] = null;
+        fixture.grant(photo);
+        String item = firstItem(fixture, firstAlbum(fixture));
+        onRead[0] = fixture::selectPhotos;
+        assertEq("denied", fixture.perform(thumbnail(item)).getString("status"), "narrowed thumbnail is discarded");
+        assertEq("failed", fixture.perform(thumbnail(item)).getString("status"), "old item handle was invalidated");
+
+        onRead[0] = null;
+        fixture.grant(photo);
+        fixture.grant(MediaLibraryPolicy.PERM_READ_MEDIA_VIDEO);
+        onRead[0] = fixture::selectPhotos;
+        assertEq("completed", fixture.perform(albums("video")).getString("status"),
+                "photo permission does not fence a video-only read");
+
+        onRead[0] = null;
+        fixture.grant(photo);
+        fixture.host.deferPost = true;
+        List<JSONObject> results = new ArrayList<>();
+        fixture.adapter.perform(fixture.host, albums("photo"), results::add);
+        fixture.selectPhotos();
+        fixture.host.pendingPost.run();
+        assertEq(1, results.size(), "queued result settles once");
+        assertEq("denied", results.get(0).getString("status"), "queued delivery rechecks permission");
+    }
+
+    private static void testSelectedItemRevalidation() throws Exception {
+        AtomicInteger loads = new AtomicInteger();
+        AtomicBoolean removeDuringLoad = new AtomicBoolean();
+        ContentResolver resolver = new ContentResolver() {
+            @Override
+            public android.graphics.Bitmap loadThumbnail(Uri uri, android.util.Size size, CancellationSignal signal)
+                    throws IOException {
+                loads.incrementAndGet();
+                if (removeDuringLoad.get()) {
+                    imageRows.clear();
+                }
+                return super.loadThumbnail(uri, size, signal);
+            }
+        };
+        resolver.imageRows.addAll(sampleResolver().imageRows);
+        Fixture fixture = new Fixture(resolver);
+        fixture.selectPhotos();
+        String item = firstItem(fixture, firstAlbum(fixture));
+        assertEq("completed", fixture.perform(thumbnail(item)).getString("status"), "selected row is readable");
+
+        resolver.imageRows.clear();
+        assertEq("denied", fixture.perform(thumbnail(item)).getString("status"), "removed row denied under same grant");
+        assertEq(1, loads.get(), "removed row denied before thumbnail load");
+
+        resolver.imageRows.addAll(sampleResolver().imageRows);
+        String selected = firstItem(fixture, firstAlbum(fixture));
+        removeDuringLoad.set(true);
+        assertEq("denied", fixture.perform(thumbnail(selected)).getString("status"),
+                "thumbnail discarded when selected row disappears during load");
+    }
+
+    private static void testPickerWorkerFailuresAndCancellation() throws Exception {
+        AtomicInteger typeReads = new AtomicInteger();
+        AtomicInteger nameReads = new AtomicInteger();
+        RuntimeException[] failure = {null};
+        Runnable[] afterType = {null};
+        ContentResolver resolver = new ContentResolver() {
+            @Override
+            public String getType(Uri uri) {
+                typeReads.incrementAndGet();
+                if (failure[0] != null) {
+                    throw failure[0];
+                }
+                if (afterType[0] != null) {
+                    afterType[0].run();
+                }
+                return super.getType(uri);
+            }
+
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
+                nameReads.incrementAndGet();
+                return super.query(uri, projection, selection, args, order);
+            }
+        };
+        resolver.streamBytes = SAMPLE_JPEG;
+        Fixture fixture = new Fixture(resolver);
+        Uri content = Uri.parse("content://picker/asset");
+        fixture.host.chooseResult = Uri.parse("file:///private.jpg");
+        assertEq("failed", fixture.perform(pick(4096)).getString("status"), "non-content picker URI refused");
+        assertEq(0, typeReads.get(), "invalid URI is rejected before metadata access");
+
+        fixture.host.chooseResult = content;
+        fixture.host.runAsync = true;
+        List<JSONObject> results = new ArrayList<>();
+        fixture.adapter.perform(fixture.host, pick(4096), results::add);
+        fixture.app.dispatchPaused(fixture.activity);
+        fixture.host.deferredWork.run();
+        assertEq(1, results.size(), "delayed picker work settles once");
+        assertEq("cancelled", results.get(0).getString("status"), "pause cancels queued picker");
+        assertEq(0, typeReads.get(), "cancelled picker worker never reads MIME");
+
+        fixture.app.dispatchResumed(fixture.activity);
+        fixture.host.deferPicker = true;
+        fixture.host.runAsync = false;
+        results.clear();
+        fixture.adapter.perform(fixture.host, pick(4096), results::add);
+        fixture.app.dispatchPaused(fixture.activity);
+        fixture.app.dispatchResumed(fixture.activity);
+        fixture.host.pendingPicker.accept(content);
+        assertEq(1, results.size(), "picker callback after owner resume cannot resettle the operation");
+        assertEq(0, typeReads.get(), "stale picker callback never reads MIME");
+        fixture.host.deferPicker = false;
+        fixture.host.runAsync = true;
+        results.clear();
+        fixture.adapter.perform(fixture.host, pick(4096), results::add);
+        afterType[0] = () -> fixture.app.dispatchPaused(fixture.activity);
+        fixture.host.deferredWork.run();
+        assertEq(1, results.size(), "cancellation during metadata settles once");
+        assertEq(0, nameReads.get(), "picker skips display name lookup after cancellation");
+        afterType[0] = null;
+
+        fixture.app.dispatchResumed(fixture.activity);
+        for (RuntimeException error : Arrays.asList(new IllegalStateException("private provider details"),
+                new SecurityException("content://picker/private-grant"))) {
+            failure[0] = error;
+            results.clear();
+            fixture.adapter.perform(fixture.host, pick(4096), results::add);
+            fixture.host.deferredWork.run();
+            assertEq(1, results.size(), "picker provider failure settles once");
+            boolean denied = error instanceof SecurityException;
+            assertEq(denied ? "denied" : "failed", results.get(0).getString("status"), "typed picker failure");
+            assertEq(denied ? "Access to selected media was denied." : "Selected media could not be inspected.",
+                    results.get(0).getString("message"), "picker errors omit private provider text");
+        }
+
+        failure[0] = null;
+        fixture.host.runAsync = false;
+        fixture.host.deferPicker = true;
+        fixture.host.rejectWork = true;
+        results.clear();
+        fixture.adapter.perform(fixture.host, pick(4096), results::add);
+        fixture.host.pendingPicker.accept(content);
+        fixture.host.pendingPicker.accept(content);
+        assertEq(1, results.size(), "late scheduling failure settles once");
+        assertEq("Media library work could not be scheduled.", results.get(0).getString("message"),
+                "scheduling failure omits executor details");
+        fixture.host.rejectWork = false;
+        fixture.host.deferPicker = false;
+        assertEq("completed", fixture.perform(pick(4096)).getString("status"), "picker recovers after failure");
+        fixture.perform(release(""));
+    }
+
+    private static void testSkippedCursorRowsConsumeBudget() throws Exception {
+        AtomicInteger visits = new AtomicInteger();
+        AtomicInteger videoQueries = new AtomicInteger();
+        ContentResolver resolver = new ContentResolver() {
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order,
+                    CancellationSignal signal) {
+                if (uri.toString().contains("/video/")) {
+                    videoQueries.incrementAndGet();
+                    return super.query(uri, projection, selection, args, order, signal);
+                }
+                return new Cursor(Collections.singletonList("_id"), Collections.emptyList()) {
+                    @Override public boolean moveToNext() { return visits.incrementAndGet() <= 5000; }
+                    @Override public boolean isNull(int index) { return true; }
+                };
+            }
+        };
+        Fixture fixture = new Fixture(resolver);
+        fixture.grant(MediaLibraryPolicy.PERM_READ_MEDIA_IMAGES);
+        fixture.grant(MediaLibraryPolicy.PERM_READ_MEDIA_VIDEO);
+        assertEq("completed", fixture.perform(albums("mixed")).getString("status"), "bounded scan completes");
+        assertEq(4096, visits.get(), "skipped rows consume the scan budget");
+        assertEq(0, videoQueries.get(), "scan budget is shared across collections");
+    }
+
+    private static void testProcessWideStagingLimits() throws Exception {
+        AtomicInteger streamSize = new AtomicInteger(1);
+        ContentResolver resolver = new ContentResolver() {
+            @Override public InputStream openInputStream(Uri uri) {
+                return new InputStream() {
+                    private int remaining = streamSize.get();
+                    @Override public int read() { return remaining-- > 0 ? 0 : -1; }
+                    @Override public int read(byte[] buffer, int offset, int length) {
+                        if (remaining == 0) {
+                            return -1;
+                        }
+                        int read = Math.min(length, remaining);
+                        remaining -= read;
+                        return read;
+                    }
+                };
+            }
+        };
+        Fixture fixture = new Fixture(resolver);
+        fixture.host.chooseResult = Uri.parse("content://picker/item");
+        try {
+            String first = null;
+            for (int i = 0; i < 16; i++) {
+                JSONObject result = fixture.perform(pick(1));
+                assertEq("completed", result.getString("status"), "item fits process staging quota");
+                if (i == 0) {
+                    first = result.getJSONObject("result").getJSONArray("items").getJSONObject(0).getString("id");
+                }
+            }
+            assertEq("failed", fixture.perform(pick(1)).getString("status"), "repeated picks hit cumulative item limit");
+            assertEq(1, fixture.perform(release(first)).getJSONObject("result").getInt("released"), "release one item");
+            assertEq("completed", fixture.perform(pick(1)).getString("status"), "release restores item quota");
+            fixture.perform(release(""));
+
+            int itemBytes = 64 << 20;
+            streamSize.set(itemBytes);
+            for (int i = 0; i < 3; i++) {
+                assertEq("completed", fixture.perform(pick(itemBytes)).getString("status"), "large item fits byte quota");
+            }
+            streamSize.set(itemBytes - 1);
+            assertEq("completed", fixture.perform(pick(itemBytes)).getString("status"), "leave one cache byte free");
+            streamSize.set(2);
+            assertEq("failed", fixture.perform(pick(2)).getString("status"), "second byte exceeds cumulative byte limit");
+            streamSize.set(1);
+            assertEq("completed", fixture.perform(pick(1)).getString("status"), "failed copy rolls back the byte quota");
+            assertEq("failed", fixture.perform(pick(1)).getString("status"), "cache is full at exact byte limit");
+        } finally {
+            fixture.perform(release(""));
         }
     }
 

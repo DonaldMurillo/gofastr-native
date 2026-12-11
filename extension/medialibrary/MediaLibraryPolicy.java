@@ -8,7 +8,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -19,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -71,6 +71,8 @@ final class MediaLibraryPolicy {
     static final int MAX_ITEMS = 16;
     static final long MAX_ITEM_BYTES = 64L << 20;
     static final long MAX_TOTAL_BYTES = 256L << 20;
+    static final int MAX_STAGED_ITEMS = MAX_ITEMS;
+    static final long MAX_STAGED_BYTES = MAX_TOTAL_BYTES;
     static final int MAX_ALBUMS = 64;
     static final int MAX_PAGE_SIZE = 32;
     static final int MAX_OFFSET = 10000;
@@ -83,6 +85,9 @@ final class MediaLibraryPolicy {
     private static final int COPY_BUFFER_BYTES = 64 * 1024;
     private static final int MAX_KNOWN_ALBUMS = 256;
     private static final int MAX_KNOWN_ITEMS = 512;
+    private static final int SCOPE_NONE = 0;
+    private static final int SCOPE_SELECTED = 1;
+    private static final int SCOPE_FULL = 2;
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private static final Set<String> PHOTO_MIMES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
@@ -109,6 +114,11 @@ final class MediaLibraryPolicy {
     @FunctionalInterface
     interface ThumbnailLoader {
         ThumbnailData load(StoreItemRef storeRef, StagedAsset staged, int maxDimension, int maxBytes) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface StoreItemAccess {
+        boolean contains(StoreItemRef item);
     }
 
     static final class PermissionSnapshot {
@@ -153,6 +163,24 @@ final class MediaLibraryPolicy {
             this.declaredReadExternal = declaredReadExternal;
             this.grantedReadExternal = grantedReadExternal;
             this.rationaleReadExternal = rationaleReadExternal;
+        }
+
+        private int scope(String kind) {
+            if (!contentResolverAvailable) {
+                return SCOPE_NONE;
+            }
+            if (sdkInt < 33) {
+                return grantedReadExternal ? SCOPE_FULL : SCOPE_NONE;
+            }
+            boolean full = KIND_PHOTO.equals(kind) ? grantedReadImages : grantedReadVideo;
+            if (full) {
+                return SCOPE_FULL;
+            }
+            return sdkInt >= 34 && grantedUserSelected ? SCOPE_SELECTED : SCOPE_NONE;
+        }
+
+        boolean canRead(String kind) {
+            return scope(kind) != SCOPE_NONE;
         }
     }
 
@@ -341,16 +369,14 @@ final class MediaLibraryPolicy {
         final String mediaType;
         final int width;
         final int height;
-        final int sizeBytes;
-        final String dataBase64;
+        final byte[] bytes;
 
-        ThumbnailResult(String assetId, String mediaType, int width, int height, int sizeBytes, String dataBase64) {
+        ThumbnailResult(String assetId, ThumbnailData data) {
             this.assetId = assetId;
-            this.mediaType = mediaType;
-            this.width = width;
-            this.height = height;
-            this.sizeBytes = sizeBytes;
-            this.dataBase64 = dataBase64;
+            this.mediaType = data.mediaType;
+            this.width = data.width;
+            this.height = data.height;
+            this.bytes = data.bytes;
         }
     }
 
@@ -364,6 +390,7 @@ final class MediaLibraryPolicy {
         final boolean hasMore;
         final ThumbnailResult thumbnail;
         final int released;
+        private BooleanSupplier publicationCheck;
 
         private Outcome(
                 String status,
@@ -425,6 +452,16 @@ final class MediaLibraryPolicy {
         static Outcome failed(String message) {
             return new Outcome("failed", message == null ? "" : message, "", "", null, null, false, null, 0);
         }
+
+        Outcome beforePublication(BooleanSupplier check) {
+            publicationCheck = check;
+            return this;
+        }
+
+        Outcome forPublication() {
+            return publicationCheck == null || publicationCheck.getAsBoolean()
+                    ? this : Outcome.denied("Media library permission was revoked.");
+        }
     }
 
     static final class OperationHandle {
@@ -438,7 +475,6 @@ final class MediaLibraryPolicy {
         volatile boolean pickerObservedPause;
         volatile boolean cancelled;
         private volatile Runnable onCancel;
-        private final List<File> inProgressBatch = new ArrayList<>();
 
         OperationHandle(long generation, String operation, Object owner, boolean awaitingPicker, Consumer<Outcome> callback) {
             this.generation = generation;
@@ -484,8 +520,9 @@ final class MediaLibraryPolicy {
     private final Map<String, String> knownAlbums = new LinkedHashMap<>();
     private final Map<String, StoreItemRef> knownStoreItems = new LinkedHashMap<>();
     private OperationHandle activeOperation;
-    private boolean observedGrant;
-    private boolean observedPrompt;
+    private final Set<String> observedPermissionGroups = new HashSet<>();
+    private final AtomicBoolean stagingInProgress = new AtomicBoolean();
+    private PermissionSnapshot lastPermissions;
     private boolean disposed;
 
     MediaLibraryPolicy(File stagingDir) {
@@ -562,36 +599,26 @@ final class MediaLibraryPolicy {
         return true;
     }
 
-    static String[] missingDeclaredPermissions(String requestedKind, PermissionSnapshot snapshot) {
-        if (snapshot == null || !isValidKind(requestedKind)) {
-            return new String[0];
-        }
+    synchronized String[] permissionsToPrompt(String kind, PermissionSnapshot snapshot) {
         List<String> needed = new ArrayList<>(3);
-        if (snapshot.sdkInt >= 34) {
-            if ((KIND_PHOTO.equals(requestedKind) || KIND_MIXED.equals(requestedKind))
-                    && snapshot.declaredReadImages && !snapshot.grantedReadImages) {
+        if (snapshot.sdkInt >= 33) {
+            if (matchesKind(kind, KIND_PHOTO) && snapshot.declaredReadImages
+                    && !snapshot.canRead(KIND_PHOTO)
+                    && !wasAsked(PERM_READ_MEDIA_IMAGES, snapshot.rationaleReadImages)) {
                 needed.add(PERM_READ_MEDIA_IMAGES);
             }
-            if ((KIND_VIDEO.equals(requestedKind) || KIND_MIXED.equals(requestedKind))
-                    && snapshot.declaredReadVideo && !snapshot.grantedReadVideo) {
+            if (matchesKind(kind, KIND_VIDEO) && snapshot.declaredReadVideo
+                    && !snapshot.canRead(KIND_VIDEO)
+                    && !wasAsked(PERM_READ_MEDIA_VIDEO, snapshot.rationaleReadVideo)) {
                 needed.add(PERM_READ_MEDIA_VIDEO);
             }
-            if (snapshot.declaredUserSelected && !snapshot.grantedUserSelected && !needed.isEmpty()) {
+            if (snapshot.sdkInt >= 34 && snapshot.declaredUserSelected
+                    && !snapshot.grantedUserSelected && !needed.isEmpty()) {
                 needed.add(PERM_READ_MEDIA_VISUAL_USER_SELECTED);
             }
-        } else if (snapshot.sdkInt == 33) {
-            if ((KIND_PHOTO.equals(requestedKind) || KIND_MIXED.equals(requestedKind))
-                    && snapshot.declaredReadImages && !snapshot.grantedReadImages) {
-                needed.add(PERM_READ_MEDIA_IMAGES);
-            }
-            if ((KIND_VIDEO.equals(requestedKind) || KIND_MIXED.equals(requestedKind))
-                    && snapshot.declaredReadVideo && !snapshot.grantedReadVideo) {
-                needed.add(PERM_READ_MEDIA_VIDEO);
-            }
-        } else {
-            if (snapshot.declaredReadExternal && !snapshot.grantedReadExternal) {
-                needed.add(PERM_READ_EXTERNAL_STORAGE);
-            }
+        } else if (snapshot.declaredReadExternal && !snapshot.grantedReadExternal
+                && !wasAsked(PERM_READ_EXTERNAL_STORAGE, snapshot.rationaleReadExternal)) {
+            needed.add(PERM_READ_EXTERNAL_STORAGE);
         }
         return needed.toArray(new String[0]);
     }
@@ -778,90 +805,76 @@ final class MediaLibraryPolicy {
         }
     }
 
-    synchronized void recordPermissionPrompted() {
-        observedPrompt = true;
+    synchronized void recordPermissionPrompted(String[] permissions) {
+        Collections.addAll(observedPermissionGroups, permissions);
+    }
+
+    private boolean wasAsked(String permission, boolean rationale) {
+        return rationale || observedPermissionGroups.contains(permission);
     }
 
     synchronized String classifyAccess(String requestedKind, PermissionSnapshot snapshot) {
         if (snapshot == null || !snapshot.contentResolverAvailable) {
-            knownAlbums.clear();
-            knownStoreItems.clear();
+            clearStoreHandles();
+            lastPermissions = null;
             return ACCESS_UNAVAILABLE;
         }
         if (!isValidKind(requestedKind)) {
             return ACCESS_UNAVAILABLE;
         }
+        if (lastPermissions != null && scopeNarrowed(KIND_MIXED, lastPermissions, snapshot)) {
+            clearStoreHandles();
+        }
+        lastPermissions = snapshot;
 
-        String level;
-        if (snapshot.sdkInt >= 34) {
-            boolean full;
-            boolean partial;
-            boolean rationale;
-            if (KIND_PHOTO.equals(requestedKind)) {
-                full = snapshot.grantedReadImages;
-                partial = snapshot.grantedUserSelected;
-                rationale = snapshot.rationaleReadImages;
-            } else if (KIND_VIDEO.equals(requestedKind)) {
-                full = snapshot.grantedReadVideo;
-                partial = snapshot.grantedUserSelected;
-                rationale = snapshot.rationaleReadVideo;
-            } else {
-                full = snapshot.grantedReadImages && snapshot.grantedReadVideo;
-                partial = snapshot.grantedUserSelected || snapshot.grantedReadImages || snapshot.grantedReadVideo;
-                rationale = snapshot.rationaleReadImages || snapshot.rationaleReadVideo;
-            }
-            if (full) {
-                level = ACCESS_FULL;
-            } else if (partial) {
-                level = ACCESS_PARTIAL;
-            } else if (observedGrant || observedPrompt || rationale) {
-                level = ACCESS_DENIED;
-            } else {
-                level = ACCESS_NONE;
-            }
-        } else if (snapshot.sdkInt == 33) {
-            boolean full;
-            boolean partial;
-            boolean rationale;
-            if (KIND_PHOTO.equals(requestedKind)) {
-                full = snapshot.grantedReadImages;
-                partial = false;
-                rationale = snapshot.rationaleReadImages;
-            } else if (KIND_VIDEO.equals(requestedKind)) {
-                full = snapshot.grantedReadVideo;
-                partial = false;
-                rationale = snapshot.rationaleReadVideo;
-            } else {
-                full = snapshot.grantedReadImages && snapshot.grantedReadVideo;
-                partial = snapshot.grantedReadImages || snapshot.grantedReadVideo;
-                rationale = snapshot.rationaleReadImages || snapshot.rationaleReadVideo;
-            }
-            if (full) {
-                level = ACCESS_FULL;
-            } else if (partial) {
-                level = ACCESS_PARTIAL;
-            } else if (observedGrant || observedPrompt || rationale) {
-                level = ACCESS_DENIED;
-            } else {
-                level = ACCESS_NONE;
-            }
-        } else {
+        if (snapshot.sdkInt < 33) {
             if (snapshot.grantedReadExternal) {
-                level = ACCESS_FULL;
-            } else if (observedGrant || observedPrompt || snapshot.rationaleReadExternal) {
-                level = ACCESS_DENIED;
-            } else {
-                level = ACCESS_NONE;
+                observedPermissionGroups.add(PERM_READ_EXTERNAL_STORAGE);
+                return ACCESS_FULL;
             }
+            return wasAsked(PERM_READ_EXTERNAL_STORAGE, snapshot.rationaleReadExternal) ? ACCESS_DENIED : ACCESS_NONE;
         }
 
-        if (ACCESS_FULL.equals(level) || ACCESS_PARTIAL.equals(level)) {
-            observedGrant = true;
-        } else {
-            knownAlbums.clear();
-            knownStoreItems.clear();
+        int photo = snapshot.scope(KIND_PHOTO);
+        int video = snapshot.scope(KIND_VIDEO);
+        boolean wantsPhoto = matchesKind(requestedKind, KIND_PHOTO);
+        boolean wantsVideo = matchesKind(requestedKind, KIND_VIDEO);
+        if (photo == SCOPE_FULL || (wantsPhoto && photo == SCOPE_SELECTED)) {
+            observedPermissionGroups.add(PERM_READ_MEDIA_IMAGES);
         }
-        return level;
+        if (video == SCOPE_FULL || (wantsVideo && video == SCOPE_SELECTED)) {
+            observedPermissionGroups.add(PERM_READ_MEDIA_VIDEO);
+        }
+        if ((!wantsPhoto || photo == SCOPE_FULL) && (!wantsVideo || video == SCOPE_FULL)) {
+            return ACCESS_FULL;
+        }
+        if ((wantsPhoto && photo != SCOPE_NONE) || (wantsVideo && video != SCOPE_NONE)) {
+            return ACCESS_PARTIAL;
+        }
+        if ((wantsPhoto && snapshot.declaredReadImages && !wasAsked(PERM_READ_MEDIA_IMAGES, snapshot.rationaleReadImages))
+                || (wantsVideo && snapshot.declaredReadVideo && !wasAsked(PERM_READ_MEDIA_VIDEO, snapshot.rationaleReadVideo))) {
+            return ACCESS_NONE;
+        }
+        return ((wantsPhoto && wasAsked(PERM_READ_MEDIA_IMAGES, snapshot.rationaleReadImages))
+                || (wantsVideo && wasAsked(PERM_READ_MEDIA_VIDEO, snapshot.rationaleReadVideo))) ? ACCESS_DENIED : ACCESS_NONE;
+    }
+
+    private static boolean scopeNarrowed(String kind, PermissionSnapshot before, PermissionSnapshot after) {
+        return after == null
+                || (matchesKind(kind, KIND_PHOTO) && before.scope(KIND_PHOTO) > after.scope(KIND_PHOTO))
+                || (matchesKind(kind, KIND_VIDEO) && before.scope(KIND_VIDEO) > after.scope(KIND_VIDEO));
+    }
+
+    private boolean canPublishRead(String kind, PermissionSnapshot before, Supplier<PermissionSnapshot> afterCheck) {
+        PermissionSnapshot after = afterCheck.get();
+        classifyAccess(kind, after);
+        return !scopeNarrowed(kind, before, after);
+    }
+
+    private Outcome guardPublication(
+            Outcome outcome, String kind, PermissionSnapshot before, Supplier<PermissionSnapshot> afterCheck) {
+        return afterCheck == null ? outcome
+                : outcome.beforePublication(() -> canPublishRead(kind, before, afterCheck));
     }
 
     OperationHandle beginOperation(String operation, boolean awaitingPicker, Consumer<Outcome> callback) {
@@ -907,17 +920,14 @@ final class MediaLibraryPolicy {
         }
     }
 
-    void markPickerReturned(OperationHandle handle) {
-        if (handle == null) {
-            return;
+    synchronized boolean markPickerReturned(OperationHandle handle) {
+        if (isInactive(handle) || !handle.awaitingPicker) {
+            return false;
         }
-        synchronized (this) {
-            if (activeOperation == handle) {
-                handle.awaitingPicker = false;
-                handle.awaitingSystemUi = false;
-                handle.pickerObservedPause = false;
-            }
-        }
+        handle.awaitingPicker = false;
+        handle.awaitingSystemUi = false;
+        handle.pickerObservedPause = false;
+        return true;
     }
 
     void onPickerCancelled(OperationHandle handle) {
@@ -925,7 +935,6 @@ final class MediaLibraryPolicy {
             return;
         }
         handle.invokeCancelAction();
-        deleteBatchFiles(handle);
         settle(handle, Outcome.cancelled("Media selection cancelled."));
     }
 
@@ -950,7 +959,6 @@ final class MediaLibraryPolicy {
             return;
         }
         handle.invokeCancelAction();
-        deleteBatchFiles(handle);
         settle(handle, outcome);
     }
 
@@ -980,118 +988,134 @@ final class MediaLibraryPolicy {
             return;
         }
         if (isInactive(handle)) {
-            deleteBatchFiles(handle);
             return;
         }
-        if (!stagingDir.exists() && !stagingDir.mkdirs() && !stagingDir.isDirectory()) {
-            settle(handle, Outcome.failed("Private media staging directory could not be created."));
+        if (!stagingInProgress.compareAndSet(false, true)) {
+            settle(handle, Outcome.failed("Previous media staging is still being cleaned up."));
             return;
+        }
+
+        List<File> targets = new ArrayList<>(sources.size());
+        Map<String, StagedAsset> batch = new LinkedHashMap<>();
+        Outcome outcome;
+        boolean committed = false;
+        try {
+            outcome = stageBatch(handle, requestedKind, maxItemBytes, maxTotalBytes, sources, targets, batch);
+            if (outcome.items != null) {
+                synchronized (this) {
+                    if (!isInactive(handle)) {
+                        stagedAssets.putAll(batch);
+                        committed = finishOperation(handle);
+                    }
+                }
+            }
+        } catch (SecurityException error) {
+            outcome = Outcome.denied("Access to selected media was denied.");
+        } catch (IOException | RuntimeException error) {
+            outcome = Outcome.failed("Selected media could not be staged.");
+        } finally {
+            if (!committed) {
+                for (File target : targets) {
+                    target.delete();
+                }
+            }
+            stagingInProgress.set(false);
+        }
+        if (committed) {
+            deliverOutcome(handle, outcome);
+        } else if (outcome.items == null) {
+            settle(handle, outcome);
+        }
+    }
+
+    private Outcome stageBatch(
+            OperationHandle handle,
+            String requestedKind,
+            long maxItemBytes,
+            long maxTotalBytes,
+            List<PickedSource> sources,
+            List<File> targets,
+            Map<String, StagedAsset> batch) throws IOException {
+        if (!stagingDir.isDirectory() && !stagingDir.mkdirs()) {
+            return Outcome.failed("Private media staging directory could not be created.");
+        }
+
+        // Count files still on disk, including any that could not be deleted.
+        File[] cached = stagingDir.listFiles();
+        if (cached == null) {
+            return Outcome.failed("Private media staging directory could not be read.");
+        }
+        long cacheBytesRemaining = MAX_STAGED_BYTES;
+        for (File file : cached) {
+            cacheBytesRemaining -= file.length();
+            if (cacheBytesRemaining <= 0) {
+                break;
+            }
+        }
+        if (cached.length > MAX_STAGED_ITEMS - sources.size() || cacheBytesRemaining <= 0) {
+            return Outcome.failed("Private media staging cache is full.");
         }
 
         List<MediaItem> items = new ArrayList<>(sources.size());
-        Map<String, StagedAsset> stagedBatch = new LinkedHashMap<>();
         byte[] buffer = new byte[COPY_BUFFER_BYTES];
-        long totalBytes = 0;
+        long totalBytes = 0L;
+        for (PickedSource source : sources) {
+            if (isInactive(handle)) {
+                return Outcome.cancelled("Media selection cancelled.");
+            }
+            if (source == null || source.opener == null) {
+                return Outcome.failed("Selected media item could not be opened.");
+            }
+            String mime = normalizeMediaType(source.mediaType);
+            String kind = classifyKind(mime);
+            if (!matchesKind(requestedKind, kind)) {
+                return Outcome.failed("Selected media type is not allowed.");
+            }
 
-        try {
-            for (PickedSource source : sources) {
-                if (isInactive(handle)) {
-                    rollbackBatch(handle, stagedBatch);
-                    settle(handle, Outcome.cancelled("Media selection cancelled."));
-                    return;
+            File target = File.createTempFile("stage-", ".tmp", stagingDir);
+            targets.add(target);
+            long itemBytes = 0;
+            try (InputStream in = source.opener.open(); FileOutputStream out = new FileOutputStream(target)) {
+                if (in == null) {
+                    return Outcome.failed("Selected media item could not be read.");
                 }
-                if (source == null || source.opener == null) {
-                    rollbackBatch(handle, stagedBatch);
-                    settle(handle, Outcome.failed("Selected media item could not be opened."));
-                    return;
-                }
-                String canonicalMime = normalizeMediaType(source.mediaType);
-                String itemKind = classifyKind(canonicalMime);
-                if (canonicalMime == null || !matchesKind(requestedKind, itemKind)) {
-                    rollbackBatch(handle, stagedBatch);
-                    settle(handle, Outcome.failed("Selected media type is not allowed."));
-                    return;
-                }
-
-                long token = sequence.incrementAndGet();
-                File target = new File(stagingDir, "stage-" + token + ".tmp");
-                trackBatchFile(handle, target);
-
-                long itemBytes = 0;
-                Outcome abortOutcome = null;
-                try (InputStream in = source.opener.open(); FileOutputStream out = new FileOutputStream(target)) {
-                    if (in == null) {
-                        abortOutcome = Outcome.failed("Selected media item could not be read.");
-                    } else {
-                        int read;
-                        while ((read = in.read(buffer)) != -1) {
-                            if (isInactive(handle)) {
-                                abortOutcome = Outcome.cancelled("Media selection cancelled.");
-                                break;
-                            }
-                            if (read == 0) {
-                                continue;
-                            }
-                            if (itemBytes > maxItemBytes - read) {
-                                abortOutcome = Outcome.failed("Selected media item exceeds the per-item byte limit.");
-                                break;
-                            }
-                            itemBytes += read;
-                            if (itemBytes > maxTotalBytes - totalBytes) {
-                                abortOutcome = Outcome.failed("Selected media exceeds the total byte limit.");
-                                break;
-                            }
-                            out.write(buffer, 0, read);
-                        }
-                        if (abortOutcome == null) {
-                            out.flush();
-                        }
+                while (!isInactive(handle)) {
+                    int read = in.read(buffer);
+                    if (isInactive(handle)) {
+                        return Outcome.cancelled("Media selection cancelled.");
                     }
-                }
-                if (abortOutcome != null) {
-                    rollbackBatch(handle, stagedBatch);
-                    settle(handle, abortOutcome);
-                    return;
-                }
-
-                if (itemBytes == 0) {
-                    rollbackBatch(handle, stagedBatch);
-                    settle(handle, Outcome.failed("Selected media item is empty."));
-                    return;
-                }
-
-                totalBytes += itemBytes;
-                String assetId = opaqueAssetId((source.sourceKey == null ? "" : source.sourceKey) + "#" + token);
-                String safeName = sanitizeName(source.displayName, canonicalMime);
-                int width = Math.max(0, source.width);
-                int height = Math.max(0, source.height);
-                long duration = KIND_PHOTO.equals(itemKind) ? 0L : Math.max(0L, source.durationMillis);
-                long createdAt = Math.max(0L, source.createdAtMillis);
-                stagedBatch.put(assetId, new StagedAsset(target, itemKind, canonicalMime));
-                items.add(new MediaItem(assetId, safeName, itemKind, canonicalMime, itemBytes, width, height, duration, createdAt));
-            }
-
-            boolean committed = false;
-            synchronized (this) {
-                if (!disposed && activeOperation == handle && !handle.isCancelled()) {
-                    stagedAssets.putAll(stagedBatch);
-                    handle.inProgressBatch.clear();
-                    committed = true;
+                    if (read == -1) {
+                        break;
+                    }
+                    if (itemBytes > maxItemBytes - read) {
+                        return Outcome.failed("Selected media item exceeds the per-item byte limit.");
+                    }
+                    itemBytes += read;
+                    if (itemBytes > maxTotalBytes - totalBytes) {
+                        return Outcome.failed("Selected media exceeds the total byte limit.");
+                    }
+                    if (itemBytes > cacheBytesRemaining - totalBytes) {
+                        return Outcome.failed("Private media staging cache is full.");
+                    }
+                    out.write(buffer, 0, read);
                 }
             }
-            if (!committed) {
-                rollbackBatch(handle, stagedBatch);
-                settle(handle, Outcome.cancelled("Media selection cancelled."));
-                return;
+
+            if (isInactive(handle)) {
+                return Outcome.cancelled("Media selection cancelled.");
             }
-            settle(handle, Outcome.pickCompleted(items));
-        } catch (SecurityException e) {
-            rollbackBatch(handle, stagedBatch);
-            settle(handle, Outcome.denied("Access to selected media was denied."));
-        } catch (Exception e) {
-            rollbackBatch(handle, stagedBatch);
-            settle(handle, Outcome.failed("Selected media could not be staged."));
+            if (itemBytes == 0) {
+                return Outcome.failed("Selected media item is empty.");
+            }
+            totalBytes += itemBytes;
+            String assetId = opaqueAssetId((source.sourceKey == null ? "" : source.sourceKey) + "#" + sequence.incrementAndGet());
+            batch.put(assetId, new StagedAsset(target, kind, mime));
+            items.add(new MediaItem(assetId, sanitizeName(source.displayName, mime), kind, mime, itemBytes,
+                    Math.max(0, source.width), Math.max(0, source.height),
+                    KIND_PHOTO.equals(kind) ? 0L : Math.max(0L, source.durationMillis),
+                    Math.max(0L, source.createdAtMillis)));
         }
+        return Outcome.pickCompleted(items);
     }
 
     void completeAccessStatus(OperationHandle handle, String requestedKind, PermissionSnapshot snapshot) {
@@ -1151,14 +1175,6 @@ final class MediaLibraryPolicy {
             return;
         }
 
-        if (afterCheck != null) {
-            String afterAccess = classifyAccess(requestedKind, afterCheck.get());
-            if (!ACCESS_FULL.equals(afterAccess) && !ACCESS_PARTIAL.equals(afterAccess)) {
-                settle(handle, Outcome.denied("Media library permission was revoked."));
-                return;
-            }
-            access = afterAccess;
-        }
         if (isInactive(handle)) {
             return;
         }
@@ -1171,7 +1187,7 @@ final class MediaLibraryPolicy {
                 }
                 String canonicalMime = normalizeMediaType(entry.mediaType);
                 String itemKind = classifyKind(canonicalMime);
-                if (canonicalMime == null || !matchesKind(requestedKind, itemKind)) {
+                if (!matchesKind(requestedKind, itemKind) || !before.canRead(itemKind)) {
                     continue;
                 }
                 String bucketKey = (entry.bucketKey == null || entry.bucketKey.isEmpty()) ? "default" : entry.bucketKey;
@@ -1199,6 +1215,14 @@ final class MediaLibraryPolicy {
             refreshed.put(acc.id, acc.bucketKey);
         }
 
+        if (isInactive(handle)) {
+            return;
+        }
+        if (afterCheck != null && !canPublishRead(requestedKind, before, afterCheck)) {
+            settle(handle, Outcome.denied("Media library permission was revoked."));
+            return;
+        }
+
         synchronized (this) {
             if (disposed || activeOperation != handle || handle.isCancelled()) {
                 return;
@@ -1211,7 +1235,7 @@ final class MediaLibraryPolicy {
                 knownAlbums.put(e.getKey(), e.getValue());
             }
         }
-        settle(handle, Outcome.listAlbums(access, albums));
+        settle(handle, guardPublication(Outcome.listAlbums(access, albums), requestedKind, before, afterCheck));
     }
 
     void completeBrowseAlbum(
@@ -1270,14 +1294,6 @@ final class MediaLibraryPolicy {
             return;
         }
 
-        if (afterCheck != null) {
-            String afterAccess = classifyAccess(requestedKind, afterCheck.get());
-            if (!ACCESS_FULL.equals(afterAccess) && !ACCESS_PARTIAL.equals(afterAccess)) {
-                settle(handle, Outcome.denied("Media library permission was revoked."));
-                return;
-            }
-            access = afterAccess;
-        }
         if (isInactive(handle)) {
             return;
         }
@@ -1291,7 +1307,7 @@ final class MediaLibraryPolicy {
                 }
                 String canonicalMime = normalizeMediaType(entry.mediaType);
                 String itemKind = classifyKind(canonicalMime);
-                if (canonicalMime == null || !matchesKind(requestedKind, itemKind)) {
+                if (!matchesKind(requestedKind, itemKind) || !before.canRead(itemKind)) {
                     continue;
                 }
                 String rowKey = entry.rowKey == null ? "" : entry.rowKey;
@@ -1335,6 +1351,14 @@ final class MediaLibraryPolicy {
             hasMore = end < filtered.size();
         }
 
+        if (isInactive(handle)) {
+            return;
+        }
+        if (afterCheck != null && !canPublishRead(requestedKind, before, afterCheck)) {
+            settle(handle, Outcome.denied("Media library permission was revoked."));
+            return;
+        }
+
         synchronized (this) {
             if (disposed || activeOperation != handle || handle.isCancelled()) {
                 return;
@@ -1347,7 +1371,7 @@ final class MediaLibraryPolicy {
                 knownStoreItems.put(e.getKey(), e.getValue());
             }
         }
-        settle(handle, Outcome.browseAlbum(access, page, hasMore));
+        settle(handle, guardPublication(Outcome.browseAlbum(access, page, hasMore), requestedKind, before, afterCheck));
     }
 
     void completeThumbnail(
@@ -1357,7 +1381,8 @@ final class MediaLibraryPolicy {
             int maxBytes,
             Supplier<PermissionSnapshot> beforeCheck,
             ThumbnailLoader loader,
-            Supplier<PermissionSnapshot> afterCheck) {
+            Supplier<PermissionSnapshot> afterCheck,
+            StoreItemAccess selectedItems) {
         if (handle == null) {
             return;
         }
@@ -1377,8 +1402,9 @@ final class MediaLibraryPolicy {
             settle(handle, Outcome.failed("Media item is not available; refresh the album items."));
             return;
         }
+        PermissionSnapshot before = null;
         if (storeRef != null) {
-            PermissionSnapshot before = beforeCheck == null ? null : beforeCheck.get();
+            before = beforeCheck == null ? null : beforeCheck.get();
             String access = classifyAccess(storeRef.kind, before);
             if (ACCESS_UNAVAILABLE.equals(access)) {
                 settle(handle, Outcome.unsupported("Media library is unavailable."));
@@ -1389,13 +1415,33 @@ final class MediaLibraryPolicy {
                 return;
             }
         }
+        if (storeRef != null && !hasStoreHandle(assetId, storeRef)) {
+            settle(handle, Outcome.denied("Media library permission was revoked."));
+            return;
+        }
         if (isInactive(handle)) {
             return;
         }
 
         ThumbnailData data;
         try {
+            if (storeRef != null && before.scope(storeRef.kind) == SCOPE_SELECTED
+                    && (selectedItems == null || !selectedItems.contains(storeRef))) {
+                throw new SecurityException();
+            }
+            if (isInactive(handle)) {
+                return;
+            }
             data = loader == null ? null : loader.load(storeRef, staged, maxDimension, maxBytes);
+            if (storeRef != null && afterCheck != null && !isInactive(handle)) {
+                PermissionSnapshot after = afterCheck.get();
+                classifyAccess(storeRef.kind, after);
+                if (scopeNarrowed(storeRef.kind, before, after)
+                        || (after.scope(storeRef.kind) == SCOPE_SELECTED
+                                && (selectedItems == null || !selectedItems.contains(storeRef)))) {
+                    throw new SecurityException();
+                }
+            }
         } catch (SecurityException e) {
             if (storeRef != null) {
                 clearStoreHandles();
@@ -1410,13 +1456,6 @@ final class MediaLibraryPolicy {
             return;
         }
 
-        if (storeRef != null && afterCheck != null) {
-            String afterAccess = classifyAccess(storeRef.kind, afterCheck.get());
-            if (!ACCESS_FULL.equals(afterAccess) && !ACCESS_PARTIAL.equals(afterAccess)) {
-                settle(handle, Outcome.denied("Media library permission was revoked."));
-                return;
-            }
-        }
         if (isInactive(handle)) {
             return;
         }
@@ -1431,14 +1470,12 @@ final class MediaLibraryPolicy {
             settle(handle, Outcome.failed("Media thumbnail exceeded bounds or was invalid."));
             return;
         }
-        String encoded = Base64.getEncoder().encodeToString(data.bytes);
-        settle(handle, Outcome.thumbnail(new ThumbnailResult(
-                assetId,
-                data.mediaType,
-                data.width,
-                data.height,
-                data.bytes.length,
-                encoded)));
+        Outcome outcome = Outcome.thumbnail(new ThumbnailResult(assetId, data));
+        settle(handle, storeRef == null ? outcome : guardPublication(outcome, storeRef.kind, before, afterCheck));
+    }
+
+    private synchronized boolean hasStoreHandle(String assetId, StoreItemRef ref) {
+        return knownStoreItems.get(assetId) == ref;
     }
 
     void completeRelease(OperationHandle handle, String assetId) {
@@ -1501,7 +1538,6 @@ final class MediaLibraryPolicy {
         }
         if (toCancel != null) {
             toCancel.invokeCancelAction();
-            deleteBatchFiles(toCancel);
             settle(toCancel, Outcome.cancelled("Media library operation cancelled on pause."));
         }
     }
@@ -1523,7 +1559,6 @@ final class MediaLibraryPolicy {
         }
         if (toCancel != null) {
             toCancel.invokeCancelAction();
-            deleteBatchFiles(toCancel);
             settle(toCancel, Outcome.cancelled("Media library operation cancelled on stop."));
         }
     }
@@ -1543,7 +1578,6 @@ final class MediaLibraryPolicy {
         }
         if (toCancel != null) {
             toCancel.invokeCancelAction();
-            deleteBatchFiles(toCancel);
             settle(toCancel, Outcome.cancelled("Media library operation cancelled because the activity closed."));
         }
     }
@@ -1564,7 +1598,6 @@ final class MediaLibraryPolicy {
         }
         if (toCancel != null) {
             toCancel.invokeCancelAction();
-            deleteBatchFiles(toCancel);
             settle(toCancel, Outcome.cancelled("Media library operation cancelled because the screen left."));
         }
     }
@@ -1593,7 +1626,6 @@ final class MediaLibraryPolicy {
         }
         if (toCancel != null) {
             toCancel.invokeCancelAction();
-            deleteBatchFiles(toCancel);
         }
         for (File file : stagedToDelete) {
             file.delete();
@@ -1634,43 +1666,27 @@ final class MediaLibraryPolicy {
         return disposed || activeOperation != handle || handle.isCancelled();
     }
 
-    private void trackBatchFile(OperationHandle handle, File file) {
-        synchronized (handle.inProgressBatch) {
-            handle.inProgressBatch.add(file);
+    // Called under the policy lock so staging commit and cancellation cannot race.
+    private boolean finishOperation(OperationHandle handle) {
+        if (disposed || activeOperation != handle || !handle.settled.compareAndSet(false, true)) {
+            return false;
         }
-    }
-
-    private void rollbackBatch(OperationHandle handle, Map<String, StagedAsset> stagedBatch) {
-        for (StagedAsset asset : stagedBatch.values()) {
-            asset.file.delete();
-        }
-        stagedBatch.clear();
-        deleteBatchFiles(handle);
-    }
-
-    private void deleteBatchFiles(OperationHandle handle) {
-        List<File> files;
-        synchronized (handle.inProgressBatch) {
-            files = new ArrayList<>(handle.inProgressBatch);
-            handle.inProgressBatch.clear();
-        }
-        for (File file : files) {
-            file.delete();
-        }
+        activeOperation = null;
+        return true;
     }
 
     private void settle(OperationHandle handle, Outcome outcome) {
-        if (handle == null || !handle.settled.compareAndSet(false, true)) {
-            return;
-        }
-        boolean deliver;
         synchronized (this) {
-            if (activeOperation == handle) {
-                activeOperation = null;
+            if (handle == null || (handle.cancelled && !"cancelled".equals(outcome.status))
+                    || !finishOperation(handle)) {
+                return;
             }
-            deliver = !disposed;
         }
-        if (deliver && handle.callback != null) {
+        deliverOutcome(handle, outcome);
+    }
+
+    private void deliverOutcome(OperationHandle handle, Outcome outcome) {
+        if (handle.callback != null) {
             handle.callback.accept(outcome);
         }
     }

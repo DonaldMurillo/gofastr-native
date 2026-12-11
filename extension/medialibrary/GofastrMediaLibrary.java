@@ -20,6 +20,7 @@ import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.util.Size;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -192,7 +193,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             return;
         }
         if (MediaLibraryPolicy.ACCESS_NONE.equals(access)) {
-            String[] missing = MediaLibraryPolicy.missingDeclaredPermissions(parsed.kind, before);
+            String[] missing = policy.permissionsToPrompt(parsed.kind, before);
             if (missing.length == 0) {
                 policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Media library read permission is not declared."));
                 return;
@@ -201,7 +202,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             try {
                 host.requestExtensionPermissions(missing, grants -> {
                     policy.setAwaitingSystemUi(handle, false);
-                    policy.recordPermissionPrompted();
+                    policy.recordPermissionPrompted(missing);
                     if (handle.isCancelled()) {
                         return;
                     }
@@ -242,12 +243,12 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         CancellationSignal signal = new CancellationSignal();
         handle.setCancelAction(signal::cancel);
         ContentResolver resolver = activity.getContentResolver();
-        host.execute(() -> policy.completeListAlbums(
+        executeOperation(host, policy, handle, () -> policy.completeListAlbums(
                 handle,
                 parsed.kind,
                 parsed.maxAlbums,
                 before,
-                () -> queryStoreEntries(resolver, parsed.kind, null, signal, handle),
+                () -> queryStoreEntries(resolver, parsed.kind, before, null, signal, handle),
                 () -> snapshotPermissions(activity)));
     }
 
@@ -266,14 +267,14 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         handle.setCancelAction(signal::cancel);
         MediaLibraryPolicy.PermissionSnapshot before = snapshotPermissions(activity);
         ContentResolver resolver = activity.getContentResolver();
-        host.execute(() -> policy.completeBrowseAlbum(
+        executeOperation(host, policy, handle, () -> policy.completeBrowseAlbum(
                 handle,
                 parsed.albumId,
                 parsed.kind,
                 parsed.limit,
                 parsed.offset,
                 before,
-                bucketKey -> queryStoreEntries(resolver, parsed.kind, bucketKey, signal, handle),
+                bucketKey -> queryStoreEntries(resolver, parsed.kind, before, bucketKey, signal, handle),
                 () -> snapshotPermissions(activity)));
     }
 
@@ -292,7 +293,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         handle.setCancelAction(signal::cancel);
         ContentResolver resolver = activity.getContentResolver();
         Context appContext = activity.getApplicationContext();
-        host.execute(() -> policy.completeThumbnail(
+        executeOperation(host, policy, handle, () -> policy.completeThumbnail(
                 handle,
                 parsed.assetId,
                 parsed.maxDimension,
@@ -300,7 +301,8 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 () -> snapshotPermissions(activity),
                 (storeRef, staged, maxDimension, maxBytes) ->
                         loadThumbnail(appContext, resolver, storeRef, staged, maxDimension, maxBytes, signal),
-                () -> snapshotPermissions(activity)));
+                () -> snapshotPermissions(activity),
+                storeRef -> isStoreItemVisible(resolver, storeRef, signal)));
     }
 
     private void performPickMedia(
@@ -314,31 +316,66 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         if (handle == null) {
             return;
         }
-        Intent pickerIntent = buildPickerIntent(activity, parsed.kind);
         try {
+            Intent pickerIntent = buildPickerIntent(activity, parsed.kind);
             host.choose(pickerIntent, uri -> {
-                policy.markPickerReturned(handle);
-                if (handle.isCancelled()) {
+                if (!policy.markPickerReturned(handle)) {
                     return;
                 }
                 if (uri == null) {
                     policy.onPickerCancelled(handle);
                     return;
                 }
-                ContentResolver resolver = activity.getContentResolver();
-                host.execute(() -> {
-                    MediaLibraryPolicy.PickedSource source = inspectPickedUri(resolver, uri);
-                    policy.stagePickedMedia(
-                            handle,
-                            parsed.kind,
-                            parsed.maxItems,
-                            parsed.maxItemBytes,
-                            parsed.maxTotalBytes,
-                            Collections.singletonList(source));
+                CancellationSignal signal = new CancellationSignal();
+                handle.setCancelAction(signal::cancel);
+                executeOperation(host, policy, handle, () -> {
+                    try {
+                        if (!"content".equals(uri.getScheme()) || uri.getAuthority() == null
+                                || uri.getAuthority().isEmpty()) {
+                            policy.failOperation(handle, MediaLibraryPolicy.Outcome.failed("Selected media URI is invalid."));
+                            return;
+                        }
+                        ContentResolver resolver = activity.getContentResolver();
+                        MediaLibraryPolicy.PickedSource source = inspectPickedUri(resolver, uri, signal, handle);
+                        if (!handle.isCancelled()) {
+                            policy.stagePickedMedia(
+                                    handle,
+                                    parsed.kind,
+                                    parsed.maxItems,
+                                    parsed.maxItemBytes,
+                                    parsed.maxTotalBytes,
+                                    Collections.singletonList(source));
+                        }
+                    } catch (SecurityException error) {
+                        policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Access to selected media was denied."));
+                    } catch (RuntimeException error) {
+                        policy.failOperation(handle, MediaLibraryPolicy.Outcome.failed("Selected media could not be inspected."));
+                    }
                 });
             });
         } catch (RuntimeException error) {
             policy.failOperation(handle, MediaLibraryPolicy.Outcome.failed("Media picker could not be opened."));
+        }
+    }
+
+    private static void executeOperation(
+            ExtensionHost host,
+            MediaLibraryPolicy policy,
+            MediaLibraryPolicy.OperationHandle handle,
+            Runnable operation) {
+        try {
+            host.execute(() -> {
+                if (handle.isCancelled()) {
+                    return;
+                }
+                try {
+                    operation.run();
+                } catch (RuntimeException error) {
+                    policy.failOperation(handle, MediaLibraryPolicy.Outcome.failed("Media library operation failed."));
+                }
+            });
+        } catch (RuntimeException error) {
+            policy.failOperation(handle, MediaLibraryPolicy.Outcome.failed("Media library work could not be scheduled."));
         }
     }
 
@@ -353,7 +390,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         if (handle == null) {
             return;
         }
-        host.execute(() -> policy.completeRelease(handle, parsed.assetId));
+        executeOperation(host, policy, handle, () -> policy.completeRelease(handle, parsed.assetId));
     }
 
     private static Intent buildPickerIntent(Activity activity, String kind) {
@@ -384,53 +421,52 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         return openDoc;
     }
 
-    private static MediaLibraryPolicy.PickedSource inspectPickedUri(ContentResolver resolver, Uri uri) {
-        String displayName = null;
+    private static MediaLibraryPolicy.PickedSource inspectPickedUri(
+            ContentResolver resolver, Uri uri, CancellationSignal signal, MediaLibraryPolicy.OperationHandle handle) {
+        if (handle.isCancelled()) {
+            return null;
+        }
         String mimeType = resolver.getType(uri);
-        int width = 0;
-        int height = 0;
-        long durationMillis = 0L;
-        long createdAtMillis = 0L;
+        if (handle.isCancelled()) {
+            return null;
+        }
+        String displayName = null;
         String[] projection = {OpenableColumns.DISPLAY_NAME};
-        try (Cursor cursor = resolver.query(uri, projection, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
+        try (Cursor cursor = resolver.query(uri, projection, null, null, null, signal)) {
+            if (!handle.isCancelled() && cursor != null && cursor.moveToFirst()) {
                 int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                if (!handle.isCancelled() && nameIndex >= 0 && !cursor.isNull(nameIndex)) {
                     displayName = cursor.getString(nameIndex);
                 }
             }
-        } catch (RuntimeException ignored) {
-            // Fall back to MIME-based default display name in policy.
         }
         return new MediaLibraryPolicy.PickedSource(
-                uri.toString(),
-                displayName,
-                mimeType,
-                width,
-                height,
-                durationMillis,
-                createdAtMillis,
-                () -> resolver.openInputStream(uri));
+                uri.toString(), displayName, mimeType, 0, 0, 0L, () -> resolver.openInputStream(uri));
     }
 
     private static List<MediaLibraryPolicy.StoreEntry> queryStoreEntries(
             ContentResolver resolver,
             String kind,
+            MediaLibraryPolicy.PermissionSnapshot permissions,
             String bucketKey,
             CancellationSignal signal,
             MediaLibraryPolicy.OperationHandle handle) {
         List<MediaLibraryPolicy.StoreEntry> entries = new ArrayList<>();
-        if (MediaLibraryPolicy.KIND_PHOTO.equals(kind) || MediaLibraryPolicy.KIND_MIXED.equals(kind)) {
-            queryCollection(
+        int remaining = MAX_SCANNED_ROWS;
+        if (MediaLibraryPolicy.matchesKind(kind, MediaLibraryPolicy.KIND_PHOTO)
+                && permissions.canRead(MediaLibraryPolicy.KIND_PHOTO)) {
+            remaining -= queryCollection(
                     resolver,
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     false,
                     bucketKey,
                     signal,
                     handle,
+                    remaining,
                     entries);
         }
-        if (MediaLibraryPolicy.KIND_VIDEO.equals(kind) || MediaLibraryPolicy.KIND_MIXED.equals(kind)) {
+        if (MediaLibraryPolicy.matchesKind(kind, MediaLibraryPolicy.KIND_VIDEO)
+                && permissions.canRead(MediaLibraryPolicy.KIND_VIDEO)) {
             queryCollection(
                     resolver,
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -438,21 +474,23 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                     bucketKey,
                     signal,
                     handle,
+                    remaining,
                     entries);
         }
         return entries;
     }
 
-    private static void queryCollection(
+    private static int queryCollection(
             ContentResolver resolver,
             Uri collectionUri,
             boolean video,
             String bucketKey,
             CancellationSignal signal,
             MediaLibraryPolicy.OperationHandle handle,
+            int rowLimit,
             List<MediaLibraryPolicy.StoreEntry> out) {
-        if (handle.isCancelled() || signal.isCanceled() || out.size() >= MAX_SCANNED_ROWS) {
-            return;
+        if (handle.isCancelled() || signal.isCanceled() || rowLimit <= 0) {
+            return 0;
         }
         String bucketIdCol = video
                 ? MediaStore.Video.VideoColumns.BUCKET_ID
@@ -500,9 +538,10 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         }
         String sortOrder = MediaStore.MediaColumns.DATE_MODIFIED + " DESC, " + MediaStore.MediaColumns._ID + " DESC";
 
+        int visited = 0;
         try (Cursor cursor = resolver.query(collectionUri, projection, selection, selectionArgs, sortOrder, signal)) {
             if (cursor == null) {
-                return;
+                return 0;
             }
             int idxId = cursor.getColumnIndex(MediaStore.MediaColumns._ID);
             int idxBucketId = cursor.getColumnIndex(bucketIdCol);
@@ -516,8 +555,9 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             int idxDateAdded = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED);
             int idxDateModified = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
 
-            while (cursor.moveToNext()) {
-                if (handle.isCancelled() || signal.isCanceled() || out.size() >= MAX_SCANNED_ROWS) {
+            while (visited < rowLimit && !handle.isCancelled() && !signal.isCanceled() && cursor.moveToNext()) {
+                visited++;
+                if (handle.isCancelled() || signal.isCanceled()) {
                     break;
                 }
                 if (idxId < 0 || cursor.isNull(idxId)) {
@@ -551,9 +591,28 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                         dateModifiedSec,
                         createdAtMillis));
             }
-        } catch (OperationCanceledException canceled) {
-            // Leave handle cancellation to settle via lifecycle cancel.
         }
+        return visited;
+    }
+
+    private static boolean isStoreItemVisible(
+            ContentResolver resolver, MediaLibraryPolicy.StoreItemRef storeRef, CancellationSignal signal) {
+        Uri uri = storeItemUri(storeRef);
+        String id = MediaStore.MediaColumns._ID;
+        try (Cursor cursor = resolver.query(uri, new String[]{id}, null, null, null, signal)) {
+            if (cursor == null || signal.isCanceled() || !cursor.moveToFirst()) {
+                return false;
+            }
+            int index = cursor.getColumnIndex(id);
+            return index >= 0 && !cursor.isNull(index) && storeRef.rowKey.equals(Long.toString(cursor.getLong(index)));
+        }
+    }
+
+    private static Uri storeItemUri(MediaLibraryPolicy.StoreItemRef storeRef) {
+        Uri baseUri = MediaLibraryPolicy.KIND_VIDEO.equals(storeRef.kind)
+                ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        return ContentUris.withAppendedId(baseUri, Long.parseLong(storeRef.rowKey));
     }
 
     private static MediaLibraryPolicy.ThumbnailData loadThumbnail(
@@ -622,16 +681,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             MediaLibraryPolicy.StoreItemRef storeRef,
             int maxDimension,
             CancellationSignal signal) throws IOException {
-        long rowId;
-        try {
-            rowId = Long.parseLong(storeRef.rowKey);
-        } catch (NumberFormatException error) {
-            throw new IOException("Invalid media store row identifier");
-        }
-        Uri baseUri = MediaLibraryPolicy.KIND_VIDEO.equals(storeRef.kind)
-                ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        Uri itemUri = ContentUris.withAppendedId(baseUri, rowId);
+        Uri itemUri = storeItemUri(storeRef);
 
         if (Build.VERSION.SDK_INT >= 29) {
             Bitmap loaded = resolver.loadThumbnail(itemUri, new Size(maxDimension, maxDimension), signal);
@@ -959,7 +1009,15 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 return;
             }
             JSONObject wire = encodeOutcome(outcome);
-            host.post(() -> target.accept(wire));
+            host.post(() -> {
+                MediaLibraryPolicy.Outcome publish;
+                try {
+                    publish = outcome == null ? null : outcome.forPublication();
+                } catch (RuntimeException error) {
+                    publish = MediaLibraryPolicy.Outcome.failed("Media library result could not be verified.");
+                }
+                target.accept(publish == outcome ? wire : encodeOutcome(publish));
+            });
         };
     }
 
@@ -1008,8 +1066,8 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 thumb.put("mediaType", outcome.thumbnail.mediaType);
                 thumb.put("width", outcome.thumbnail.width);
                 thumb.put("height", outcome.thumbnail.height);
-                thumb.put("sizeBytes", outcome.thumbnail.sizeBytes);
-                thumb.put("dataBase64", outcome.thumbnail.dataBase64);
+                thumb.put("sizeBytes", outcome.thumbnail.bytes.length);
+                thumb.put("dataBase64", Base64.encodeToString(outcome.thumbnail.bytes, Base64.NO_WRAP));
                 result.put("thumbnail", thumb);
             } else if (MediaLibraryPolicy.OP_PICK_MEDIA.equals(outcome.operation)) {
                 result.put("items", encodeItems(outcome.items));
