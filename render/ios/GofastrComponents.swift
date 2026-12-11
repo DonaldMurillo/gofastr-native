@@ -97,41 +97,17 @@ struct MobileProgress: Decodable, Equatable {
     let label: String
     let value: Int32
     let max: Int32
-    let indeterminate: Bool?
-
-    init(label: String, value: Int32, max: Int32, indeterminate: Bool? = nil) {
-        self.label = label
-        self.value = value
-        self.max = max
-        self.indeterminate = indeterminate
-    }
-
-    var isIndeterminate: Bool { indeterminate == true || max <= 0 }
-
-    var clampedValue: Int32 {
-        guard !isIndeterminate else { return 0 }
-        return Swift.max(0, Swift.min(value, max))
-    }
+    var clampedValue: Int32 { Swift.max(0, Swift.min(value, max)) }
 
     var clampedFraction: Float {
-        guard !isIndeterminate else { return 0 }
-        return Float(clampedValue) / Float(max)
+        max > 0 ? Float(clampedValue) / Float(max) : 0
     }
 
-    var percentage: Int {
-        guard !isIndeterminate else { return 0 }
-        return Int((Double(clampedFraction) * 100.0).rounded())
-    }
+    var percentage: Int { Int((Double(clampedFraction) * 100.0).rounded()) }
 
-    var detailText: String {
-        if isIndeterminate { return "In progress" }
-        return "\(clampedValue) of \(max) (\(percentage)%)"
-    }
+    var detailText: String { "\(clampedValue) of \(max) (\(percentage)%)" }
 
-    var accessibilityValueText: String {
-        if isIndeterminate { return "In progress" }
-        return "\(percentage)%, \(clampedValue) of \(max)"
-    }
+    var accessibilityValueText: String { "\(percentage)%, \(clampedValue) of \(max)" }
 }
 
 struct MobileField: Decodable {
@@ -364,7 +340,7 @@ struct MobileSecureFieldStore {
     mutating func setValue(_ value: String, for key: String) {
         guard editableKeys.contains(key) else { return }
         var current = entries[key] ?? Entry(value: "", revision: 0, masked: true)
-        if current.value != value {
+        if !current.value.utf8.elementsEqual(value.utf8) {
             nextRevision += 1
             current.value = value
             current.revision = nextRevision
@@ -419,7 +395,8 @@ struct MobileSecureFieldStore {
     mutating func clearAccepted(_ snapshot: [String: Entry]) -> Set<String> {
         var cleared = Set<String>()
         for (key, submitted) in snapshot {
-            if let current = entries[key], current.revision == submitted.revision, current.value == submitted.value {
+            if let current = entries[key], current.revision == submitted.revision,
+               current.value.utf8.elementsEqual(submitted.value.utf8) {
                 nextRevision += 1
                 entries[key] = Entry(value: "", revision: nextRevision, masked: true)
                 cleared.insert(key)

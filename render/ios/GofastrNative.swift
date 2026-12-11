@@ -177,6 +177,7 @@ final class MobileHost {
     }()
     private var connection = ""
     private var appEvents = false
+    private(set) var negotiatedCapabilities: Set<String>?
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -306,6 +307,9 @@ final class MobileHost {
                 self.finishHello(retry, negotiation: next, completion: completion)
             }
         } else {
+            if case .success(let reply) = result, reply.error == nil, let connection = reply.connection, !connection.isEmpty {
+                negotiatedCapabilities = Set(negotiation.capabilities.filter { $0.value == "available" }.keys)
+            }
             completion(result)
         }
     }
@@ -345,7 +349,7 @@ public final class GofastrNativeRenderer {
     private let startOutcome = StartOutcome()
     private var starting = true
     private var stopped = false
-    private var queuedRoutes: [(route: String, draftKey: String?)] = []
+    private var queuedRoutes: [String] = []
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var checkpointBatches: [UUID: MobileCheckpointBatch] = [:]
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -471,14 +475,18 @@ public final class GofastrNativeRenderer {
         let extensionCapabilities = MobileFileExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
             + MobileComponentExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
             + MobileServiceExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
+        let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
+        let available = host.negotiatedCapabilities ?? Set([
+            "navigation/v1", "editor/v1", "drafts/v1", "number-field/v1", "secure-text-field/v1",
+            "slider/v1", "progress/v1", "share/v1", "haptics/v1", "sheets/v1",
+            "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1",
+        ] + services + extensionCapabilities)
         let target = host.queue.sync { () -> MobileScreen? in
             guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
-            let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
-            let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "number-field/v1", "secure-text-field/v1", "slider/v1", "progress/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
             return MobileResponse.routeScreen(from: encoded, available: available)
         }
         guard let target else { return false }
-        if starting { queuedRoutes.append((route, target.form?.draft?.key)) }
+        if starting { queuedRoutes.append(route) }
         else { openRoute(route, draftKey: target.form?.draft?.key) }
         return true
     }
@@ -597,7 +605,7 @@ public final class GofastrNativeRenderer {
         starting = false
         let route = queuedRoutes.last
         queuedRoutes.removeAll()
-        if let target = route { openRoute(target.route, draftKey: target.draftKey) }
+        if let target = route { _ = openLocalRoute(target) }
     }
 
     private func openRoute(_ route: String, draftKey: String?) {
@@ -761,7 +769,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     deinit {
-        progressView?.stop()
         secureStore.clearAll()
     }
 
@@ -811,7 +818,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
             clearSecureFields()
         }
-        progressView?.stop()
         cancelWatch()
         attachmentList?.stop()
         componentViews?.dispose()
@@ -1440,7 +1446,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func closeSession() {
         guard !privacyRevoked else { return }
         clearSecureFields()
-        progressView?.stop()
         componentViews?.dispose()
         guard !hasUncertainEditor, !busy else { return }
         cancelWatch()
@@ -1455,7 +1460,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
         clearSecureFields()
-        progressView?.stop()
         suspendReads()
         pendingCheckpoint?.cancel()
         pendingCheckpoint = nil
@@ -1511,7 +1515,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func suspendReads(preservePermissionPrompts: Bool = false) {
         guard isViewLoaded else { return }
         remaskSecureFields()
-        progressView?.stop()
         cancelWatch()
         attachmentList?.stop()
         if preservePermissionPrompts { componentViews?.suspendForPermissionPrompts() }
@@ -2161,7 +2164,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func perform(_ action: String, extraValues: [String: String] = [:]) {
+    func perform(_ action: String, extraValues: [String: String] = [:]) {
         guard !navigationBlocked, !listLoading, presentedViewController == nil else { return }
         cancelWatch()
         actionValues = extraValues
@@ -2182,10 +2185,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.report(error, editor: reply.editor)
                     return
                 }
-                if case .success(let reply) = result, reply.error == nil {
+                if case .success(let reply) = result, reply.error == nil || reply.response != nil {
                     self.clearAcceptedSecureFields(secureSnapshot)
                 }
-                self.complete(request)
+                self.complete(request, secureSnapshot: secureSnapshot)
             }
             return
         }
@@ -2312,7 +2315,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1) {
+    private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1,
+                          secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil) {
         checkpointDeferral.begin()
         send("complete", extra: ["requestId": request]) { [weak self] result in
             guard let self else { return }
@@ -2324,6 +2328,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
+            if reply.response != nil, let secureSnapshot {
+                self.clearAcceptedSecureFields(secureSnapshot)
+            }
             if reply.error?.code == "stale" || (reply.error == nil && reply.revision != self.bufferRevision) {
                 guard remainingReads > 0 else {
                     self.finishForeground(foregroundID) {
@@ -2333,7 +2340,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     }
                     return
                 }
-                self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1)
+                self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1,
+                              secureSnapshot: secureSnapshot)
                 return
             }
             self.editor = reply.editor
