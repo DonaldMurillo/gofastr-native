@@ -138,6 +138,28 @@ and up to 16 KiB of plain text. AppKit renders these from the screen
 snapshot. Quick Look integration and audio playback remain outside the
 AppKit preview support.
 
+### Secondary windows on AppKit
+
+AppKit negotiates `secondary-windows/v1` in `hello` and downgrades cleanly by
+omitting `secondary-windows/v1` if an older Go runtime rejects it. A screen
+action with a registered literal `Action.WindowRoute` opens a top-level
+`NSWindow` with its own `nativeui` connection, navigation stack, draft editing
+buffer, busy state, modal sheets, file panels, and focus (`NSWindow.title` and
+`initialFirstResponder`). Up to 8 secondary windows may be open at once;
+invoking the same route brings the existing window forward (deminiaturizing it
+if minimized) without creating a duplicate connection. Reaching the cap or
+opening an unregistered route reports an error without leaking a window or
+connection.
+
+Closing a secondary window with unsaved edits prompts only that window's leave
+dialog (`Keep Draft`, `Keep Editing`, or `Discard Changes`), sends
+`disconnect` for its connection on close, and leaves the primary window and
+other secondary windows running. Closing the primary window (or quitting the
+app) walks open secondary windows through their unsaved-edit leave prompts
+first before checking the primary window and stopping Go; choosing Keep Editing
+on any window cancels the close. The Go menu's Back shortcut (`Cmd-[`) targets
+whichever window is currently key.
+
 ## Windows: Win32 controls
 
 `render/windows` is written in Go and calls the app package directly in
@@ -222,7 +244,7 @@ the window thread, in the order they were made.
 ### Secondary windows on Win32
 
 Use a screen action with `WindowRoute` to open a registered literal route.
-The action takes no Go handler. Win32 shows it after negotiating
+The action takes no Go handler. Win32 and AppKit show it after negotiating
 `secondary-windows/v1`. Other renderers omit the action.
 
 ```go

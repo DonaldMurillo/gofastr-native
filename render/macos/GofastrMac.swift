@@ -30,9 +30,16 @@ public struct GofastrMacBackend {
 // The subset of the nativeui wire format this renderer draws. The decoder
 // ignores fields it does not use.
 
+struct MacContract: Decodable {
+    let version: Int
+    let renderer: String
+    let capabilities: [String: String]
+}
+
 struct MacReply: Decodable {
     let version: Int
     let connection: String?
+    let contract: MacContract?
     let instance: String?
     let revision: Int?
     let screen: MacScreen?
@@ -194,6 +201,7 @@ struct MacAction: Decodable {
     let label: String
     let icon: String?
     let primary: Bool?
+    let windowRoute: String?
 }
 
 struct MacList: Decodable {
@@ -559,12 +567,17 @@ private final class MacSheetLayer {
 /// item opened from it. Backend calls run on one serial queue; AppKit work
 /// stays on the main thread.
 public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDelegate {
+    let role: MacWindowRole
+    private var ownedCoordinator: MacWindowCoordinator?
+    private weak var parentCoordinator: MacWindowCoordinator?
+    var coordinator: MacWindowCoordinator? { ownedCoordinator ?? parentCoordinator }
     private let backend: GofastrMacBackend
     private let filePanel: MacFilePanel
     private let services: MacDesktopServices
     private let share: MacShare
     private let isForeground: (NSWindow) -> Bool
-    private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
+    private let hooks: MacWindowHooks
+    private let queue: DispatchQueue
     private var window: NSWindow!
     private let split = NSSplitViewController()
     private let sidebar = MacSidebarController()
@@ -574,6 +587,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var detailItem: NSSplitViewItem!
     private var tabs: [MacTab] = []
     private var connection = ""
+    private(set) var secondaryWindowsEnabled = false
+    private var started = false
     private var contentSession: MacSession?
     private var detailStack: [MacSession] = []
     private var sheets: [MacSheetLayer] = []
@@ -597,9 +612,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
     private var waiting: (() -> Void)?
+    private var checkingClose = false
     private var closing = false
     private var windowClosed = false
+    private var stopped = false
     private var dataDirectory = ""
+    private var initialTitle = ""
     private var retiredSheets: [MacSession] = []
     private var serviceRetry: (session: MacSession, settle: () -> Void)?
 
@@ -608,62 +626,59 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices(),
-         share: MacShare = MacShare(), isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
+         share: MacShare = MacShare(), isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow },
+         hooks: MacWindowHooks? = nil) {
+        var resolvedHooks = hooks ?? MacWindowHooks()
+        if hooks == nil {
+            resolvedHooks.services = services
+            resolvedHooks.isForeground = isForeground
+        }
+        self.role = .primary
         self.backend = backend
         self.filePanel = filePanel
         self.services = services
         self.share = share
         self.isForeground = isForeground
+        self.hooks = resolvedHooks
+        self.queue = DispatchQueue(label: "dev.gofastr.macos.backend.primary")
         super.init()
+        self.ownedCoordinator = MacWindowCoordinator(primary: self, backend: backend, hooks: resolvedHooks)
+    }
+
+    init(role: MacWindowRole, coordinator: MacWindowCoordinator, backend: GofastrMacBackend,
+         filePanel: MacFilePanel, services: MacDesktopServices, share: MacShare, hooks: MacWindowHooks) {
+        self.role = role
+        self.parentCoordinator = coordinator
+        self.backend = backend
+        self.filePanel = filePanel
+        self.services = services
+        self.share = share
+        self.isForeground = hooks.isForeground
+        self.hooks = hooks
+        self.queue = DispatchQueue(label: "dev.gofastr.macos.backend.secondary.\(UUID().uuidString)")
+        super.init()
+    }
+
+    var isStarted: Bool { started }
+    var isClosingOrClosed: Bool { closing || windowClosed }
+    var isBusy: Bool { busy }
+    var hasUnsavedEdits: Bool { anyDirty }
+    var blocksAppClose: Bool { busy || previewActive || checkingClose || (window != nil && alertWindow.attachedSheet != nil) }
+    var dataDirectoryPath: String { dataDirectory }
+    var appTitle: String { initialTitle }
+    var hostWindow: NSWindow? { window }
+    var secondaryWindowRenderers: [GofastrMacRenderer] { coordinator?.secondaries.map(\.renderer) ?? [] }
+
+    func ownsWindow(_ candidate: NSWindow?) -> Bool {
+        guard let candidate else { return false }
+        return candidate === window || sheets.contains { $0.window === candidate }
     }
 
     /// Opens the window and starts the backend with its data in directory.
     public func start(directory: String, title: String) {
         dataDirectory = directory
-        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sidebarItem.minimumThickness = 170
-        sidebarItem.maximumThickness = 260
-        let contentItem = NSSplitViewItem(contentListWithViewController: content)
-        contentItem.minimumThickness = 260
-        detailItem = NSSplitViewItem(viewController: detail)
-        detailItem.minimumThickness = 360
-        split.addSplitViewItem(sidebarItem)
-        split.addSplitViewItem(contentItem)
-        split.addSplitViewItem(detailItem)
-        sidebarItem.isCollapsed = true
-        split.splitView.autosaveName = "GofastrColumns"
-
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
-        window.title = title
-        window.minSize = NSSize(width: 640, height: 420)
-        window.delegate = self
-        window.isReleasedWhenClosed = false
-        window.contentViewController = split
-        window.setContentSize(NSSize(width: 1040, height: 660))
-        let toolbar = NSToolbar(identifier: "GofastrToolbar")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
-        window.titlebarSeparatorStyle = .automatic
-        if !window.setFrameUsingName("GofastrMain") { window.center() }
-        window.setFrameAutosaveName("GofastrMain")
-
-        sidebar.onSelect = { [weak self] tab in self?.openTab(tab) }
-        content.onOpen = { [weak self] row in self?.select(row) }
-        content.onSelectRows = { [weak self] rows in self?.selectionChanged(rows) }
-        content.onLoadMore = { [weak self] in self?.loadMore(.content) }
-        detail.onLoadMore = { [weak self] in self?.loadMore(.detail) }
-        content.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .content) }
-        detail.onOpen = { [weak self] row in self?.push(row) }
-        detail.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .detail) }
-        detail.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .detail) }
-        content.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .content) }
-        connectMedia(content)
-        connectMedia(detail)
+        initialTitle = title
+        buildWindow(title: title, autosave: true, anchorWindow: nil)
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
@@ -686,39 +701,185 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
 
+    func startSecondary(directory: String, route: String, title: String, anchorWindow: NSWindow?,
+                        ready: @escaping (Result<Void, Error>) -> Void) {
+        dataDirectory = directory
+        initialTitle = title
+        buildWindow(title: title, autosave: false, anchorWindow: anchorWindow)
+        content.placeholder("Opening…")
+        detail.placeholder("No Selection")
+        busy = true
+        sendHello { result, advertisedSecondary in
+            self.busy = false
+            guard !self.windowClosed else {
+                return ready(.failure(MacFailure(message: "The window closed before opening.")))
+            }
+            switch result {
+            case .success(let reply) where reply.error == nil:
+                let negotiated = advertisedSecondary && (reply.contract?.capabilities["secondary-windows/v1"] ?? "available") == "available"
+                self.connection = reply.connection ?? ""
+                self.secondaryWindowsEnabled = negotiated
+                guard negotiated, !self.connection.isEmpty else {
+                    return ready(.failure(MacFailure(message: "Secondary windows are unavailable in this app.")))
+                }
+                self.open(route, failed: { message in
+                    ready(.failure(MacFailure(message: message)))
+                }) { session in
+                    guard !self.windowClosed else {
+                        self.close(session)
+                        return ready(.failure(MacFailure(message: "The window closed before opening.")))
+                    }
+                    self.started = true
+                    self.showContent(session)
+                    ready(.success(()))
+                }
+            case .success(let reply):
+                ready(.failure(MacFailure(message: reply.error?.message ?? "Couldn’t open this window.")))
+            case .failure(let error):
+                ready(.failure(error))
+            }
+        }
+    }
+
+    func presentReadyWindow() {
+        guard !windowClosed, let window else { return }
+        if let target = content.initialFocusView {
+            window.initialFirstResponder = target
+            window.makeFirstResponder(target)
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func activateWindow() {
+        guard !windowClosed, let window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func buildWindow(title: String, autosave: Bool, anchorWindow: NSWindow?) {
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem.minimumThickness = 170
+        sidebarItem.maximumThickness = 260
+        let contentItem = NSSplitViewItem(contentListWithViewController: content)
+        contentItem.minimumThickness = 260
+        detailItem = NSSplitViewItem(viewController: detail)
+        detailItem.minimumThickness = 360
+        split.addSplitViewItem(sidebarItem)
+        split.addSplitViewItem(contentItem)
+        split.addSplitViewItem(detailItem)
+        sidebarItem.isCollapsed = true
+        if autosave { split.splitView.autosaveName = "GofastrColumns" }
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.title = title
+        window.minSize = NSSize(width: 640, height: 420)
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 1040, height: 660))
+        let toolbar = NSToolbar(identifier: autosave ? "GofastrToolbar" : "GofastrSecondaryToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .automatic
+        if autosave {
+            if !window.setFrameUsingName("GofastrMain") { window.center() }
+            window.setFrameAutosaveName("GofastrMain")
+        } else if let anchorWindow {
+            let origin = anchorWindow.cascadeTopLeft(from: .zero)
+            window.cascadeTopLeft(from: origin)
+        } else {
+            window.center()
+        }
+
+        sidebar.onSelect = { [weak self] tab in self?.openTab(tab) }
+        content.onOpen = { [weak self] row in self?.select(row) }
+        content.onSelectRows = { [weak self] rows in self?.selectionChanged(rows) }
+        content.onLoadMore = { [weak self] in self?.loadMore(.content) }
+        detail.onLoadMore = { [weak self] in self?.loadMore(.detail) }
+        content.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .content) }
+        detail.onOpen = { [weak self] row in self?.push(row) }
+        detail.onRowAction = { [weak self] row, action in self?.perform(action.id, extra: ["row": row.id ?? ""], from: .detail) }
+        detail.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .detail) }
+        content.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .content) }
+        connectMedia(content)
+        connectMedia(detail)
+    }
+
     /// Stops the backend. The host calls it when the app terminates.
     public func stop() {
-        if Thread.isMainThread { cancelWindowShare() }
+        guard role == .primary, !stopped else { return }
+        stopped = true
+        if Thread.isMainThread {
+            cancelWindowShare()
+            ownedCoordinator?.closeAllSecondariesImmediately()
+            disconnectConnection(sync: !busy)
+        }
+        ownedCoordinator?.waitForPendingDisconnects()
         queue.sync { try? backend.stop() }
     }
 
     /// Asks an unsaved editor before the app quits. The host returns this
     /// from applicationShouldTerminate.
     public func shouldTerminate() -> NSApplication.TerminateReply {
-        guard !busy else { return .terminateCancel }
-        if windowClosed { return .terminateNow }
-        guard !previewActive else { return .terminateCancel }
-        guard anyDirty else { return .terminateNow }
-        leaveAll({ NSApp.reply(toApplicationShouldTerminate: true) },
-                 cancelled: { NSApp.reply(toApplicationShouldTerminate: false) })
+        if windowClosed, ownedCoordinator?.secondaries.isEmpty != false { return .terminateNow }
+        guard !blocksAppClose, ownedCoordinator?.hasBusyOrBlockedSecondary != true,
+              ownedCoordinator?.isClosingAll != true else { return .terminateCancel }
+        guard anyDirty || ownedCoordinator?.hasAnyDirtySecondary == true else { return .terminateNow }
+        if let coordinator = ownedCoordinator {
+            coordinator.requestPrimaryClose(proceed: {
+                self.closing = true
+                self.hooks.replyTerminate(true)
+            }, cancelled: {
+                self.hooks.replyTerminate(false)
+            })
+            return .terminateLater
+        }
+        leaveAll({ self.hooks.replyTerminate(true) },
+                 cancelled: { self.hooks.replyTerminate(false) })
         return .terminateLater
     }
 
-    private func connect(root: String) {
+    private func sendHello(done: @escaping (Result<MacReply, Error>, Bool) -> Void) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
-                            "sharing/v1": "available"]
+                            "sharing/v1": "available", "secondary-windows/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
         command(["kind": "hello", "hello": hello]) { result in
+            if case .success(let reply) = result,
+               reply.error?.message == "nativeui: invalid capability \"secondary-windows/v1\"" {
+                var legacyCapabilities = capabilities
+                legacyCapabilities.removeValue(forKey: "secondary-windows/v1")
+                let legacyHello = hello.merging(["capabilities": legacyCapabilities]) { _, legacy in legacy }
+                self.command(["kind": "hello", "hello": legacyHello]) { legacyResult in
+                    done(legacyResult, false)
+                }
+                return
+            }
+            done(result, true)
+        }
+    }
+
+    private func connect(root: String) {
+        sendHello { result, advertisedSecondary in
             self.busy = false
             switch result {
             case .success(let reply) where reply.error == nil:
                 self.connection = reply.connection ?? ""
-                self.open(root, failed: { self.content.placeholder($0) }) { self.showContent($0) }
+                self.secondaryWindowsEnabled = advertisedSecondary &&
+                    (reply.contract?.capabilities["secondary-windows/v1"] ?? "available") == "available"
+                self.open(root, failed: { self.content.placeholder($0) }) {
+                    self.started = true
+                    self.showContent($0)
+                }
             case .success(let reply):
                 self.content.placeholder(reply.error?.message ?? "Couldn’t start.")
             case .failure(let error):
@@ -731,11 +892,33 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func installGoMenu() {
         guard let main = NSApp.mainMenu, main.item(withTitle: "Go") == nil else { return }
         let menu = NSMenu(title: "Go")
-        let back = menu.addItem(withTitle: "Back", action: #selector(goBack(_:)), keyEquivalent: "[")
+        let back = menu.addItem(withTitle: "Back", action: #selector(goBackFromMenu(_:)), keyEquivalent: "[")
         back.target = self
         let item = NSMenuItem(title: "Go", action: nil, keyEquivalent: "")
         item.submenu = menu
         main.insertItem(item, at: min(2, main.items.count))
+    }
+
+    @objc private func goBackFromMenu(_ sender: Any?) {
+        let target = ownedCoordinator?.activeRenderer(for: NSApp.keyWindow) ?? self
+        target.goBack(sender)
+    }
+
+    func openSecondaryWindow(route: String, ready: ((Result<GofastrMacRenderer, Error>) -> Void)? = nil) {
+        guard let coordinator else {
+            let error = MacFailure(message: "Secondary windows are unavailable in this app.")
+            if let ready { ready(.failure(error)) } else { fail(error) }
+            return
+        }
+        coordinator.openSecondary(route: route, requestedBy: self) { [weak self] result in
+            if let ready {
+                ready(result)
+                return
+            }
+            if case .failure(let error) = result, let self, !self.windowClosed {
+                self.fail(MacFailure(message: "Could not open the second window. " + error.localizedDescription))
+            }
+        }
     }
 
     // MARK: Commands
@@ -804,7 +987,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Runs the request kept while busy, once nothing else is running.
     private func runWaiting() {
         guard !busy else { return }
-        if windowClosed { NSApp.terminate(nil); return }
+        if windowClosed {
+            if role == .primary { hooks.terminate() }
+            return
+        }
         for session in retiredSheets { close(session) }
         retiredSheets.removeAll()
         guard let next = waiting else { return }
@@ -842,6 +1028,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         window.title = screen.title
         window.subtitle = screen.prompt ?? ""
         content.show(session)
+        if let target = content.initialFocusView {
+            window.initialFirstResponder = target
+        }
         // A screen without a list has nothing to open beside it: it takes
         // the content column alone, unless it has opened something there.
         detailItem.isCollapsed = screen.list == nil && detailStack.isEmpty
@@ -1291,12 +1480,21 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func confirmLeave(_ session: MacSession, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
         let words = MacLeavePrompt(session.screen.form?.draft)
+        let hasDraft = session.screen.form?.draft != nil
+        let finish: (String) -> Void = { choice in
+            if choice.isEmpty { return cancelled() }
+            self.choose(session, choice, proceed: proceed, cancelled: cancelled)
+        }
+        if let askLeave = hooks.askLeave {
+            askLeave(alertWindow, words, hasDraft, finish)
+            return
+        }
         let alert = NSAlert()
         alert.messageText = words.title
         alert.informativeText = words.message
         // A form without a draft has nothing to keep: only stay or discard.
         var choices: [String] = []
-        if session.screen.form?.draft != nil {
+        if hasDraft {
             alert.addButton(withTitle: words.keepDraft)
             choices.append("keep")
         }
@@ -1307,8 +1505,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         alert.beginSheetModal(for: alertWindow) { answer in
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = choices.indices.contains(index) ? choices[index] : ""
-            if choice.isEmpty { return cancelled() }
-            self.choose(session, choice, proceed: proceed, cancelled: cancelled)
+            finish(choice)
         }
     }
 
@@ -1346,6 +1543,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func perform(_ action: String, extra: [String: String], from column: MacColumn) {
         guard !busy, !windowClosed, allowsInteraction(in: column), let session = session(column) else { return }
+        if extra["row"] == nil,
+           let screenAction = session.screen.actions?.first(where: { $0.id == action }),
+           let route = screenAction.windowRoute, !route.isEmpty {
+            openSecondaryWindow(route: route)
+            return
+        }
         if session.needsActionRenewal, serviceRetry?.session !== session,
            session.editor?.pending != true, session.editor?.unknown != true {
             return renewActionSession(session, in: column) { self.perform(action, extra: extra, from: column) }
@@ -1854,6 +2057,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func fail(_ error: Error) {
+        if let presentError = hooks.presentError {
+            presentError(window != nil ? alertWindow : nil, error.localizedDescription)
+            return
+        }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Couldn’t Finish"
@@ -2070,27 +2277,142 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     // MARK: Window
 
-    public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !busy, !previewActive else { return false }
-        guard !closing, anyDirty else { return true }
-        leaveAll {
-            self.closing = true
-            self.setDetail([])
-            self.window.close()
+    func checkLeaveBeforeClose(proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+        guard !blocksAppClose else {
+            cancelled()
+            return
         }
-        return false
+        guard anyDirty else {
+            proceed()
+            return
+        }
+        checkingClose = true
+        leaveAll({
+            self.checkingClose = false
+            proceed()
+        }, cancelled: {
+            self.checkingClose = false
+            cancelled()
+        })
     }
 
-    public func windowWillClose(_ notification: Notification) {
+    func closeAfterLeaveApproved() {
+        closing = true
+        for layer in sheets.reversed() {
+            layer.window.sheetParent?.endSheet(layer.window)
+        }
+        window?.close()
+        if !windowClosed {
+            tearDownWindow(syncDisconnect: !busy)
+        }
+    }
+
+    func forceCloseAndDisconnect(sync: Bool) {
+        closing = true
+        for layer in sheets.reversed() {
+            layer.window.sheetParent?.endSheet(layer.window)
+        }
+        window?.orderOut(nil)
+        window?.close()
+        if !windowClosed {
+            tearDownWindow(syncDisconnect: sync)
+        }
+    }
+
+    private func disconnectConnection(sync: Bool) {
+        guard secondaryWindowsEnabled, !connection.isEmpty else {
+            connection = ""
+            return
+        }
+        let conn = connection
+        connection = ""
+        let sessions = [contentSession].compactMap { $0 } + detailStack + sheets.flatMap(\.stack)
+        var payloads: [[String: Any]] = []
+        for session in sessions {
+            session.checkpoint?.cancel()
+            session.checkpoint = nil
+            if session.isForm, let left = session.leftAt, session.revision != left {
+                payloads.append([
+                    "version": 1,
+                    "connection": conn,
+                    "kind": "checkpoint",
+                    "instance": session.instance,
+                    "revision": session.revision,
+                    "values": session.values,
+                ])
+            }
+        }
+        payloads.append(["version": 1, "connection": conn, "kind": "disconnect"])
+        let sendAll = { [backend] in
+            for payload in payloads {
+                guard let data = try? JSONSerialization.data(withJSONObject: payload) else { continue }
+                _ = try? backend.command(String(decoding: data, as: UTF8.self))
+            }
+        }
+        if sync {
+            queue.sync(execute: sendAll)
+        } else if let coordinator {
+            coordinator.trackPendingDisconnect(on: queue, work: sendAll)
+        } else {
+            queue.async(execute: sendAll)
+        }
+    }
+
+    private func tearDownWindow(syncDisconnect: Bool) {
+        guard !windowClosed else { return }
         windowClosed = true
         waiting = nil
-        filePanel.ownerLost(window)
+        searchWork?.cancel()
+        searchWork = nil
+        if let window { filePanel.ownerLost(window) }
         cancelWindowShare()
         if serviceRetry != nil {
             serviceRetry = nil
             busy = false
         }
-        if !busy { NSApp.terminate(nil) }
+        if role == .primary {
+            ownedCoordinator?.closeAllSecondariesImmediately()
+        }
+        disconnectConnection(sync: syncDisconnect)
+        for session in [contentSession].compactMap({ $0 }) + detailStack + sheets.flatMap(\.stack) + retiredSheets {
+            session.checkpoint?.cancel()
+            session.checkpoint = nil
+        }
+        contentSession = nil
+        detailStack = []
+        sheets = []
+        retiredSheets = []
+        window?.delegate = nil
+        window?.toolbar?.delegate = nil
+        window?.toolbar = nil
+        window?.contentViewController = nil
+        if role == .secondary {
+            parentCoordinator?.secondaryDidClose(self)
+        } else if !busy {
+            hooks.terminate()
+        }
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if closing { return true }
+        guard !blocksAppClose else { return false }
+        if role == .primary, let coordinator = ownedCoordinator {
+            guard !coordinator.hasBusyOrBlockedSecondary, !coordinator.isClosingAll else { return false }
+            guard !coordinator.secondaries.isEmpty || anyDirty else { return true }
+            coordinator.requestPrimaryClose(proceed: {
+                self.closeAfterLeaveApproved()
+            }, cancelled: {})
+            return false
+        }
+        guard anyDirty else { return true }
+        checkLeaveBeforeClose(proceed: {
+            self.closeAfterLeaveApproved()
+        }, cancelled: {})
+        return false
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        tearDownWindow(syncDisconnect: !busy)
     }
 
     public func windowDidMiniaturize(_ notification: Notification) {

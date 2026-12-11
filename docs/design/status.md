@@ -1445,9 +1445,22 @@ and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
 of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard,
-drag and drop, application-defined menus and key equivalents,
-multiple windows, and a menu-bar item remain under
+Quick Look and playback remain unavailable.
+
+AppKit advertises `secondary-windows/v1` and downgrades cleanly against older
+Go runtimes that reject it. A screen action with a literal `Action.WindowRoute`
+(such as Gallery's **Open draft in new window** button) opens a secondary
+top-level `NSWindow` with its own `nativeui` connection, navigation stack,
+draft buffer, sheets, file panels, busy state, title, and initial first
+responder, capped at 8 open secondary windows. Re-invoking the same route
+restores and focuses the existing secondary window. Closing a secondary window
+prompts only that window's unsaved edits, sends `disconnect` for its
+connection, and leaves other windows untouched. Closing the primary window or
+quitting prompts dirty secondary windows before checking the primary window
+and stopping the app; Keep Editing cancels the close.
+
+Image clipboard, drag and drop, application-defined menus and key equivalents,
+and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
 Differences from iOS and gaps: search and the Filter menu exist only for
@@ -1585,6 +1598,19 @@ selection and first responder.
 NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
+
+The secondary-window fixtures on Apple silicon with macOS 27.2.1 and the macOS
+27.2 SDK compiled the real AppKit renderer sources and exercised literal route
+validation, legacy `hello` capability downgrade, independent secondary
+`NSWindow` sessions against both controlled fixtures and a live
+`nativeui.NewRuntime` running Gallery with `behavior.NewFileDraftStore`,
+same-route reuse, independent busy state, sheet and file-panel ownership,
+per-window unsaved-edit leave prompts and draft recovery, bounded window-cap
+enforcement and slot release on `windowWillClose`, primary-window close
+sequencing across dirty secondary and primary windows, `disconnect` cleanup,
+and weak-reference deallocation without retain cycles.
+NOT RUN for secondary windows: interactive multi-window macOS UI runs,
+VoiceOver checks, and Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set

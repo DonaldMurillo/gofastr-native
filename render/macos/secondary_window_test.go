@@ -1,0 +1,918 @@
+package macos
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+const secondaryWindowChecks = `
+func checkSecondaryWindowRouteValidation() {
+    for valid in ["/", "/draft", "/gallery/draft", "/notes/new"] {
+        expect(macValidWindowRoute(valid), "literal route should be accepted: " + valid)
+    }
+    let tooLong = "/" + String(repeating: "a", count: 256)
+    for invalid in ["", "draft", "https://example.com/draft", "/draft?value=x", "/draft#section",
+                    "/notes/{id}", "/a b", "/a\\b", "/a\nb", tooLong] {
+        expect(!macValidWindowRoute(invalid), "invalid route should be rejected: " + invalid)
+    }
+}
+
+func checkSecondaryWindowsLegacyDowngrade(in dir: URL) throws {
+    let lock = NSLock()
+    var hellos: [[String: String]] = []
+    var kinds: [String] = []
+    var stops = 0
+    let backend = GofastrMacBackend(
+        start: { _ in },
+        stop: { lock.lock(); stops += 1; lock.unlock() },
+        root: { "/" },
+        command: { raw in
+            let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+            let kind = input["kind"] as! String
+            lock.lock()
+            kinds.append(kind)
+            lock.unlock()
+            func reply(_ fields: [String: Any]) throws -> String {
+                String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+            }
+            switch kind {
+            case "hello":
+                let hello = input["hello"] as! [String: Any]
+                let caps = hello["capabilities"] as! [String: String]
+                lock.lock()
+                hellos.append(caps)
+                lock.unlock()
+                if caps["secondary-windows/v1"] != nil {
+                    return try reply(["error": ["code": "protocol", "message": "nativeui: invalid capability \"secondary-windows/v1\""]])
+                }
+                return try reply(["connection": "legacy-conn"])
+            case "open":
+                return try reply(["instance": "root-1", "screen": ["route": "/", "title": "Legacy Root", "text": "Ready"]])
+            default:
+                return try reply([:])
+            }
+        }
+    )
+    var terminated = false
+    var hooks = MacWindowHooks()
+    hooks.terminate = { terminated = true }
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
+    renderer.start(directory: dir.path, title: "Legacy")
+    awaitUI("legacy downgrade opens root") { renderer.isStarted }
+    lock.lock()
+    let seenHellos = hellos
+    lock.unlock()
+    expect(seenHellos.count == 2, "legacy runtime triggers exactly one hello downgrade")
+    expect(seenHellos[0]["secondary-windows/v1"] == "available", "initial hello advertises secondary-windows/v1")
+    expect(seenHellos[1]["secondary-windows/v1"] == nil && seenHellos[1]["files/v1"] == "available",
+           "downgraded hello drops only secondary-windows/v1")
+    expect(!renderer.secondaryWindowsEnabled, "downgraded renderer disables secondary windows")
+
+    var openError: Error?
+    var openSettled = false
+    renderer.openSecondaryWindow(route: "/draft") { result in
+        if case .failure(let error) = result { openError = error }
+        openSettled = true
+    }
+    awaitUI("secondary open refuses after downgrade") { openSettled }
+    expect(openError != nil && renderer.secondaryWindowRenderers.isEmpty, "downgraded renderer refuses secondary windows")
+
+    renderer.hostWindow?.orderOut(nil)
+    renderer.stop()
+    lock.lock()
+    let seenKinds = kinds
+    let stopCount = stops
+    lock.unlock()
+    expect(!seenKinds.contains("disconnect"), "legacy runtime never receives disconnect")
+    expect(stopCount == 1 && !terminated, "stop ran once cleanly")
+}
+
+func checkSecondaryWindowsLifecycle(in dir: URL) throws {
+    let lock = NSLock()
+    var nextConn = 0
+    var nextInst = 0
+    var activeConns: Set<String> = []
+    var disconnects: [String] = []
+    var actionConnections: [String] = []
+    var leaveLog: [(connection: String, choice: String)] = []
+    var starts = 0
+    var stops = 0
+    let releasePrimaryAction = DispatchSemaphore(value: 0)
+    let primaryActionEntered = DispatchSemaphore(value: 0)
+
+    let rootScreen: [String: Any] = [
+        "route": "/",
+        "title": "Main Hub",
+        "actions": [
+            ["id": "open-draft", "label": "Open draft in new window", "primary": true, "windowRoute": "/draft"],
+            ["id": "open-inspector", "label": "Open inspector", "icon": "info", "windowRoute": "/inspector"],
+            ["id": "open-third", "label": "Open third", "windowRoute": "/third"],
+            ["id": "slow", "label": "Slow Action", "icon": "refresh"],
+            ["id": "export", "label": "Save As", "icon": "file"],
+        ],
+        "form": [
+            "fields": [["key": "main-note", "label": "Main note", "kind": "text", "value": ""]],
+            "draft": ["key": "main-draft", "keepDraft": "Keep Draft", "keepEditing": "Keep Editing", "discard": "Discard Changes"],
+        ],
+    ]
+    let draftScreen: [String: Any] = [
+        "route": "/draft",
+        "title": "Secondary Draft",
+        "actions": [
+            ["id": "show-sheet", "label": "Show Sheet", "primary": true],
+            ["id": "export", "label": "Save As", "icon": "file"],
+        ],
+        "form": [
+            "fields": [["key": "draft-text", "label": "Draft", "kind": "text", "value": ""]],
+            "draft": ["key": "secondary-draft", "keepDraft": "Keep Draft", "keepEditing": "Keep Editing", "discard": "Discard Changes"],
+        ],
+    ]
+    let inspectorScreen: [String: Any] = [
+        "route": "/inspector",
+        "title": "Inspector",
+        "text": "Inspector body",
+    ]
+    let thirdScreen: [String: Any] = [
+        "route": "/third",
+        "title": "Third Window",
+        "text": "Third body",
+    ]
+    let sheetScreen: [String: Any] = [
+        "route": "/sheet",
+        "title": "Secondary Sheet",
+        "text": "Sheet body",
+        "actions": [["id": "done", "label": "Done", "primary": true]],
+    ]
+    let exporter: [String: Any] = ["id": "def-export", "export": ["name": "Note.txt", "data": Data("hi".utf8).base64EncodedString()]]
+
+    var actionsByRequest: [String: (action: String, connection: String)] = [:]
+    var dirtyByInstance: [String: Bool] = [:]
+
+    let backend = GofastrMacBackend(
+        start: { _ in lock.lock(); starts += 1; lock.unlock() },
+        stop: { lock.lock(); stops += 1; lock.unlock() },
+        root: { "/" },
+        command: { raw in
+            let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+            let kind = input["kind"] as! String
+            let conn = input["connection"] as? String ?? ""
+            let inst = input["instance"] as? String ?? ""
+            let req = input["requestId"] as? String ?? ""
+            func reply(_ fields: [String: Any]) throws -> String {
+                String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+            }
+            func editorJSON(values: [String: String], dirty: Bool, canLeave: Bool) -> [String: Any] {
+                [
+                    "baseline": [:], "values": values, "dirty": dirty, "pending": false,
+                    "unknown": false, "restored": false, "draftStored": dirty, "canLeave": canLeave,
+                ]
+            }
+            switch kind {
+            case "hello":
+                let hello = input["hello"] as! [String: Any]
+                let caps = hello["capabilities"] as! [String: String]
+                expect(caps["secondary-windows/v1"] == "available", "hello advertises secondary-windows/v1")
+                lock.lock()
+                nextConn += 1
+                let id = "conn-\(nextConn)"
+                activeConns.insert(id)
+                lock.unlock()
+                return try reply([
+                    "connection": id,
+                    "contract": ["version": 1, "renderer": "appkit", "capabilities": caps],
+                ])
+            case "open":
+                let route = input["route"] as! String
+                let screen: [String: Any]
+                switch route {
+                case "/": screen = rootScreen
+                case "/draft": screen = draftScreen
+                case "/inspector": screen = inspectorScreen
+                case "/third": screen = thirdScreen
+                case "/sheet": screen = sheetScreen
+                default:
+                    return try reply(["error": ["code": "not_found", "message": "Unknown route " + route]])
+                }
+                lock.lock()
+                nextInst += 1
+                let instanceID = "inst-\(nextInst)"
+                dirtyByInstance[instanceID] = false
+                lock.unlock()
+                return try reply(["instance": instanceID, "screen": screen])
+            case "checkpoint":
+                let values = input["values"] as? [String: String] ?? [:]
+                let dirty = values.values.contains { !$0.isEmpty }
+                lock.lock()
+                dirtyByInstance[inst] = dirty
+                lock.unlock()
+                return try reply(["revision": input["revision"] ?? 0, "editor": editorJSON(values: values, dirty: dirty, canLeave: !dirty)])
+            case "leave":
+                let values = input["values"] as? [String: String] ?? [:]
+                let choice = input["choice"] as? String ?? ""
+                let dirty = values.values.contains { !$0.isEmpty }
+                if !choice.isEmpty {
+                    lock.lock()
+                    leaveLog.append((conn, choice))
+                    dirtyByInstance[inst] = false
+                    lock.unlock()
+                    return try reply(["editor": editorJSON(values: values, dirty: choice == "keep", canLeave: true)])
+                }
+                return try reply(["editor": editorJSON(values: values, dirty: dirty, canLeave: !dirty)])
+            case "action":
+                let action = input["action"] as! String
+                lock.lock()
+                actionConnections.append(conn + ":" + action)
+                actionsByRequest[req] = (action, conn)
+                lock.unlock()
+                if action == "slow" {
+                    primaryActionEntered.signal()
+                    expect(releasePrimaryAction.wait(timeout: .now() + 5) == .success, "primary slow action released")
+                }
+                return try reply(["response": ["version": 1]])
+            case "complete":
+                lock.lock()
+                let pair = actionsByRequest[req]
+                lock.unlock()
+                if let pair {
+                    switch pair.action {
+                    case "show-sheet":
+                        return try reply(["response": ["version": 1, "navigation": ["kind": "sheet", "route": "/sheet"]]])
+                    case "done":
+                        return try reply(["response": ["version": 1, "navigation": ["kind": "dismiss"]]])
+                    case "export":
+                        return try reply(["fileId": "f-\(pair.connection)", "response": ["version": 1, "files": exporter]])
+                    default:
+                        return try reply(["response": ["version": 1, "announcement": "Done"]])
+                    }
+                }
+                return try reply(["response": ["version": 1]])
+            case "file-result":
+                return try reply(["response": ["version": 1]])
+            case "disconnect":
+                lock.lock()
+                activeConns.remove(conn)
+                disconnects.append(conn)
+                lock.unlock()
+                return try reply([:])
+            default:
+                return try reply([:])
+            }
+        }
+    )
+
+    var panelOwners: [NSWindow] = []
+    var promptLog: [(window: NSWindow, prompt: MacLeavePrompt, hasDraft: Bool)] = []
+    var nextPromptAnswers: [String] = []
+    var errorLog: [(window: NSWindow?, message: String)] = []
+    var terminated = false
+
+    func makePanel() -> MacFilePanel {
+        MacFilePanel { _, owner, callback in
+            panelOwners.append(owner)
+            callback(.cancel, nil)
+        }
+    }
+
+    var hooks = MacWindowHooks()
+    hooks.makeFilePanel = makePanel
+    hooks.askLeave = { owner, prompt, hasDraft, done in
+        promptLog.append((owner, prompt, hasDraft))
+        let answer = nextPromptAnswers.isEmpty ? "" : nextPromptAnswers.removeFirst()
+        done(answer)
+    }
+    hooks.presentError = { owner, message in
+        errorLog.append((owner, message))
+    }
+    hooks.terminate = { terminated = true }
+    hooks.maxSecondaryWindows = 2
+
+    let primary = GofastrMacRenderer(backend: backend, filePanel: makePanel(), hooks: hooks)
+    primary.start(directory: dir.path, title: "Main Hub")
+    awaitUI("primary window starts") { primary.isStarted }
+    let primaryWindow = primary.hostWindow!
+    defer {
+        primaryWindow.orderOut(nil)
+        primary.stop()
+    }
+
+    func toolbar(_ title: String, in win: NSWindow) -> NSToolbarItem? {
+        win.toolbar?.items.first { $0.label == title }
+    }
+    func click(_ title: String, in win: NSWindow) {
+        let item = toolbar(title, in: win)!
+        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "click toolbar " + title)
+    }
+    func textField(id: String, in view: NSView) -> NSTextField? {
+        mediaViews(NSTextField.self, in: view).first { $0.identifier?.rawValue == id }
+    }
+    func editText(_ field: NSTextField, to value: String) {
+        field.stringValue = value
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+    }
+
+    // 1-4. Open secondary window, verify independent connections, busy/sheets/panels,
+    // and per-window unsaved-edit leave prompts. Scoped in an autoreleasepool so
+    // neither locals nor AppKit autoreleases retain the closed secondary renderer.
+    weak var weakSecondary: GofastrMacRenderer?
+    autoreleasepool {
+        click("Open draft in new window", in: primaryWindow)
+        awaitUI("secondary draft window opens") {
+            primary.secondaryWindowRenderers.first?.isStarted == true
+        }
+        let secondary = primary.secondaryWindowRenderers[0]
+        weakSecondary = secondary
+        let secondaryWindow = secondary.hostWindow!
+        expect(secondaryWindow !== primaryWindow, "secondary owns a distinct NSWindow")
+        expect(secondaryWindow.title == "Secondary Draft", "secondary window title matches its screen")
+        expect(secondaryWindow.initialFirstResponder === textField(id: "draft-text", in: secondaryWindow.contentView!),
+               "secondary window sets initialFirstResponder to its first form control")
+        lock.lock()
+        expect(activeConns.count == 2, "primary and secondary have separate connections")
+        expect(actionConnections.isEmpty, "windowRoute action never dispatches a Go action command")
+        lock.unlock()
+
+        // 2. Repeated click on same WindowRoute reuses existing window without new connection.
+        click("Open draft in new window", in: primaryWindow)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        expect(primary.secondaryWindowRenderers.count == 1 && primary.secondaryWindowRenderers[0] === secondary,
+               "reopening same route reuses existing secondary window")
+        lock.lock()
+        expect(activeConns.count == 2, "reusing existing window creates no extra connection")
+        lock.unlock()
+
+        // 3. Independent busy state, sheets, and file panel ownership.
+        click("Slow Action", in: primaryWindow)
+        expect(primaryActionEntered.wait(timeout: .now() + 5) == .success, "primary entered slow action")
+        expect(primary.isBusy && !secondary.isBusy, "primary busy state does not block secondary window")
+
+        // While primary is busy, secondary opens its own sheet and dismisses it!
+        click("Show Sheet", in: secondaryWindow)
+        awaitUI("secondary opens its own sheet while primary is busy") { secondaryWindow.attachedSheet != nil }
+        expect(primaryWindow.attachedSheet == nil, "secondary sheet does not attach to primary window")
+        let sheetController = secondaryWindow.attachedSheet!.contentViewController as! MacSheetController
+        sheetController.onAction?("done")
+        awaitUI("secondary sheet dismisses") { secondaryWindow.attachedSheet == nil }
+
+        // Secondary file panel belongs to secondaryWindow.
+        click("Save As", in: secondaryWindow)
+        awaitUI("secondary file panel runs") { panelOwners.count == 1 }
+        expect(panelOwners[0] === secondaryWindow, "secondary file panel attaches to secondary window")
+
+        // Release primary's slow action and verify primary file panel attaches to primaryWindow.
+        releasePrimaryAction.signal()
+        awaitUI("primary slow action finishes") { !primary.isBusy }
+        click("Save As", in: primaryWindow)
+        awaitUI("primary file panel runs") { panelOwners.count == 2 }
+        expect(panelOwners[1] === primaryWindow, "primary file panel attaches to primary window")
+
+        // 4. Independent unsaved form edits & per-window leave prompt.
+        let mainField = textField(id: "main-note", in: primaryWindow.contentView!)!
+        let draftField = textField(id: "draft-text", in: secondaryWindow.contentView!)!
+        editText(mainField, to: "primary unsaved edit")
+        editText(draftField, to: "secondary unsaved edit")
+        expect(primary.hasUnsavedEdits && secondary.hasUnsavedEdits, "both windows track independent dirty state")
+
+        // Cancel close on secondary -> stays open, primary untouched.
+        nextPromptAnswers = [""]
+        expect(!secondary.windowShouldClose(secondaryWindow), "dirty secondary delays close for prompt")
+        awaitUI("secondary prompt answered") { promptLog.count == 1 && !secondary.isBusy }
+        expect(promptLog[0].window === secondaryWindow && promptLog[0].hasDraft,
+               "secondary leave prompt attaches strictly to secondary window")
+        expect(primary.secondaryWindowRenderers.count == 1 && draftField.stringValue == "secondary unsaved edit",
+               "Keep Editing keeps secondary window and edits intact")
+
+        // Confirm close on secondary with Keep Draft -> closes & disconnects ONLY secondary.
+        nextPromptAnswers = ["keep"]
+        expect(!secondary.windowShouldClose(secondaryWindow), "dirty secondary asks before closing")
+        awaitUI("secondary closes and disconnects") {
+            primary.secondaryWindowRenderers.isEmpty && promptLog.count == 2
+        }
+        expect(primary.hasUnsavedEdits && mainField.stringValue == "primary unsaved edit",
+               "closing secondary leaves primary edits untouched")
+        lock.lock()
+        expect(activeConns.count == 1 && disconnects == ["conn-2"], "closing secondary disconnects only its connection")
+        expect(leaveLog.count == 1 && leaveLog[0].connection == "conn-2" && leaveLog[0].choice == "keep",
+               "secondary leave ran on secondary connection")
+        expect(stops == 0 && !terminated, "closing secondary does not stop the app")
+        lock.unlock()
+    }
+    panelOwners.removeAll()
+    promptLog.removeAll()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    expect(weakSecondary == nil, "closed secondary renderer deallocated with no retain cycle")
+
+    // 5. Window cap enforcement (max = 2) and failed-open cleanup.
+    var failedOpenErr: Error?
+    var failedOpenDone = false
+    primary.openSecondaryWindow(route: "/missing") { result in
+        if case .failure(let error) = result { failedOpenErr = error }
+        failedOpenDone = true
+    }
+    awaitUI("failed open settles") { failedOpenDone }
+    expect(failedOpenErr != nil && primary.secondaryWindowRenderers.isEmpty, "failed open leaves no secondary window")
+    lock.lock()
+    expect(activeConns.count == 1, "failed open releases its connection immediately")
+    lock.unlock()
+
+    click("Open draft in new window", in: primaryWindow)
+    click("Open inspector", in: primaryWindow)
+    awaitUI("two secondary windows open up to cap") {
+        primary.secondaryWindowRenderers.count == 2 && primary.secondaryWindowRenderers.allSatisfy(\.isStarted)
+    }
+    let countBeforeCap = errorLog.count
+    var capError: Error?
+    var capDone = false
+    primary.openSecondaryWindow(route: "/third") { result in
+        if case .failure(let error) = result { capError = error }
+        capDone = true
+    }
+    awaitUI("cap refusal settles") { capDone }
+    expect(capError != nil && primary.secondaryWindowRenderers.count == 2, "window cap refuses opening beyond limit")
+    expect(errorLog.count == countBeforeCap, "explicit ready callback receives error without duplicate alert")
+
+    // Clicking toolbar action directly at cap surfaces error alert on requesting window.
+    primary.openSecondaryWindow(route: "/third")
+    awaitUI("cap alert surfaces on requesting window") { errorLog.count == countBeforeCap + 1 }
+    expect(errorLog.last?.window === primaryWindow, "cap alert belongs to requesting window")
+
+    // Close inspector (clean window) -> frees slot -> /third can now open!
+    let inspector = primary.secondaryWindowRenderers.first { $0.hostWindow?.title == "Inspector" }!
+    let inspectorWindow = inspector.hostWindow!
+    expect(inspector.windowShouldClose(inspectorWindow), "clean secondary closes without prompt")
+    inspectorWindow.close()
+    awaitUI("inspector closed") { primary.secondaryWindowRenderers.count == 1 }
+
+    primary.openSecondaryWindow(route: "/third")
+    awaitUI("third opens after freeing slot") {
+        primary.secondaryWindowRenderers.count == 2 && primary.secondaryWindowRenderers.allSatisfy(\.isStarted)
+    }
+
+    // Close clean /third so only /draft remains, make /draft dirty.
+    let third = primary.secondaryWindowRenderers.first { $0.hostWindow?.title == "Third Window" }!
+    third.hostWindow?.close()
+    awaitUI("third closed") { primary.secondaryWindowRenderers.count == 1 }
+    let draft2 = primary.secondaryWindowRenderers[0]
+    let draft2Window = draft2.hostWindow!
+    let draft2Field = textField(id: "draft-text", in: draft2Window.contentView!)!
+    editText(draft2Field, to: "second draft edit")
+
+    // 6. Closing primary checks dirty secondary first, then dirty primary.
+    promptLog.removeAll()
+    nextPromptAnswers = [""]
+    expect(!primary.windowShouldClose(primaryWindow), "primary waits for secondary dirty prompt")
+    awaitUI("primary close aborted by secondary Keep Editing") { promptLog.count == 1 && !draft2.isBusy }
+    expect(promptLog[0].window === draft2Window, "secondary prompted first")
+    expect(primary.secondaryWindowRenderers.count == 1 && !terminated && stops == 0,
+           "secondary Keep Editing cancels primary close")
+
+    promptLog.removeAll()
+    nextPromptAnswers = ["discard", ""]
+    expect(!primary.windowShouldClose(primaryWindow), "primary prompts secondary then itself")
+    awaitUI("secondary discarded, primary cancelled") {
+        promptLog.count == 2 && primary.secondaryWindowRenderers.isEmpty && !primary.isBusy
+    }
+    expect(promptLog[0].window === draft2Window && promptLog[1].window === primaryWindow,
+           "prompts ran on secondary first, then primary")
+    expect(!terminated && stops == 0 && primary.hasUnsavedEdits,
+           "primary Keep Editing keeps primary window and edits open")
+
+    // Finally discard primary edits -> primary closes, disconnects, and calls terminate.
+    promptLog.removeAll()
+    nextPromptAnswers = ["discard"]
+    expect(!primary.windowShouldClose(primaryWindow), "primary asks before discarding its own edits")
+    awaitUI("primary closes and terminates") { terminated }
+    expect(promptLog.count == 1 && promptLog[0].window === primaryWindow, "primary prompted once")
+    primary.stop()
+    lock.lock()
+    expect(activeConns.isEmpty, "all connections disconnected on shutdown")
+    expect(starts == 1 && stops == 1, "app started once and stopped once")
+    lock.unlock()
+}
+`
+
+func TestAppKitSecondaryWindowsNativeUIContract(t *testing.T) {
+	screens, err := gallery.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := behavior.NewFileDraftStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(screens, nativeui.RuntimeOptions{Drafts: drafts, MaxSessions: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hello := func(withSecondary bool) string {
+		caps := map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityDrafts:     nativeui.SupportAvailable,
+		}
+		if withSecondary {
+			caps[nativeui.CapabilitySecondaryWindows] = nativeui.SupportAvailable
+		}
+		reply := rt.Handle(ctx, nativeui.Command{
+			Version: nativeui.ProtocolVersion,
+			Kind:    "hello",
+			Hello: &nativeui.Hello{
+				Minimum:      nativeui.ProtocolVersion,
+				Maximum:      nativeui.ProtocolVersion,
+				Renderer:     "appkit",
+				Capabilities: caps,
+			},
+		})
+		if reply.Error != nil || reply.Connection == "" {
+			t.Fatalf("hello(secondary=%t): %+v", withSecondary, reply)
+		}
+		return reply.Connection
+	}
+
+	// Single-window (downgraded) appkit hides WindowRoute actions.
+	legacy := hello(false)
+	legacyRoot := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: legacy, Route: gallery.Root})
+	if legacyRoot.Error != nil {
+		t.Fatal(legacyRoot.Error)
+	}
+	if slices.ContainsFunc(legacyRoot.Screen.Actions, func(a nativeui.Action) bool { return a.WindowRoute != "" }) {
+		t.Fatalf("downgraded appkit exposed WindowRoute actions: %+v", legacyRoot.Screen.Actions)
+	}
+	_ = rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "disconnect", Connection: legacy})
+
+	// Multi-window appkit exposes Gallery's WindowRoute action and isolates sessions per connection.
+	primary := hello(true)
+	root := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: primary, Route: gallery.Root})
+	if root.Error != nil {
+		t.Fatal(root.Error)
+	}
+	idx := slices.IndexFunc(root.Screen.Actions, func(a nativeui.Action) bool { return a.WindowRoute == "/gallery/draft" })
+	if idx < 0 {
+		t.Fatalf("appkit with secondary-windows/v1 missing /gallery/draft window action: %+v", root.Screen.Actions)
+	}
+
+	secondary := hello(true)
+	draft := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: secondary, Route: "/gallery/draft"})
+	if draft.Error != nil {
+		t.Fatal(draft.Error)
+	}
+	// A third window cannot hijack the draft owned by secondary.
+	third := hello(true)
+	conflict := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: third, Route: "/gallery/draft"})
+	if conflict.Error == nil || conflict.Error.Code != "conflict" {
+		t.Fatalf("expected draft conflict across appkit windows, got %+v", conflict)
+	}
+	if reply := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "disconnect", Connection: third}); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	// Save draft on secondary and disconnect only secondary.
+	keep := rt.Handle(ctx, nativeui.Command{
+		Version:    nativeui.ProtocolVersion,
+		Kind:       "leave",
+		Connection: secondary,
+		Instance:   draft.Instance,
+		Choice:     "keep",
+		Revision:   1,
+		Values:     map[string]string{"draft-text": "appkit secondary draft"},
+	})
+	if keep.Error != nil || keep.Editor == nil || !keep.Editor.DraftStored || !keep.Editor.CanLeave {
+		t.Fatalf("keep draft: %+v", keep)
+	}
+	if reply := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "disconnect", Connection: secondary}); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	snap := rt.Inspect()
+	if len(snap.Connections) != 1 || len(snap.Sessions) != 1 || snap.Sessions[0].Route != gallery.Root {
+		t.Fatalf("after secondary disconnect, want only primary session: %+v", snap)
+	}
+	// Reopening in a new secondary window restores the saved draft.
+	reopenedConn := hello(true)
+	reopened := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: reopenedConn, Route: "/gallery/draft"})
+	if reopened.Error != nil || reopened.Editor == nil || !reopened.Editor.Restored || reopened.Editor.Values["draft-text"] != "appkit secondary draft" {
+		t.Fatalf("reopened draft: %+v", reopened)
+	}
+	_ = rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "disconnect", Connection: reopenedConn})
+	_ = rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "disconnect", Connection: primary})
+	snap = rt.Inspect()
+	if len(snap.Connections) != 0 || len(snap.Sessions) != 0 {
+		t.Fatalf("after full disconnect, want empty runtime: %+v", snap)
+	}
+}
+
+// realRuntimeBridgeProgram compiles against the real AppKit renderer sources
+// and speaks line-delimited JSON to a live Go nativeui.Runtime running Gallery.
+const realRuntimeBridgeProgram = `
+import AppKit
+import Foundation
+
+func expect(_ condition: Bool, _ message: String) {
+    if !condition {
+        fputs("FAIL: " + message + "\n", stderr)
+        exit(1)
+    }
+}
+
+func awaitUI(_ message: String, timeout: TimeInterval = 10, _ ready: () -> Bool) {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !ready() {
+        expect(Date() < deadline, message)
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    }
+}
+
+func findViews<T: NSView>(_ kind: T.Type, in root: NSView) -> [T] {
+    var result: [T] = []
+    if let match = root as? T { result.append(match) }
+    for child in root.subviews { result += findViews(kind, in: child) }
+    return result
+}
+
+final class PipeBridge {
+    private let lock = NSLock()
+    private let out = FileHandle.standardOutput
+    private var buffer = Data()
+
+    func call(_ payload: [String: Any]) throws -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        var line = try JSONSerialization.data(withJSONObject: payload)
+        line.append(0x0A)
+        try out.write(contentsOf: line)
+        while true {
+            if let nl = buffer.firstIndex(of: 0x0A) {
+                let frame = buffer.prefix(upTo: nl)
+                buffer.removeSubrange(...nl)
+                return try JSONSerialization.jsonObject(with: Data(frame)) as! [String: Any]
+            }
+            let chunk = FileHandle.standardInput.availableData
+            if chunk.isEmpty { throw MacFailure(message: "EOF from Go runtime bridge") }
+            buffer.append(chunk)
+        }
+    }
+}
+
+let bridge = PipeBridge()
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+
+let backend = GofastrMacBackend(
+    start: { dir in
+        let resp = try bridge.call(["op": "start", "dir": dir])
+        if let err = resp["error"] as? String { throw MacFailure(message: err) }
+    },
+    stop: {
+        let resp = try bridge.call(["op": "stop"])
+        if let err = resp["error"] as? String { throw MacFailure(message: err) }
+    },
+    root: {
+        let resp = (try? bridge.call(["op": "root"])) ?? [:]
+        return resp["root"] as? String ?? "/"
+    },
+    command: { wire in
+        let resp = try bridge.call(["op": "command", "payload": wire])
+        if let err = resp["error"] as? String { throw MacFailure(message: err) }
+        return resp["reply"] as! String
+    }
+)
+
+func inspect() -> (connections: Int, sessions: Int) {
+    let resp = (try? bridge.call(["op": "inspect"])) ?? [:]
+    return (resp["connections"] as? Int ?? -1, resp["sessions"] as? Int ?? -1)
+}
+
+var promptLog: [(window: NSWindow, hasDraft: Bool)] = []
+var promptAnswers: [String] = []
+var terminated = false
+
+var hooks = MacWindowHooks()
+hooks.askLeave = { owner, _, hasDraft, done in
+    promptLog.append((owner, hasDraft))
+    let choice = promptAnswers.isEmpty ? "" : promptAnswers.removeFirst()
+    done(choice)
+}
+hooks.presentError = { _, _ in }
+hooks.terminate = { terminated = true }
+
+let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-mac-rt-\(UUID().uuidString)")
+try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: tempDir) }
+
+let primary = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), hooks: hooks)
+primary.start(directory: tempDir.path, title: "Gallery")
+awaitUI("primary opens gallery root") { primary.isStarted }
+let primaryWindow = primary.hostWindow!
+expect(inspect().connections == 1, "primary opened one runtime connection")
+
+// Click Gallery's real WindowRoute toolbar button.
+let openBtn = primaryWindow.toolbar?.items.first { $0.label == "Open draft in new window" }
+expect(openBtn != nil, "Gallery exposes Open draft in new window toolbar item")
+expect(NSApp.sendAction(openBtn!.action!, to: openBtn!.target, from: openBtn!), "click Open draft in new window")
+awaitUI("secondary draft window opens from real runtime") {
+    primary.secondaryWindowRenderers.first?.isStarted == true
+}
+let secondary = primary.secondaryWindowRenderers[0]
+let secondaryWindow = secondary.hostWindow!
+expect(secondaryWindow.title == "Drafts", "secondary window shows Gallery Drafts title")
+expect(inspect().connections == 2, "secondary opened a second runtime connection")
+
+// Failed open for unregistered route releases its connection immediately.
+var missingFailed = false
+var missingSettled = false
+primary.openSecondaryWindow(route: "/missing") { result in
+    if case .failure = result { missingFailed = true }
+    missingSettled = true
+}
+awaitUI("missing route settles") { missingSettled }
+expect(missingFailed && primary.secondaryWindowRenderers.count == 1 && inspect().connections == 2,
+       "failed /missing open releases its connection")
+
+// Edit multiline draft in secondary window.
+let draftField = findViews(MacTextView.self, in: secondaryWindow.contentView!).first { $0.identifier?.rawValue == "draft-text" }
+expect(draftField != nil, "secondary mounted draft-text multiline editor")
+expect(secondaryWindow.initialFirstResponder === draftField, "secondary initialFirstResponder targets draft-text")
+draftField!.string = "a draft in the second window"
+draftField!.didChangeText()
+
+// Keep Editing keeps secondary open; Keep Draft saves to disk & disconnects only secondary.
+promptAnswers = [""]
+expect(!secondary.windowShouldClose(secondaryWindow), "dirty secondary prompts on close")
+awaitUI("secondary cancel settles") { promptLog.count == 1 && !secondary.isBusy }
+expect(promptLog[0].window === secondaryWindow && promptLog[0].hasDraft, "leave prompt owned by secondary with draft option")
+expect(primary.secondaryWindowRenderers.count == 1 && inspect().connections == 2, "Keep Editing keeps secondary open")
+
+promptAnswers = ["keep"]
+expect(!secondary.windowShouldClose(secondaryWindow), "secondary asks again")
+awaitUI("secondary closes and disconnects") { primary.secondaryWindowRenderers.isEmpty && inspect().connections == 1 }
+
+// Reopen secondary -> restored draft text appears from FileDraftStore!
+expect(NSApp.sendAction(openBtn!.action!, to: openBtn!.target, from: openBtn!), "reopen draft window")
+awaitUI("secondary reopens") { primary.secondaryWindowRenderers.first?.isStarted == true }
+let reopened = primary.secondaryWindowRenderers[0]
+let reopenedWindow = reopened.hostWindow!
+let reopenedField = findViews(MacTextView.self, in: reopenedWindow.contentView!).first { $0.identifier?.rawValue == "draft-text" }!
+expect(reopenedField.string == "a draft in the second window", "saved draft restored in reopened secondary window")
+expect(inspect().connections == 2, "reopened secondary has its own connection")
+
+// Closing primary prompts dirty secondary first: Keep Editing cancels, Discard closes all cleanly.
+promptLog.removeAll()
+promptAnswers = [""]
+expect(!primary.windowShouldClose(primaryWindow), "primary prompts dirty secondary first")
+awaitUI("secondary cancelled primary close") { promptLog.count == 1 && !reopened.isBusy }
+expect(promptLog[0].window === reopenedWindow && !terminated && primary.secondaryWindowRenderers.count == 1,
+       "secondary Keep Editing keeps both windows open")
+
+promptLog.removeAll()
+promptAnswers = ["discard"]
+expect(!primary.windowShouldClose(primaryWindow), "primary discards secondary and closes")
+awaitUI("primary closed and terminated") { terminated }
+primary.stop()
+let finalSnap = inspect()
+expect(finalSnap.connections == 0 && finalSnap.sessions == 0, "all connections and sessions cleaned up on shutdown")
+
+_ = try bridge.call(["op": "done"])
+`
+
+func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the AppKit renderer builds only on macOS")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("the Swift toolchain is not installed")
+	}
+	dir := t.TempDir()
+	entries, err := fs.ReadDir(Sources, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, entry := range entries {
+		content, err := Sources.ReadFile(entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, entry.Name())
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, path)
+	}
+	mainPath := filepath.Join(dir, "main.swift")
+	if err := os.WriteFile(mainPath, []byte(realRuntimeBridgeProgram), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "bridge")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	args := append([]string{"--sdk", "macosx", "swiftc", "-target", targetTriple() + "-apple-macos14", "-o", exe}, append(files, mainPath)...)
+	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("swiftc: %v\n%s", err, out)
+	}
+
+	screens, err := gallery.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var rt *nativeui.Runtime
+	var starts, stops int
+
+	cmd := exec.CommandContext(ctx, exe)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	enc := json.NewEncoder(stdin)
+	done := false
+	for scanner.Scan() {
+		var req struct {
+			Op      string `json:"op"`
+			Dir     string `json:"dir"`
+			Payload string `json:"payload"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+			t.Fatalf("decode bridge request: %v", err)
+		}
+		resp := map[string]any{}
+		switch req.Op {
+		case "start":
+			mu.Lock()
+			starts++
+			drafts, derr := behavior.NewFileDraftStore(req.Dir)
+			if derr != nil {
+				resp["error"] = derr.Error()
+			} else {
+				var rerr error
+				rt, rerr = nativeui.NewRuntime(screens, nativeui.RuntimeOptions{Drafts: drafts, MaxSessions: 16})
+				if rerr != nil {
+					resp["error"] = rerr.Error()
+				}
+			}
+			mu.Unlock()
+		case "stop":
+			mu.Lock()
+			stops++
+			mu.Unlock()
+		case "root":
+			resp["root"] = gallery.Root
+		case "command":
+			mu.Lock()
+			currentRT := rt
+			mu.Unlock()
+			reply, cerr := currentRT.CommandJSON(ctx, req.Payload)
+			if cerr != nil {
+				resp["error"] = cerr.Error()
+			} else {
+				resp["reply"] = reply
+			}
+		case "inspect":
+			mu.Lock()
+			currentRT := rt
+			mu.Unlock()
+			snap := currentRT.Inspect()
+			resp["connections"] = len(snap.Connections)
+			resp["sessions"] = len(snap.Sessions)
+		case "done":
+			done = true
+		}
+		if err := enc.Encode(resp); err != nil {
+			t.Fatalf("encode bridge response: %v", err)
+		}
+		if done {
+			break
+		}
+	}
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil || !done {
+		t.Fatalf("bridge exited err=%v done=%t stderr=%s", err, done, stderr.String())
+	}
+	if starts != 1 || stops != 1 {
+		t.Fatalf("expected 1 start and 1 stop, got starts=%d stops=%d", starts, stops)
+	}
+}

@@ -12,6 +12,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- AppKit (`render/macos`) now advertises `secondary-windows/v1` (downgrading
+  cleanly against older Go runtimes that reject it) and supports opening
+  declared literal `Action.WindowRoute` targets in independent secondary
+  `NSWindow` sessions (up to 8 open secondary windows, focusing and reusing an
+  existing window for the same route). Each secondary window owns its own
+  `nativeui` connection, navigation stack, draft editing state, sheets, file
+  panels, busy state, and unsaved-edit leave prompts; closing the primary
+  window prompts dirty secondary windows first before checking the primary
+  window and stopping the app. See
+  [secondary windows on AppKit](docs/design/desktop-renderers.md#secondary-windows-on-appkit).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`

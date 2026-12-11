@@ -142,7 +142,7 @@ func inspectProfiles() []inspectProfile {
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
 		if renderer == "appkit" {
-			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing")
+			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing", "secondary-windows")
 		} else {
 			setSupport(caps, "available", "live")
 		}

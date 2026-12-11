@@ -850,6 +850,9 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 				profile.Caps["share/v1"] == "available" {
 				t.Fatalf("AppKit should advertise typed text and file sharing: %+v", profile)
 			}
+			if profile.Caps["secondary-windows/v1"] != "available" {
+				t.Fatalf("AppKit should advertise secondary-windows/v1: %+v", profile)
+			}
 			return
 		}
 	}
