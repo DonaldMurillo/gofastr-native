@@ -2044,23 +2044,18 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   of the open draft. Live clipboard access, browser handoff, hardware
   acceptance and screen-reader checks for these actions: NOT RUN.
 - On macOS, the GPU window advertises `clipboard/v1` (`read` and `write`, with
-  empty writes clearing the clipboard; PNG image operations remain unadvertised)
-  and `open-url/v1` (`open`) through the shared `render/nativeframe` service
-  protocol. Each admitted request checks foreground window ownership
-  (`NSApplication.isActive`, key and visible GPU window, returning `denied` when
-  backgrounded) and runs `/usr/bin/pbpaste`, `/usr/bin/pbcopy` (with
-  `LANG=en_US.UTF-8` and stripped inherited locale overrides), or
-  `/usr/bin/open -- <url>` off the UI thread with bounded timeouts, a 64 KiB
-  read ceiling, redacted error messages, and cancellation on window close or
-  owner loss. Portable Go tests (also runnable on Linux and Windows) checked
-  capability/operation negotiation, foreground enforcement, strict HTTP(S) URL
-  validation, `--` argument separation, 64 KiB UTF-8 boundaries, NUL and invalid
-  UTF-8 rejection, timeout handling, error redaction, off-thread execution,
-  owner-loss cancellation, and retained form drafts. macOS tests verified the
-  system binary paths, darwin service wiring, and bounded subprocess execution
-  without mutating the live pasteboard. Interactive macOS GPU window launch,
-  live clipboard round-trips, live browser handoff, and VoiceOver checks:
-  **NOT RUN**. The Linux GPU host leaves these typed operations unavailable.
+  empty writes clearing the clipboard) and `open-url/v1` (`open`) for direct
+  screen actions. Requests check active, key and visible window ownership.
+  Clipboard workers use the original UTF-8 plain-text pasteboard type with a
+  64 KiB read ceiling. URL workers invoke `/usr/bin/open -- <url>` with a
+  timeout. A window close request cancels pending work and runs the draft
+  check after settlement. Go tests checked operation negotiation, explicit
+  action admission, foreground checks, URL validation and argument separation,
+  text size and validity, redaction, cancellation and draft retention. Tests
+  on macOS used a private pasteboard to reject RTF-only and EPS-only data and
+  verify that text with RTF or EPS headers is published as plain text.
+  Interactive macOS GPU window launch, general pasteboard access, browser
+  handoff, and VoiceOver checks for these services: **NOT RUN**.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
   the same Network List Manager adapter as Win32; portable GPU screen tests
   checked discovery, connected, disconnected, failure, draft preservation, and

@@ -1,0 +1,146 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"sync"
+	"unsafe"
+
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+)
+
+const (
+	darwinPasteboardTextType = "public.utf8-plain-text"
+	// kPasteboardFlavorSystemTranslated marks representations supplied by macOS.
+	pasteboardSystemTranslated = 1 << 8
+)
+
+var (
+	selDataLength         = objc.RegisterName("length")
+	selDataBytes          = objc.RegisterName("bytes")
+	selDataWithBytes      = objc.RegisterName("dataWithBytes:length:")
+	selNewAutoreleasePool = objc.RegisterName("new")
+	selDrainPool          = objc.RegisterName("drain")
+
+	// The system Pasteboard Manager API is not thread safe.
+	darwinPasteboardMu sync.Mutex
+)
+
+type darwinPasteboardAPI struct {
+	open        func(name objc.ID, board *uintptr) int32
+	release     func(uintptr)
+	synchronize func(board uintptr) uint32
+	count       func(board uintptr, count *int) int32
+	item        func(board uintptr, index int, item *uintptr) int32
+	flags       func(board, item uintptr, kind objc.ID, flags *uint32) int32
+	copyData    func(board, item uintptr, kind objc.ID, data *objc.ID) int32
+	clear       func(board uintptr) int32
+	putData     func(board, item uintptr, kind, data objc.ID, flags uint32) int32
+}
+
+var loadDarwinPasteboardAPI = sync.OnceValues(func() (darwinPasteboardAPI, error) {
+	var api darwinPasteboardAPI
+	lib, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_LOCAL|purego.RTLD_NOW)
+	if err != nil {
+		return api, err
+	}
+	purego.RegisterLibFunc(&api.open, lib, "PasteboardCreate")
+	purego.RegisterLibFunc(&api.release, lib, "CFRelease")
+	purego.RegisterLibFunc(&api.synchronize, lib, "PasteboardSynchronize")
+	purego.RegisterLibFunc(&api.count, lib, "PasteboardGetItemCount")
+	purego.RegisterLibFunc(&api.item, lib, "PasteboardGetItemIdentifier")
+	purego.RegisterLibFunc(&api.flags, lib, "PasteboardGetItemFlavorFlags")
+	purego.RegisterLibFunc(&api.copyData, lib, "PasteboardCopyItemFlavorData")
+	purego.RegisterLibFunc(&api.clear, lib, "PasteboardClear")
+	purego.RegisterLibFunc(&api.putData, lib, "PasteboardPutItemFlavor")
+	return api, nil
+})
+
+type darwinPasteboard string
+
+func (name darwinPasteboard) withBoard(ctx context.Context, use func(darwinPasteboardAPI, uintptr) error) error {
+	darwinPasteboardMu.Lock()
+	defer darwinPasteboardMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(selNewAutoreleasePool)
+	defer pool.Send(selDrainPool)
+
+	api, err := loadDarwinPasteboardAPI()
+	if err != nil {
+		return err
+	}
+	var board uintptr
+	if api.open(axString(string(name)), &board) != 0 || board == 0 {
+		return errors.New("could not open the pasteboard")
+	}
+	defer api.release(board)
+	api.synchronize(board)
+	return use(api, board)
+}
+
+func (name darwinPasteboard) readText(ctx context.Context) ([]byte, error) {
+	var result []byte
+	err := name.withBoard(ctx, func(api darwinPasteboardAPI, board uintptr) error {
+		var count int
+		if api.count(board, &count) != 0 {
+			return errors.New("could not enumerate the pasteboard")
+		}
+		plainText := axString(darwinPasteboardTextType)
+		for index := 1; index <= count; index++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var item uintptr
+			var flags uint32
+			// AppKit can synthesize plain text from an RTF item, even when
+			// the caller asks for text data directly. Require its own flavor.
+			if api.item(board, index, &item) != 0 ||
+				api.flags(board, item, plainText, &flags) != 0 || flags&pasteboardSystemTranslated != 0 {
+				continue
+			}
+			var data objc.ID
+			if api.copyData(board, item, plainText, &data) != 0 || data == 0 {
+				return errors.New("could not read plain text from the pasteboard")
+			}
+			defer api.release(uintptr(data))
+			size := objc.Send[uint](data, selDataLength)
+			if size > sharing.MaxTextBytes {
+				return errMacClipboardTooLarge
+			}
+			// Copy before releasing the CFData so the result owns its bytes.
+			result = append([]byte(nil), unsafe.Slice(objc.Send[*byte](data, selDataBytes), size)...)
+			return nil
+		}
+		return errors.New("pasteboard has no plain text")
+	})
+	return result, err
+}
+
+func (name darwinPasteboard) writeText(ctx context.Context, text string) error {
+	return name.withBoard(ctx, func(api darwinPasteboardAPI, board uintptr) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if api.clear(board) != 0 {
+			return errors.New("could not clear the pasteboard")
+		}
+		if text == "" {
+			return nil
+		}
+		data := objc.ID(objc.GetClass("NSData")).Send(selDataWithBytes, unsafe.StringData(text), len(text))
+		runtime.KeepAlive(text)
+		const itemID = 1
+		if data == 0 || api.putData(board, itemID, axString(darwinPasteboardTextType), data, 0) != 0 {
+			return errors.New("could not write plain text to the pasteboard")
+		}
+		return nil
+	})
+}

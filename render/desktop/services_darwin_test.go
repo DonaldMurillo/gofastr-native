@@ -4,27 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"github.com/ebitengine/purego/objc"
 )
 
-func TestDarwinServiceBinariesAndWiring(t *testing.T) {
-	for _, path := range []string{macPBCopyPath, macPBPastePath, macOpenPath} {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("%s missing on macOS: %v", path, err)
-		}
-		if info.IsDir() || info.Mode()&0o111 == 0 {
-			t.Fatalf("%s is not executable: mode=%v", path, info.Mode())
-		}
+func TestDarwinServiceWiring(t *testing.T) {
+	info, err := os.Stat(macOpenPath)
+	if err != nil {
+		t.Fatalf("%s missing on macOS: %v", macOpenPath, err)
+	}
+	if info.IsDir() || info.Mode()&0o111 == 0 {
+		t.Fatalf("%s is not executable: mode=%v", macOpenPath, info.Mode())
 	}
 
 	services := platformServices(nil)
@@ -77,46 +76,84 @@ func TestDarwinServiceBinariesAndWiring(t *testing.T) {
 	}
 }
 
-func TestDarwinExecMacCommandRunner(t *testing.T) {
-	// Exercise execMacCommand against benign system binaries without mutating
-	// the user's live pasteboard.
-	const sample = "\ufeff雪 🖇\nmacOS GPU clipboard runner"
-	res := execMacCommand(context.Background(), macCommand{
-		Path:      "/bin/cat",
-		Stdin:     sample,
-		MaxOutput: sharing.MaxTextBytes,
-	})
-	if res.Err != nil || res.Truncated || string(res.Stdout) != sample {
-		t.Fatalf("cat round-trip = %+v", res)
+func TestDarwinMacServiceClipboardNeverInfersPasteboardType(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(selNewAutoreleasePool)
+	defer pool.Send(selDrainPool)
+
+	board := objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("pasteboardWithUniqueName"))
+	if board == 0 {
+		t.Fatal("could not create a private pasteboard")
+	}
+	defer board.Send(objc.RegisterName("releaseGlobally"))
+	name, ok := axGoString(board.Send(objc.RegisterName("name")))
+	if !ok || name == "" {
+		t.Fatal("could not name the private pasteboard")
+	}
+	pasteboard := darwinPasteboard(name)
+	services := (macServiceHost{
+		isForeground: func() bool { return true },
+		readText:     pasteboard.readText, writeText: pasteboard.writeText,
+	}).services()
+	ctx := context.Background()
+	read := func() nativeui.ServiceResult {
+		return awaitMacService(t, func(answer func(nativeui.ServiceResult)) {
+			services.ReadClipboardAsync(ctx, answer)
+		})
+	}
+	write := func(text string) nativeui.ServiceResult {
+		return awaitMacService(t, func(answer func(nativeui.ServiceResult)) {
+			services.WriteClipboardAsync(ctx, text, answer)
+		})
 	}
 
-	oversized := execMacCommand(context.Background(), macCommand{
-		Path:      "/bin/cat",
-		Stdin:     strings.Repeat("a", sharing.MaxTextBytes+1),
-		MaxOutput: sharing.MaxTextBytes,
-	})
-	if !oversized.Truncated || oversized.Stdout != nil {
-		t.Fatalf("oversized cat = %+v, want Truncated=true without stdout", oversized)
+	const rtf = "{\\rtf1 plain text with an RTF header}"
+	const eps = "%!PS-Adobe-3.0 EPSF-3.0\nplain text with an EPS header"
+	for _, rich := range []struct{ kind, text string }{
+		{"public.rtf", rtf},
+		{"com.adobe.encapsulated-postscript", eps},
+	} {
+		board.Send(objc.RegisterName("clearContents"))
+		if !objc.Send[bool](board, objc.RegisterName("setString:forType:"), axString(rich.text), axString(rich.kind)) {
+			t.Fatalf("could not seed %q on the private pasteboard", rich.kind)
+		}
+		if got := read(); got.Status != nativeui.EffectFailed || got.Clipboard != nil {
+			t.Fatalf("%q clipboard returned %s with clipboard payload %t", rich.kind, got.Status, got.Clipboard != nil)
+		}
 	}
 
-	failed := execMacCommand(context.Background(), macCommand{Path: "/usr/bin/false"})
-	if failed.Err == nil {
-		t.Fatal("expected error from /usr/bin/false")
+	for _, text := range []string{rtf, eps, "\ufeff雪 🖇\nplain text"} {
+		if got := write(text); got.Status != nativeui.EffectCompleted || got.Clipboard != nil {
+			t.Fatalf("plain-text write: %+v", got)
+		}
+		item := board.Send(objc.RegisterName("pasteboardItems")).Send(selObjectAtIndex, 0)
+		for _, richType := range []string{"public.rtf", "com.adobe.encapsulated-postscript"} {
+			if item.Send(objc.RegisterName("dataForType:"), axString(richType)) != 0 {
+				t.Fatalf("pasteboard item published %q", richType)
+			}
+		}
+		if got := read(); got.Status != nativeui.EffectCompleted || got.Clipboard == nil || got.Clipboard.Text != text {
+			t.Fatalf("plain-text read after writing %q: %+v", text, got)
+		}
+	}
+	externalText := strings.Repeat("é", sharing.MaxTextBytes/2)
+	for _, text := range []string{externalText, externalText + "a"} {
+		board.Send(objc.RegisterName("clearContents"))
+		if !objc.Send[bool](board, objc.RegisterName("setString:forType:"), axString(text), axString("public.utf8-plain-text")) {
+			t.Fatal("could not seed plain text on the private pasteboard")
+		}
+		got := read()
+		if len(text) == sharing.MaxTextBytes {
+			if got.Status != nativeui.EffectCompleted || got.Clipboard == nil || got.Clipboard.Text != text {
+				t.Fatalf("read at the byte limit: status=%s, payload=%t", got.Status, got.Clipboard != nil)
+			}
+		} else if got.Status != nativeui.EffectFailed || got.Clipboard != nil {
+			t.Fatalf("read above the byte limit: status=%s, payload=%t", got.Status, got.Clipboard != nil)
+		}
 	}
 
-	envRes := execMacCommand(context.Background(), macCommand{
-		Path:      "/usr/bin/env",
-		Env:       macClipboardEnv([]string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}),
-		MaxOutput: sharing.MaxTextBytes,
-	})
-	if envRes.Err != nil || !strings.Contains(string(envRes.Stdout), macClipboardLocale) || strings.Contains(string(envRes.Stdout), "LC_ALL=C") {
-		t.Fatalf("env check = %+v, stdout=%q", envRes, string(envRes.Stdout))
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-	timedOut := execMacCommand(timeoutCtx, macCommand{Path: "/bin/sleep", Args: []string{"5"}})
-	if timedOut.Err == nil {
-		t.Fatal("expected timeout error from /bin/sleep")
+	if got := write(""); got.Status != nativeui.EffectCompleted || board.Send(objc.RegisterName("types")).Send(selCount) != 0 {
+		t.Fatalf("clear did not leave the pasteboard empty: %+v", got)
 	}
 }

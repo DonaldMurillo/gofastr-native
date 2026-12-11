@@ -85,6 +85,22 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 }
 
+// runsAsync reports whether the handler uses the operation's context.
+func (services DesktopServices) runsAsync(request nativeui.ServiceRequest) bool {
+	switch {
+	case request.OpenURL != nil:
+		return services.OpenURLAsync != nil
+	case request.Clipboard != nil:
+		switch request.Clipboard.Operation {
+		case sharing.ClipboardRead:
+			return services.ReadClipboardAsync != nil
+		case "", sharing.ClipboardWrite:
+			return services.WriteClipboardAsync != nil
+		}
+	}
+	return false
+}
+
 func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
 	services.performContext(context.Background(), request, answer)
 }
@@ -239,18 +255,24 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	s.services[id] = true
 	c.filePending, c.servicePending = false, true
 	c.busy = true
-	serviceCtx, cancelService := context.WithCancel(context.Background())
-	c.serviceOwner, c.cancelService = s, cancelService
+	serviceCtx := context.Background()
+	var cancel context.CancelFunc
+	if c.services.runsAsync(service) {
+		serviceCtx, cancel = context.WithCancel(serviceCtx)
+		c.serviceOwner, c.cancelService = s, cancel
+	}
 	answered := false
 	answer := func(outcome nativeui.ServiceResult) {
 		if answered {
 			return
 		}
 		answered = true
-		if c.serviceOwner == s {
-			c.serviceOwner, c.cancelService = nil, nil
+		if cancel != nil {
+			cancel()
+			if c.serviceOwner == s {
+				c.serviceOwner, c.cancelService = nil, nil
+			}
 		}
-		cancelService()
 		if s.closed {
 			c.servicePending = false
 			c.finish("")

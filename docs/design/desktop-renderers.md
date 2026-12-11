@@ -447,11 +447,10 @@ manager is there so `wmctrl -c` can ask the window to close; xdotool's
   the Ebitengine renderer draws the same app with the same navigation,
   drafts, sheets and presentations as the Win32 window. On macOS, the GPU
   window also advertises `clipboard/v1` (`read`, `write`) and `open-url/v1`
-  (`open`) via foreground-checked, off-thread `/usr/bin/pbpaste`,
-  `/usr/bin/pbcopy` (`LANG=en_US.UTF-8`), and `/usr/bin/open -- <url>`
-  execution with bounded timeouts and cancellation on window close or owner
-  loss; image clipboard operations, sharing, printing, and OCR remain
-  unadvertised on macOS GPU.
+  (`open`) for explicit screen actions in the foreground. A worker reads and
+  writes the pasteboard's UTF-8 plain-text representation and runs URL handoffs
+  via `/usr/bin/open -- <url>` with a timeout. Closing the window cancels
+  pending work before the draft check.
 
 ## CLI
 
