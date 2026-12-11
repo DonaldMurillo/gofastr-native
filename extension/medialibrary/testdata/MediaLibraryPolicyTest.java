@@ -43,7 +43,7 @@ public final class MediaLibraryPolicyTest {
                 sdkInt, true,
                 true, true, false,
                 true, true, false,
-                true, false,
+                true, false, false,
                 true, true, false);
     }
 
@@ -52,7 +52,7 @@ public final class MediaLibraryPolicyTest {
                 34, true,
                 true, false, false,
                 true, false, false,
-                true, true,
+                true, true, false,
                 false, false, false);
     }
 
@@ -61,7 +61,7 @@ public final class MediaLibraryPolicyTest {
                 sdkInt, true,
                 true, false, rationale,
                 true, false, rationale,
-                true, false,
+                true, false, false,
                 true, false, rationale);
     }
 
@@ -74,7 +74,7 @@ public final class MediaLibraryPolicyTest {
         assertEq("full", policy.classifyAccess("photo", fullGrant(33)), "api33 full photo");
         assertEq("full", policy.classifyAccess("mixed", fullGrant(29)), "api29 full external");
         assertEq("unavailable", policy.classifyAccess("photo", new MediaLibraryPolicy.PermissionSnapshot(
-                34, false, false, false, false, false, false, false, false, false, false, false, false)), "no resolver");
+                34, false, false, false, false, false, false, false, false, false, false, false, false, false)), "no resolver");
 
         MediaLibraryPolicy prompted = newPolicy("ml-prompt-");
         assertEq("none", prompted.classifyAccess("video", noGrant(34, false)), "before prompt");
@@ -94,7 +94,7 @@ public final class MediaLibraryPolicyTest {
 
         MediaLibraryPolicy.Outcome[] albumsOut = new MediaLibraryPolicy.Outcome[1];
         MediaLibraryPolicy.OperationHandle h1 = policy.beginOperation("list-albums", false, o -> albumsOut[0] = o);
-        policy.completeListAlbums(h1, "mixed", 2, fullGrant(34), () -> store, () -> fullGrant(34));
+        policy.completeListAlbums(h1, "mixed", 2, fullGrant(34), () -> store, () -> fullGrant(34), null);
 
         assertEq("completed", albumsOut[0].status, "albums completed");
         assertEq("full", albumsOut[0].access, "albums access");
@@ -115,7 +115,7 @@ public final class MediaLibraryPolicyTest {
         policy.completeBrowseAlbum(h2, cam.id, "mixed", 2, 0, fullGrant(34), bucket -> {
             assertEq("bucket-cam", bucket, "bucket mapping resolved");
             return store.subList(0, 4);
-        }, () -> fullGrant(34));
+        }, () -> fullGrant(34), null);
 
         assertEq("completed", page1[0].status, "page1 completed");
         assertEq(2, page1[0].items.size(), "page1 size");
@@ -129,7 +129,7 @@ public final class MediaLibraryPolicyTest {
         // Page 2 (limit 2, offset 2)
         MediaLibraryPolicy.Outcome[] page2 = new MediaLibraryPolicy.Outcome[1];
         MediaLibraryPolicy.OperationHandle h3 = policy.beginOperation("browse-album", false, o -> page2[0] = o);
-        policy.completeBrowseAlbum(h3, cam.id, "mixed", 2, 2, fullGrant(34), bucket -> store.subList(0, 4), () -> fullGrant(34));
+        policy.completeBrowseAlbum(h3, cam.id, "mixed", 2, 2, fullGrant(34), bucket -> store.subList(0, 4), () -> fullGrant(34), null);
         assertEq("completed", page2[0].status, "page2 completed");
         assertEq(1, page2[0].items.size(), "page2 size");
         assertTrue(!page2[0].hasMore, "page2 no more");
@@ -146,7 +146,7 @@ public final class MediaLibraryPolicyTest {
         policy.completeBrowseAlbum(h1, "../etc/passwd", "photo", 10, 0, fullGrant(34), b -> {
             queried.set(true);
             return Collections.emptyList();
-        }, null);
+        }, null, null);
         assertEq("failed", out[0].status, "traversal albumId rejected");
         assertTrue(!queried.get(), "query must not run for traversal albumId");
 
@@ -155,7 +155,7 @@ public final class MediaLibraryPolicyTest {
         policy.completeBrowseAlbum(h2, "album-0123456789abcdef0123456789abcdef", "photo", 10, 0, fullGrant(34), b -> {
             queried.set(true);
             return Collections.emptyList();
-        }, null);
+        }, null, null);
         assertEq("failed", out[0].status, "unknown albumId rejected");
         assertTrue(!queried.get(), "query must not run for unknown albumId");
 
@@ -184,11 +184,11 @@ public final class MediaLibraryPolicyTest {
 
         MediaLibraryPolicy.Outcome[] out = new MediaLibraryPolicy.Outcome[1];
         MediaLibraryPolicy.OperationHandle h1 = policy.beginOperation("list-albums", false, o -> out[0] = o);
-        policy.completeListAlbums(h1, "photo", 10, fullGrant(34), () -> entries, () -> fullGrant(34));
+        policy.completeListAlbums(h1, "photo", 10, fullGrant(34), () -> entries, () -> fullGrant(34), null);
         String albumId = out[0].albums.get(0).id;
 
         MediaLibraryPolicy.OperationHandle h2 = policy.beginOperation("browse-album", false, o -> out[0] = o);
-        policy.completeBrowseAlbum(h2, albumId, "photo", 10, 0, fullGrant(34), b -> entries, () -> fullGrant(34));
+        policy.completeBrowseAlbum(h2, albumId, "photo", 10, 0, fullGrant(34), b -> entries, () -> fullGrant(34), null);
         String itemId = out[0].items.get(0).id;
         assertEq(1, policy.knownStoreItemCount(), "known store item recorded");
 
@@ -335,7 +335,7 @@ public final class MediaLibraryPolicyTest {
         MediaLibraryPolicy.OperationHandle h1 = policy.beginOperation("list-albums", false, o -> out[0] = o);
         policy.completeListAlbums(h1, "photo", 10, fullGrant(34), () -> {
             throw new RuntimeException("IOException reading /data/user/0/app/DCIM/private_vacation.jpg via content://media/external/images/media/9");
-        }, null);
+        }, null, null);
         assertEq("failed", out[0].status, "query error failed");
         assertNoPathLeak(out[0].message);
 

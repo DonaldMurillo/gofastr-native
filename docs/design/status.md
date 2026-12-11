@@ -48,11 +48,11 @@ Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
 result validation/mutation guards, and `nativeui.NewWithExtensions` admission
 through `nativeuitest`. CI-runnable standard-JDK fixtures verify unmodified
 `MediaLibraryPolicy.java` and `GofastrMediaLibrary.java` (albums, pagination,
-opaque ID isolation, API 24 thumbnail encoding, permission prompts per media
-kind, permission narrowing and selected-row revalidation, picker failure and
-cancellation, cursor and cumulative staging limits, and process-wide policy
-sharing). Unmodified Java sources compiled against local
-`android-36` `android.jar` (`--release 11`, **SKIPPED in CI** when no Android
+opaque ID isolation, API 24 thumbnail encoding, independent photo and video
+prompts after a partial grant, permission narrowing, queued results after
+selected-row removal, picker failure and cancellation, cursor and cumulative
+staging limits, and process-wide policy sharing). Unmodified Java sources
+compiled against local `android-36` `android.jar` (`--release 11`, **SKIPPED in CI** when no Android
 SDK is installed) and passed `gofastr-native extension check --pkg
 ./extension/medialibrary --java`. Android emulator runtime, physical-device
 `MediaStore` / scoped storage permissions, and TalkBack checks are **NOT RUN**.

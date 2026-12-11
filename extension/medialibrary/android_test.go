@@ -72,7 +72,10 @@ public final class Build {
 }
 `),
 		writeStub("android/os/Bundle.java", `package android.os;
-public class Bundle {}
+import java.util.HashMap;
+public class Bundle extends HashMap<String, Object> {
+    public void putInt(String key, int value) { put(key, value); }
+}
 `),
 		writeStub("android/os/CancellationSignal.java", `package android.os;
 public final class CancellationSignal {
@@ -248,6 +251,7 @@ public final class MediaStore {
         String HEIGHT = "height";
         String DATE_ADDED = "date_added";
         String DATE_MODIFIED = "date_modified";
+        String OWNER_PACKAGE_NAME = "owner_package_name";
     }
     public static final class Images {
         public interface ImageColumns extends MediaColumns {
@@ -274,6 +278,7 @@ public final class MediaStore {
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -281,6 +286,7 @@ import android.util.Size;
 import java.io.*;
 import java.util.*;
 public class ContentResolver {
+    public static final String QUERY_ARG_LIMIT = "limit";
     private static final List<String> STORE_COLS = Arrays.asList(
             MediaStore.MediaColumns._ID,
             MediaStore.Images.ImageColumns.BUCKET_ID,
@@ -292,10 +298,12 @@ public class ContentResolver {
             MediaStore.MediaColumns.HEIGHT,
             MediaStore.Video.VideoColumns.DURATION,
             MediaStore.MediaColumns.DATE_ADDED,
-            MediaStore.MediaColumns.DATE_MODIFIED);
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
 
     public final List<Object[]> imageRows = new ArrayList<>();
     public final List<Object[]> videoRows = new ArrayList<>();
+    public final Map<Long, String> rowOwners = new HashMap<>();
     public byte[] thumbnailBytes = new byte[]{(byte)0xff,(byte)0xd8,(byte)0xff,(byte)0xd9};
     public byte[] streamBytes = new byte[0];
     public String uriMimeType = "image/jpeg";
@@ -312,6 +320,10 @@ public class ContentResolver {
                 Collections.singletonList(new Object[]{uriDisplayName}));
     }
 
+    public Cursor query(Uri uri, String[] projection, Bundle query, CancellationSignal signal) {
+        return query(uri, projection, null, null, null, signal);
+    }
+
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder, CancellationSignal signal) {
         if (projection.length == 1 && OpenableColumns.DISPLAY_NAME.equals(projection[0])) {
             return query(uri, projection, selection, selectionArgs, sortOrder);
@@ -322,14 +334,22 @@ public class ContentResolver {
         List<Object[]> src = uri.toString().contains("/video/") ? videoRows : imageRows;
         List<Object[]> filtered = new ArrayList<>();
         boolean item = uri.toString().matches(".*/[0-9]+");
+        List<String> args = selectionArgs == null ? Collections.emptyList() : Arrays.asList(selectionArgs);
         for (Object[] r : src) {
             if (item && !uri.toString().endsWith("/" + r[0])) {
                 continue;
             }
-            if (selectionArgs != null && selectionArgs.length == 1 && !selectionArgs[0].equals(r[1])) {
-                continue;
+            if (selection != null && !args.isEmpty()) {
+                if (selection.startsWith("_id IN (") && !args.contains(r[0].toString())) {
+                    continue;
+                }
+                if (selection.equals("bucket_id = ?") && !args.get(0).equals(r[1])) {
+                    continue;
+                }
             }
-            filtered.add(r);
+            Object[] row = Arrays.copyOf(r, STORE_COLS.size());
+            row[STORE_COLS.size() - 1] = rowOwners.get(r[0]);
+            filtered.add(row);
         }
         return new Cursor(STORE_COLS, filtered);
     }
@@ -515,6 +535,7 @@ public final class Extensions {
 	})
 	for _, name := range []string{
 		"ExistingBehavior", "MinimumAPIThumbnail", "PermissionGroups", "NarrowingDuringReads",
+		"SelectedPermissionGroups", "QueuedSelectedAlbums", "QueuedSelectedItems", "QueuedSelectedThumbnail",
 		"SelectedItemRevalidation", "PickerFailures", "CursorBudget", "StagingQuota",
 	} {
 		t.Run(name, func(t *testing.T) {
