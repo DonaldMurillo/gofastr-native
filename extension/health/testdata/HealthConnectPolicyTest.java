@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -39,6 +40,7 @@ public final class HealthConnectPolicyTest {
 
         int readCalls;
         HealthConnectPolicy.ReadQuery lastReadQuery;
+        BooleanSupplier isReadActive;
         Consumer<List<HealthConnectPolicy.Record>> pendingReadSuccess;
         Consumer<HealthConnectPolicy.ProviderError> pendingReadError;
 
@@ -61,11 +63,13 @@ public final class HealthConnectPolicyTest {
         }
         @Override public void readRecords(
             HealthConnectPolicy.ReadQuery query,
+            BooleanSupplier isActive,
             Consumer<List<HealthConnectPolicy.Record>> onSuccess,
             Consumer<HealthConnectPolicy.ProviderError> onError
         ) {
             readCalls++;
             lastReadQuery = query;
+            isReadActive = isActive;
             pendingReadSuccess = onSuccess;
             pendingReadError = onError;
         }
@@ -328,7 +332,9 @@ public final class HealthConnectPolicyTest {
             pausedRead::add,
             () -> teardowns[0]++
         );
+        check(provider.isReadActive.getAsBoolean(), "pending read must accept provider callbacks");
         coordinator.onPause();
+        check(!provider.isReadActive.getAsBoolean(), "paused read must stop accepting provider callbacks");
         provider.pendingReadSuccess.accept(Collections.emptyList());
         check(pausedRead.size() == 1 && "cancelled".equals(pausedRead.get(0).status), "pause cancelled read once");
         check(teardowns[0] == 1, "teardown ran once on pause");

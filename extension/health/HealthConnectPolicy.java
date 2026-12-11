@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -239,7 +240,8 @@ final class HealthConnectPolicy {
         boolean isPermissionDeclared(String permission);
         boolean hasPermission(String permission);
         void requestPermissions(String[] permissions, Consumer<Map<String, Boolean>> callback);
-        void readRecords(ReadQuery query, Consumer<List<Record>> onSuccess, Consumer<ProviderError> onError);
+        void readRecords(ReadQuery query, BooleanSupplier isActive,
+                         Consumer<List<Record>> onSuccess, Consumer<ProviderError> onError);
         void writeRecord(WriteSpec spec, Consumer<String> onSuccess, Consumer<ProviderError> onError);
     }
 
@@ -655,6 +657,11 @@ final class HealthConnectPolicy {
             }
             provider.readRecords(
                 query,
+                () -> {
+                    synchronized (this) {
+                        return isCurrentLocked(task);
+                    }
+                },
                 rawRecords -> settle(task, Outcome.completedRead(normalizeRecords(query, rawRecords))),
                 err -> settle(task, mapProviderError(err, OP_READ))
             );

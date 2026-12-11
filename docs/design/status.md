@@ -44,8 +44,9 @@ Go tests verify extension contract registration (`extensiontest.Check` and
 invalid bounds, and end-to-end `nativeui.NewWithExtensions` command admission.
 JVM tests cover scope mapping, permission denial and revocation, write
 settlement after pause, filtering heart-rate samples to the requested window,
-and builder inputs for weight and heart rate. Android SDK checks compile the
-adapter and the app-owned activity and link the generated manifest.
+heart-rate read dispatch across provider pages and its 16-page limit, and
+builder inputs for weight and heart rate. Android SDK checks compile the adapter
+and the app-owned activity and link the generated manifest.
 Android emulator runs, Health Connect runtime, physical devices, TalkBack,
 and VoiceOver are **NOT RUN**.
 ## Android store review handoff
