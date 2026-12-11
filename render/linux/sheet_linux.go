@@ -14,15 +14,13 @@ import "reflect"
 //
 // Escape, Dismiss and the window's close request all close the sheet
 // through the controller, which asks first when the sheet's form has
-// unsaved changes. Alt+Left goes back within the sheet, and Ctrl+F
-// focuses its search entry.
+// unsaved changes. Alt+Left goes back within the sheet. Ctrl+F focuses
+// its search entry when the screen leaves the chord unclaimed.
 
 // sheetWindow is the sheet on screen.
 type sheetWindow struct {
 	win, back, dismiss, actions, status uintptr
 	backAction                          uintptr
-	keyController                       uintptr
-	keyHandler                          uint64
 	// primary is the suggested action's button, or 0.
 	primary uintptr
 	pane    *pane
@@ -35,7 +33,6 @@ func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
 			w.sheet = nil
-			disconnectSheetKey(ws)
 			gtkWindowDestroy(ws.win)
 			gtkWindowPresent(w.win)
 		}
@@ -118,9 +115,8 @@ func (w *window) openSheet() bool {
 	gtkWidgetInsertActionGroup(win, "win", group)
 	gObjectUnref(group)
 
-	// Alt+Left and Ctrl+F before the focused widget sees them; Escape
-	// after it, so a popover, a drop-down or the search entry takes it
-	// first.
+	// Capture Back and Find. Handle Escape after the focused widget,
+	// giving popovers and the search entry first chance at it.
 	early := gtkShortcutControllerNew()
 	gtkEventControllerSetPropagationPhase(early, phaseCapture)
 	addShortcut(early, "<Alt>Left", shortcutSheetBack)
@@ -130,10 +126,10 @@ func (w *window) openSheet() bool {
 	addShortcut(late, "Escape", shortcutSheetEscape)
 	gtkWidgetAddController(win, late)
 
-	ws.keyController = gtkEventControllerKeyNew()
-	gtkEventControllerSetPropagationPhase(ws.keyController, phaseBubble)
-	ws.keyHandler = gSignalConnectData(ws.keyController, "key-pressed", onKeyPressed, paneSheet, 0, 0)
-	gtkWidgetAddController(win, ws.keyController)
+	keys := gtkEventControllerKeyNew()
+	gtkEventControllerSetPropagationPhase(keys, phaseBubble)
+	connect(keys, "key-pressed", onKeyPressed, paneSheet)
+	gtkWidgetAddController(win, keys)
 
 	outer := gtkBoxNew(orientationVertical, 0)
 	ws.pane = &pane{index: paneSheet, box: gtkBoxNew(orientationVertical, 12)}

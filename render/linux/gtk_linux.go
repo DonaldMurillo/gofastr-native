@@ -57,8 +57,12 @@ var (
 	gSignalConnectData       func(instance uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64
 	gSignalHandlerDisconnect func(instance uintptr, handler uint64)
 	gtkWidgetGetFrameClock   func(widget uintptr) uintptr
+	gObjectGetData           func(object uintptr, key string) uintptr
+	gObjectSetData           func(object uintptr, key string, data uintptr)
+	gObjectRef               func(object uintptr) uintptr
 	gObjectUnref             func(object uintptr)
 	gObjectRefSink           func(object uintptr) uintptr
+	gTypeCheckInstanceIsA    func(instance, gtype uintptr) bool
 	gIdleAdd                 func(function, data uintptr) uint32
 	gTimeoutAdd              func(interval uint32, function, data uintptr) uint32
 	gSourceRemove            func(id uint32) bool
@@ -67,7 +71,6 @@ var (
 	gSimpleActionNew           func(name string, parameterType uintptr) uintptr
 	gSimpleActionSetEnabled    func(action uintptr, enabled bool)
 	gActionMapAddAction        func(actionMap, action uintptr)
-	gActionMapRemoveAction     func(actionMap uintptr, name string)
 	gVariantTypeNew            func(typeString string) uintptr
 	gVariantTypeFree           func(variantType uintptr)
 	gVariantNewString          func(value string) uintptr
@@ -136,6 +139,7 @@ var (
 	gtkWidgetGrabFocus          func(widget uintptr) bool
 	gtkWidgetGetFirstChild      func(widget uintptr) uintptr
 	gtkWidgetGetNextSibling     func(widget uintptr) uintptr
+	gtkWidgetGetMapped          func(widget uintptr) bool
 	gtkWidgetIsAncestor         func(widget, ancestor uintptr) bool
 	gtkWidgetAddController      func(widget, controller uintptr)
 	gtkAccessibleUpdateProperty func(accessible uintptr, property int32, value string, end int32)
@@ -152,6 +156,7 @@ var (
 	gtkEntrySetActivatesDefault       func(entry uintptr, activates bool)
 	gtkEntryGrabFocusWithoutSelecting func(entry uintptr) bool
 	gtkEditableGetText                func(editable uintptr) string
+	gtkEditableGetDelegate            func(editable uintptr) uintptr
 	gtkEditableSetText                func(editable uintptr, text string)
 	gtkEditableSetWidthChars          func(editable uintptr, chars int32)
 	gtkTextViewNew                    func() uintptr
@@ -176,6 +181,7 @@ var (
 	gtkMenuButtonSetChild             func(button, child uintptr)
 	gtkMenuButtonPopdown              func(button uintptr)
 	gtkPopoverNew                     func() uintptr
+	gtkPopoverGetType                 func() uintptr
 	gtkPopoverSetChild                func(popover, child uintptr)
 	gtkCalendarNew                    func() uintptr
 	gtkCalendarSelectDay              func(calendar, date uintptr)
@@ -297,8 +303,12 @@ func loadGTK() error {
 		{&gSignalConnectData, "g_signal_connect_data"},
 		{&gSignalHandlerDisconnect, "g_signal_handler_disconnect"},
 		{&gtkWidgetGetFrameClock, "gtk_widget_get_frame_clock"},
+		{&gObjectGetData, "g_object_get_data"},
+		{&gObjectSetData, "g_object_set_data"},
+		{&gObjectRef, "g_object_ref"},
 		{&gObjectUnref, "g_object_unref"},
 		{&gObjectRefSink, "g_object_ref_sink"},
+		{&gTypeCheckInstanceIsA, "g_type_check_instance_is_a"},
 		{&gIdleAdd, "g_idle_add"},
 		{&gTimeoutAdd, "g_timeout_add"},
 		{&gSourceRemove, "g_source_remove"},
@@ -306,7 +316,6 @@ func loadGTK() error {
 		{&gSimpleActionNew, "g_simple_action_new"},
 		{&gSimpleActionSetEnabled, "g_simple_action_set_enabled"},
 		{&gActionMapAddAction, "g_action_map_add_action"},
-		{&gActionMapRemoveAction, "g_action_map_remove_action"},
 		{&gVariantTypeNew, "g_variant_type_new"},
 		{&gVariantTypeFree, "g_variant_type_free"},
 		{&gVariantNewString, "g_variant_new_string"},
@@ -370,6 +379,7 @@ func loadGTK() error {
 		{&gtkWidgetGrabFocus, "gtk_widget_grab_focus"},
 		{&gtkWidgetGetFirstChild, "gtk_widget_get_first_child"},
 		{&gtkWidgetGetNextSibling, "gtk_widget_get_next_sibling"},
+		{&gtkWidgetGetMapped, "gtk_widget_get_mapped"},
 		{&gtkWidgetIsAncestor, "gtk_widget_is_ancestor"},
 		{&gtkWidgetAddController, "gtk_widget_add_controller"},
 		{&gtkAccessibleUpdateProperty, "gtk_accessible_update_property"},
@@ -385,6 +395,7 @@ func loadGTK() error {
 		{&gtkEntrySetActivatesDefault, "gtk_entry_set_activates_default"},
 		{&gtkEntryGrabFocusWithoutSelecting, "gtk_entry_grab_focus_without_selecting"},
 		{&gtkEditableGetText, "gtk_editable_get_text"},
+		{&gtkEditableGetDelegate, "gtk_editable_get_delegate"},
 		{&gtkEditableSetText, "gtk_editable_set_text"},
 		{&gtkEditableSetWidthChars, "gtk_editable_set_width_chars"},
 		{&gtkTextViewNew, "gtk_text_view_new"},
@@ -409,6 +420,7 @@ func loadGTK() error {
 		{&gtkMenuButtonSetChild, "gtk_menu_button_set_child"},
 		{&gtkMenuButtonPopdown, "gtk_menu_button_popdown"},
 		{&gtkPopoverNew, "gtk_popover_new"},
+		{&gtkPopoverGetType, "gtk_popover_get_type"},
 		{&gtkPopoverSetChild, "gtk_popover_set_child"},
 		{&gtkCalendarNew, "gtk_calendar_new"},
 		{&gtkCalendarSelectDay, "gtk_calendar_select_day"},

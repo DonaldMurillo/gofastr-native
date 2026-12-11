@@ -39,8 +39,6 @@ type window struct {
 	menuBar           uintptr
 	menuAction        uintptr
 	menuActionHandler uint64
-	keyController     uintptr
-	keyHandler        uint64
 	appMenu           appMenu
 	frame             nativeframe.Frame
 	sidebar, rule     uintptr
@@ -171,7 +169,9 @@ var (
 	// onKeyPressed handles GtkEventControllerKey::key-pressed for
 	// focus-scoped screen action shortcuts.
 	onKeyPressed uintptr
-	// onDestroy cleans up menu models, actions and key handlers on destroy.
+	// onPreeditChanged records the current composition on the text widget.
+	onPreeditChanged uintptr
+	// onDestroy clears borrowed handles and releases owned references.
 	onDestroy uintptr
 )
 
@@ -214,7 +214,11 @@ func makeHandlers() {
 			w.controller.Close(func() {
 				w.closing = true
 				w.syncAppMenu()
-				post(func() { gtkWindowDestroy(w.win) })
+				post(func() {
+					if w.win != 0 {
+						gtkWindowDestroy(w.win)
+					}
+				})
 			})
 			return 1
 		}
@@ -343,6 +347,13 @@ func makeHandlers() {
 		}
 		return 0
 	})
+	onPreeditChanged = purego.NewCallback(func(widget uintptr, preedit *byte, data uintptr) {
+		var active uintptr
+		if preedit != nil && *preedit != 0 {
+			active = 1
+		}
+		gObjectSetData(widget, preeditDataKey, active)
+	})
 	onDestroy = purego.NewCallback(func(widget, data uintptr) {
 		if w := current; w != nil {
 			w.handleDestroy(widget, data)
@@ -455,8 +466,8 @@ func (w *window) activate() {
 	gSimpleActionSetEnabled(w.menuAction, false)
 	gActionMapAddAction(w.win, w.menuAction)
 
-	// Alt+Left goes back and Ctrl+F finds, as in other GNOME apps. The
-	// capture phase sees them before a focused list or entry.
+	// Capture Back and Find before the focused widget sees the key. Find
+	// yields Ctrl+F to a screen shortcut declared on the pane.
 	shortcuts := gtkShortcutControllerNew()
 	gtkEventControllerSetPropagationPhase(shortcuts, phaseCapture)
 	gtkShortcutControllerAddShortcut(shortcuts, gtkShortcutNew(gtkShortcutTriggerParseString("<Alt>Left"), gtkNamedActionNew("win.back")))
@@ -465,10 +476,10 @@ func (w *window) activate() {
 
 	// Screen action shortcuts run in the bubble phase after focused
 	// widgets, popovers and input methods have first chance at the key.
-	w.keyController = gtkEventControllerKeyNew()
-	gtkEventControllerSetPropagationPhase(w.keyController, phaseBubble)
-	w.keyHandler = gSignalConnectData(w.keyController, "key-pressed", onKeyPressed, paneMain, 0, 0)
-	gtkWidgetAddController(w.win, w.keyController)
+	keys := gtkEventControllerKeyNew()
+	gtkEventControllerSetPropagationPhase(keys, phaseBubble)
+	connect(keys, "key-pressed", onKeyPressed, paneMain)
+	gtkWidgetAddController(w.win, keys)
 
 	body := gtkBoxNew(orientationHorizontal, 0)
 	w.stack = gtkStackNew()
@@ -797,9 +808,9 @@ func (w *window) goBack() {
 func (w *window) shortcut(kind uintptr) bool {
 	switch kind {
 	case shortcutFind:
-		return findIn(w.main)
+		return w.findShortcut(paneMain)
 	case shortcutSheetFind:
-		return w.sheet != nil && findIn(w.sheet.pane)
+		return w.findShortcut(paneSheet)
 	case shortcutSheetBack:
 		return w.sheetBack()
 	case shortcutSheetEscape:
@@ -877,14 +888,21 @@ func (w *window) afterPaint(widget uintptr, run func()) {
 		w.runPainted()
 		return
 	}
+	// The surface can release its clock before the window emits destroy.
+	gObjectRef(w.paintClock)
 	w.paintHandler = gSignalConnectData(w.paintClock, "after-paint", onPainted, 0, 0, 0)
 }
 
-func (w *window) runPainted() {
+func (w *window) disconnectPaint() {
 	if w.paintHandler != 0 {
 		gSignalHandlerDisconnect(w.paintClock, w.paintHandler)
+		gObjectUnref(w.paintClock)
 		w.paintHandler, w.paintClock = 0, 0
 	}
+}
+
+func (w *window) runPainted() {
+	w.disconnectPaint()
 	runs := w.painted
 	w.painted = nil
 	for _, run := range runs {

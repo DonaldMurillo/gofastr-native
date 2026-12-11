@@ -1,5 +1,7 @@
 package linux
 
+import "github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+
 // GTK 4 application menu bar (GtkPopoverMenuBar over GIO GMenu) and
 // focus-scoped keyboard shortcut dispatch (GtkEventControllerKey in the
 // bubble phase so focused widgets, popovers and input methods take
@@ -78,40 +80,69 @@ func (w *window) activateAppMenu(actionID string) {
 	dispatchAppMenu(w.controller, w.appMenu, w.frame, actionID, w.menuState())
 }
 
-// focusContextFor classifies the current focus widget inside paneIndex's
-// window so shortcut dispatch respects pane ownership, sidebar/menu-bar
-// focus, and editable text-entry protection.
-func (w *window) focusContextFor(paneIndex uintptr) focusContext {
-	if paneIndex == paneSheet {
-		if w.sheet == nil || w.sheet.win == 0 {
-			return focusContext{Kind: focusNone}
+const preeditDataKey = "gofastr-native-preedit"
+
+// The editable wrapper delegates input to the GtkText that receives focus.
+func watchEditablePreedit(editable uintptr) {
+	if text := gtkEditableGetDelegate(editable); text != 0 {
+		connect(text, "preedit-changed", onPreeditChanged, 0)
+	}
+}
+
+func (w *window) shortcutWindow(paneIndex uintptr) uintptr {
+	if paneIndex == paneSheet && w.sheet != nil {
+		return w.sheet.win
+	}
+	if paneIndex == paneMain {
+		return w.win
+	}
+	return 0
+}
+
+// focusContextFor samples the active window's focus, composition and popovers.
+func (w *window) focusContextFor(owner, paneIndex uintptr) focusContext {
+	focus := gtkWindowGetFocus(owner)
+	p := w.pane(paneIndex)
+	ctx := focusContext{
+		IMPreedit: focus != 0 && gObjectGetData(focus, preeditDataKey) != 0,
+		PopupOpen: hasMappedPopover(owner, gtkPopoverGetType()),
+	}
+	switch {
+	case paneIndex == paneSheet && isEditableFocus(p, focus):
+		ctx.Kind = focusSheetEditable
+	case paneIndex == paneSheet:
+		ctx.Kind = focusSheet
+	case focus == 0:
+		ctx.Kind = focusNone
+	case inside(focus, w.menuBar):
+		ctx.Kind = focusMenuBar
+	case inside(focus, w.sidebar):
+		ctx.Kind = focusSidebar
+	case isEditableFocus(p, focus):
+		ctx.Kind = focusEditable
+	case p != nil && inside(focus, p.box):
+		ctx.Kind = focusPane
+	default:
+		ctx.Kind = focusWindow
+	}
+	return ctx
+}
+
+// Popovers are children of their anchor widgets. Some leave keyboard focus
+// outside the popover, so inspect the mapped tree even when focus is elsewhere.
+func hasMappedPopover(widget, popoverType uintptr) bool {
+	if !gtkWidgetGetMapped(widget) {
+		return false
+	}
+	if gTypeCheckInstanceIsA(widget, popoverType) {
+		return true
+	}
+	for child := gtkWidgetGetFirstChild(widget); child != 0; child = gtkWidgetGetNextSibling(child) {
+		if hasMappedPopover(child, popoverType) {
+			return true
 		}
-		focus := gtkWindowGetFocus(w.sheet.win)
-		if isEditableFocus(w.sheet.pane, focus) {
-			return focusContext{Kind: focusSheetEditable}
-		}
-		return focusContext{Kind: focusSheet}
 	}
-	if w.win == 0 {
-		return focusContext{Kind: focusNone}
-	}
-	focus := gtkWindowGetFocus(w.win)
-	if focus == 0 {
-		return focusContext{Kind: focusNone}
-	}
-	if w.menuBar != 0 && inside(focus, w.menuBar) {
-		return focusContext{Kind: focusMenuBar}
-	}
-	if w.sidebar != 0 && inside(focus, w.sidebar) {
-		return focusContext{Kind: focusSidebar}
-	}
-	if isEditableFocus(w.main, focus) {
-		return focusContext{Kind: focusEditable, PaneIndex: 0}
-	}
-	if w.main != nil && inside(focus, w.main.box) {
-		return focusContext{Kind: focusPane, PaneIndex: 0}
-	}
-	return focusContext{Kind: focusWindow, PaneIndex: 0}
+	return false
 }
 
 // isEditableFocus reports whether focus sits inside an editable text entry,
@@ -137,65 +168,61 @@ func isEditableFocus(p *pane, focus uintptr) bool {
 // phase after the focused widget, popovers and input method have had first
 // chance at the event.
 func (w *window) handleKeyPressed(keyval, keycode, state uint32, paneIndex uintptr) bool {
-	switch paneIndex {
-	case paneMain:
-		if w.win == 0 || w.top() != w.win {
-			return false
-		}
-	case paneSheet:
-		if w.sheet == nil || w.sheet.win == 0 || w.top() != w.sheet.win {
-			return false
-		}
-	default:
+	owner := w.shortcutWindow(paneIndex)
+	if owner == 0 || w.top() != owner {
 		return false
 	}
 	event := keyEvent{Keyval: keyval, Keycode: keycode, State: state}
-	focus := w.focusContextFor(paneIndex)
+	focus := w.focusContextFor(owner, paneIndex)
 	return dispatchShortcut(w.controller, w.frame, event, focus, w.menuState())
 }
 
-// handleDestroy disconnects menu and key-event handlers and clears the
-// menu bar model when the main window or a sheet window is destroyed.
+// findShortcut implements the capture-phase Ctrl+F fallback. A declared
+// chord goes through the screen shortcut path, including its input guards.
+func (w *window) findShortcut(paneIndex uintptr) bool {
+	owner := w.shortcutWindow(paneIndex)
+	if owner == 0 || w.top() != owner || w.closing || len(w.dialogs) != 0 {
+		return false
+	}
+	var view nativeframe.PaneView
+	if paneIndex == paneSheet && w.frame.Sheet != nil {
+		view = w.frame.Sheet.Pane
+	} else if paneIndex == paneMain && len(w.frame.Panes) > 0 {
+		view = w.frame.Panes[0]
+	}
+	for _, binding := range paneShortcuts(view) {
+		if binding.Shortcut.matchesKeyEvent('f', gdkControlMask) {
+			return false
+		}
+	}
+	focus := w.focusContextFor(owner, paneIndex)
+	return !focus.IMPreedit && !focus.PopupOpen && findIn(w.pane(paneIndex))
+}
+
+// handleDestroy clears borrowed widget handles and releases owned references.
 func (w *window) handleDestroy(widget, kind uintptr) {
 	switch kind {
 	case destroyMain:
 		if w.win != widget {
 			return
 		}
-		if w.keyController != 0 && w.keyHandler != 0 {
-			gSignalHandlerDisconnect(w.keyController, w.keyHandler)
-			w.keyHandler, w.keyController = 0, 0
-		}
+		// GtkWindow has already released its child tree. GTK owns the menu
+		// model and window key controller and releases both during disposal.
+		w.win, w.menuBar = 0, 0
 		if w.menuAction != 0 && w.menuActionHandler != 0 {
 			gSignalHandlerDisconnect(w.menuAction, w.menuActionHandler)
 			w.menuActionHandler = 0
-		}
-		if w.menuBar != 0 {
-			gtkPopoverMenuBarSetMenuModel(w.menuBar, 0)
-			w.menuBar = 0
-		}
-		if w.win != 0 {
-			gActionMapRemoveAction(w.win, "menu")
 		}
 		if w.menuAction != 0 {
 			gObjectUnref(w.menuAction)
 			w.menuAction = 0
 		}
 		w.appMenu = appMenu{}
-		if w.paintClock != 0 && w.paintHandler != 0 {
-			gSignalHandlerDisconnect(w.paintClock, w.paintHandler)
-			w.paintClock, w.paintHandler = 0, 0
-		}
+		w.disconnectPaint()
+		w.painted = nil
 	case destroySheet:
 		if w.sheet != nil && w.sheet.win == widget {
-			disconnectSheetKey(w.sheet)
+			w.sheet = nil
 		}
-	}
-}
-
-func disconnectSheetKey(ws *sheetWindow) {
-	if ws != nil && ws.keyController != 0 && ws.keyHandler != 0 {
-		gSignalHandlerDisconnect(ws.keyController, ws.keyHandler)
-		ws.keyHandler, ws.keyController = 0, 0
 	}
 }
