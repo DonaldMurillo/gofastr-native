@@ -3,10 +3,14 @@ import Foundation
 struct GofastrServiceOrigin {
     let url: URL
 
+    func permitsCurrent(_ current: URL?) -> Bool {
+        guard let current else { return false }
+        return current.scheme == url.scheme && current.host == url.host && current.port == url.port
+    }
+
     func permits(mainFrame: Bool, scheme: String, host: String, port: Int, current: URL?) -> Bool {
-        guard mainFrame, let current else { return false }
+        guard mainFrame, permitsCurrent(current) else { return false }
         return scheme == url.scheme && host == url.host && port == (url.port ?? 0)
-            && current.scheme == url.scheme && current.host == url.host && current.port == url.port
     }
 
     func destination(_ route: String) -> URL? {
