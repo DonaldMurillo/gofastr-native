@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android apps can compile in `extension/medialibrary`
+  (`gofastr.medialibrary/v1`, adapter API 2) for bounded read-only
+  `MediaStore` album and paginated item inspection, bounded thumbnail export
+  (up to 36 KiB / 512 px), scoped system-picker staging (`pick-media` /
+  `release`), and runtime permission status (`access-status`, including
+  Android 14+ partial access) using process-scoped opaque IDs without exposing
+  OS paths or `content://` URIs. iOS and WebView settle as `unsupported`. See
+  [media library](docs/media-library.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
