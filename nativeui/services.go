@@ -17,6 +17,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/handoff"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/jobs"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
@@ -57,6 +58,7 @@ type ServiceRequest struct {
 	Print          *PrintRequest           `json:"print,omitempty"`
 	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
+	Handoff        *handoff.Request        `json:"handoff,omitempty"`
 	AppSettings    *settings.Request       `json:"appSettings,omitempty"`
 	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
@@ -126,7 +128,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -176,6 +178,11 @@ func (request ServiceRequest) Validate() error {
 		return request.Clipboard.Validate()
 	case request.OpenURL != nil:
 		return request.OpenURL.Validate()
+	case request.Handoff != nil:
+		if request.Commit {
+			return errors.New("nativeui: a system handoff cannot commit an editor")
+		}
+		return request.Handoff.Validate()
 	case request.AppSettings != nil:
 		return request.AppSettings.Validate()
 	case request.KeepAwake != nil:
@@ -259,6 +266,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityClipboard
 	case request.OpenURL != nil:
 		return CapabilityOpenURL
+	case request.Handoff != nil:
+		return CapabilitySystemHandoff
 	case request.AppSettings != nil:
 		return CapabilityAppSettings
 	case request.KeepAwake != nil:
@@ -376,6 +385,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if outcome.Identifier != "" && (request.Notification == nil || outcome.Identifier != request.Notification.Identifier) {
 		return errors.New("nativeui: service result has a different reminder identifier")
+	}
+	if request.Handoff != nil && outcome.Permission != "" {
+		return errors.New("nativeui: a system handoff does not report permission state")
 	}
 	switch outcome.Status {
 	case EffectCompleted:
