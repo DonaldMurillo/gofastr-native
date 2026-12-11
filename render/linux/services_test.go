@@ -878,7 +878,7 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 	c.Edit(sheetLevel, "url", "")
 	c.CloseSheet()
 	kept, _ := c.State(sheetLevel)
-	if c.Busy() || c.Frame(false).Sheet == nil || !kept.Dirty || kept.Values["url"] != "" ||
+	if c.Busy() || c.Frame(false).Sheet == nil || !kept.Dirty || kept.Values["url"] != "" || kept.Values["body"] != "sheet draft text" ||
 		backend.launchCancelCnt != 1 || len(calls) != 7 || calls[6].Outcome.Status != nativeui.EffectCancelled ||
 		calls[6].Request.Values["url"] != "https://example.org/docs" || surf.asked != 2 {
 		t.Fatalf("sheet close did not settle its URL and preserve the invalid draft: state=%+v, calls=%d, cancels=%d, prompts=%d",
@@ -894,12 +894,24 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 		t.Fatal("late sheet URL result settled twice")
 	}
 	backend.activeOwner = mainWin
+	surf.keep = ""
 	c.Action(0, "open")
 	c.Edit(0, "url", "")
 	closed := false
 	c.Close(func() { closed = true })
-	if !closed || surf.asked != 4 || backend.launchCancelCnt != 2 || len(calls) != 8 || calls[7].Outcome.Status != nativeui.EffectCancelled {
-		t.Fatalf("window close did not settle its pending URL and check drafts: closed=%v, questions=%d, cancels=%d", closed, surf.asked, backend.launchCancelCnt)
+	kept, _ = c.State(0)
+	if c.Busy() || closed || !kept.Dirty || kept.Values["url"] != "" || kept.Values["body"] != "main draft text" ||
+		surf.asked != 4 || backend.launchCancelCnt != 2 || len(calls) != 8 || calls[7].Outcome.Status != nativeui.EffectCancelled ||
+		calls[7].Request.Values["url"] != "https://example.org/docs" {
+		t.Fatalf("window close did not settle its URL and preserve the invalid draft: busy=%v, closed=%v, state=%+v, calls=%d, cancels=%d, prompts=%d",
+			c.Busy(), closed, kept, len(calls), backend.launchCancelCnt, surf.asked)
+	}
+	backend.launchDone(uriLaunchInput{ok: true})
+	surf.keep = "discard"
+	c.Close(func() { closed = true })
+	if !closed || surf.asked != 5 || backend.launchCancelCnt != 2 || len(calls) != 8 {
+		t.Fatalf("second window close did not discard its draft and finish: closed=%v, calls=%d, cancels=%d, prompts=%d",
+			closed, len(calls), backend.launchCancelCnt, surf.asked)
 	}
 }
 
