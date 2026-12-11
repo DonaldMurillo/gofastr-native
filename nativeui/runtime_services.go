@@ -11,6 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
 )
@@ -45,6 +46,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if appearance := definition.StatusBar; appearance != nil && (session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStatusBar, string(appearance.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
 		return
+	}
+	if review := definition.StoreReview; review != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Store review is unavailable in this window.")
+			return
+		}
 	}
 	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
 		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
@@ -91,6 +102,27 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
 		return
+	}
+	if definition.Handoff != nil {
+		if session.contract.Renderer != "android" {
+			reply.Error = commandFailure("unsupported", "System handoffs require the native Android renderer.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to open a system composer or dialer.")
+			return
+		}
+	}
+	if definition.AppSettings != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "App settings are unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to open app settings.")
+			return
+		}
 	}
 	if definition.OCR != nil && session.contract.Renderer != "gpu" {
 		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}

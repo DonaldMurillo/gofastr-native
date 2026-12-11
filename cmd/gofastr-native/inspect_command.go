@@ -33,6 +33,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
@@ -105,11 +106,11 @@ func inspectProfiles() []inspectProfile {
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness")
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings")
 	setSupport(android, "available", "screen-orientation")
 	android[string(nativeui.CapabilityStatusBar)] = "available"
 	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
-		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "text-to-speech", "widgets")
+		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
 	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live")
 	setSupport(webview, "fallback", "files", "share", "sheets")
@@ -129,6 +130,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityKeepAwake):         {keepawake.Set},
 			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},
 			string(nativeui.CapabilityStatusBar):         {string(statusbar.LightIcons), string(statusbar.DarkIcons), string(statusbar.Reset)},
+			string(nativeui.CapabilityAppSettings):       {settings.OpenApp},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
@@ -165,6 +167,8 @@ func inspectProfiles() []inspectProfile {
 			}
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+			setSupport(caps, "available", "network")
+			profile.Operations[string(nativeui.CapabilityNetwork)] = []string{network.Status}
 		}
 		if name == "windows-gpu" {
 			// Assume a Windows OCR recognizer is installed for this profile.
