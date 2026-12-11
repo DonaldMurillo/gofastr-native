@@ -2142,7 +2142,9 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   `stream` for one file through the same picker lifecycle, and Windows GPU
   advertises `folder-import` for bounded folder selection via `IFileOpenDialog`
   (`FOS_PICKFOLDERS`) with deterministic sorted snapshots and off-thread
-  chunked copies. Gallery exported
+  chunked copies. The scan reads directory names in bounded batches. Copies
+  use Windows directory handles and verify the identities recorded by the scan.
+  Gallery exported
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
   Interactive Windows GPU folder picker dialogs and screen-reader checks were

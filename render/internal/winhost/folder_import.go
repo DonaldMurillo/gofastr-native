@@ -15,7 +15,10 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
-const maxFolderEntriesVisited = 8192
+const (
+	maxFolderEntriesVisited = 8192
+	folderReadBatchSize     = 64
+)
 
 var (
 	errInvalidFolder   = errors.New("folder import: invalid folder")
@@ -32,24 +35,32 @@ var (
 )
 
 type folderEntry struct {
-	absPath string
+	parent  *scannedFolder
 	relName string
-	size    int64
+	info    os.FileInfo
+}
+
+type scannedFolder struct {
+	parent *scannedFolder
+	name   string
+	info   os.FileInfo
 }
 
 type folderFS struct {
-	lstat    func(string) (os.FileInfo, error)
-	readDir  func(string) ([]os.DirEntry, error)
-	open     func(string) (*os.File, error)
+	openRoot func(string) (*folderDir, error)
+	lstat    func(*folderDir, string) (os.FileInfo, error)
+	readDir  func(*folderDir, int) ([]string, error)
+	open     func(*folderDir, string) (*os.File, error)
 	sameFile func(os.FileInfo, os.FileInfo) bool
 	reparse  func(os.FileInfo) bool
 }
 
 func defaultFolderFS() folderFS {
 	return folderFS{
-		lstat:    os.Lstat,
-		readDir:  os.ReadDir,
-		open:     os.Open,
+		openRoot: openFolderRoot,
+		lstat:    (*folderDir).lstat,
+		readDir:  (*folderDir).Readdirnames,
+		open:     (*folderDir).openSource,
 		sameFile: os.SameFile,
 		reparse:  isReparsePoint,
 	}
@@ -74,130 +85,198 @@ func transferFolderImport(id, rootPath, scratchDir string, pick files.FolderPick
 		filebridge.AbortImport(id)
 		return nativeui.EffectFailed
 	}
-	entries, err := scanFolder(id, rootPath, pick, fs)
+	rootPath, err := filepath.Abs(rootPath)
 	if err != nil {
 		filebridge.AbortImport(id)
 		return folderTransferStatus(id, err)
 	}
-	var copiedTotal int64
-	for _, entry := range entries {
-		if filebridge.Check(id) != nil {
-			filebridge.AbortImport(id)
-			return nativeui.EffectCancelled
-		}
-		written, err := copyFolderFile(id, entry, scratchDir, pick.MaxBytes, pick.MaxTotalBytes-copiedTotal, fs)
-		if err != nil {
-			filebridge.AbortImport(id)
-			return folderTransferStatus(id, err)
-		}
-		copiedTotal += written
-	}
-	if err := filebridge.FinishMultiImport(id); err != nil {
+	if err := importFolder(id, rootPath, scratchDir, pick, fs); err != nil {
 		filebridge.AbortImport(id)
 		return folderTransferStatus(id, err)
 	}
 	return nativeui.EffectCompleted
 }
 
-func scanFolder(id, rootPath string, pick files.FolderPick, fs folderFS) ([]folderEntry, error) {
-	rootInfo, err := fs.lstat(rootPath)
+func importFolder(id, rootPath, scratchDir string, pick files.FolderPick, fs folderFS) error {
+	root, err := fs.openRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rootInfo, err := checkedFolderInfo(root, fs)
+	if err != nil {
+		return err
+	}
+	entries, err := scanFolder(id, root, rootInfo, pick, fs)
+	if err != nil {
+		return err
+	}
+	if err := verifyFolderRoot(rootPath, rootInfo, fs); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := filebridge.Check(id); err != nil {
+			return err
+		}
+		if err := withScannedFolder(root, entry.parent, fs, func(dir *folderDir) error {
+			return copyFolderFile(id, dir, entry, scratchDir, fs)
+		}); err != nil {
+			return err
+		}
+	}
+	if err := verifyFolderRoot(rootPath, rootInfo, fs); err != nil {
+		return err
+	}
+	return filebridge.FinishMultiImport(id)
+}
+
+func verifyFolderRoot(name string, want os.FileInfo, fs folderFS) error {
+	dir, err := fs.openRoot(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return verifyFolderDir(dir, want, fs)
+}
+
+func checkedFolderInfo(dir *folderDir, fs folderFS) (os.FileInfo, error) {
+	info, err := dir.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if isSymlinkOrReparse(rootInfo, fs) {
+	if isSymlinkOrReparse(info, fs) {
 		return nil, errSymlinkRefused
 	}
-	if !rootInfo.IsDir() {
+	if !info.IsDir() {
 		return nil, errInvalidFolder
 	}
+	return info, nil
+}
 
+func verifyFolderDir(dir *folderDir, want os.FileInfo, fs folderFS) error {
+	info, err := checkedFolderInfo(dir, fs)
+	if err != nil {
+		return err
+	}
+	if !fs.sameFile(want, info) {
+		return errInputChanged
+	}
+	return nil
+}
+
+func withFolderDir(parent *folderDir, name string, want os.FileInfo, fs folderFS, use func(*folderDir) error) error {
+	dir, err := parent.openDir(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := verifyFolderDir(dir, want, fs); err != nil {
+		return err
+	}
+	return use(dir)
+}
+
+// Reopen each component from its verified parent and keep the chain open
+// until the file is copied. A replacement directory aborts the import even
+// when the leaf still refers to the file seen during the scan.
+func withScannedFolder(root *folderDir, folder *scannedFolder, fs folderFS, use func(*folderDir) error) error {
+	if folder == nil {
+		return use(root)
+	}
+	return withScannedFolder(root, folder.parent, fs, func(parent *folderDir) error {
+		return withFolderDir(parent, folder.name, folder.info, fs, use)
+	})
+}
+
+func scanFolder(id string, root *folderDir, rootInfo os.FileInfo, pick files.FolderPick, fs folderFS) ([]folderEntry, error) {
 	visitedDirs := []os.FileInfo{rootInfo}
 	visitedEntries := 0
 	var selected []folderEntry
 	var totalBytes int64
 
-	var walk func(dirPath, relDir string, depth int) error
-	walk = func(dirPath, relDir string, depth int) error {
-		if err := filebridge.Check(id); err != nil {
-			return err
+	var walk func(dir *folderDir, parent *scannedFolder, relDir string, depth int) error
+	visit := func(dir *folderDir, parent *scannedFolder, relDir string, depth int, name string) error {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\:`) {
+			return errInvalidFolder
 		}
-		dirEntries, err := fs.readDir(dirPath)
+		info, err := fs.lstat(dir, name)
 		if err != nil {
 			return err
 		}
-		sorted := slices.Clone(dirEntries)
-		slices.SortFunc(sorted, func(a, b os.DirEntry) int {
-			return strings.Compare(a.Name(), b.Name())
-		})
-		for _, item := range sorted {
+		if isSymlinkOrReparse(info, fs) {
+			return errSymlinkRefused
+		}
+		relName := path.Join(relDir, name)
+		if info.IsDir() {
+			if !pick.Recursive || depth >= files.MaxFolderDepth {
+				return nil
+			}
+			for _, seen := range visitedDirs {
+				if fs.sameFile(seen, info) {
+					return errDirectoryCycle
+				}
+			}
+			visitedDirs = append(visitedDirs, info)
+			child := &scannedFolder{parent: parent, name: name, info: info}
+			return withFolderDir(dir, name, info, fs, func(childDir *folderDir) error {
+				return walk(childDir, child, relName, depth+1)
+			})
+		}
+		if !info.Mode().IsRegular() {
+			return errNonRegularFile
+		}
+		if len(pick.Extensions) > 0 && !matchesFolderExtension(pick.Extensions, name) {
+			return nil
+		}
+		if err := pick.Accept(relName, folderMediaType(relName)); err != nil {
+			return err
+		}
+		size := info.Size()
+		if size < 0 || size > pick.MaxBytes {
+			return errFileTooLarge
+		}
+		if size > pick.MaxTotalBytes-totalBytes {
+			return errTotalTooLarge
+		}
+		if len(selected) >= pick.MaxFiles {
+			return errTooManyFiles
+		}
+		selected = append(selected, folderEntry{parent: parent, relName: relName, info: info})
+		totalBytes += size
+		return nil
+	}
+	walk = func(dir *folderDir, parent *scannedFolder, relDir string, depth int) error {
+		for {
 			if err := filebridge.Check(id); err != nil {
 				return err
 			}
-			visitedEntries++
+			// One extra name distinguishes a full budget from a folder over the limit.
+			names, readErr := fs.readDir(dir, min(folderReadBatchSize, maxFolderEntriesVisited-visitedEntries+1))
+			if err := filebridge.Check(id); err != nil {
+				return err
+			}
+			if readErr != nil && readErr != io.EOF {
+				return readErr
+			}
+			visitedEntries += len(names)
 			if visitedEntries > maxFolderEntriesVisited {
 				return errTooManyEntries
 			}
-			name := item.Name()
-			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-				return errInvalidFolder
-			}
-			childPath := filepath.Join(dirPath, name)
-			info, err := fs.lstat(childPath)
-			if err != nil {
-				return err
-			}
-			if isSymlinkOrReparse(info, fs) {
-				return errSymlinkRefused
-			}
-			if info.IsDir() {
-				if !pick.Recursive || depth >= files.MaxFolderDepth {
-					continue
-				}
-				for _, seen := range visitedDirs {
-					if fs.sameFile(seen, info) {
-						return errDirectoryCycle
-					}
-				}
-				visitedDirs = append(visitedDirs, info)
-				childRel := name
-				if relDir != "" {
-					childRel = relDir + "/" + name
-				}
-				if err := walk(childPath, childRel, depth+1); err != nil {
+			for _, name := range names {
+				if err := filebridge.Check(id); err != nil {
 					return err
 				}
-				continue
+				if err := visit(dir, parent, relDir, depth, name); err != nil {
+					return err
+				}
 			}
-			if !info.Mode().IsRegular() {
-				return errNonRegularFile
+			if readErr == io.EOF {
+				return nil
 			}
-			if len(pick.Extensions) > 0 && !matchesFolderExtension(pick.Extensions, name) {
-				continue
-			}
-			relName := name
-			if relDir != "" {
-				relName = relDir + "/" + name
-			}
-			if err := pick.Accept(relName, folderMediaType(relName)); err != nil {
-				return err
-			}
-			size := info.Size()
-			if size < 0 || size > pick.MaxBytes {
-				return errFileTooLarge
-			}
-			if size > pick.MaxTotalBytes-totalBytes {
-				return errTotalTooLarge
-			}
-			if len(selected) >= pick.MaxFiles {
-				return errTooManyFiles
-			}
-			selected = append(selected, folderEntry{absPath: childPath, relName: relName, size: size})
-			totalBytes += size
 		}
-		return nil
 	}
 
-	if err := walk(rootPath, "", 0); err != nil {
+	if err := walk(root, nil, "", 0); err != nil {
 		return nil, err
 	}
 	if len(selected) == 0 {
@@ -214,79 +293,75 @@ func scanFolder(id, rootPath string, pick files.FolderPick, fs folderFS) ([]fold
 	return selected, nil
 }
 
-func copyFolderFile(id string, entry folderEntry, scratchDir string, maxBytes, remainingTotal int64, fs folderFS) (int64, error) {
-	linfo, err := fs.lstat(entry.absPath)
+func copyFolderFile(id string, dir *folderDir, entry folderEntry, scratchDir string, fs folderFS) error {
+	name := path.Base(entry.relName)
+	info, err := fs.lstat(dir, name)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if isSymlinkOrReparse(linfo, fs) {
-		return 0, errSymlinkRefused
-	}
-	if !linfo.Mode().IsRegular() {
-		return 0, errNonRegularFile
-	}
-	if linfo.Size() < 0 || linfo.Size() > maxBytes {
-		return 0, errFileTooLarge
-	}
-	if linfo.Size() > remainingTotal {
-		return 0, errTotalTooLarge
+	if err := verifyFolderFile(info, entry.info, fs); err != nil {
+		return err
 	}
 
-	input, err := fs.open(entry.absPath)
+	input, err := fs.open(dir, name)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer input.Close()
 
-	finfo, err := input.Stat()
+	info, err = input.Stat()
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if !finfo.Mode().IsRegular() {
-		return 0, errNonRegularFile
-	}
-	if !fs.sameFile(linfo, finfo) {
-		return 0, errInputChanged
-	}
-	if finfo.Size() < 0 || finfo.Size() > maxBytes {
-		return 0, errFileTooLarge
-	}
-	if finfo.Size() > remainingTotal {
-		return 0, errTotalTooLarge
+	if err := verifyFolderFile(info, entry.info, fs); err != nil {
+		return err
 	}
 
 	if err := filebridge.BeginImport(id, scratchDir, entry.relName, folderMediaType(entry.relName)); err != nil {
-		return 0, err
+		return err
 	}
 	buf := make([]byte, filebridge.ChunkSize)
-	remaining := finfo.Size()
+	remaining := entry.info.Size()
 	for {
 		if err := filebridge.Check(id); err != nil {
-			return 0, err
+			return err
 		}
 		n, err := input.Read(buf)
 		if n > 0 {
 			remaining -= int64(n)
 			if remaining < 0 {
-				return 0, errInputChanged
+				return errInputChanged
 			}
 			if writeErr := filebridge.WriteImport(id, buf[:n]); writeErr != nil {
-				return 0, writeErr
+				return writeErr
 			}
 		}
 		if err == io.EOF {
 			if remaining != 0 {
-				return 0, errInputChanged
+				return errInputChanged
 			}
 			if err := input.Close(); err != nil {
-				return 0, err
+				return err
 			}
-			return finfo.Size(), filebridge.FinishImport(id)
+			return filebridge.FinishImport(id)
 		}
 		if err != nil {
-			return 0, err
+			return err
 		}
 	}
+}
+
+func verifyFolderFile(info, want os.FileInfo, fs folderFS) error {
+	if isSymlinkOrReparse(info, fs) {
+		return errSymlinkRefused
+	}
+	if !info.Mode().IsRegular() {
+		return errNonRegularFile
+	}
+	if info.Size() != want.Size() || !fs.sameFile(want, info) {
+		return errInputChanged
+	}
+	return nil
 }
 
 func isSymlinkOrReparse(info os.FileInfo, fs folderFS) bool {
