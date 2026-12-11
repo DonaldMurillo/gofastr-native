@@ -5,6 +5,8 @@ import android.text.InputType;
 import android.text.method.HideReturnsTransformationMethod;
 import android.text.method.PasswordTransformationMethod;
 import android.view.View;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -36,6 +38,8 @@ public final class AndroidFormControlsFixture {
         verifyNumberControls(numberScreen);
         verifySecureTextControls(secureScreen, customSecureScreen);
         verifySliderControls(sliderScreen, customSliderScreen);
+        verifyPasswordAccessibility(secureScreen);
+        verifySliderKeyboard(customSliderScreen);
         verifyProgressControls(progress0Screen, progress1Screen, progress2Screen, progress4Screen);
     }
 
@@ -238,6 +242,57 @@ public final class AndroidFormControlsFixture {
                 throw new AssertionError("secret value leaked into UI metadata: " + text);
             }
         }
+    }
+
+    private static void verifyPasswordAccessibility(JSONObject screen) {
+        JSONObject field = screen.getJSONObject("form").getJSONArray("fields").getJSONObject(0);
+        FormControls.SecureTextControl control = new FormControls.SecureTextControl(
+                new Context(), FormControls.Stylist.DEFAULT, field, () -> true, null);
+        check(control.input.hint.equals(control.input.createAccessibilityNodeInfo().getText()),
+                "empty secure input retains its accessible hint");
+
+        control.input.simulateUserText("initial password");
+        control.toggleReveal();
+        check(control.isRevealed(), "password is visually revealed before accessibility check");
+        checkPasswordAccessibility(control, "initial password", "revealed edit", "revealed");
+
+        control.remask();
+        check(!control.isRevealed(), "password is visually masked before accessibility check");
+        checkPasswordAccessibility(control, "revealed edit", "masked edit", "masked");
+    }
+
+    private static void checkPasswordAccessibility(FormControls.SecureTextControl control,
+            String before, String after, String mode) {
+        control.input.simulateUserText(after);
+        AccessibilityNodeInfo info = control.input.createAccessibilityNodeInfo();
+        String masked = "\u2022".repeat(after.length());
+        check(masked.contentEquals(info.getText()), mode + " accessibility node must mask text");
+        check(info.isPassword() && info.getInputType() == FormControls.SECURE_MASKED_INPUT_TYPE,
+                mode + " accessibility node must identify as a password");
+
+        AccessibilityEvent event = control.input.lastTextChange;
+        check(event.isPassword(), mode + " accessibility text-change event must identify as a password");
+        check(event.getText().equals(List.of(masked)), mode + " accessibility event must mask current text");
+        check("\u2022".repeat(before.length()).contentEquals(event.getBeforeText()),
+                mode + " accessibility event must mask previous text");
+    }
+
+    private static void verifySliderKeyboard(JSONObject screen) {
+        JSONObject field = screen.getJSONObject("form").getJSONArray("fields").getJSONObject(1);
+        List<String> edits = new ArrayList<>();
+        FormControls.SliderControl control = new FormControls.SliderControl(
+                new Context(), FormControls.Stylist.DEFAULT, field, field.optString("value"),
+                () -> true, edits::add);
+        check(control.seekBar.getMax() == 100 && control.seekBar.getProgress() == 50,
+                "keyboard slider starts in the center of a 100-step range");
+        control.seekBar.simulateArrowKey(1);
+        check(control.seekBar.getProgress() == 51 && "2".equals(control.value()),
+                "right arrow advances one slider step");
+        control.seekBar.simulateArrowKey(-1);
+        control.seekBar.simulateArrowKey(-1);
+        check(control.seekBar.getProgress() == 49 && "-2".equals(control.value()),
+                "left arrow advances one slider step");
+        check(edits.equals(List.of("2", "0", "-2")), "each keyboard step emits its value");
     }
 
     private static void verifySliderControls(JSONObject galleryScreen, JSONObject customScreen) {

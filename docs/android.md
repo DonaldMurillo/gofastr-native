@@ -187,20 +187,21 @@ no external libraries):
   `EditText` (`TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD |
   TYPE_TEXT_FLAG_NO_SUGGESTIONS`), with view state saving disabled, autofill
   disabled, and personalized IME learning disabled on API 26+. An adjacent
-  Show/Hide toggle announces `"Show <label>"` and `"Hide <label>"` for TalkBack
-  without echoing entered text, and automatically re-masks when the screen
-  suspends or the activity pauses. Entered values stay in volatile memory, are
-  omitted from drafts, checkpoints, continuations, and accessibility labels,
-  and are cleared when Go accepts the explicit action or the screen closes.
+  Show/Hide toggle exposes `"Show <label>"` and `"Hide <label>"` as accessible
+  labels. Accessibility nodes and text-change events keep the password masked
+  in both modes. The display re-masks when the screen suspends or the activity
+  pauses. Entered values stay in volatile memory and are omitted from drafts,
+  checkpoints, continuations, and accessibility labels. The field clears when
+  Go accepts the explicit action or the screen closes.
 - **Sliders (`slider/v1`)**: `SeekBar` mapped onto zero-based step increments
   for API 24 compatibility (`min`, `max`, `step`), clamping and snapping values
-  to valid steps, displaying the formatted current value alongside the label,
-  exposing `"<label>: <value>"` for TalkBack, and gating edits while disabled,
-  busy, or blocked by a modal presentation.
+  to valid steps. Each arrow key press moves one step. The control displays the
+  current value alongside the label and exposes `"<label>: <value>"` for TalkBack.
+  It blocks edits while disabled, busy, or behind a modal.
 - **Progress indicators (`progress/v1`)**: horizontal `ProgressBar` rendered
   above screen content for `Screen.Progress`, supporting determinate bounded
-  progress (`value / max` and percentage) as well as indeterminate progress,
-  with updated TalkBack descriptions across refreshes.
+  progress (`value / max` and percentage) and updating the accessible description
+  across refreshes.
 
 ## Document scanning
 
