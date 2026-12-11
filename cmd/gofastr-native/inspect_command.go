@@ -126,6 +126,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
 			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite},
 			string(nativeui.CapabilityDeviceInfo):        {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), deviceinfo.ObserveBattery, deviceinfo.ObserveLocale},
+			string(nativeui.CapabilityFiles):             {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
 			string(nativeui.CapabilityWindowBrightness):  {string(brightness.Set), string(brightness.Reset)},
 			string(nativeui.CapabilityKeepAwake):         {keepawake.Set},
 			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},

@@ -25,6 +25,29 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android multi-file streamed import
+
+Native Android advertises `multi-import` alongside `stream` under `files/v1`
+when `ACTION_OPEN_DOCUMENT` resolves, downgrading `multi-import` cleanly when
+connecting to older Go bindings. `FileRequest.MultiPick` launches SAF
+multi-selection with `EXTRA_ALLOW_MULTIPLE`, derives advisory `EXTRA_MIME_TYPES`
+from `Extensions`, preserves `ClipData` picker order (with single-URI fallback),
+revalidates leaf display names, extension suffixes, count, per-file byte limits,
+and combined total byte budgets before and during sequential chunked streaming,
+and rejects invalid or unreadable selections whole by cancelling and releasing
+the transfer without calling `FinishMultiImport`. A cancellable progress dialog
+(`"Importing files…"`) handles user cancellation, activity pause during copy,
+owner loss across picker/copy/settlement phases, and activity disposal. See
+[import multiple files](../files-services.md#import-multiple-files).
+
+Go tests cover `streambind.FinishMultiImport`, `nativeui` Android admission,
+manifest queries, and synthetic inspect profile alignment. Controlled JDK 17
+JVM checks exercise unmodified `MultiImport.java`, `StreamFiles.java`, and
+`GofastrActivity.connect` legacy downgrade against stubbed Android APIs. The
+native Android renderer compiles against the Android SDK and generated Go
+bindings. Android emulator runtime, physical-device multi-file picker, and
+TalkBack checks are **NOT RUN**.
+
 ## Android app settings
 
 An explicit Go screen action can open the host app's system details page.

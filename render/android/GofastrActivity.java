@@ -178,7 +178,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     caps.put(MotionSensors.CAPABILITY, "available");
                     operations.put(MotionSensors.CAPABILITY, motionSensors);
                 }
-                if (services.supportsFileStreams()) operations.put("files/v1", Collections.singletonList("stream"));
+                List<String> fileOperations = services.fileOperations();
+                if (!fileOperations.isEmpty()) operations.put("files/v1", fileOperations);
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
@@ -430,6 +431,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject advertised = new JSONObject(capabilities);
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
+        boolean advertisedMultiImport = operations.containsKey("files/v1") && operations.get("files/v1").contains("multi-import");
         try {
             for (;;) {
                 JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
@@ -446,6 +448,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
+                if (advertisedMultiImport && ("nativeui: invalid operation for capability \"files/v1\"".equals(message)
+                        || "nativeui: invalid operations for capability \"files/v1\"".equals(message)
+                        || "nativeui: multi-file import requires streamed files".equals(message))) {
+                    downgradeFileMultiImport(hello, operations);
+                    advertisedMultiImport = false;
+                    continue;
+                }
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -456,6 +465,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
+                    if (advertisedMultiImport) {
+                        downgradeFileMultiImport(hello, operations);
+                        advertisedMultiImport = false;
+                    }
                 } else return result;
             }
         } catch (Exception e) {
@@ -493,6 +506,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitWindowBrightness(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(WindowBrightness.CAPABILITY);
         hello.getJSONObject("operations").remove(WindowBrightness.CAPABILITY);
+    }
+    private static void downgradeFileMultiImport(JSONObject hello, Map<String,List<String>> operations) throws Exception {
+        List<String> remaining = new ArrayList<>();
+        List<String> declared = operations.get("files/v1");
+        if (declared != null) {
+            for (String op : declared) {
+                if (!"multi-import".equals(op)) remaining.add(op);
+            }
+        }
+        if (remaining.isEmpty()) hello.getJSONObject("operations").remove("files/v1");
+        else hello.getJSONObject("operations").put("files/v1", new JSONArray(remaining));
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));
@@ -856,6 +880,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled());
             return;
         }
+        JSONObject files = response.optJSONObject("files");
+        if (!foreground && files != null && files.has("multiPick")) {
+            String id = reply.optString("fileId");
+            services.files(id, files, false, null, result -> mutate(f, "file-result", JSON.object("fileId", id, "fileResult", result), null, null, null));
+            return;
+        }
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
@@ -877,7 +907,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(response.has("presentation")) present(f,response.optJSONObject("presentation"),reply.optString("presentationId"));
         if(response.has("files")) {
             String id=reply.optString("fileId");
-            services.files(id,response.optJSONObject("files"),result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
+            services.files(id,response.optJSONObject("files"),f==current && actionGeneration==foregroundGeneration,f==current?f:null,
+                result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,
+                    ()->services.fileSettled(id),()->services.fileSettled(id)));
         }
         if(service!=null) {
             JSONObject brightness = service.optJSONObject("brightness");

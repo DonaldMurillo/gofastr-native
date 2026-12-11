@@ -118,6 +118,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if want := []string{"edit", "status", "read", "calendars", "add", "update", "delete"}; !slices.Equal(providerOps, want) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
+	multiImportSource := read("render/android/MultiImport.java")
+	fileStreamOp := regexp.MustCompile(`\bSTREAM_OPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
+	fileMultiOp := regexp.MustCompile(`\bOPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
+	if len(fileStreamOp) != 2 || len(fileMultiOp) != 2 ||
+		!strings.Contains(activity, `operations.put("files/v1", fileOperations)`) {
+		t.Fatal("could not find the Android files operation declaration")
+	}
+	androidFileOps := []string{fileStreamOp[1], fileMultiOp[1]}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
 	maps.Copy(webview, dictionaryFacts(block(read("render/webview/services.js"), "const fallbackCapabilities =", "const serviceDefinitions =")))
@@ -210,6 +218,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
 					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
+				}
+				if modes := profile.Operations["files/v1"]; !slices.Equal(modes, androidFileOps) {
+					t.Errorf("files operations are %v in the profile and %v in the renderer", modes, androidFileOps)
 				}
 			}
 			if profile.Name == "uikit" {
