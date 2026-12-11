@@ -30,11 +30,17 @@ public struct GofastrMacBackend {
 // The subset of the nativeui wire format this renderer draws. The decoder
 // ignores fields it does not use.
 
+struct MacContract: Decodable {
+    let capabilities: [String: String]?
+    let operations: [String: [String]]?
+}
+
 struct MacReply: Decodable {
     let version: Int
     let connection: String?
     let instance: String?
     let revision: Int?
+    let contract: MacContract?
     let screen: MacScreen?
     let response: MacResponse?
     let editor: MacEditor?
@@ -167,6 +173,7 @@ struct MacScreen: Decodable {
     let tabs: [MacTab]?
     let activeTab: String?
     let values: [String: String]?
+    let fileDropAction: String?
     var filePreview: MacFilePreview?
     var images: [MacImagePreview]?
     var attachments: [MacAttachment]?
@@ -194,6 +201,7 @@ struct MacAction: Decodable {
     let label: String
     let icon: String?
     let primary: Bool?
+    let commit: Bool?
 }
 
 struct MacList: Decodable {
@@ -593,6 +601,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// runs, after the finished one's own follow-up has started.
     private var busy = false {
         didSet {
+            if window != nil { syncFileDropTargets() }
             if oldValue && !busy { DispatchQueue.main.async { self.runWaiting() } }
         }
     }
@@ -600,6 +609,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var closing = false
     private var windowClosed = false
     private var dataDirectory = ""
+    private var fileDropEnabled = false
     private var retiredSheets: [MacSession] = []
     private var serviceRetry: (session: MacSession, settle: () -> Void)?
 
@@ -664,6 +674,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         content.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .content) }
         connectMedia(content)
         connectMedia(detail)
+        connectDrop(content)
+        connectDrop(detail)
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
@@ -688,7 +700,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Stops the backend. The host calls it when the app terminates.
     public func stop() {
-        if Thread.isMainThread { cancelWindowShare() }
+        if Thread.isMainThread {
+            filePanel.cancelAll()
+            cancelWindowShare()
+        }
         queue.sync { try? backend.stop() }
     }
 
@@ -710,20 +725,33 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                             "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
                             "sharing/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
-        if backend.fileStreams != nil { operations["files/v1"] = ["stream"] }
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop"] }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
-        command(["kind": "hello", "hello": hello]) { result in
+        let advertisedDrop = backend.fileStreams != nil
+        func finish(_ result: Result<MacReply, Error>, allowDrop: Bool) {
             self.busy = false
             switch result {
             case .success(let reply) where reply.error == nil:
                 self.connection = reply.connection ?? ""
+                self.fileDropEnabled = macContractSupportsFileDrop(reply.contract, advertised: allowDrop)
+                self.syncFileDropTargets()
                 self.open(root, failed: { self.content.placeholder($0) }) { self.showContent($0) }
             case .success(let reply):
                 self.content.placeholder(reply.error?.message ?? "Couldn’t start.")
             case .failure(let error):
                 self.content.placeholder(error.localizedDescription)
             }
+        }
+        command(["kind": "hello", "hello": hello]) { result in
+            if advertisedDrop && macShouldDowngradeFileDrop(result) {
+                var fallbackOperations = operations
+                fallbackOperations["files/v1"] = ["stream"]
+                var fallbackHello = hello
+                fallbackHello["operations"] = fallbackOperations
+                return self.command(["kind": "hello", "hello": fallbackHello]) { finish($0, allowDrop: false) }
+            }
+            finish(result, allowDrop: advertisedDrop)
         }
     }
 
@@ -851,6 +879,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             showSelectionCount()
         }
         refreshToolbar()
+        syncFileDropTargets()
     }
 
     /// While several rows are selected the detail column counts them.
@@ -883,6 +912,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             content.select(route: first.screen.route)
         }
         refreshToolbar()
+        syncFileDropTargets()
     }
 
     private func openTab(_ tab: MacTab) {
@@ -1036,6 +1066,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         controller.pane.onFieldChange = { key, value in active()?.edit(key, value, in: .sheet) }
         connectMedia(controller.pane)
+        connectDrop(controller.pane, active: active)
         let sheetWindow = NSWindow(contentViewController: controller)
         sheetWindow.styleMask = [.titled, .resizable]
         sheetWindow.contentMinSize = NSSize(width: 420, height: 260)
@@ -1046,6 +1077,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             guard let owner, self?.alertWindow === owner, owner.attachedSheet == nil else { return }
             origin?.focus.restore(in: owner)
         }
+        syncFileDropTargets()
     }
 
     private func showSheet() {
@@ -1053,6 +1085,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         sheet.pane.show(top)
         sheet.configure(top, canGoBack: sheetStack.count > 1, isPreview: sheets.last?.origin != nil)
         sheetWindow?.title = top.screen.title
+        syncFileDropTargets()
     }
 
     private func pushSheet(_ row: MacRow) {
@@ -1090,6 +1123,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         guard let layer = sheets.popLast() else { return }
         for session in layer.stack { close(session) }
         layer.window.sheetParent?.endSheet(layer.window)
+        syncFileDropTargets()
         if layer.refreshOrigin, let origin = layer.origin { refreshMedia(origin.session) }
     }
 
@@ -1107,6 +1141,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             serviceRetry = nil
             busy = false
         }
+        syncFileDropTargets()
         runWaiting()
     }
 
@@ -1305,11 +1340,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         alert.addButton(withTitle: words.discard).hasDestructiveAction = true
         choices.append("discard")
         alert.beginSheetModal(for: alertWindow) { answer in
+            self.syncFileDropTargets()
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = choices.indices.contains(index) ? choices[index] : ""
             if choice.isEmpty { return cancelled() }
             self.choose(session, choice, proceed: proceed, cancelled: cancelled)
         }
+        syncFileDropTargets()
     }
 
     private func choose(_ session: MacSession, _ choice: String, proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
@@ -1417,14 +1454,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Reads an action's settled result. The action itself never runs twice.
     /// Values keep the action's original row and selection for a continuation.
     private func complete(_ request: String, session: MacSession, column: MacColumn, values: [String: String],
-                          retries: Int, fileOutcome: MacFileOutcome? = nil, serviceOutcome: MacServiceOutcome? = nil) {
+                          retries: Int, fileOutcome: MacFileOutcome? = nil, serviceOutcome: MacServiceOutcome? = nil,
+                          droppedFile: MacPendingDrop? = nil) {
         let sent = session.revision
         let current = session.isForm ? values.merging(session.values) { $1 } : values
         send(session, "complete", extra: ["requestId": request, "values": current]) { result in
             guard case .success(let reply) = result else {
                 if retries > 0 {
                     return self.complete(request, session: session, column: column, values: values,
-                                         retries: retries - 1, fileOutcome: fileOutcome, serviceOutcome: serviceOutcome)
+                                         retries: retries - 1, fileOutcome: fileOutcome, serviceOutcome: serviceOutcome,
+                                         droppedFile: droppedFile)
                 }
                 self.busy = false
                 guard !self.windowClosed, self.session(column) === session else { return }
@@ -1453,11 +1492,15 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     return self.report(MacActionError(code: "protocol", message: "The file task could not be shown.", fields: nil),
                                        in: session, column: column)
                 }
+                if let droppedFile {
+                    return self.streamDroppedFile(files, id: id, drop: droppedFile, session: session, column: column, values: values)
+                }
                 return self.showFile(files, id: id, session: session, column: column, values: values)
             }
             if (outdated || unobservedFile || unobservedService), retries > 0 {
                 return self.complete(request, session: session, column: column, values: values,
-                                     retries: retries - 1, fileOutcome: fileOutcome, serviceOutcome: serviceOutcome)
+                                     retries: retries - 1, fileOutcome: fileOutcome, serviceOutcome: serviceOutcome,
+                                     droppedFile: droppedFile)
             }
             if fileOutcome != nil || serviceOutcome != nil, self.windowClosed || self.session(column) !== session {
                 self.busy = false
@@ -1586,6 +1629,113 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     // MARK: Files
+
+    private func connectDrop(_ pane: MacPaneController, active: (() -> GofastrMacRenderer?)? = nil) {
+        let column = pane.column
+        let resolve = active ?? { [weak self] in self }
+        pane.dropView.canAcceptDrop = { sender in resolve()?.canAcceptFileDrop(sender, in: column) == true }
+        pane.dropView.onPerformDrop = { sender in resolve()?.performFileDrop(sender, in: column) == true }
+    }
+
+    private func frontDropColumn() -> MacColumn? {
+        if let sheetWindow {
+            guard sheetWindow.attachedSheet == nil, !sheetWindow.isMiniaturized,
+                  sheetWindow.sheetParent?.attachedSheet === sheetWindow else { return nil }
+            return .sheet
+        }
+        guard window != nil, window.attachedSheet == nil, !window.isMiniaturized else { return nil }
+        if !detailStack.isEmpty, detailItem?.isCollapsed != true { return .detail }
+        return contentSession != nil ? .content : nil
+    }
+
+    private func currentDropTarget(for column: MacColumn) -> MacFileDropTarget? {
+        guard fileDropEnabled, backend.fileStreams != nil, !windowClosed, !mediaOpening,
+              serviceRetry == nil, allowsInteraction(in: column), frontDropColumn() == column,
+              let session = session(column) else { return nil }
+        return macFileDropTarget(for: session, in: column)
+    }
+
+    private func syncFileDropTargets() {
+        guard window != nil else { return }
+        let front = busy || filePanel.isBusy ? nil : frontDropColumn()
+        content.dropView.setDropEnabled(front == .content && currentDropTarget(for: .content) != nil)
+        detail.dropView.setDropEnabled(front == .detail && currentDropTarget(for: .detail) != nil)
+        for (index, layer) in sheets.enumerated() {
+            let isTop = index == sheets.count - 1
+            layer.controller.pane.dropView.setDropEnabled(isTop && front == .sheet && currentDropTarget(for: .sheet) != nil)
+        }
+    }
+
+    private func canAcceptFileDrop(_ sender: NSDraggingInfo, in column: MacColumn) -> Bool {
+        guard !busy, !filePanel.isBusy, let target = currentDropTarget(for: column) else { return false }
+        return MacFileDrop.singleFileURL(from: sender.draggingPasteboard, suffixes: target.extensions,
+                                         maxBytes: target.maxBytes) != nil
+    }
+
+    private func performFileDrop(_ sender: NSDraggingInfo, in column: MacColumn) -> Bool {
+        guard !busy, !filePanel.isBusy, let target = currentDropTarget(for: column),
+              let url = MacFileDrop.singleFileURL(from: sender.draggingPasteboard, suffixes: target.extensions,
+                                                  maxBytes: target.maxBytes) else { return false }
+        startFileDrop(target, url: url)
+        return true
+    }
+
+    private func startFileDrop(_ target: MacFileDropTarget, url: URL) {
+        guard !busy, !filePanel.isBusy, !windowClosed,
+              let session = session(target.column), currentDropTarget(for: target.column) == target else { return }
+        if session.needsActionRenewal, serviceRetry?.session !== session,
+           session.editor?.pending != true, session.editor?.unknown != true {
+            return renewActionSession(session, in: target.column) {
+                guard let renewed = self.currentDropTarget(for: target.column),
+                      renewed.route == target.route, renewed.revision == target.revision,
+                      renewed.actionID == target.actionID else { return }
+                self.startFileDrop(renewed, url: url)
+            }
+        }
+        var extra: [String: String] = [:]
+        if target.column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
+            extra[key] = macSelectionValue(content.selectedRows.compactMap(\.id))
+        }
+        busy = true
+        session.checkpoint?.cancel()
+        session.checkpoint = nil
+        let request = UUID().uuidString
+        let values = session.values.merging(extra) { $1 }
+        let drop = MacPendingDrop(target: target, url: url)
+        send(session, "action", extra: ["requestId": request, "action": target.actionID,
+                                        "fileDrop": true, "values": values]) { result in
+            switch result {
+            case .success(let reply) where reply.error != nil && reply.response == nil:
+                self.busy = false
+                session.editor = reply.editor ?? session.editor
+                self.report(reply.error!, in: session, column: target.column)
+            case .failure(let error):
+                self.busy = false
+                self.fail(error)
+            default:
+                self.complete(request, session: session, column: target.column, values: values, retries: 1, droppedFile: drop)
+            }
+        }
+    }
+
+    private func streamDroppedFile(_ files: MacFiles, id: String, drop: MacPendingDrop,
+                                   session: MacSession, column: MacColumn, values: [String: String]) {
+        let stream = backend.fileStreams.map { MacFileStream($0, id: id, directory: dataDirectory) }
+        let settle = { (outcome: MacFileOutcome) in
+            session.checkpoint?.cancel()
+            session.checkpoint = nil
+            let finalOutcome: MacFileOutcome = (outcome == .imported && session.revision != drop.target.revision) ? .cancelled : outcome
+            let submitted = session.isForm ? values.merging(session.values) { $1 } : values
+            self.fileResult(finalOutcome, id: id, session: session, column: column, values: submitted, stream: stream)
+        }
+        guard case .streamPick(let pick) = files else {
+            return settle(files.isStream ? .failed : .unsupported)
+        }
+        guard !windowClosed, self.session(column) === session,
+              currentDropTarget(for: column) == drop.target else { return settle(.cancelled) }
+        let owner = column == .sheet ? sheetWindow : window
+        filePanel.streamDropped(drop.url, pick: pick, on: owner, stream: stream, done: settle)
+    }
 
     private func showFile(_ files: MacFiles, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
         let stream = files.isStream ? backend.fileStreams.map { MacFileStream($0, id: id, directory: dataDirectory) } : nil
@@ -1858,7 +2008,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         alert.alertStyle = .warning
         alert.messageText = "Couldn’t Finish"
         alert.informativeText = error.localizedDescription
-        if window != nil, alertWindow.attachedSheet == nil { alert.beginSheetModal(for: alertWindow) } else { alert.runModal() }
+        if window != nil, alertWindow.attachedSheet == nil {
+            alert.beginSheetModal(for: alertWindow) { _ in self.syncFileDropTargets() }
+            syncFileDropTargets()
+        } else {
+            alert.runModal()
+        }
     }
 
     // MARK: Toolbar
@@ -2084,6 +2239,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     public func windowWillClose(_ notification: Notification) {
         windowClosed = true
         waiting = nil
+        syncFileDropTargets()
         filePanel.ownerLost(window)
         cancelWindowShare()
         if serviceRetry != nil {
@@ -2094,7 +2250,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     public func windowDidMiniaturize(_ notification: Notification) {
+        syncFileDropTargets()
         cancelWindowShare()
+    }
+
+    public func windowDidDeminiaturize(_ notification: Notification) {
+        syncFileDropTargets()
     }
 
     private func cancelWindowShare() {

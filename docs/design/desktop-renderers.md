@@ -93,17 +93,22 @@ selected item beside the list rather than pushed over it.
 | `Text` | Read-only `NSTextView` |
 | Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
-| File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
+| File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. A screen with `FileDropAction` also accepts a single local regular file dropped onto the active front pane or modal sheet. |
 
 The generated AppKit host advertises `files/v1` for bounded picks and
-exports up to 1 MiB and `stream` for single-file imports and exports.
-The user opens the panel through a Go-defined action. The renderer uses
-the opaque admission from `complete`, performs coordinated file I/O on
-a worker, submits one accepted `file-result`, and observes settlement
-with `complete`. A small pick carries a filename, media type and bytes.
-A streamed pick yields an owned Go handle, and Save As reports its
-outcome. Export leaves the editor and draft open. See
-[typed file services](../files-services.md#stream-a-file).
+exports up to 1 MiB, plus `stream` and `drop` for single-file streamed
+imports, exports, and pane drops (downgrading `drop` cleanly if an older
+Go runtime rejects it). The user opens a panel through a Go-defined action
+or drops one local regular file onto an opted-in front pane or modal sheet.
+Drop admission rejects multi-item drags, non-file URLs, directories,
+symlinks, Finder aliases, special files, disallowed extensions, oversized
+files, busy states, and blocked windows before starting a stream. The
+renderer uses the opaque admission from `complete`, performs coordinated
+file I/O on a worker, submits one accepted `file-result`, and observes
+settlement with `complete`. A small pick carries a filename, media type
+and bytes. A streamed pick or drop yields an owned Go handle, and Save As
+reports its outcome. Export and file drops preserve the editor and draft.
+See [typed file services](../files-services.md#stream-a-file).
 
 Use `nativeui.ServiceRequest.Clipboard` and `.OpenURL` from a registered
 AppKit action. The renderer advertises `clipboard/v1` with `read` and `write`,

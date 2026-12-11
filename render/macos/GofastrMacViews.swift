@@ -83,6 +83,10 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     var onFieldChange: ((String, String) -> Void)?
     var canSelectRows: (() -> Bool)?
     let media = MacMediaView()
+    var dropView: MacFileDropView {
+        loadViewIfNeeded()
+        return view as! MacFileDropView
+    }
     private var mediaHeight: NSLayoutConstraint?
 
     private var rows: [MacRow] = []
@@ -115,7 +119,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func loadView() {
-        let root = NSView()
+        let root = MacFileDropView()
         let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
         tableColumn.resizingMask = .autoresizingMask
         table.addTableColumn(tableColumn)
@@ -142,6 +146,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             text.isSelectable = true
             text.drawsBackground = false
             text.font = .preferredFont(forTextStyle: .body)
+            text.unregisterDraggedTypes()
             // The text container pads each line by 5 points; with 15 more the
             // text lines up with the heading.
             text.textContainerInset = NSSize(width: 15, height: 4)
@@ -209,6 +214,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     /// Shows a centered message instead of a screen.
     func placeholder(_ text: String) {
         loadViewIfNeeded()
+        dropView.clearHighlight()
         screen = nil
         instance = nil
         clearNote()
@@ -223,6 +229,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     func show(_ session: MacSession) {
         loadViewIfNeeded()
+        dropView.clearHighlight()
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
         let sameForm = instance == session.instance && form != nil
