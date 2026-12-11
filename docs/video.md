@@ -81,7 +81,7 @@ view without attaching a listener, and no protocol message carries
 ## Native Android adapter
 
 `render/android/VideoPlayer.java` implements foreground playback using standard
-Android SDK views (`VideoView`, `MediaPlayer`, `SeekBar`, and play/pause/mute
+Android SDK APIs (`MediaPlayer`, `SurfaceView`, `SeekBar`, and play/pause/mute
 controls with TalkBack descriptions) with no external dependencies and minimum
 API level 24.
 
@@ -92,13 +92,19 @@ API level 24.
   userinfo, and local paths are canonicalized inside the app's private data
   directory (`<filesDir>/app`) so `..` segments and symlinks cannot escape the
   sandbox.
-- Transient audio focus (`AudioFocusRequest` on API 26+, legacy
-  `AudioManager.requestAudioFocus` on API 24–25) is acquired only while playing
-  and abandoned immediately on pause, completion, error, external focus loss,
-  `onPause`, `onStop`, screen navigation, source swap, and `release()`.
+- The adapter requests transient audio focus when visible playback starts and
+  gives it up on pause, completion, error, external focus loss, `onPause`,
+  `onStop`, screen navigation, source swap, or release. It uses
+  `AudioFocusRequest` on API 26 and later and `AudioManager.requestAudioFocus`
+  on API 24 and 25. Preparing a source leaves audio focus alone.
+- An unchanged mute value in a refresh preserves the user's mute choice for
+  the current source. A changed mute value or a new source applies the Go
+  model's setting.
 - `release()` is idempotent and fences late `OnPreparedListener`,
   `OnCompletionListener`, and `OnErrorListener` callbacks after source swap or
-  teardown.
+  teardown. A completion delivered while paused cannot restart playback.
+  If Android destroys the video surface, the adapter releases its media player
+  and keeps the playback position for the next surface.
 
 ## Verification status
 
@@ -108,10 +114,10 @@ API level 24.
   `render/android/VideoPlayer.java` and the `GofastrActivity.java` video
   mount/lifecycle wiring against stubbed Android media/view classes, round-trip
   real Go-marshaled JSON, and verify local sandbox and symlink rejection, HTTPS
-  stream validation, foreground-only autoplay gating, same-source update
-  preservation, stop/cleanup on invalid updates, bounded seek clamping, audio
-  focus acquire/abandon across all external focus-loss modes, late-callback
-  fencing, and legacy `hello` downgrade.
+  stream validation, foreground-only playback, same-source position and mute
+  preservation with `render-media` replies, cleanup on invalid updates,
+  bounded seek clamping, audio focus on API 24, 25, 26, and 34, late
+  completion after suspension, surface recreation, and legacy `hello` downgrade.
 - `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled
   `VideoPlayer` and `VideoPlayer$Api26` against the Android SDK and generated
   Go bindings on a local host with an Android SDK and JDK 17; CI has no Android

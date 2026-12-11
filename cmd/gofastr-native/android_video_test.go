@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/video"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -201,10 +203,7 @@ func TestAndroidVideoPlayerFixture(t *testing.T) {
 		Muted:                 true,
 		PosterLabel:           "Opening frame",
 	})
-	streamJSON := mustJSON(video.Player{
-		StreamURL: "https://media.example.com/live/demo.mp4",
-		Title:     "Live Stream",
-	})
+	streamJSON, refreshedStreamJSON, mutedStreamJSON := androidVideoRefreshConfigs(t)
 	autoPlayJSON := mustJSON(video.Player{
 		LocalPath: "clips/second.webm",
 		Title:     "Looping Clip",
@@ -214,7 +213,7 @@ func TestAndroidVideoPlayerFixture(t *testing.T) {
 
 	eventsOut := filepath.Join(dir, "events.jsonl")
 	cmd := exec.Command(java, "-cp", classesDir, "dev.gofastr.nativeui.AndroidVideoFixture",
-		appDir, eventsOut, symlinkMode, localJSON, streamJSON, autoPlayJSON)
+		appDir, eventsOut, symlinkMode, localJSON, streamJSON, autoPlayJSON, refreshedStreamJSON, mutedStreamJSON)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("AndroidVideoFixture failed: %v\n%s", err, output)
 	}
@@ -239,6 +238,62 @@ func TestAndroidVideoPlayerFixture(t *testing.T) {
 			t.Fatalf("event %d (%s): Go contract rejected event: %v", i, line, err)
 		}
 	}
+}
+
+func androidVideoRefreshConfigs(t *testing.T) (opened, refreshed, muted string) {
+	t.Helper()
+	ctx := context.Background()
+	player := video.Player{StreamURL: "https://media.example.com/live/demo.mp4", Title: "Live Stream"}
+	app, err := nativeui.New("/", nativeui.Route{
+		Path: "/",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Video", Video: &player}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := rt.Handle(ctx, nativeui.Command{
+		Version: nativeui.ProtocolVersion, Kind: "hello",
+		Hello: &nativeui.Hello{
+			Minimum: 1, Maximum: 1, Renderer: "android",
+			Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+				nativeui.CapabilityVideo:      nativeui.SupportAvailable,
+			},
+			Operations: map[nativeui.Capability][]string{nativeui.CapabilityVideo: {video.PlayStream}},
+		},
+	})
+	if hello.Error != nil {
+		t.Fatal(hello.Error)
+	}
+	initial := rt.Handle(ctx, nativeui.Command{
+		Version: nativeui.ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/",
+	})
+	refresh := nativeui.Command{
+		Version: nativeui.ProtocolVersion, Kind: "render-media", Connection: hello.Connection, Instance: initial.Instance,
+	}
+	encode := func(reply nativeui.Reply) string {
+		t.Helper()
+		if reply.Error != nil || reply.Screen == nil || reply.Screen.Video == nil || *reply.Screen.Video != player {
+			t.Fatalf("video reply = %+v, want player %+v", reply, player)
+		}
+		raw, err := json.Marshal(reply.Screen.Video)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	opened = encode(initial)
+	refreshed = encode(rt.Handle(ctx, refresh))
+	player.Muted = true
+	muted = encode(rt.Handle(ctx, refresh))
+	return opened, refreshed, muted
 }
 
 func TestAndroidVideoActivityMountVisibility(t *testing.T) {
@@ -281,7 +336,6 @@ import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Handler;
 import android.widget.LinearLayout;
-import android.widget.VideoView;
 import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -337,30 +391,31 @@ public class GofastrActivity extends Context {
         hiddenFrame.reconcileVideo();
         check(hiddenFrame.video != null && hiddenFrame.media.children.size() == 1,
                 "video player was not mounted into media container");
-        VideoView hiddenView = hiddenFrame.video.videoView();
-        hiddenView.dispatchPrepared(new MediaPlayer(5000));
+        hiddenFrame.video.videoSurface().dispatchSurfaceCreated();
+        MediaPlayer hiddenMedia = MediaPlayer.latest;
+        hiddenMedia.dispatchPrepared(5000);
         check(VideoPlayer.STATE_READY.equals(hiddenFrame.video.state())
-                && !hiddenView.playing && hiddenView.startCount == 0
+                && !hiddenMedia.playing && hiddenMedia.startCount == 0
                 && !hiddenFrame.video.hasAudioFocus() && audio.focusRequests == 0,
                 "mounting VideoPlayer while componentsVisible==false started playback prematurely");
 
         // Once the frame becomes visible, resumeComponents() resumes VideoPlayer and starts autoPlay.
         hiddenFrame.resumeComponents();
         check(VideoPlayer.STATE_PLAYING.equals(hiddenFrame.video.state())
-                && hiddenView.playing && hiddenView.startCount == 1
+                && hiddenMedia.playing && hiddenMedia.startCount == 1
                 && hiddenFrame.video.hasAudioFocus() && audio.activeFocusCount == 1,
                 "resumeComponents() did not start prepared autoPlay video");
 
         // Suspending the frame pauses and releases audio focus.
         hiddenFrame.suspend();
         check(!hiddenFrame.componentsVisible && VideoPlayer.STATE_PAUSED.equals(hiddenFrame.video.state())
-                && !hiddenView.playing && !hiddenFrame.video.hasAudioFocus() && audio.activeFocusCount == 0,
+                && !hiddenMedia.playing && !hiddenFrame.video.hasAudioFocus() && audio.activeFocusCount == 0,
                 "suspend() did not pause active video");
 
         // Removing video from the screen releases and unmounts it.
         hiddenFrame.screen = new JSONObject();
         hiddenFrame.reconcileVideo();
-        check(hiddenFrame.video == null && hiddenFrame.media.children.isEmpty(),
+        check(hiddenFrame.video == null && hiddenFrame.media.children.isEmpty() && hiddenMedia.releaseCount == 1,
                 "removing video from screen did not release and detach VideoPlayer");
 
         // Case 2: Frame is ALREADY visible (componentsVisible == true) when video is first mounted.
@@ -370,19 +425,19 @@ public class GofastrActivity extends Context {
         visibleFrame.reconcileVideo();
         check(visibleFrame.video != null && visibleFrame.media.children.size() == 1,
                 "visible frame did not mount video player");
-        VideoView visibleView = visibleFrame.video.videoView();
-        visibleView.dispatchPrepared(new MediaPlayer(5000));
+        visibleFrame.video.videoSurface().dispatchSurfaceCreated();
+        MediaPlayer visibleMedia = MediaPlayer.latest;
+        visibleMedia.dispatchPrepared(5000);
         check(VideoPlayer.STATE_PLAYING.equals(visibleFrame.video.state())
-                && visibleView.playing && visibleFrame.video.hasAudioFocus(),
+                && visibleMedia.playing && visibleFrame.video.hasAudioFocus(),
                 "mounting VideoPlayer while componentsVisible==true did not auto-play on prepare");
 
         // Reconciling the same video config again updates in place without reloading or resetting position.
         VideoPlayer originalPlayer = visibleFrame.video;
-        visibleView.position = 1800;
-        int pathCallsBefore = visibleView.setPathCount;
+        visibleMedia.position = 1800;
         visibleFrame.reconcileVideo();
-        check(visibleFrame.video == originalPlayer && visibleView.setPathCount == pathCallsBefore
-                && VideoPlayer.STATE_PLAYING.equals(visibleFrame.video.state()) && visibleView.position == 1800,
+        check(visibleFrame.video == originalPlayer && MediaPlayer.latest == visibleMedia && visibleMedia.releaseCount == 0
+                && VideoPlayer.STATE_PLAYING.equals(visibleFrame.video.state()) && visibleMedia.position == 1800,
                 "reconciling unchanged video config reloaded or reset live playback");
 
         visibleFrame.suspend();
@@ -466,10 +521,12 @@ public class Context {
     public Resources getResources() { return resources; }
 }`,
 	"android/net/Uri.java": `package android.net;
+import java.io.File;
 public final class Uri {
     private final String value;
     private Uri(String value) { this.value = value; }
     public static Uri parse(String value) { return new Uri(value); }
+    public static Uri fromFile(File value) { return new Uri(value.toURI().toString()); }
     @Override public String toString() { return value; }
 }`,
 	"android/media/AudioAttributes.java": `package android.media;
@@ -498,6 +555,8 @@ public final class AudioFocusRequest {
     }
 }`,
 	"android/media/AudioManager.java": `package android.media;
+import java.util.HashSet;
+import java.util.Set;
 public class AudioManager {
     public static final int STREAM_MUSIC = 3;
     public static final int AUDIOFOCUS_GAIN_TRANSIENT = 2;
@@ -513,20 +572,23 @@ public class AudioManager {
 
     public boolean grantFocus = true;
     public int focusRequests, api26Requests, api26Abandons, legacyRequests, legacyAbandons, activeFocusCount;
+    private final Set<Object> focusOwners = new HashSet<>();
     private OnAudioFocusChangeListener currentListener;
 
     public int requestAudioFocus(AudioFocusRequest request) {
         focusRequests++;
         if (!grantFocus) return AUDIOFOCUS_REQUEST_FAILED;
         api26Requests++;
-        activeFocusCount++;
+        focusOwners.add(request);
+        activeFocusCount = focusOwners.size();
         currentListener = request.listener;
         return AUDIOFOCUS_REQUEST_GRANTED;
     }
 
     public int abandonAudioFocusRequest(AudioFocusRequest request) {
         api26Abandons++;
-        if (activeFocusCount > 0) activeFocusCount--;
+        focusOwners.remove(request);
+        activeFocusCount = focusOwners.size();
         if (currentListener == request.listener) currentListener = null;
         return AUDIOFOCUS_REQUEST_GRANTED;
     }
@@ -535,14 +597,16 @@ public class AudioManager {
         focusRequests++;
         if (!grantFocus) return AUDIOFOCUS_REQUEST_FAILED;
         legacyRequests++;
-        activeFocusCount++;
+        focusOwners.add(listener);
+        activeFocusCount = focusOwners.size();
         currentListener = listener;
         return AUDIOFOCUS_REQUEST_GRANTED;
     }
 
     public int abandonAudioFocus(OnAudioFocusChangeListener listener) {
         legacyAbandons++;
-        if (activeFocusCount > 0) activeFocusCount--;
+        focusOwners.remove(listener);
+        activeFocusCount = focusOwners.size();
         if (currentListener == listener) currentListener = null;
         return AUDIOFOCUS_REQUEST_GRANTED;
     }
@@ -552,6 +616,10 @@ public class AudioManager {
     }
 }`,
 	"android/media/MediaPlayer.java": `package android.media;
+import android.content.Context;
+import android.net.Uri;
+import android.view.SurfaceHolder;
+import java.io.IOException;
 public class MediaPlayer {
     public static final int MEDIA_ERROR_SERVER_DIED = 100;
     public static final int MEDIA_ERROR_IO = -1004;
@@ -562,18 +630,69 @@ public class MediaPlayer {
     public interface OnPreparedListener { void onPrepared(MediaPlayer mp); }
     public interface OnCompletionListener { void onCompletion(MediaPlayer mp); }
     public interface OnErrorListener { boolean onError(MediaPlayer mp, int what, int extra); }
+    public interface OnVideoSizeChangedListener { void onVideoSizeChanged(MediaPlayer mp, int width, int height); }
 
-    public int duration;
+    public static MediaPlayer latest;
+    public Uri source;
+    public SurfaceHolder display;
+    public int duration, position, startCount, releaseCount;
     public float leftVolume = 1f, rightVolume = 1f;
-    public boolean looping;
+    public boolean looping, preparing, playing, failStart;
+    public OnPreparedListener preparedListener;
+    public OnCompletionListener completionListener;
+    public OnErrorListener errorListener;
+    private boolean prepared;
 
-    public MediaPlayer(int duration) { this.duration = duration; }
+    public MediaPlayer() { latest = this; }
+    public void setAudioAttributes(AudioAttributes attributes) {}
+    public void setDataSource(Context context, Uri uri) throws IOException { source = uri; }
+    public void setDisplay(SurfaceHolder holder) { display = holder; }
+    public void setScreenOnWhilePlaying(boolean on) {}
+    public void setOnPreparedListener(OnPreparedListener listener) { preparedListener = listener; }
+    public void setOnCompletionListener(OnCompletionListener listener) { completionListener = listener; }
+    public void setOnErrorListener(OnErrorListener listener) { errorListener = listener; }
+    public void setOnVideoSizeChangedListener(OnVideoSizeChangedListener listener) {}
+    public void prepareAsync() { preparing = true; }
+    public void start() {
+        requirePrepared();
+        if (failStart) throw new IllegalStateException("cannot start media");
+        playing = true;
+        startCount++;
+    }
+    public void pause() { requirePrepared(); playing = false; }
+    public void release() { playing = false; releaseCount++; }
+    public boolean isPlaying() { requirePrepared(); return playing; }
+    public int getCurrentPosition() { requirePrepared(); return position; }
+    public int getVideoWidth() { return 640; }
+    public int getVideoHeight() { return 360; }
     public int getDuration() { return duration; }
-    public void setVolume(float left, float right) { leftVolume = left; rightVolume = right; }
-    public void setLooping(boolean looping) { this.looping = looping; }
+    public void seekTo(int msec) { requirePrepared(); position = msec; }
+    public void setVolume(float left, float right) { requirePrepared(); leftVolume = left; rightVolume = right; }
+    public void setLooping(boolean looping) { requirePrepared(); this.looping = looping; }
+
+    private void requirePrepared() {
+        if (!prepared || releaseCount != 0) throw new IllegalStateException("media player is not prepared");
+    }
+    public void dispatchPrepared(int duration) {
+        if (!preparing) throw new IllegalStateException("media player is not preparing");
+        this.duration = duration;
+        preparing = false;
+        prepared = true;
+        if (preparedListener != null) preparedListener.onPrepared(this);
+    }
+    public void dispatchCompletion() {
+        playing = false;
+        if (completionListener != null) completionListener.onCompletion(this);
+    }
+    public void dispatchError(int what, int extra) {
+        playing = false;
+        if (errorListener != null) errorListener.onError(this, what, extra);
+    }
 }`,
 	"android/view/Gravity.java": `package android.view;
-public final class Gravity { public static final int CENTER_VERTICAL = 16; }`,
+public final class Gravity {
+    public static final int CENTER_VERTICAL = 16, CENTER_HORIZONTAL = 1;
+}`,
 	"android/view/View.java": `package android.view;
 import android.content.Context;
 public class View {
@@ -594,6 +713,11 @@ public class View {
     public void setAccessibilityLiveRegion(int mode) {}
     public void setOnClickListener(OnClickListener listener) { this.clickListener = listener; }
     public void performClick() { if (enabled && clickListener != null) clickListener.onClick(this); }
+    public void requestLayout() {}
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {}
+    public int getMeasuredWidth() { return 0; }
+    public int getMeasuredHeight() { return 0; }
+    protected void setMeasuredDimension(int width, int height) {}
 }`,
 	"android/widget/LinearLayout.java": `package android.widget;
 import android.content.Context;
@@ -604,6 +728,7 @@ public class LinearLayout extends View {
     public static final int HORIZONTAL = 0, VERTICAL = 1;
     public static class LayoutParams {
         public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+        public int gravity;
         public LayoutParams(int w, int h) {}
     }
     public final List<View> children = new ArrayList<>();
@@ -649,50 +774,31 @@ public class SeekBar extends View {
         if (listener != null) listener.onProgressChanged(this, target, true);
     }
 }`,
-	"android/widget/VideoView.java": `package android.widget;
+	"android/view/SurfaceHolder.java": `package android.view;
+public interface SurfaceHolder {
+    interface Callback {
+        void surfaceCreated(SurfaceHolder holder);
+        void surfaceChanged(SurfaceHolder holder, int format, int width, int height);
+        void surfaceDestroyed(SurfaceHolder holder);
+    }
+    void addCallback(Callback cb);
+    void removeCallback(Callback cb);
+}`,
+	"android/view/SurfaceView.java": `package android.view;
 import android.content.Context;
-import android.media.MediaPlayer;
-import android.net.Uri;
-import android.view.View;
-public class VideoView extends View {
-    public String lastPath;
-    public Uri lastUri;
-    public boolean playing;
-    public int position;
-    public int duration;
-    public int startCount;
-    public int stopCount;
-    public int setPathCount;
-    public int setUriCount;
-    public MediaPlayer.OnPreparedListener preparedListener;
-    public MediaPlayer.OnCompletionListener completionListener;
-    public MediaPlayer.OnErrorListener errorListener;
-
-    public VideoView(Context context) { super(context); }
-    public void setVideoPath(String path) { lastPath = path; lastUri = null; setPathCount++; }
-    public void setVideoURI(Uri uri) { lastUri = uri; lastPath = null; setUriCount++; }
-    public void setOnPreparedListener(MediaPlayer.OnPreparedListener listener) { preparedListener = listener; }
-    public void setOnCompletionListener(MediaPlayer.OnCompletionListener listener) { completionListener = listener; }
-    public void setOnErrorListener(MediaPlayer.OnErrorListener listener) { errorListener = listener; }
-    public void start() { playing = true; startCount++; }
-    public void pause() { playing = false; }
-    public void stopPlayback() { playing = false; stopCount++; }
-    public void seekTo(int msec) { position = msec; }
-    public boolean isPlaying() { return playing; }
-    public int getCurrentPosition() { return position; }
-    public int getDuration() { return duration; }
-
-    public void dispatchPrepared(MediaPlayer mp) {
-        duration = mp.getDuration();
-        if (preparedListener != null) preparedListener.onPrepared(mp);
+public class SurfaceView extends View {
+    private SurfaceHolder.Callback callback;
+    private final SurfaceHolder holder = new SurfaceHolder() {
+        @Override public void addCallback(Callback cb) { callback = cb; }
+        @Override public void removeCallback(Callback cb) { if (callback == cb) callback = null; }
+    };
+    public SurfaceView(Context context) { super(context); }
+    public SurfaceHolder getHolder() { return holder; }
+    public void dispatchSurfaceCreated() {
+        if (callback != null) callback.surfaceCreated(holder);
     }
-    public void dispatchCompletion(MediaPlayer mp) {
-        playing = false;
-        if (completionListener != null) completionListener.onCompletion(mp);
-    }
-    public void dispatchError(MediaPlayer mp, int what, int extra) {
-        playing = false;
-        if (errorListener != null) errorListener.onError(mp, what, extra);
+    public void dispatchSurfaceDestroyed() {
+        if (callback != null) callback.surfaceDestroyed(holder);
     }
 }`,
 	"org/json/JSONObject.java": `package org.json;
