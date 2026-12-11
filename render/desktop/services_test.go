@@ -154,18 +154,18 @@ func TestScreenKeepAwakeAndDeviceInfo(t *testing.T) {
 		Root:    func() string { return uiApp.Root() },
 		Command: func(payload string) (string, error) { return rt.CommandJSON(context.Background(), payload) },
 	}
-	h := &screensHarness{t: t}
-	h.w = newScreens(app, t.TempDir(), func(work func() func()) { work()() }, func(_ time.Duration, run func()) func() bool {
-		h.timers = append(h.timers, run)
-		return func() bool { return true }
-	}, nil, nil)
 	var awakeCalls []bool
+	var failedReleases int
 	sampleInfo := deviceinfo.Info{Platform: "windows", Manufacturer: "Contoso", Model: "Desk", OSVersion: "10.0.22631", Locale: "en-US"}
 	sampleBattery := deviceinfo.Battery{State: deviceinfo.UnknownState, PowerSource: deviceinfo.AC}
 	sampleLocale := deviceinfo.Locale{LanguageTag: "en-US", TimeZone: "America/New_York"}
-	h.w.services = nativeframe.DesktopServices{
+	services := nativeframe.DesktopServices{
 		KeepAwake: func(enabled bool) bool {
 			awakeCalls = append(awakeCalls, enabled)
+			if !enabled && failedReleases > 0 {
+				failedReleases--
+				return false
+			}
 			return true
 		},
 		ReadDeviceInfo: func() nativeui.ServiceResult {
@@ -178,7 +178,18 @@ func TestScreenKeepAwakeAndDeviceInfo(t *testing.T) {
 			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Locale: &sampleLocale}}
 		},
 	}
-	h.refresh()
+	newWindow := func(t *testing.T) *screensHarness {
+		t.Helper()
+		h := &screensHarness{t: t}
+		h.w = newScreens(app, t.TempDir(), func(work func() func()) { work()() }, func(_ time.Duration, run func()) func() bool {
+			h.timers = append(h.timers, run)
+			return func() bool { return true }
+		}, nil, nil)
+		h.w.services = services
+		h.refresh()
+		return h
+	}
+	h := newWindow(t)
 	h.w.controller.Action(0, "info")
 	h.w.controller.Action(0, "battery")
 	h.w.controller.Action(0, "locale")
@@ -229,17 +240,48 @@ func TestScreenKeepAwakeAndDeviceInfo(t *testing.T) {
 	if !slices.Equal(awakeCalls, []bool{true, false, true}) {
 		t.Fatalf("keep-awake calls after re-enable = %v", awakeCalls)
 	}
+	failedReleases = 1
 	cancel()
 	if err := gw.Update(); !errors.Is(err, ebiten.Termination) {
 		t.Fatalf("gpuWindow.Update on cancelled context = %v, want ebiten.Termination", err)
 	}
-	if !slices.Equal(awakeCalls, []bool{true, false, true, false}) {
-		t.Fatalf("keep-awake calls after gpuWindow.Update exit = %v, want [true false true false]", awakeCalls)
+	want := []bool{true, false, true, false, false}
+	if !slices.Equal(awakeCalls, want) {
+		t.Fatalf("keep-awake calls after gpuWindow.Update exit = %v, want %v", awakeCalls, want)
 	}
 	if err := h.w.controller.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(awakeCalls, []bool{true, false, true, false}) {
+	if !slices.Equal(awakeCalls, want) {
 		t.Fatalf("keep-awake calls after Shutdown = %v, want no extra call", awakeCalls)
 	}
+
+	t.Run("pending release fails on exit", func(t *testing.T) {
+		h := newWindow(t)
+		awakeCalls = nil
+		failedReleases = 3
+		h.w.controller.Action(0, "awake")
+		h.w.controller.SetWindowVisible(false)
+		if len(h.timers) != 1 || !slices.Equal(awakeCalls, []bool{true, false}) {
+			t.Fatalf("hide left %d timers and keep-awake calls %v, want one pending release", len(h.timers), awakeCalls)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		gw := &gpuWindow{ctx: ctx, current: h.w.view()}
+		if err := gw.Update(); err == nil || err.Error() != "could not release keep-awake before the window closed" || errors.Is(err, ebiten.Termination) {
+			t.Fatalf("gpuWindow.Update on persistent release failure = %v, want a keep-awake error", err)
+		}
+		want := []bool{true, false, false, false}
+		if len(h.timers) != 1 || !slices.Equal(awakeCalls, want) {
+			t.Fatalf("exit left %d timers and keep-awake calls %v, want one cancelled timer and calls %v", len(h.timers), awakeCalls, want)
+		}
+		h.timers[0]()
+		h.w.drain()
+		if err := h.w.controller.Shutdown(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(awakeCalls, want) {
+			t.Fatalf("keep-awake calls after the timer and Shutdown = %v, want %v", awakeCalls, want)
+		}
+	})
 }

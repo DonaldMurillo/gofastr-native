@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"errors"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
@@ -19,16 +20,39 @@ func (c *Controller) ReleaseKeepAwake() {
 	c.releaseKeepAwake()
 }
 
+// FinalizeKeepAwake releases an active or pending request before the window
+// stops dispatching. It cancels any timer and retries once immediately.
+func (c *Controller) FinalizeKeepAwake() error {
+	if c.keepAwakeOwner == nil && c.cancelKeepAwakeRetry == nil {
+		return nil
+	}
+	c.keepAwakeOwner = nil
+	c.stopKeepAwakeRetry()
+	for range 2 {
+		if c.tryReleaseKeepAwake() {
+			return nil
+		}
+	}
+	return errors.New("could not release keep-awake before the window closed")
+}
+
 func (c *Controller) releaseKeepAwake() bool {
 	c.stopKeepAwakeRetry()
-	if c.services.KeepAwake == nil || c.services.KeepAwake(false) {
-		c.keepAwakeOwner = nil
+	if c.tryReleaseKeepAwake() {
 		return true
 	}
 	if c.keepAwakeOwner == nil {
 		c.cancelKeepAwakeRetry = c.surface.After(keepAwakeRetryDelay, c.ReleaseKeepAwake)
 	}
 	return false
+}
+
+func (c *Controller) tryReleaseKeepAwake() bool {
+	if c.services.KeepAwake != nil && !c.services.KeepAwake(false) {
+		return false
+	}
+	c.keepAwakeOwner = nil
+	return true
 }
 
 func (c *Controller) stopKeepAwakeRetry() {

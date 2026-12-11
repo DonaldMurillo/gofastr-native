@@ -925,6 +925,8 @@ retain ownership, while restoring a minimized window requires a new request.
 Failed automatic releases retry on the window thread. On Win32, the primary
 window dispatches retries that outlive a closed secondary window and makes a
 final attempt to clear the shared request before its message loop ends.
+On Windows GPU, the final update retries a failed release once while the UI
+thread still accepts calls. If both attempts fail, `RunScreens` returns an error.
 Device-info snapshots read `RtlGetVersion`, non-placeholder SMBIOS make/model
 when present, `GetSystemPowerStatus` (reporting `levelKnown=false`, `level=0`,
 `state="unknown"` on no-battery desktops), `GetUserDefaultLocaleName`, and

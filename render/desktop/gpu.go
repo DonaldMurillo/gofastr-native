@@ -325,7 +325,14 @@ func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
 			if w.current.teardown != nil {
-				w.current.teardown()
+				if teardownErr := w.current.teardown(); teardownErr != nil {
+					// Ebitengine treats Termination as a successful exit.
+					if errors.Is(err, ebiten.Termination) {
+						err = teardownErr
+					} else {
+						err = errors.Join(err, teardownErr)
+					}
+				}
 			}
 			w.notificationAreaClose()
 			w.appMenuClose()
