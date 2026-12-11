@@ -1,9 +1,10 @@
 # Foreground location on iOS and Android
 
 `device/location` defines typed foreground location requests through
-`nativeui.ServiceRequest.Location`. The native iOS (CoreLocation) and native
-Android (`LocationManager`) adapters are opt-in and advertise `location/v1`
-only when built with `--location`. WebView does not implement this service.
+`nativeui.ServiceRequest.Location`. The native iOS (CoreLocation), trusted iOS
+WKWebView, and native Android (`LocationManager`) adapters are opt-in and
+advertise `location/v1` only when built with `--location`. Plain browsers and
+Android WebView do not implement this service.
 A capability is not a permission grant or a promise that system location
 services are enabled.
 
@@ -17,7 +18,8 @@ GOWORK=off go run ./cmd/gofastr-native build --platform ios-sim --renderer nativ
   --out dist/mobile/location-demo
 ```
 
-`--location` requires the native renderer and an iOS or Android platform.
+`--location` is supported on iOS (`--renderer native` and `--renderer webview`)
+and native Android (`--renderer native`).
 On iOS, `--location-usage` is required, must be nonblank, and is limited to
 512 UTF-8 bytes without control characters. It writes
 `NSLocationWhenInUseUsageDescription`; it never requests always authorization
