@@ -143,25 +143,27 @@ func (w *window) collectionEvent(widget, data uintptr) {
 			w.openTableRow(p, p.table.openButtons[widget])
 		}
 	case collectionGridToggle:
-		if p.grid == nil {
+		g := p.grid
+		if g == nil {
 			return
 		}
-		index, ok := p.grid.toggleButtons[widget]
+		index, ok := g.toggleButtons[widget]
 		if !ok {
 			return
 		}
-		if busy || modal {
-			w.Changed()
-			return
+		tile := g.tiles[index]
+		if !busy && !modal && tile.Selectable {
+			w.controller.FocusGridItem(p.shown.Level, g.key, tile.ID)
+			if w.controller.ToggleGridItem(p.shown.Level, g.key, tile.ID) {
+				return
+			}
 		}
-		tile, valid := gridTileAt(p.grid.tiles, index)
-		if !valid || !tile.Selectable {
-			w.Changed()
-			return
-		}
-		w.controller.FocusGridItem(p.shown.Level, p.grid.key, tile.ID)
-		if !w.controller.ToggleGridItem(p.shown.Level, p.grid.key, tile.ID) {
-			w.Changed()
+		// GTK already changed the toggle. Restore it from the current tile
+		// if the controller's redraw kept the widget.
+		if index, ok := g.toggleButtons[widget]; ok && p.grid == g {
+			w.reconciling = true
+			gtkToggleButtonSetActive(widget, g.tiles[index].Chosen)
+			w.reconciling = false
 		}
 	case collectionGridOpen:
 		if p.grid == nil || modal {
@@ -485,26 +487,57 @@ func (w *window) buildGrid(p *pane, c content) {
 	w.updateGrid(p, c, 0)
 }
 
+// gridTileFocus records the focused tile and control before its GTK widget is removed.
+type gridTileFocus struct {
+	id   string
+	open bool
+}
+
+func (g *gridWidgets) focusedTile(widget uintptr) gridTileFocus {
+	if g != nil {
+		if index, ok := g.openButtons[widget]; ok {
+			return gridTileFocus{id: g.tiles[index].ID, open: true}
+		}
+		if index, ok := g.toggleButtons[widget]; ok {
+			return gridTileFocus{id: g.tiles[index].ID}
+		}
+	}
+	return gridTileFocus{}
+}
+
+func (g *gridWidgets) restoreTileFocus(focus gridTileFocus) bool {
+	if g == nil || focus.id == "" {
+		return false
+	}
+	for index, tile := range g.tiles {
+		if tile.ID != focus.id {
+			continue
+		}
+		if focus.open {
+			for button, i := range g.openButtons {
+				if i == index && gtkWidgetGrabFocus(button) {
+					return true
+				}
+			}
+		}
+		return gtkWidgetGrabFocus(g.tileWidgets[index])
+	}
+	return false
+}
+
 // updateGrid updates p's collection grid tiles and query controls in place.
 func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 	g, gv := p.grid, c.Grid
 	if g == nil || gv == nil {
 		return
 	}
-	var searchFocused, focusedOpen bool
-	var focusedID string
+	var searchFocused bool
+	var tileFocus gridTileFocus
 	if owner != 0 {
 		// GTK owns the focus widget. Replacing the tiles can destroy it.
 		focus := gtkWindowGetFocus(owner)
 		searchFocused = inside(focus, g.search)
-		index, ok := g.openButtons[focus]
-		focusedOpen = ok
-		if !ok {
-			index, ok = g.toggleButtons[focus]
-		}
-		if ok {
-			focusedID = g.tiles[index].ID
-		}
+		tileFocus = g.focusedTile(focus)
 	}
 	setLine(g.header, c.Header)
 	setLine(g.footer, c.Footer)
@@ -514,8 +547,8 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 	gtkFlowBoxSetMinChildrenPerLine(g.flow, uint32(gv.MinColumns))
 	gtkFlowBoxSetMaxChildrenPerLine(g.flow, uint32(gv.MaxColumns))
 
-	var restoreFocus uintptr
-	if !slices.Equal(g.tiles, gv.Tiles) {
+	tilesChanged := !slices.Equal(g.tiles, gv.Tiles)
+	if tilesChanged {
 		disconnectSignals(&g.tileSignals)
 		removeFlowChildren(g.flow)
 		clear(g.toggleButtons)
@@ -575,10 +608,6 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 			gtkWidgetSetVexpand(mainBtn, true)
 			gtkBoxAppend(card, mainBtn)
 			g.tileWidgets = append(g.tileWidgets, mainBtn)
-			if tile.ID == focusedID {
-				restoreFocus = mainBtn
-			}
-
 			if gv.Multiple && tile.Enabled {
 				open := gtkButtonNewWithLabel("Open")
 				gtkAccessibleUpdateProperty(open, accessibleLabel, "Open "+tile.Name, -1)
@@ -586,9 +615,6 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 				g.tileSignals = append(g.tileSignals, signalBinding{instance: open, id: openID})
 				g.openButtons[open] = i
 				gtkBoxAppend(card, open)
-				if tile.ID == focusedID && focusedOpen {
-					restoreFocus = open
-				}
 			}
 			gtkFlowBoxAppend(g.flow, card)
 		}
@@ -623,8 +649,8 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 			w.writeFilter(f, c.Filters[i].Value)
 		}
 	}
-	if restoreFocus != 0 {
-		gtkWidgetGrabFocus(restoreFocus)
+	if tilesChanged {
+		g.restoreTileFocus(tileFocus)
 	}
 }
 

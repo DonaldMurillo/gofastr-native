@@ -15,15 +15,10 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// gtkCollectionSurface draws the controller's pane without window chrome.
+// gtkCollectionSurface reports unexpected controller alerts as test failures.
 type gtkCollectionSurface struct {
 	*window
 	t *testing.T
-}
-
-func (s gtkCollectionSurface) Changed() {
-	s.shown = mapFrame(s.controller.Frame(false))
-	s.drawPane(s.main, s.shown.Content, s.win, 0)
 }
 
 func (s gtkCollectionSurface) Alert(message string) {
@@ -52,18 +47,17 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer purego.Dlclose(lib)
-	var initCheck func() bool
-	var newWindow func() uintptr
+	var register func(app, cancellable, failure uintptr) bool
 	var iterate func(context uintptr, block bool) bool
 	var surface func(native uintptr) uintptr
 	var xid func(surface uintptr) uintptr
-	purego.RegisterLibFunc(&initCheck, lib, "gtk_init_check")
-	purego.RegisterLibFunc(&newWindow, lib, "gtk_window_new")
+	purego.RegisterLibFunc(&register, lib, "g_application_register")
 	purego.RegisterLibFunc(&iterate, lib, "g_main_context_iteration")
 	purego.RegisterLibFunc(&surface, lib, "gtk_native_get_surface")
 	purego.RegisterLibFunc(&xid, lib, "gdk_x11_surface_get_xid")
 
 	var reversed, emptyGrid bool
+	columns := 2
 	ui, err := nativeui.New("/",
 		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Table", Actions: []nativeui.Action{{ID: "grid", Label: "Grid"}}, Table: &nativeui.Table{
@@ -91,12 +85,15 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 			} else if reversed {
 				slices.Reverse(rows)
 			}
-			return nativeui.Screen{Title: "Grid", Actions: []nativeui.Action{{ID: "refresh", Label: "Refresh"}, {ID: "clear", Label: "Clear"}}, List: &nativeui.List{
-				SearchKey: "q", Grid: &nativeui.GridLayout{Columns: 2}, Rows: rows,
-				Selection: &nativeui.Selection{Key: "chosen"},
+			return nativeui.Screen{Title: "Grid", Actions: []nativeui.Action{{ID: "refresh", Label: "Refresh"}, {ID: "resize", Label: "Resize"}, {ID: "clear", Label: "Clear"}}, List: &nativeui.List{
+				SearchKey: "q", Grid: &nativeui.GridLayout{Columns: columns}, Rows: rows,
+				Selection: &nativeui.Selection{Key: "chosen", Maximum: 1},
 			}}, nil
 		}, Actions: map[string]nativeui.Handle{"refresh": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 			reversed = !reversed
+			return nativeui.Result{}, nil
+		}, "resize": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			columns = 3
 			return nativeui.Result{}, nil
 		}, "clear": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 			emptyGrid = true
@@ -113,25 +110,27 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 	app := App{Name: "Collections", Root: func() string { return "/" },
 		Start: func(string) error { return nil }, Stop: func() error { return nil },
 		Command: func(payload string) (string, error) { return rt.CommandJSON(t.Context(), payload) }}
-	if !initCheck() {
-		t.Fatal("could not start GTK on the test display")
+	w := &window{app: app, dir: t.TempDir(), wantTab: -1, gapp: gtkApplicationNew(nil, 0)}
+	defer gObjectUnref(w.gapp)
+	connect(w.gapp, "activate", onActivate, 0)
+	if !register(w.gapp, 0, 0) {
+		t.Fatal("could not register the GTK application")
 	}
-	p := &pane{index: paneMain, box: gtkBoxNew(orientationVertical, 12)}
-	w := &window{win: newWindow(), main: p}
-	gtkWindowSetDefaultSize(w.win, 600, 400)
-	gtkWindowSetChild(w.win, p.box)
 	w.controller = nativeframe.NewController(renderer, app, gtkCollectionSurface{window: w, t: t}, func(work func() func()) { work()() })
 	current = w
 	defer func() {
 		w.teardownPane(w.main)
 		gtkWindowDestroy(w.win)
+		gObjectUnref(w.main.box)
 		current = nil
+		// With no window to activate, the run exits and unregisters the application.
+		gApplicationRun(w.gapp, 0, 0)
 		if err := w.controller.Shutdown(); err != nil {
 			t.Error(err)
 		}
 	}()
-	gtkWindowPresent(w.win)
-	w.controller.Start(t.TempDir())
+	w.activate()
+	p := w.main
 	if w.main.table == nil {
 		t.Fatalf("expected the table, got %+v", w.main.shown)
 	}
@@ -202,6 +201,18 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 		t.Fatal("Space did not select the focused grid tile")
 	}
 	checkFocus(grid.tileWidgets[1], "Selecting Beta in a searchable grid")
+	focus(grid.tileWidgets[0])
+	if !press("space", func() bool { return w.shown.Status == "You can select up to 1 items." }) {
+		t.Fatal("Space did not reach the grid selection limit")
+	}
+	if tiles := p.shown.Grid.Tiles; tiles[0].Chosen || !tiles[1].Chosen {
+		t.Errorf("the controller did not keep Beta as the only selection: %+v", tiles)
+	}
+	if gtkToggleButtonGetActive(grid.tileWidgets[0]) || !gtkToggleButtonGetActive(grid.tileWidgets[1]) {
+		t.Error("the GTK toggles did not keep Beta as the only selection after rejecting Alpha")
+	}
+	checkFocus(grid.tileWidgets[0], "Rejecting Alpha")
+
 	focus(grid.tileWidgets[1])
 	w.controller.Action(p.shown.Level, "refresh")
 	if grid.tiles[0].ID != "beta" || !grid.tiles[0].Chosen {
@@ -214,6 +225,17 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 	w.controller.Action(p.shown.Level, "refresh")
 	for open := range grid.openButtons {
 		checkFocus(open, "Refreshing with Beta's Open button focused")
+	}
+	for open := range grid.openButtons {
+		focus(open)
+	}
+	w.controller.Action(p.shown.Level, "resize")
+	if p.grid == grid || p.shown.Grid.MaxColumns != 3 || len(p.grid.openButtons) != 1 {
+		t.Fatal("changing the column count did not rebuild the grid with Beta's Open button")
+	}
+	grid = p.grid
+	for open := range grid.openButtons {
+		checkFocus(open, "Changing columns with Beta's Open button focused")
 	}
 	focus(grid.search)
 	w.controller.Action(p.shown.Level, "refresh")

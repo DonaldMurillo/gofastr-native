@@ -571,6 +571,10 @@ func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
 	focusInside := focus != 0 && gtkWidgetIsAncestor(focus, p.box)
 	field := w.focusedField(p, focus)
 	query := focusedQuery(p, focus)
+	var tileFocus gridTileFocus
+	if !fresh {
+		tileFocus = p.grid.focusedTile(focus)
+	}
 	if focusInside {
 		gtkWindowSetFocus(owner, 0)
 	}
@@ -584,6 +588,7 @@ func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
 	// sheet does too, since nothing in its window has the focus yet.
 	switch {
 	case !fresh && query >= 0 && focusQuery(p, query):
+	case p.grid.restoreTileFocus(tileFocus):
 	case p.form != nil && fresh && w.focusForm(p, c.Form.focusField()):
 	case p.form != nil && focusInside && w.focusForm(p, field):
 	case p.list != nil && len(c.Rows) > 0 && (fresh || focusInside):
