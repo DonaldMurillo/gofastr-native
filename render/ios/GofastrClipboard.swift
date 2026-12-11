@@ -43,10 +43,14 @@ struct MobileClipboardAdmission {
 
     mutating func invalidate() { generation += 1 }
 
-    func cancellation(for request: MobileClipboardRequest?, generation: Int?, foreground: Bool, sourceAvailable: Bool) -> MobileServiceResult? {
-        guard request?.isImageOperation == true else { return nil }
-        if foreground, sourceAvailable, self.generation == generation { return nil }
-        return MobileServiceResult(status: "cancelled")
+    func dispatch(_ request: MobileClipboardRequest?, generation: Int?, foreground: Bool, sourceAvailable: Bool,
+                  cancel: (MobileServiceResult) -> Void, start: () -> Void) {
+        if request?.isImageOperation == true,
+           (!foreground || !sourceAvailable || self.generation != generation) {
+            cancel(MobileServiceResult(status: "cancelled"))
+        } else {
+            start()
+        }
     }
 }
 

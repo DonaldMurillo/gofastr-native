@@ -73,15 +73,14 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 			`if !preservePermissionPrompts { host.foreground.backgroundClipboard() }`,
 			`let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)`,
 			`let clipboardGeneration = host.foreground.clipboardAdmission.generation`,
-			`clipboardAdmission.cancellation(for: service.clipboard, generation: clipboardGeneration,`,
-			`serviceResult(serviceID, result: cancellation, clipboardGeneration: clipboardGeneration)`,
+			`clipboardAdmission.dispatch(service.clipboard, generation: clipboardGeneration,`,
+			`self.startService(service, identifier: serviceID, clipboardGeneration: clipboardGeneration)`,
 		},
 		"GofastrForeground.swift": {
 			`GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true)`,
 			`func cancelClipboardImage(from source: UIViewController?) -> Bool`,
 			`clipboardAdmission.invalidate()`,
-			`reported = true
-        runner.cancel()`,
+			`execution.cancel(reportCancellation: source == nil) { runner.cancel() }`,
 		},
 		"GofastrServiceRunner.swift": {
 			`private let admittedAction: Bool`,
@@ -531,28 +530,71 @@ enum ClipboardChecks {
         pendingWork?()
         precondition(asyncResult?.status == "cancelled" && asyncResult?.clipboard == nil)
 
-        // A reply admitted before background cannot start a task after resume.
+        // Exercise the same dispatch and installed-task callbacks as the renderer.
         var admission = MobileClipboardAdmission()
         let submitted = admission.generation
-        precondition(admission.cancellation(for: fixture.readRequest.clipboard, generation: submitted,
-                                            foreground: true, sourceAvailable: true) == nil)
         admission.invalidate()
-        pasteboard.resetCounts()
-        decodeCalls = 0
-        for request in [fixture.readRequest.clipboard!, fixture.writeRequest.clipboard!] {
+        for model in [fixture.readRequest, fixture.writeRequest] {
+            let request = model.clipboard!
+            pasteboard.items = ["public.png": validPNG, "public.utf8-plain-text": sentinel]
+            pasteboard.resetCounts()
+            decodeCalls = 0
             var outcomes: [MobileServiceResult] = []
-            if let cancelled = admission.cancellation(for: request, generation: submitted, foreground: true, sourceAvailable: true) {
-                outcomes.append(cancelled)
-            } else {
+            var starts = 0
+            admission.dispatch(request, generation: submitted, foreground: true, sourceAvailable: true,
+                               cancel: { outcomes.append($0) }, start: {
+                starts += 1
                 outcomes.append(adapter.perform(request, admittedAction: true, allowImage: true))
+            })
+            precondition(starts == 0 && outcomes.count == 1 && outcomes[0].status == "cancelled")
+            precondition(outcomes[0].clipboard == nil && pasteboard.readCalls == 0 && pasteboard.writeDataCalls == 0 && decodeCalls == 0)
+
+            for cancelBeforeRunner in [true, false] {
+                outcomes = []
+                pendingWork = nil
+                starts = 0
+                var startOnMain: (() -> Void)?
+                var stop: (() -> Void)?
+                var runnerSettlement = MobileServiceSettlement()
+                let task = MobileServiceTaskExecution { outcomes.append($0) }
+                admission.dispatch(request, generation: admission.generation, foreground: true, sourceAvailable: true,
+                                   cancel: { outcomes.append($0) }, start: {
+                    task.show(model, onWire: { $0() }, onMain: { startOnMain = $0 }, perform: { json, reply in
+                        starts += 1
+                        let decoded = try! JSONDecoder().decode(MobileServiceRequest.self, from: Data(json.utf8))
+                        precondition(decoded.clipboard?.operation == request.operation)
+                        let token = runnerSettlement.begin()!
+                        stop = {
+                            if runnerSettlement.finish(token) { reply(MobileServiceResult(status: "cancelled").json) }
+                        }
+                        adapter.perform(decoded.clipboard!, admittedAction: true, allowImage: true,
+                                        isActive: { runnerSettlement.active == token },
+                                        offMain: { pendingWork = $0 }, onMain: { $0() }) { result in
+                            if runnerSettlement.finish(token) { reply(result.json) }
+                        }
+                    })
+                })
+                precondition(outcomes.isEmpty && startOnMain != nil)
+                if !cancelBeforeRunner {
+                    startOnMain?()
+                    startOnMain = nil
+                    precondition(starts == 1 && pendingWork != nil && outcomes.isEmpty)
+                }
+                foreground = false
+                task.cancel(reportCancellation: true) { stop?() }
+                foreground = true
+                startOnMain?()
+                pendingWork?()
+                precondition(starts == (cancelBeforeRunner ? 0 : 1))
+                if cancelBeforeRunner { precondition(pasteboard.readCalls == 0 && decodeCalls == 0) }
+                precondition(outcomes.count == 1 && outcomes[0].status == "cancelled" && outcomes[0].clipboard == nil)
+                precondition(pasteboard.writeDataCalls == 0 && pasteboard.items["public.utf8-plain-text"] == sentinel)
             }
-            precondition(outcomes.count == 1 && outcomes[0].status == "cancelled" && outcomes[0].clipboard == nil)
         }
-        precondition(pasteboard.readCalls == 0 && pasteboard.writeDataCalls == 0 && decodeCalls == 0)
-        precondition(admission.cancellation(for: fixture.readRequest.clipboard, generation: admission.generation,
-                                            foreground: true, sourceAvailable: false)?.status == "cancelled")
-        precondition(admission.cancellation(for: fixture.readRequest.clipboard, generation: admission.generation,
-                                            foreground: true, sourceAvailable: true) == nil)
+        var cancelled = 0
+        admission.dispatch(fixture.readRequest.clipboard, generation: admission.generation, foreground: true, sourceAvailable: false,
+                           cancel: { if $0.status == "cancelled" { cancelled += 1 } }, start: { preconditionFailure() })
+        precondition(cancelled == 1)
 
         // 4. Text write and clear continue working.
         pasteboard.resetCounts()

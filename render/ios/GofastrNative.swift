@@ -2064,6 +2064,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func startService(_ service: MobileServiceRequest, identifier: String, clipboardGeneration: Int?) {
+        cancelWatch()
+        setBusy(true)
+        if !host.foreground.show(service, identifier: identifier, from: self, openRoute: { [weak host] route in
+            host?.openServiceRoute?(route) ?? false
+        }, respond: { [weak self] result in
+            self?.serviceResult(identifier, result: result, clipboardGeneration: clipboardGeneration)
+        }) {
+            serviceResult(identifier, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."),
+                          clipboardGeneration: clipboardGeneration)
+        }
+    }
+
     private func serviceResult(_ identifier: String, result: MobileServiceResult, clipboardGeneration: Int?) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
@@ -2220,21 +2233,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             guard observedServices.insert(serviceID).inserted else { return }
-            if let cancellation = host.foreground.clipboardAdmission.cancellation(for: service.clipboard, generation: clipboardGeneration,
-                                                                                 foreground: host.active, sourceAvailable: !clipboardSourceRetired) {
-                serviceResult(serviceID, result: cancellation, clipboardGeneration: clipboardGeneration)
-                return
-            }
-            cancelWatch()
-            setBusy(true)
-            if !host.foreground.show(service, identifier: serviceID, from: self, openRoute: { [weak host] route in
-                host?.openServiceRoute?(route) ?? false
-            }, respond: { [weak self] result in
-                self?.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration)
-            }) {
-                serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."),
-                              clipboardGeneration: clipboardGeneration)
-            }
+            host.foreground.clipboardAdmission.dispatch(service.clipboard, generation: clipboardGeneration,
+                                                         foreground: host.active, sourceAvailable: !clipboardSourceRetired,
+                                                         cancel: { result in
+                self.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration)
+            }, start: {
+                self.startService(service, identifier: serviceID, clipboardGeneration: clipboardGeneration)
+            })
             return
         }
         if let share = response.share {
