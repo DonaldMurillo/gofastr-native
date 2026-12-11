@@ -120,8 +120,10 @@ extensions in the dialog.
 
 ## Import multiple files
 
-AppKit, Win32, and Windows GPU advertise the `multi-import` operation alongside
-`stream` under `files/v1`. Check the renderer contract for
+The generated AppKit host, Win32, and Windows GPU advertise `multi-import`
+alongside `stream` under `files/v1`. A custom AppKit stream host enables
+`multi-import` by passing a `finishMultiImport` callback to
+`GofastrMacFileStreams.init`. Check the renderer contract for
 `FileMultiImportOperation` (`multi-import`) under `files/v1` before offering
 the action. Return a `MultiPick` and register its ID in `Route.Files`.
 

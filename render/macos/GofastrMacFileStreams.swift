@@ -7,15 +7,16 @@ public struct GofastrMacFileStreams {
     let beginImport: (String, String, String, String) throws -> Void
     let writeImport: (String, Data) throws -> Void
     let finishImport: (String) throws -> Void
-    let finishMultiImport: (String) throws -> Void
+    let finishMultiImport: ((String) throws -> Void)?
     let readExport: (String) throws -> Data
     let check: (String) throws -> Void
     let cancel: (String) -> Void
     let release: (String) -> Void
 
+    /// Supply `finishMultiImport` to enable multi-file import negotiation.
     public init(chunkSize: Int, beginImport: @escaping (String, String, String, String) throws -> Void,
                 writeImport: @escaping (String, Data) throws -> Void, finishImport: @escaping (String) throws -> Void,
-                finishMultiImport: @escaping (String) throws -> Void = { _ in throw CocoaError(.featureUnsupported) },
+                finishMultiImport: ((String) throws -> Void)? = nil,
                 readExport: @escaping (String) throws -> Data, check: @escaping (String) throws -> Void,
                 cancel: @escaping (String) -> Void, release: @escaping (String) -> Void) {
         self.chunkSize = chunkSize
@@ -108,6 +109,7 @@ final class MacFileStream {
 
     func readMultiple(_ urls: [URL], suffixes: [String], maxFiles: Int,
                       maxBytes: Int64, maxTotalBytes: Int64) throws -> MacFileOutcome {
+        guard let finishMultiImport = bridge.finishMultiImport else { throw CocoaError(.featureUnsupported) }
         guard (1...(32 << 10)).contains(bridge.chunkSize),
               (1...MacFiles.MultiPick.maxPickedFiles).contains(maxFiles),
               maxBytes > 0, maxTotalBytes > 0,
@@ -120,7 +122,7 @@ final class MacFileStream {
             remainingTotal -= copied
         }
         try check()
-        try bridge.finishMultiImport(id)
+        try finishMultiImport(id)
         return .imported
     }
 

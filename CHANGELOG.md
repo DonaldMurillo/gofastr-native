@@ -231,11 +231,12 @@ This repository holds two Go modules, tagged separately:
   window or sheet shows a cancellable copy. Imports return a private Go
   handle, and Save As replaces the destination after the full copy succeeds.
 - AppKit supports `files/v1` multi-file import with the `multi-import`
-  operation. Use `files.MultiPick` for up to 32 files with per-file and total
-  byte limits. The owning window or sheet hosts the multi-selection Open panel
-  and cancellable copy sheet, rejects over-limit or invalid selections whole,
-  and delivers ordered opaque snapshots in `FileResult.Handles` after every
-  file copies cleanly while keeping unsaved drafts and focus in place.
+  operation when the host supplies the batch finalizer. Use `files.MultiPick`
+  for up to 32 files with per-file and total byte limits. The owning window or
+  sheet hosts the multi-selection Open panel and cancellable copy sheet,
+  rejects over-limit or invalid selections whole, and delivers ordered opaque
+  snapshots in `FileResult.Handles` after every file copies cleanly while
+  keeping unsaved drafts and focus in place.
   Owner loss before settlement revokes both single-file and multi-file stream
   imports.
 - AppKit draws attachment cards, JPEG images and file previews in owned

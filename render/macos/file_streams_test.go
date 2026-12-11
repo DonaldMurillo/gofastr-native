@@ -26,7 +26,7 @@ func TestFileStreamChecksCopyLengthAndCommitState(t *testing.T) {
 		{"use the actual cancellation state at settlement", "let outcome = stream.isCancelled ? .cancelled : outcome"},
 		{"reject a larger source before forwarding the chunk", "guard data.count <= remaining else { throw MacFileAccess.Failure.invalid }\n                try bridge.writeImport"},
 		{"require the original size before finishing the import", "guard remaining == 0 else { throw MacFileAccess.Failure.invalid }\n        }\n        try check()\n        try bridge.finishImport"},
-		{"finish multi-import only after every file copies", "try check()\n        try bridge.finishMultiImport(id)"},
+		{"finish multi-import only after every file copies", "try check()\n        try finishMultiImport(id)"},
 		{"watch owner loss after copy until settlement", "final class MacFileSettlement"},
 	} {
 		t.Run(check.name, func(t *testing.T) {
@@ -347,7 +347,7 @@ func TestMacFileBindMultiImportEndToEnd(t *testing.T) {
 // A real AppKit window owns the progress sheet. Fixture chooser answers and
 // binary callbacks make cancellation and ownership changes deterministic.
 const streamFileChecks = `
-func checkFileStreams(in dir: URL) throws {
+func checkFileStreams(in dir: URL, helloFile: URL) throws {
     let log = FileWireLog()
     let destination = dir.appendingPathComponent("Stream.bin")
     let previous = Data("keep the existing export".utf8)
@@ -386,7 +386,6 @@ func checkFileStreams(in dir: URL) throws {
             log.record(["kind": "finishedImport", "id": id])
             expect(id == "opaque-open-1" && imported == bytes, "the imported snapshot matches every exported byte")
         },
-        finishMultiImport: { _ in },
         readExport: { id in
             expect(!Thread.isMainThread && id.hasPrefix("opaque-save-"), "export opens on a worker with the admitted ID")
             let offset = positions[id, default: 0]
@@ -418,7 +417,8 @@ func checkFileStreams(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as? [String: Any]
             let operations = hello?["operations"] as? [String: [String]]
-            expect(operations?["files/v1"] == ["stream", "multi-import"], "the binary bridge enables stream and multi-import negotiation")
+            try Data(raw.utf8).write(to: helloFile)
+            expect(operations?["files/v1"] == ["stream"], "hello from the legacy stream-only initializer advertises stream alone")
             return reply(#""connection":"stream-fixture""#)
         case "open":
             if input["route"] as? String == "/sheet" { return reply(#""instance":"owner","screen":"# + sheet) }
