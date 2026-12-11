@@ -1470,15 +1470,12 @@ func (w *window) command(id int, code uint16, control uintptr) {
 	if control != 0 && (w.formCommand(control, code) || w.listCommand(control, code)) {
 		return
 	}
-	if control == 0 && id == idCancel {
-		if w.controller != nil && w.controller.RecognizingText() {
-			w.controller.CancelTextRecognition()
-			return
-		}
-		if w.owner != nil {
-			w.act().CloseSheet()
-			return
-		}
+	if ocrCommandCancel(w.controller, control, id, idCancel) {
+		return
+	}
+	if control == 0 && id == idCancel && w.owner != nil {
+		w.act().CloseSheet()
+		return
 	}
 	if control == w.nav {
 		if code == lbnSelChange && !w.reconciling {
@@ -1493,10 +1490,7 @@ func (w *window) command(id int, code uint16, control uintptr) {
 	if b == nil || code != 0 { // BN_CLICKED
 		return
 	}
-	if b.kind == kindCancelOCR {
-		if w.controller != nil {
-			w.controller.CancelTextRecognition()
-		}
+	if ocrButtonCancel(w.controller, b.kind == kindCancelOCR) {
 		return
 	}
 	p := w.panes[b.pane]
@@ -1684,10 +1678,7 @@ func (w *window) translate(msg *message) bool {
 		}
 		switch msg.WParam {
 		case 0x1b: // Escape cancels OCR, or leaves a read-only multiline preview.
-			if w.controller != nil && w.controller.RecognizingText() {
-				if msg.LParam&(1<<30) == 0 {
-					w.controller.CancelTextRecognition()
-				}
+			if ocrEscapeKey(w.controller, msg.LParam) {
 				return true
 			}
 			if item := w.mediaItem(msg.Window); item != nil {
@@ -1894,10 +1885,7 @@ func (w *window) destroy() {
 		w.cancelPrint()
 		w.printWorkers.Wait()
 	}
-	if w.cancelOCR != nil {
-		w.cancelOCR()
-		w.ocrWorkers.Wait()
-	}
+	stopOCRWorkers(w.cancelOCR, &w.ocrWorkers)
 	w.pdf.clear()
 	for _, p := range w.panes {
 		if p != nil {
