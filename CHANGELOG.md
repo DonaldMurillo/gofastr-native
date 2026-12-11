@@ -85,6 +85,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps built with `--calendar` can update and delete eligible
   nonrecurring events with provider confirmation. Updates keep the event's
   current calendar. See [calendar events](docs/calendar-events.md).
+- Native Android screens can open their app's system settings with
+  `settings.OpenApp` through `app-settings/v1`. See [app settings](docs/android.md#app-settings).
 - Native Android maps can display regions and selectable pins using an
   explicitly configured HTTPS raster provider. Builds with `--location`
   can offer a foreground position indicator. See [maps](docs/maps.md).
