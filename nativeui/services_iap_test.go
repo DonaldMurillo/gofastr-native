@@ -46,40 +46,50 @@ func TestPlayBillingContract(t *testing.T) {
 		t.Fatalf("missing provider: %+v (%v)", contract, err)
 	}
 	hello.Capabilities[CapabilityIAP] = SupportAvailable
-	hello.Operations = map[Capability][]string{CapabilityIAP: {"products", "purchase", "entitlements", "finish"}}
+	hello.Operations = map[Capability][]string{CapabilityIAP: {"products", "purchase", "entitlements", "subscriptionStatus", "finish"}}
 	contract, err = Negotiate(hello)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, operation := range []iap.Operation{iap.Products, iap.Purchase, iap.Entitlements, iap.Finish} {
+	for _, operation := range []iap.Operation{iap.Products, iap.Purchase, iap.Entitlements, iap.SubscriptionStatus, iap.Finish} {
 		if contract.OperationSupport(CapabilityIAP, string(operation)) != SupportAvailable {
 			t.Errorf("operation %s unavailable", operation)
 		}
 	}
-	for _, operation := range []iap.Operation{iap.Updates, iap.Sync, iap.SubscriptionStatus} {
+	for _, operation := range []iap.Operation{iap.Updates, iap.Sync} {
 		if contract.OperationSupport(CapabilityIAP, string(operation)) != SupportUnavailable {
 			t.Errorf("unsupported operation %s advertised", operation)
 		}
 	}
 
 	id := "play_" + strings.Repeat("a", 64)
+	subID := "play_" + strings.Repeat("b", 64)
 	product := "demo.unlock"
+	subProduct := "demo.monthly"
 	transaction := `{"id":"` + id + `","originalId":"` + id + `","productId":"demo.unlock","type":"nonConsumable","purchasedAt":1}`
+	subTransaction := `{"id":"` + subID + `","originalId":"` + subID + `","productId":"demo.monthly","type":"autoRenewable","purchasedAt":2}`
 	for _, tt := range []struct {
 		request iap.Request
 		wire    string
 		valid   bool
 	}{
-		{iap.Request{Operation: iap.Products, ProductIDs: []string{product}}, `{"status":"completed","iap":{"products":[{"id":"demo.unlock","type":"nonConsumable","displayName":"Unlock","displayPrice":"$1.69"}]}}`, true},
+		{iap.Request{Operation: iap.Products, ProductIDs: []string{product, subProduct}}, `{"status":"completed","iap":{"products":[{"id":"demo.unlock","type":"nonConsumable","displayName":"Unlock","displayPrice":"$1.69"},{"id":"demo.monthly","type":"autoRenewable","displayName":"Monthly","displayPrice":"$4.99"}]}}`, true},
 		{iap.Request{Operation: iap.Products, ProductIDs: []string{product}}, `{"status":"unsupported"}`, true},
 		{iap.Request{Operation: iap.Purchase, ProductID: product}, `{"status":"completed","iap":{"purchaseState":"pending"}}`, true},
+		{iap.Request{Operation: iap.Purchase, ProductID: subProduct}, `{"status":"completed","iap":{"purchaseState":"pending"}}`, true},
 		{iap.Request{Operation: iap.Purchase, ProductID: product}, `{"status":"cancelled"}`, true},
 		{iap.Request{Operation: iap.Purchase, ProductID: product}, `{"status":"completed","iap":{"purchaseState":"purchased","transaction":` + transaction + `}}`, true},
+		{iap.Request{Operation: iap.Purchase, ProductID: subProduct}, `{"status":"completed","iap":{"purchaseState":"purchased","transaction":` + subTransaction + `}}`, true},
 		{iap.Request{Operation: iap.Purchase, ProductID: "demo.other"}, `{"status":"completed","iap":{"purchaseState":"purchased","transaction":` + transaction + `}}`, false},
 		{iap.Request{Operation: iap.Purchase, ProductID: product}, `{"status":"completed","iap":{"purchaseState":"pending","transaction":` + transaction + `}}`, false},
-		{iap.Request{Operation: iap.Entitlements}, `{"status":"completed","iap":{"transactions":[` + transaction + `]}}`, true},
+		{iap.Request{Operation: iap.Entitlements}, `{"status":"completed","iap":{"transactions":[` + transaction + `,` + subTransaction + `]}}`, true},
 		{iap.Request{Operation: iap.Entitlements}, `{"status":"completed","iap":{"transactions":[` + transaction + `,` + transaction + `]}}`, false},
+		{iap.Request{Operation: iap.SubscriptionStatus, ProductID: subProduct}, `{"status":"completed","iap":{"subscriptions":[{"state":"subscribed","autoRenews":true,"transaction":` + subTransaction + `}]}}`, true},
+		{iap.Request{Operation: iap.SubscriptionStatus, ProductID: subProduct}, `{"status":"completed","iap":{"subscriptions":[{"state":"subscribed","autoRenews":false,"transaction":` + subTransaction + `}]}}`, true},
+		{iap.Request{Operation: iap.SubscriptionStatus, ProductID: subProduct}, `{"status":"completed","iap":{"subscriptions":[]}}`, true},
+		{iap.Request{Operation: iap.SubscriptionStatus, ProductID: subProduct}, `{"status":"completed","iap":{"subscriptions":[{"state":"subscribed","autoRenews":true,"transaction":` + transaction + `}]}}`, false},
 		{iap.Request{Operation: iap.Finish, TransactionID: id}, `{"status":"completed","iap":{}}`, true},
+		{iap.Request{Operation: iap.Finish, TransactionID: subID}, `{"status":"completed","iap":{}}`, true},
 		{iap.Request{Operation: iap.Finish, TransactionID: "18446744073709551615"}, `{"status":"completed","iap":{}}`, true},
 		{iap.Request{Operation: iap.Finish, TransactionID: "play_" + strings.Repeat("A", 64)}, `{"status":"completed","iap":{}}`, false},
 	} {

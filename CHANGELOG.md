@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android Google Play Billing (`iap/v1`) now supports auto-renewable
+  subscriptions (`BillingClient.ProductType.SUBS`) alongside non-consumable
+  one-time products, including catalog lookup (`autoRenewable`), checkout with
+  validated base-plan `offerToken`, merged `INAPP` + `SUBS` `entitlements`,
+  client-local `subscriptionStatus` (`subscribed` with `autoRenews`),
+  idempotent `finish` acknowledgment across `INAPP` and `SUBS`, and optional
+  `subscriptions` entries in `--play-billing-config`. See
+  [in-app purchases](docs/iap.md#android-google-play-billing).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`

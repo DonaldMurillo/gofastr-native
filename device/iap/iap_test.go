@@ -16,6 +16,26 @@ func TestPlayPurchaseTransactionValidation(t *testing.T) {
 	if err := request.Accept(result(valid)); err != nil {
 		t.Fatalf("valid Play purchase rejected: %v", err)
 	}
+	sub := Transaction{ID: id, OriginalID: id, ProductID: "demo.monthly", Type: AutoRenewable, PurchasedAt: 1}
+	if err := (Request{Operation: Purchase, ProductID: sub.ProductID}).Accept(result(sub)); err != nil {
+		t.Fatalf("valid Play subscription purchase rejected: %v", err)
+	}
+	if err := (Request{Operation: Entitlements}).Accept(Result{Transactions: []Transaction{valid, {ID: "play_" + strings.Repeat("b", 64), OriginalID: "play_" + strings.Repeat("b", 64), ProductID: sub.ProductID, Type: AutoRenewable, PurchasedAt: 2}}}); err != nil {
+		t.Fatalf("valid Play mixed entitlements rejected: %v", err)
+	}
+	subStatus := Request{Operation: SubscriptionStatus, ProductID: sub.ProductID}
+	if err := subStatus.Accept(Result{Subscriptions: []Subscription{{State: Subscribed, AutoRenews: true, Transaction: sub}}}); err != nil {
+		t.Fatalf("valid Play subscriptionStatus (autoRenews=true) rejected: %v", err)
+	}
+	if err := subStatus.Accept(Result{Subscriptions: []Subscription{{State: Subscribed, AutoRenews: false, Transaction: sub}}}); err != nil {
+		t.Fatalf("valid Play subscriptionStatus (autoRenews=false) rejected: %v", err)
+	}
+	if err := subStatus.Accept(Result{}); err != nil {
+		t.Fatalf("empty Play subscriptionStatus rejected: %v", err)
+	}
+	if err := subStatus.Accept(Result{Subscriptions: []Subscription{{State: Subscribed, AutoRenews: true, Transaction: valid}}}); err == nil {
+		t.Fatal("accepted non-consumable Play transaction in subscriptionStatus")
+	}
 	setID := func(id string) func(*Transaction) {
 		return func(tx *Transaction) {
 			tx.ID, tx.OriginalID = id, id
@@ -27,6 +47,10 @@ func TestPlayPurchaseTransactionValidation(t *testing.T) {
 	}{
 		{"original ID mismatch", func(tx *Transaction) { tx.OriginalID = "play_" + strings.Repeat("b", 64) }},
 		{"consumable", func(tx *Transaction) { tx.Type = Consumable }},
+		{"non-renewing", func(tx *Transaction) { tx.Type = NonRenewing }},
+		{"expiresAt set", func(tx *Transaction) { tx.Type = AutoRenewable; tx.ExpiresAt = 2 }},
+		{"revokedAt set", func(tx *Transaction) { tx.Type = AutoRenewable; tx.RevokedAt = 2 }},
+		{"upgraded", func(tx *Transaction) { tx.Type = AutoRenewable; tx.IsUpgraded = true }},
 		{"short digest", setID(id[:len(id)-1])},
 		{"long digest", setID(id + "a")},
 		{"nonhex digest", setID(id[:len(id)-1] + "x")},

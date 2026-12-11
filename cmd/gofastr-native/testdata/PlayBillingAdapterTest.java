@@ -1,0 +1,276 @@
+package dev.gofastr.nativeui;
+
+import com.android.billingclient.api.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
+import java.util.*;
+
+public final class PlayBillingAdapterTest {
+    private static final String PACKAGE = "dev.test.billing";
+    private static final String UNLOCK = "demo.unlock";
+    private static final String MONTHLY = "demo.monthly";
+    private static final String BROKEN_SUB = "demo.broken";
+    private static final String UNOWNED_SUB = "demo.annual";
+    private static final String UNKNOWN = "demo.unlisted";
+    private static final String INAPP_TOKEN = "secret-inapp-token-value";
+    private static final String SUB_TOKEN = "secret-sub-token-value";
+    private static final String BASE_OFFER_TOKEN = "offer-token-monthly-base";
+    private static final String ALT_OFFER_TOKEN = "offer-token-zz-base";
+    private static final String PROMO_OFFER_TOKEN = "offer-token-promo";
+
+    private static String sign(KeyPair keys, String receipt) throws Exception {
+        Signature signer = Signature.getInstance("SHA1withRSA");
+        signer.initSign(keys.getPrivate());
+        signer.update(receipt.getBytes(StandardCharsets.UTF_8));
+        return java.util.Base64.getEncoder().encodeToString(signer.sign());
+    }
+
+    private static ProductDetails inappDetails(String id, String name, String price) {
+        ProductDetails.OneTimePurchaseOfferDetails offer =
+                new ProductDetails.OneTimePurchaseOfferDetails(price, "inapp-offer", null, null, null);
+        return new ProductDetails(PACKAGE, BillingClient.ProductType.INAPP, id, name, "Permanent unlock",
+                Collections.singletonList(offer), null);
+    }
+
+    private static ProductDetails.SubscriptionOfferDetails subOffer(
+            String basePlanId, String offerId, String offerToken,
+            ProductDetails.InstallmentPlanDetails installment, ProductDetails.PricingPhase... phases) {
+        return new ProductDetails.SubscriptionOfferDetails(
+                basePlanId, offerId, offerToken, installment,
+                new ProductDetails.PricingPhases(Arrays.asList(phases)));
+    }
+
+    private static Purchase signedPurchase(KeyPair keys, String pkg, String productId, String token,
+                                           int state, long time, boolean ack, boolean autoRenewing) throws Exception {
+        String receipt = "{\"packageName\":\"" + pkg + "\",\"productId\":\"" + productId + "\",\"purchaseToken\":\"" + token + "\"}";
+        return new Purchase(pkg, token, state, time, ack, receipt, sign(keys, receipt),
+                Collections.singletonList(new Purchase.Product(productId, 1, autoRenewing)));
+    }
+
+    private static JSONObject call(IAP iap, JSONObject request) {
+        List<JSONObject> replies = new ArrayList<>();
+        iap.perform(request, replies::add);
+        check(replies.size() == 1, "expected one reply for " + request.optString("operation") + ", got " + replies.size());
+        return replies.get(0);
+    }
+
+    private static void emit(String tag, JSONObject reply) {
+        System.out.println("WIRE|" + tag + "|" + reply.toString());
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair keys = generator.generateKeyPair();
+        String pubKey = java.util.Base64.getEncoder().encodeToString(keys.getPublic().getEncoded());
+
+        GofastrActivity host = new GofastrActivity(PACKAGE);
+        boolean[] foreground = {true};
+        IAP iap = PlayBilling.create(host, () -> foreground[0], pubKey,
+                Arrays.asList(UNLOCK, MONTHLY, BROKEN_SUB, UNOWNED_SUB));
+        check(iap != null, "PlayBilling.create returned null");
+        check(iap.operations().equals(Arrays.asList("products", "purchase", "entitlements", "subscriptionStatus", "finish")),
+                "unexpected operations: " + iap.operations());
+
+        // 1. Products lookup across INAPP + SUBS (with deterministic base-plan offer selection and safe handling of broken/empty offers)
+        ProductDetails unlockProduct = inappDetails(UNLOCK, "Unlock Pro", "$2.99");
+        ProductDetails monthlyProduct = new ProductDetails(
+                PACKAGE, BillingClient.ProductType.SUBS, MONTHLY, "Monthly Plan", "Recurring monthly access", null,
+                Arrays.asList(
+                        // Promo offer should be skipped in favor of base plan
+                        subOffer("a-monthly", "free-trial", PROMO_OFFER_TOKEN, null,
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.NON_RECURRING, "$0.00"),
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$4.99")),
+                        // Prepaid plan (NON_RECURRING only) should be skipped
+                        subOffer("0-prepaid", null, "prepaid-token", null,
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.NON_RECURRING, "$4.99")),
+                        // Installment plan should be skipped
+                        subOffer("0-installment", null, "installment-token", new ProductDetails.InstallmentPlanDetails(),
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$4.99")),
+                        // Later base plan (lexicographically after b-monthly)
+                        subOffer("z-monthly", null, ALT_OFFER_TOKEN, null,
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$9.99")),
+                        // Selected deterministic base plan
+                        subOffer("b-monthly", null, BASE_OFFER_TOKEN, null,
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$4.99"))
+                ));
+        // Subscription with missing/empty offer tokens and null offer list should not crash and should be omitted
+        ProductDetails brokenSub = new ProductDetails(
+                PACKAGE, BillingClient.ProductType.SUBS, BROKEN_SUB, "Broken Plan", "No valid offer", null,
+                Arrays.asList(
+                        subOffer("base", null, "", null,
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$1.99")),
+                        subOffer("base2", null, null, null,
+                                new ProductDetails.PricingPhase(ProductDetails.RecurrenceMode.INFINITE_RECURRING, "$1.99"))));
+        ProductDetails emptySub = new ProductDetails(
+                PACKAGE, BillingClient.ProductType.SUBS, UNOWNED_SUB, "Empty Plan", "Empty offers", null, null);
+
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappProducts = Collections.singletonList(unlockProduct);
+        BillingClient.Stub.subsProducts = Arrays.asList(monthlyProduct, brokenSub, emptySub);
+        JSONObject productsReply = call(iap, JSON.object("operation", "products",
+                "productIds", new JSONArray(UNLOCK, MONTHLY, BROKEN_SUB, UNOWNED_SUB, UNKNOWN)));
+        check(BillingClient.Stub.queriedProductTypes.equals(Arrays.asList(BillingClient.ProductType.INAPP, BillingClient.ProductType.SUBS)),
+                "products did not query both INAPP and SUBS: " + BillingClient.Stub.queriedProductTypes);
+        emit("products", productsReply);
+
+        // 2. Purchase SUBS -> verifies deterministic offerToken attached + RSA verified + ownership confirmed
+        Purchase subPurchased = signedPurchase(keys, PACKAGE, MONTHLY, SUB_TOKEN,
+                Purchase.PurchaseState.PURCHASED, 1700000001000L, false, true);
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappProducts = Collections.singletonList(unlockProduct);
+        BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+        BillingClient.Stub.onLaunch = (client, params) -> {
+            check(params.productDetailsParamsList.size() == 1, "expected 1 ProductDetailsParams");
+            BillingFlowParams.ProductDetailsParams pdp = params.productDetailsParamsList.get(0);
+            check(MONTHLY.equals(pdp.productDetails.getProductId()), "wrong launched product");
+            check(BASE_OFFER_TOKEN.equals(pdp.offerToken), "wrong offerToken attached: " + pdp.offerToken);
+            BillingClient.Stub.subsPurchases = Collections.singletonList(subPurchased);
+            client.listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.OK),
+                    Collections.singletonList(subPurchased));
+            return new BillingResult(BillingClient.BillingResponseCode.OK);
+        };
+        JSONObject subPurchaseReply = call(iap, JSON.object("operation", "purchase", "productId", MONTHLY));
+        emit("purchase_sub", subPurchaseReply);
+
+        // 3. Purchase SUBS -> PENDING outcome
+        Purchase subPending = signedPurchase(keys, PACKAGE, MONTHLY, SUB_TOKEN,
+                Purchase.PurchaseState.PENDING, 0L, false, false);
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+        BillingClient.Stub.onLaunch = (client, params) -> {
+            client.listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.OK),
+                    Collections.singletonList(subPending));
+            return new BillingResult(BillingClient.BillingResponseCode.OK);
+        };
+        JSONObject subPendingReply = call(iap, JSON.object("operation", "purchase", "productId", MONTHLY));
+        emit("purchase_sub_pending", subPendingReply);
+
+        // 4. Purchase SUBS -> USER_CANCELED outcome
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+        BillingClient.Stub.onLaunch = (client, params) -> {
+            client.listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.USER_CANCELED),
+                    Collections.emptyList());
+            return new BillingResult(BillingClient.BillingResponseCode.OK);
+        };
+        JSONObject subCancelledReply = call(iap, JSON.object("operation", "purchase", "productId", MONTHLY));
+        emit("purchase_sub_cancelled", subCancelledReply);
+
+        // 5. Purchase SUBS with missing offer token fails cleanly without launching billing flow
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsProducts = Collections.singletonList(brokenSub);
+        JSONObject brokenSubReply = call(iap, JSON.object("operation", "purchase", "productId", BROKEN_SUB));
+        check("failed".equals(brokenSubReply.optString("status")) && BillingClient.Stub.launchCount == 0,
+                "broken subscription offer launched checkout: " + brokenSubReply);
+
+        // 6. Purchase SUBS with invalid RSA signature rejected
+        Purchase badSigSub = new Purchase(PACKAGE, SUB_TOKEN, Purchase.PurchaseState.PURCHASED, 1700000001000L, false,
+                "{\"productId\":\"demo.monthly\"}",
+                java.util.Base64.getEncoder().encodeToString(new byte[256]),
+                Collections.singletonList(new Purchase.Product(MONTHLY, 1, true)));
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+        BillingClient.Stub.onLaunch = (client, params) -> {
+            client.listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.OK),
+                    Collections.singletonList(badSigSub));
+            return new BillingResult(BillingClient.BillingResponseCode.OK);
+        };
+        JSONObject badSigReply = call(iap, JSON.object("operation", "purchase", "productId", MONTHLY));
+        check("failed".equals(badSigReply.optString("status")), "invalid RSA signature accepted: " + badSigReply);
+
+        // 7. Purchase SUBS while backgrounded fails cleanly without launching billing flow
+        foreground[0] = false;
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+        JSONObject bgReply = call(iap, JSON.object("operation", "purchase", "productId", MONTHLY));
+        check("failed".equals(bgReply.optString("status")) && BillingClient.Stub.launchCount == 0,
+                "backgrounded subscription checkout launched: " + bgReply);
+        foreground[0] = true;
+
+        // 8. Entitlements merges verified INAPP + SUBS and filters unlisted + pending
+        Purchase inappPurchased = signedPurchase(keys, PACKAGE, UNLOCK, INAPP_TOKEN,
+                Purchase.PurchaseState.PURCHASED, 1700000000000L, true, false);
+        Purchase unlistedPurchase = signedPurchase(keys, PACKAGE, UNKNOWN, "unlisted-token",
+                Purchase.PurchaseState.PURCHASED, 1700000000500L, true, false);
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappPurchases = Arrays.asList(inappPurchased, unlistedPurchase);
+        BillingClient.Stub.subsPurchases = Arrays.asList(subPurchased, subPending);
+        JSONObject entitlementsReply = call(iap, JSON.object("operation", "entitlements"));
+        emit("entitlements", entitlementsReply);
+
+        // 9. Entitlements rejects wrong-package SUBS purchase
+        Purchase wrongPkgSub = signedPurchase(keys, "dev.other.pkg", MONTHLY, SUB_TOKEN,
+                Purchase.PurchaseState.PURCHASED, 1700000001000L, false, true);
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappPurchases = Collections.singletonList(inappPurchased);
+        BillingClient.Stub.subsPurchases = Collections.singletonList(wrongPkgSub);
+        JSONObject wrongPkgReply = call(iap, JSON.object("operation", "entitlements"));
+        check("failed".equals(wrongPkgReply.optString("status")), "wrong-package purchase accepted: " + wrongPkgReply);
+
+        // 10. subscriptionStatus: active autoRenewing=true, active autoRenewing=false, pending, unowned, unknown
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subPurchased);
+        emit("sub_status_renewing", call(iap, JSON.object("operation", "subscriptionStatus", "productId", MONTHLY)));
+
+        Purchase subNotRenewing = signedPurchase(keys, PACKAGE, MONTHLY, SUB_TOKEN,
+                Purchase.PurchaseState.PURCHASED, 1700000001000L, true, false);
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subNotRenewing);
+        emit("sub_status_nonrenewing", call(iap, JSON.object("operation", "subscriptionStatus", "productId", MONTHLY)));
+
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subPending);
+        emit("sub_status_pending", call(iap, JSON.object("operation", "subscriptionStatus", "productId", MONTHLY)));
+
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subPurchased);
+        emit("sub_status_unowned", call(iap, JSON.object("operation", "subscriptionStatus", "productId", UNOWNED_SUB)));
+
+        BillingClient.Stub.reset();
+        JSONObject unknownSubReply = call(iap, JSON.object("operation", "subscriptionStatus", "productId", UNKNOWN));
+        check(BillingClient.Stub.connectCount == 0, "unknown subscriptionStatus connected to Play");
+        emit("sub_status_unknown", unknownSubReply);
+
+        // 11. finish acknowledges unacknowledged SUBS purchase once and is idempotent when already acknowledged
+        String subTxId = PlayPurchaseVerifier.id(PACKAGE, SUB_TOKEN);
+        BillingClient.Stub.reset();
+        BillingClient.Stub.inappPurchases = Collections.singletonList(inappPurchased);
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subPurchased);
+        JSONObject finishReply = call(iap, JSON.object("operation", "finish", "transactionId", subTxId));
+        check(BillingClient.Stub.ackTokens.equals(Collections.singletonList(SUB_TOKEN)),
+                "wrong acknowledged token: " + BillingClient.Stub.ackTokens);
+        emit("finish_sub", finishReply);
+
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsPurchases = Collections.singletonList(subNotRenewing); // acknowledged=true
+        JSONObject finishAgainReply = call(iap, JSON.object("operation", "finish", "transactionId", subTxId));
+        check(BillingClient.Stub.ackTokens.isEmpty(), "already acknowledged SUBS was re-acknowledged");
+        emit("finish_sub_idempotent", finishAgainReply);
+
+        // 12. Close tears down active subscription checkout without delivering late callback
+        BillingClient.Stub.reset();
+        BillingClient.Stub.subsProducts = Collections.singletonList(monthlyProduct);
+        BillingClient[] activeClient = {null};
+        BillingClient.Stub.onLaunch = (client, params) -> {
+            activeClient[0] = client;
+            return new BillingResult(BillingClient.BillingResponseCode.OK);
+        };
+        List<JSONObject> closedReplies = new ArrayList<>();
+        iap.perform(JSON.object("operation", "purchase", "productId", MONTHLY), closedReplies::add);
+        check(activeClient[0] != null && closedReplies.isEmpty(), "expected in-flight checkout");
+        iap.close();
+        check(BillingClient.Stub.endCount >= 1, "close did not end billing connection");
+        activeClient[0].listener.onPurchasesUpdated(new BillingResult(BillingClient.BillingResponseCode.OK),
+                Collections.singletonList(subPurchased));
+        check(closedReplies.isEmpty(), "closed adapter delivered late checkout reply");
+    }
+}
