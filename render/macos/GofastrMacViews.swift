@@ -383,9 +383,11 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     }
 
     /// Selects the row that opens route, without opening it again.
-    func select(route: String?) {
+    func select(route: String?, restoringCancelledSelection: Bool = false) {
         loadViewIfNeeded()
         if screen?.list?.grid != nil {
+            // Navigation does not own the grid's selection within a query.
+            guard restoringCancelledSelection else { return }
             gridView.select(route: route)
             syncGridSelection()
             return
@@ -420,8 +422,10 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         syncSelectionToSession(gridView.selectedRows)
     }
 
+    var sendsPaneSelection: Bool { column == .content || screen?.list?.grid != nil }
+
     private func syncSelectionToSession(_ selected: [MacRow]) {
-        guard let key = screen?.list?.selection?.key, !key.isEmpty else { return }
+        guard sendsPaneSelection, let key = screen?.list?.selection?.key, !key.isEmpty else { return }
         currentSession?.values[key] = macSelectionValue(selected.compactMap(\.id))
     }
 

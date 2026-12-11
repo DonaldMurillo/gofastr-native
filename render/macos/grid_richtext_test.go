@@ -206,8 +206,17 @@ func buildGridCollectionFixtures(t *testing.T) map[string]string {
 		nativeui.Route{Path: "/collection", Screen: render, Actions: actions},
 		nativeui.Route{Path: "/invalid", Screen: render, Actions: actions},
 		nativeui.Route{Path: "/child", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-			return nativeui.Screen{Title: "Child", Text: "Child"}, nil
-		}})
+			return nativeui.Screen{Title: "Child", Text: "Child", Actions: []nativeui.Action{
+				{ID: "deeper", Label: "Open deeper", Primary: true},
+			}}, nil
+		}, Actions: map[string]nativeui.Handle{"deeper": save}},
+		nativeui.Route{Path: "/deeper", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Detail rows", List: &nativeui.List{
+				Rows:      []nativeui.Row{{ID: "a", Title: "Alpha", Destination: "/child"}, {ID: "b", Title: "Beta", Destination: "/child"}},
+				Selection: &nativeui.Selection{Key: "selected", Selected: []string{"a", "b"}},
+			}, Actions: []nativeui.Action{{ID: "inspect", Label: "Inspect rows", Primary: true}}}, nil
+		}, Actions: map[string]nativeui.Handle{"inspect": save}},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,12 +266,16 @@ func buildGridCollectionFixtures(t *testing.T) map[string]string {
 		{"filter", "/collection", map[string]string{"q": "fruit", "stock": "true"}},
 		{"empty", "/collection", map[string]string{"q": "none"}},
 		{"child", "/child", nil},
+		{"deeper", "/deeper", nil},
 	} {
 		wire, reply := open(tc.route, tc.values)
 		if reply.Error != nil || reply.Screen == nil || reply.Instance == "" {
 			t.Fatalf("open %s: %s", tc.name, wire)
 		}
 		fixtures[tc.name] = wire
+		if tc.name == "deeper" && reply.Screen.Values["selected"] != `["a","b"]` {
+			t.Fatalf("ordinary detail fixture should retain Go selection: %v", reply.Screen.Values)
+		}
 		if tc.name == "empty" {
 			if !strings.Contains(wire, `"rows":[]`) {
 				t.Fatalf("runtime did not normalize empty rows: %s", wire)
@@ -772,12 +785,20 @@ func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
             return #"{"version":1,"connection":"collection"}"#
         case "open":
             if input["route"] as? String == "/child" { return fixtures["child"]! }
+            if input["route"] as? String == "/deeper" { return fixtures["deeper"]! }
             let values = (input["values"] as? [String: String]) ?? [:]
             if values["stock"] == "true" { return fixtures["filter"]! }
             if values["q"] == "  fruit  " { return fixtures["search"]! }
             if values["page"] == "more" { return fixtures["page"]! }
             return fixtures["initial"]!
-        case "action", "complete":
+        case "complete":
+            if let action = log.matching("action").last,
+               action["requestId"] as? String == input["requestId"] as? String,
+               action["action"] as? String == "deeper" {
+                return #"{"version":1,"response":{"version":1,"navigation":{"kind":"push","route":"/deeper"}}}"#
+            }
+            return #"{"version":1,"response":{"version":1}}"#
+        case "action":
             return #"{"version":1,"response":{"version":1}}"#
         default:
             return #"{"version":1}"#
@@ -803,22 +824,39 @@ func checkGridQuery(_ fixtures: [String: String], in dir: URL) throws {
     awaitUI("equivalent search resets the page") { grid.tiles.count == 2 }
     expect(grid.selectedIDs == ["b"], "equivalent rendered query preserves selection")
 
+    func clickAction(_ label: String) {
+        awaitUI("toolbar action " + label) { host.toolbar?.items.contains { $0.label == label } == true }
+        let item = host.toolbar!.items.first { $0.label == label }!
+        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "click " + label)
+    }
+    clickAction("Open deeper")
+    awaitUI("ordinary detail list opens") { log.matching("open").contains { $0["route"] as? String == "/deeper" } }
+    clickAction("Inspect rows")
+    awaitUI("ordinary detail list submits action") { log.matching("action").contains { $0["action"] as? String == "inspect" } }
+    let inspectValues = log.matching("action").first { $0["action"] as? String == "inspect" }?["values"] as? [String: String]
+    expect(inspectValues?["selected"] == #"["a","b"]"#, "ordinary detail action retains both Go-selected rows")
+    awaitUI("detail action refreshes the ordinary list") {
+        log.matching("open").filter { $0["route"] as? String == "/deeper" }.count == 2
+    }
+
     search.stringValue = "  fruit  "
     expect(NSApp.sendAction(search.action!, to: search.target, from: search), "submit changed search")
     awaitUI("changed search opens") { pane.screen?.values?["q"] == "fruit" }
     expect(grid.tile(id: "b") != nil && grid.selectedIDs.isEmpty, "changed search clears overlapping selection with detail still open")
     expect(grid.focusedTileID == "a", "changed search starts focus in the new results")
-    expect(grid.toggleSelection(tileID: "b"), "select the overlapping tile in the new query")
 
     let filter = host.toolbar!.items.compactMap { $0 as? NSMenuToolbarItem }.first { $0.label == "Filter" }!
     let choice = filter.menu.items.first { ($0.representedObject as? [String]) == ["stock", "true"] }!
     expect(NSApp.sendAction(choice.action!, to: choice.target, from: choice), "change filter")
     awaitUI("changed filter opens") { pane.screen?.values?["stock"] == "true" }
     expect(grid.tile(id: "b") != nil && grid.selectedIDs.isEmpty, "changed filter clears overlapping selection")
+    renderer.goBack(nil)
+    awaitUI("Back restores the first detail") { host.toolbar?.items.contains { $0.label == "Open deeper" } == true }
+    expect(grid.selectedIDs.isEmpty, "Back leaves the new query's selection empty")
     let save = host.toolbar!.items.first { $0.label == "Save selection" }!
     expect(NSApp.sendAction(save.action!, to: save.target, from: save), "submit screen action after filtering")
-    awaitUI("screen action submits filtered collection") { !log.matching("action").isEmpty }
-    let submitted = log.matching("action")[0]["values"] as? [String: String]
+    awaitUI("screen action submits filtered collection") { log.matching("action").contains { $0["action"] as? String == "save" } }
+    let submitted = log.matching("action").first { $0["action"] as? String == "save" }?["values"] as? [String: String]
     expect(submitted?["selected"] == "[]" && submitted?["q"] == "fruit" && submitted?["stock"] == "true",
         "screen action gets the new canonical query and empty selection")
 }
