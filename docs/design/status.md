@@ -25,6 +25,33 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android nearby peer discovery extension
+
+`extension/nearby` adds an opt-in compiled service extension
+(`gofastr.nearby/v1`, adapter API 2) for bounded foreground local-network
+DNS-SD / mDNS peer discovery (`discover`), announcement (`advertise`), and
+explicit teardown (`stop-advertise`) backed by Android `NsdManager` (API 24+,
+using `registerServiceInfoCallback` on API 34+ with a serialized
+`resolveService` fallback on API 24–33). Capability discovery checks
+`NsdManager` availability without starting network discovery or advertising.
+Peers use opaque process-scoped `peer-...` identifiers without exposing raw
+MAC addresses or unvalidated hostnames, TXT attributes are bounded and
+sanitized, and active discovery listeners and advertisements tear down on
+pause, stop, owner loss, or disposal. See
+[nearby peer discovery](../nearby-peers.md).
+
+Go tests verify `extensiontest.Check`, `extensionlint`, request and result
+bounds, cross-operation field rejection, duplicate peer rejection, and
+end-to-end `nativeui.NewWithExtensions` admission. Controlled JVM checks
+compile and execute unmodified `NearbyPolicy.java` across validation, opaque ID
+generation, deduplication, `MaxPeers` capping, TXT sanitization, timeout
+settlement, advertise/stop-advertise lifecycle, teardown, and late callback
+suppression. `GofastrNearby.java` and `NearbyPolicy.java` compile against the
+Android SDK (`android.jar`) and renderer via `javac --release 11` and pass
+`gofastr-native extension check --pkg ./extension/nearby --java`. Android
+emulator runtime checks, physical-device Wi-Fi/LAN mDNS discovery and
+advertising between two devices, and TalkBack checks are **NOT RUN**.
+
 ## Android multi-page document scanning
 
 Native Android builds can opt into multi-page camera
