@@ -128,10 +128,7 @@ func discoverLinuxServiceTools(getenv func(string) string, lookPath func(string)
 	}
 	if wayland || x11 {
 		if path, err := lookPath("xdg-open"); err == nil && path != "" {
-			tools.openURL = linuxCommand{
-				path: path,
-				args: []string{"--"},
-			}
+			tools.openURL = linuxCommand{path: path}
 		}
 	}
 	return tools
@@ -145,6 +142,7 @@ func linuxServiceEnv(getenv func(string) string) []string {
 		"PATH",
 		"HOME",
 		"DISPLAY",
+		"XAUTHORITY",
 		"WAYLAND_DISPLAY",
 		"XDG_RUNTIME_DIR",
 		"DBUS_SESSION_BUS_ADDRESS",
@@ -357,13 +355,12 @@ func newLinuxDesktopServices(serviceCtx context.Context, post func(func()), work
 			}
 			runCtx, stopRun := mergeLinuxServiceContext(serviceCtx, reqCtx)
 			env := linuxServiceEnv(host.getenv)
-			args := append(slices.Clone(openCmd.args), rawURL)
 			spawn(func() {
 				defer stopRun()
 				cmdCtx, cancelTimeout := context.WithTimeout(runCtx, openURLTimeout)
 				_, err := host.run(cmdCtx, linuxCommandRequest{
 					path: openCmd.path,
-					args: args,
+					args: []string{rawURL},
 					env:  env,
 				})
 				cancelTimeout()
@@ -398,6 +395,7 @@ func execLinuxCommand(ctx context.Context, req linuxCommandRequest) (linuxComman
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, req.path, req.args...)
+	cmd.WaitDelay = 250 * time.Millisecond
 	if req.env != nil {
 		cmd.Env = req.env
 	} else {
@@ -414,6 +412,9 @@ func execLinuxCommand(ctx context.Context, req linuxCommandRequest) (linuxComman
 	if err := cmd.Start(); err != nil {
 		return linuxCommandResult{}, err
 	}
+	// A descendant can hold stdout open after the direct helper exits.
+	stopRead := context.AfterFunc(cmdCtx, func() { _ = stdout.Close() })
+	defer stopRead()
 	data, readErr := io.ReadAll(io.LimitReader(stdout, int64(req.maxStdout)+1))
 	truncated := len(data) > req.maxStdout
 	if truncated {

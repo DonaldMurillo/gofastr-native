@@ -16,7 +16,7 @@ This repository holds two Go modules, tagged separately:
   (`read`, `write`) and `open-url/v1` (`open`) when host display tools
   (`wl-paste`/`wl-copy`, `xclip`/`xsel`, `xdg-open`) resolve without prompting,
   enforcing explicit-action admission, foreground and cancellation gating,
-  minimal sanitized helper environments, `--` URL separation, and worker
+  sanitized helper environments, a single URL argument, and worker
   cancellation and join on window close and controller shutdown.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an

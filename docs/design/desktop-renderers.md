@@ -389,7 +389,7 @@ Platform pieces, against what macOS and Windows have:
 - Typed device services for `clipboard/v1` (`read`, `write`) and
   `open-url/v1` (`open`) run asynchronously through those same resolved
   host tools (`wl-paste`/`wl-copy` when `WAYLAND_DISPLAY` is set, else
-  `xclip` or `xsel` when `DISPLAY` is set; `xdg-open -- <url>` when a
+  `xclip` or `xsel` when `DISPLAY` is set; `xdg-open <url>` when a
   display session is present). Each operation is advertised only when its
   backing tool resolves without prompting; headless sessions or missing
   tools leave the capability unavailable. Operations require an explicit
