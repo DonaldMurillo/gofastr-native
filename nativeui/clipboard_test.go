@@ -538,3 +538,236 @@ func TestAppKitClipboardImageStrippedFromTracesErrorsAndReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestClipboardImageRetainedRecordAndChainedServiceResultStripping(t *testing.T) {
+	const canary = "PNG_CHAINED_CANARY_MARKER_54321"
+	img := testClipboardPNGWithCanary(t, canary)
+	b64Canary := base64.StdEncoding.EncodeToString([]byte(canary))
+	assertNoCanary := func(t *testing.T, label string, value any) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blob := string(raw)
+		if strings.Contains(blob, canary) || strings.Contains(blob, b64Canary[:12]) {
+			t.Fatalf("%s leaked clipboard PNG canary bytes", label)
+		}
+	}
+
+	t.Run("admitted write-image clears retained action record", func(t *testing.T) {
+		ctx := t.Context()
+		definition := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: img}}
+		runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+			return Result{Announcement: "Copied."}, nil
+		}, nil, "appkit", sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage)
+
+		command.Kind, command.RequestID, command.Action = "action", "write-admit", "start"
+		acted := serviceCommand(t, ctx, runtime, command)
+		if acted.Error != nil || acted.Response == nil || acted.Response.Service != nil {
+			t.Fatalf("raw action failed or exposed unadmitted write-image: %+v", acted)
+		}
+		assertNoCanary(t, "raw action reply", acted)
+
+		command.Kind = "complete"
+		admitted := serviceCommand(t, ctx, runtime, command)
+		if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil ||
+			admitted.Response.Service.Clipboard == nil || admitted.Response.Service.Clipboard.Image == nil ||
+			!bytes.Equal(admitted.Response.Service.Clipboard.Image.Data, img.Data) {
+			t.Fatalf("admitted write-image did not deliver expected PNG: %+v", admitted)
+		}
+
+		// Immediately after admission, the retained action record must not hold the image service.
+		session := runtime.sessions[command.Instance]
+		if session == nil {
+			t.Fatal("missing runtime session")
+		}
+		record := session.actions[command.RequestID]
+		if record == nil {
+			t.Fatal("missing retained action record")
+		}
+		if record.response.Service != nil {
+			t.Fatalf("retained action record still holds clipboard image service after admission: %+v", record.response.Service)
+		}
+	})
+
+	t.Run("unsupported write-image refusal clears retained clipboard image", func(t *testing.T) {
+		ctx := t.Context()
+		definition := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: img}}
+		runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+			t.Fatal("unsupported write-image reached continuation")
+			return Result{}, nil
+		}, nil, "appkit", sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage)
+
+		command.Kind, command.RequestID, command.Action = "action", "write-refused", "start"
+		acted := serviceCommand(t, ctx, runtime, command)
+		if acted.Error != nil || acted.Response == nil || acted.Response.Service != nil {
+			t.Fatalf("raw action failed or exposed unadmitted write-image: %+v", acted)
+		}
+
+		command.Kind = "complete"
+		refused := serviceCommand(t, ctx, runtime, command)
+		if refused.Error == nil || refused.Error.Code != "unsupported" || refused.ServiceID != "" || refused.Response == nil || refused.Response.Service != nil {
+			t.Fatalf("unsupported write-image was not refused cleanly: %+v", refused)
+		}
+		assertNoCanary(t, "unsupported write-image reply", refused)
+
+		session := runtime.sessions[command.Instance]
+		if session == nil {
+			t.Fatal("missing runtime session")
+		}
+		record := session.actions[command.RequestID]
+		if record == nil {
+			t.Fatal("missing retained action record")
+		}
+		if record.response.Service != nil && record.response.Service.Clipboard != nil && record.response.Service.Clipboard.Image != nil {
+			t.Fatalf("unsupported write-image refusal left binary image bytes in retained action record")
+		}
+	})
+
+	t.Run("chained write-image from service-result strips bytes on first reply, duplicate replay, and settlement", func(t *testing.T) {
+		ctx := t.Context()
+		readCalls := 0
+		copyCalls := 0
+		app, err := New("/", Route{
+			Path: "/",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{
+					Title:   "Chained Clipboard",
+					Text:    "Chained clipboard image test screen.",
+					Actions: []Action{{ID: "start", Label: "Read then Copy"}},
+				}, nil
+			},
+			Actions: map[string]Handle{
+				"start": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}}}, nil
+				},
+			},
+			Services: map[string]ServiceRespond{
+				"read": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+					readCalls++
+					if outcome.Status != EffectCompleted || outcome.Clipboard == nil || outcome.Clipboard.Image == nil {
+						t.Fatalf("unexpected read-image outcome: %+v", outcome)
+					}
+					return Result{
+						Service: &ServiceRequest{
+							ID:        "copy",
+							Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: img},
+						},
+					}, nil
+				},
+				"copy": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+					copyCalls++
+					if outcome.Status != EffectCompleted {
+						t.Fatalf("unexpected write-image outcome: %+v", outcome)
+					}
+					return Result{Announcement: "Chained copy settled."}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(app, RuntimeOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello := &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "appkit",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityClipboard: SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
+			},
+		}
+		connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
+		if connected.Error != nil {
+			t.Fatalf("hello failed: %+v", connected.Error)
+		}
+		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+		if opened.Error != nil {
+			t.Fatalf("open failed: %+v", opened.Error)
+		}
+
+		// Admit the initial read-image service.
+		start := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "start", Action: "start", Revision: 1}
+		if reply := serviceCommand(t, ctx, runtime, start); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		start.Kind = "complete"
+		readAdmitted := serviceCommand(t, ctx, runtime, start)
+		if readAdmitted.Error != nil || readAdmitted.ServiceID == "" {
+			t.Fatalf("read-image admission failed: %+v", readAdmitted)
+		}
+
+		// 1. First service-result reply (continuation settles and chains write-image):
+		//    must strip binary image bytes before complete admits the follow-up.
+		chainedResult := Command{
+			Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+			RequestID: "res-1", ServiceID: readAdmitted.ServiceID, Revision: 1,
+			ServiceResult: &ServiceResult{Status: EffectCompleted, Clipboard: &sharing.ClipboardResult{Image: img}},
+		}
+		firstReply := serviceCommand(t, ctx, runtime, chainedResult)
+		if firstReply.Error != nil || firstReply.ServiceID != "" || firstReply.Response == nil || firstReply.Response.Service != nil {
+			t.Fatalf("first service-result reply exposed chained write-image service: %+v", firstReply)
+		}
+		assertNoCanary(t, "first service-result reply", firstReply)
+		if readCalls != 1 {
+			t.Fatalf("expected 1 read continuation call, got %d", readCalls)
+		}
+
+		// 2. Duplicate service-result replay BEFORE complete:
+		//    must also strip binary image bytes from the cached record response.
+		dupReply := serviceCommand(t, ctx, runtime, chainedResult)
+		if dupReply.Error != nil || dupReply.ServiceID != "" || dupReply.Response == nil || dupReply.Response.Service != nil {
+			t.Fatalf("duplicate service-result replay exposed chained write-image service: %+v", dupReply)
+		}
+		assertNoCanary(t, "duplicate service-result replay", dupReply)
+		if readCalls != 1 {
+			t.Fatalf("duplicate service-result re-invoked continuation: calls=%d", readCalls)
+		}
+
+		// 3. Complete res-1 to admit the chained write-image; verify retained record is cleared.
+		completeChained := chainedResult
+		completeChained.Kind = "complete"
+		copyAdmitted := serviceCommand(t, ctx, runtime, completeChained)
+		if copyAdmitted.Error != nil || copyAdmitted.ServiceID == "" || copyAdmitted.Response == nil || copyAdmitted.Response.Service == nil ||
+			copyAdmitted.Response.Service.Clipboard == nil || copyAdmitted.Response.Service.Clipboard.Image == nil ||
+			!bytes.Equal(copyAdmitted.Response.Service.Clipboard.Image.Data, img.Data) {
+			t.Fatalf("chained write-image was not admitted cleanly: %+v", copyAdmitted)
+		}
+		if record := runtime.sessions[opened.Instance].actions["res-1"]; record == nil || record.response.Service != nil {
+			t.Fatalf("chained write-image admission left service in retained action record: %+v", record)
+		}
+
+		// 4. Settle the chained write-image service.
+		copyResult := Command{
+			Kind: "service-result", Connection: connected.Connection, Instance: opened.Instance,
+			RequestID: "res-2", ServiceID: copyAdmitted.ServiceID, Revision: 1,
+			ServiceResult: &ServiceResult{Status: EffectCompleted},
+		}
+		copyResReply := serviceCommand(t, ctx, runtime, copyResult)
+		if copyResReply.Error != nil || copyResReply.Response == nil || copyResReply.Response.Service != nil {
+			t.Fatalf("chained write-image service-result failed: %+v", copyResReply)
+		}
+		copyResult.Kind = "complete"
+		settledReply := serviceCommand(t, ctx, runtime, copyResult)
+		if settledReply.Error != nil || settledReply.Response == nil || settledReply.Response.Service != nil ||
+			settledReply.Response.Announcement != "Chained copy settled." || copyCalls != 1 {
+			t.Fatalf("chained write-image settlement failed: %+v copyCalls=%d", settledReply, copyCalls)
+		}
+		assertNoCanary(t, "settled chained reply", settledReply)
+
+		// 5. Post-settlement replays of res-1 (both service-result and complete) expose no service or image bytes.
+		postDup := serviceCommand(t, ctx, runtime, chainedResult)
+		if postDup.Error != nil || postDup.ServiceID != "" || postDup.Response == nil || postDup.Response.Service != nil {
+			t.Fatalf("post-settlement service-result replay exposed service: %+v", postDup)
+		}
+		postComplete := serviceCommand(t, ctx, runtime, completeChained)
+		if postComplete.Error != nil || postComplete.ServiceID != "" || postComplete.Response == nil || postComplete.Response.Service != nil {
+			t.Fatalf("post-settlement complete replay exposed service: %+v", postComplete)
+		}
+		assertNoCanary(t, "post-settlement replays", []Reply{postDup, postComplete})
+	})
+}
