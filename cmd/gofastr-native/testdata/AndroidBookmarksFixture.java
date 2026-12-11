@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.net.Uri;
+import android.system.Os;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
@@ -13,15 +14,19 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 public class AndroidBookmarksFixture {
@@ -29,11 +34,22 @@ public class AndroidBookmarksFixture {
 
     public static void main(String[] args) throws Exception {
         File work = new File(args[0]);
+        switch (args[1]) {
+            case "existing": testExistingCases(work); break;
+            case "owner-loss": testOwnerLossAfterResult(work); break;
+            case "settlement": testOwnerLossBeforeSettlement(work); break;
+            case "expiry": testDeletedDocumentOnReopen(work); break;
+            case "oversized-store": testFailedStoreUpdate(work, true); break;
+            case "failed-replacement": testFailedStoreUpdate(work, false); break;
+            default: throw new AssertionError("Unknown scenario: " + args[1]);
+        }
+    }
+
+    private static void testExistingCases(File work) throws Exception {
         testDiscovery(work);
         testPickRestartReopenAndList(work);
         testPickRefusalsAndCancellation(work);
         testRevokedGrantOnReopen(work);
-        testDeletedDocumentOnReopen(work);
         testOversizedReopenRejectedWhole(work);
         testForgetAndAlreadyRevokedForget(work);
         testMax32Cap(work);
@@ -255,19 +271,27 @@ public class AndroidBookmarksFixture {
         Uri uri = Uri.parse("content://provider/deleted/1");
         resolver.putDocument(uri, "gone.txt", "text/plain", 5, "hello".getBytes(StandardCharsets.UTF_8));
         String id = pickOne(bm, uri);
+        String shared = pickOne(bm, uri);
         resolver.openException = new FileNotFoundException("Deleted content://provider/deleted/1");
 
+        reopenExpired(bm, id);
+        check(resolver.persisted.size() == 1 && resolver.releaseCalls == 0, "expiry released a shared grant");
+        JSONArray remaining = listBookmarks(bm);
+        check(remaining.length() == 1 && shared.equals(remaining.optJSONObject(0).optString("id")),
+                "expiry removed the other bookmark for the same URI");
+
+        reopenExpired(bm, shared);
+        check(resolver.persisted.isEmpty() && resolver.releaseCalls == 1, "last expired bookmark orphaned the grant");
+        check(listBookmarks(bm).length() == 0, "stale deleted entry not pruned");
+        check(bridge.beginCalls == 0 && bridge.finishCalls == 0 && bridge.releaseCalls == 2, "deleted doc did not release streams");
+    }
+
+    private static void reopenExpired(DocumentBookmarks bm, String id) {
         AtomicReference<JSONObject> out = new AtomicReference<>();
         bm.perform("reopen-del", JSON.object("reopenBookmark", JSON.object("bookmarkId", id, "maxBytes", 100L)), true, "s", out::set);
         check("failed".equals(out.get().optString("status")), "deleted doc status != failed: " + out.get());
         check("expired".equals(out.get().optString("grantStatus")), "deleted doc grantStatus != expired");
         check(!out.get().toString().contains("content://"), "raw URI leaked from FileNotFoundException");
-        check(bridge.beginCalls == 0 && bridge.finishCalls == 0 && bridge.releaseCalls == 1, "deleted doc did not release stream cleanly");
-
-        // Stale entry was removed.
-        out.set(null);
-        bm.perform("list-after", JSON.object("listBookmarks", JSON.object()), true, "s", out::set);
-        check(out.get().optJSONArray("bookmarks").length() == 0, "stale deleted entry not pruned");
     }
 
     private static void testOversizedReopenRejectedWhole(File work) {
@@ -450,12 +474,111 @@ public class AndroidBookmarksFixture {
         }
     }
 
-    private static String pickOne(DocumentBookmarks bm, Uri uri) {
+    private static void testOwnerLossAfterResult(File work) {
+        File dir = subDir(work, "pick-owner-loss");
+        Activity host = new Activity(dir);
+        host.openDocumentAvailable = true;
+        ContentResolver resolver = host.getContentResolver();
+        Uri uri = Uri.parse("content://provider/abandoned");
+        resolver.putDocument(uri, "file.txt", "text/plain", 1, new byte[]{42});
+        DocumentBookmarks bm = new DocumentBookmarks(host, new FakeBridge(16), Runnable::run);
+        Object owner = new Object();
+        List<JSONObject> outcomes = new ArrayList<>();
+
+        resolver.queryHook = () -> bm.ownerLost(owner);
+        launchPick(bm, owner, outcomes::add);
+        deliverPick(bm, uri);
+        check(resolver.persisted.isEmpty(), "abandoned pick retained a persisted grant");
+        check(resolver.takeCalls == 0, "abandoned pick acquired a persisted grant after owner loss");
+        check(listBookmarks(bm).length() == 0, "abandoned pick retained a bookmark");
+        check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")),
+                "abandoned pick did not settle cancelled once: " + outcomes);
+    }
+
+    private static void testOwnerLossBeforeSettlement(File work) {
+        File dir = subDir(work, "pick-settlement");
+        Activity host = new Activity(dir);
+        host.openDocumentAvailable = true;
+        ContentResolver resolver = host.getContentResolver();
+        Uri uri = Uri.parse("content://provider/settlement");
+        resolver.putDocument(uri, "file.txt", "text/plain", 1, new byte[]{42});
+        DocumentBookmarks bm = new DocumentBookmarks(host, new FakeBridge(16), Runnable::run);
+        String existing = pickOne(bm, uri);
+        Queue<Runnable> ui = new ArrayDeque<>();
+        host.ui = ui::add;
+        Object owner = new Object();
+        List<JSONObject> outcomes = new ArrayList<>();
+
+        launchPick(bm, owner, outcomes::add);
+        deliverPick(bm, uri);
+        check(ui.size() == 1 && outcomes.isEmpty(), "pick published before main-thread settlement");
+        bm.ownerLost(owner);
+        while (!ui.isEmpty()) ui.remove().run();
+        JSONArray remaining = listBookmarks(bm);
+        check(remaining.length() == 1 && existing.equals(remaining.optJSONObject(0).optString("id")),
+                "abandoned pick changed the existing bookmark list");
+        check(resolver.persisted.size() == 1 && resolver.persisted.get(0).getUri().equals(uri),
+                "abandoned pick revoked an existing grant");
+        check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")),
+                "abandoned pick did not settle cancelled once: " + outcomes);
+    }
+
+    private static void testFailedStoreUpdate(File work, boolean oversized) throws IOException {
+        File dir = subDir(work, oversized ? "oversized-store" : "failed-replacement");
+        Activity host = new Activity(dir);
+        host.openDocumentAvailable = true;
+        ContentResolver resolver = host.getContentResolver();
+        FakeBridge bridge = new FakeBridge(16);
+        DocumentBookmarks bm = new DocumentBookmarks(host, bridge, Runnable::run);
+        String suffix = oversized ? "a".repeat(140_000) : "file";
+        Uri original = Uri.parse("content://provider/original/" + suffix);
+        Uri candidate = Uri.parse("content://provider/candidate/" + suffix);
+        resolver.putDocument(original, "original.txt", "text/plain", 1, new byte[]{42});
+        resolver.putDocument(candidate, "candidate.txt", "text/plain", 1, new byte[]{42});
+        String saved = pickOne(bm, original);
+        File store = new File(host.getFilesDir(), "document_bookmarks.json");
+        byte[] before = Files.readAllBytes(store.toPath());
+
         AtomicReference<JSONObject> out = new AtomicReference<>();
-        bm.perform("pick-" + uri.toString(), JSON.object("pickBookmark", JSON.object("title", "Pick", "maxBytes", 1024L)), true, "screen", out::set);
+        Os.rejectRename = !oversized;
+        try {
+            launchPick(bm, "screen", out::set);
+            deliverPick(bm, candidate);
+        } finally {
+            Os.rejectRename = false;
+        }
+        check(out.get() != null && "failed".equals(out.get().optString("status")), "invalid store update succeeded: " + out);
+        check(Arrays.equals(before, Files.readAllBytes(store.toPath())), "failed update changed the saved store");
+        check(resolver.persisted.size() == 1 && resolver.persisted.get(0).getUri().equals(original),
+                "failed update lost the existing grant or leaked the new one");
+        check(resolver.takeCalls == (oversized ? 1 : 2) && resolver.releaseCalls == (oversized ? 0 : 1),
+                "size rejection must precede grant acquisition and rename failure must release the new grant");
+        DocumentBookmarks restarted = new DocumentBookmarks(host, bridge, Runnable::run);
+        JSONArray remaining = listBookmarks(restarted);
+        check(remaining.length() == 1 && saved.equals(remaining.optJSONObject(0).optString("id")),
+                "failed update lost the original bookmark on restart");
+    }
+
+    private static JSONArray listBookmarks(DocumentBookmarks bm) {
+        AtomicReference<JSONObject> out = new AtomicReference<>();
+        bm.perform("list", JSON.object("listBookmarks", JSON.object()), true, "screen", out::set);
+        return out.get().optJSONArray("bookmarks");
+    }
+
+    private static void launchPick(DocumentBookmarks bm, Object owner, Consumer<JSONObject> settle) {
+        bm.perform("pick", JSON.object("pickBookmark", JSON.object("title", "Pick", "maxBytes", 1024L)), true, owner, settle);
+    }
+
+    private static void deliverPick(DocumentBookmarks bm, Uri uri) {
         Intent result = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         result.data = uri;
-        bm.activityResult(DocumentBookmarks.PICK_REQUEST_CODE, Activity.RESULT_OK, result);
+        check(bm.activityResult(DocumentBookmarks.PICK_REQUEST_CODE, Activity.RESULT_OK, result), "picker result was not handled");
+    }
+
+    private static String pickOne(DocumentBookmarks bm, Uri uri) {
+        AtomicReference<JSONObject> out = new AtomicReference<>();
+        launchPick(bm, "screen", out::set);
+        deliverPick(bm, uri);
         JSONObject res = out.get();
         check(res != null && "completed".equals(res.optString("status")), "pickOne failed: " + res);
         return res.optJSONObject("bookmark").optString("id");
