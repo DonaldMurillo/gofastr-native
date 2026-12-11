@@ -4,16 +4,51 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
 	"github.com/hajimehoshi/ebiten/v2"
+	"golang.org/x/sys/windows"
 )
 
-func platformFileDialog() fileDialog {
-	if !hostfiles.ChooserAvailable() {
-		return nil
+var (
+	multiFileOwners   multiFileOwnerBook
+	multiFileSubclass uintptr
+)
+
+func init() { multiFileSubclass = windows.NewCallback(multiFileOwnerProc) }
+
+func platformFileDialogs() fileDialogs {
+	return buildWindowsFileDialogs(
+		hostfiles.ChooserAvailable(),
+		windowSubclassAvailable(),
+		func(request nativeui.FileRequest) (path string, status nativeui.EffectStatus) {
+			ebiten.RunOnMainThread(func() {
+				path, status = hostfiles.Choose(findGPUWindow(), request)
+			})
+			return path, status
+		},
+		func(id string, request nativeui.FileRequest) (paths []string, status nativeui.EffectStatus) {
+			ebiten.RunOnMainThread(func() {
+				paths, status = chooseMultiImport(findGPUWindow(), id, request, hostfiles.ChooseMultiple)
+			})
+			return paths, status
+		},
+	)
+}
+
+func attachMultiFileOwner(owner uintptr) bool {
+	ok, _, _ := setWindowSubclass.Call(owner, multiFileSubclass, 0, 0)
+	return ok != 0
+}
+
+// The owner's window thread keeps the subclass attached through the copy
+// and runtime settlement. A later pick may reuse it for its own ticket.
+func chooseMultiImport(owner uintptr, id string, request nativeui.FileRequest, choose func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus)) ([]string, nativeui.EffectStatus) {
+	return multiFileOwners.choose(owner, id, request, attachMultiFileOwner, choose)
+}
+
+func multiFileOwnerProc(hwnd, message, wparam, lparam, _, _ uintptr) uintptr {
+	if message == wmDestroy {
+		removeWindowSubclass.Call(hwnd, multiFileSubclass, 0)
+		multiFileOwners.destroy(hwnd)
 	}
-	return func(request nativeui.FileRequest) (path string, status nativeui.EffectStatus) {
-		ebiten.RunOnMainThread(func() {
-			path, status = hostfiles.Choose(findGPUWindow(), request)
-		})
-		return path, status
-	}
+	result, _, _ := defWindowSubclass.Call(hwnd, message, wparam, lparam)
+	return result
 }

@@ -145,6 +145,7 @@ final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
 final class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
 final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
 final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
 final class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
 
 final class WidgetConnectHarness {
