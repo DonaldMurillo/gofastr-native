@@ -214,6 +214,7 @@ public final class Services {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
             else if(request.has("clipboard")) finish(clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner));
             else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
+            else if(request.has("appSettings")) finish(AppSettings.perform(host, request.getJSONObject("appSettings"), admittedAction && foreground));
             else if(request.has("keepAwake")) finish(host.keepAwake.perform(scope,request.getJSONObject("keepAwake")));
             else if(request.has("browser")) {
                 if(foreground) browser.open(request.getJSONObject("browser"), taskCallback(this::finish));
