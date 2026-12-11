@@ -12,6 +12,33 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Trusted iOS WKWebView screens now discover per-operation service support
+  through `gofastrServices` and can invoke additional `GofastrServiceRunner`
+  services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
+  (`info`, `battery`), opt-in `calendar/v1` (`status`, `add`, `read`, `edit`,
+  `calendars`, `update`, `delete`), and opt-in `location/v1` (`status`,
+  `authorize`, `current`, `track`), alongside explicit operation lists for
+  `notifications/v1`, `sharing/v1`, `clipboard/v1`, and `contacts/v1`. iOS
+  WebView builds now accept `--calendar --calendar-usage` and
+  `--location --location-usage`. `iap/v1` and UIKit-only services remain
+  explicitly refused. See
+  [iOS WebView native services](docs/webview-hosting.md#ios-native-services).
+- Win32 and Windows GPU advertise `network/v1` with the one-shot `status`
+  operation using the Windows Network List Manager and default-route interface
+  metadata (`Connected`, `Transport`, `Metered`, and `Validated`). Network
+  change subscriptions (`observe`) remain native Android only. See
+  [network status](docs/network-status.md).
+- Native Android builds can opt into multi-page camera document scanning with
+  `--android-document-scan` (requires `--renderer native` and enabled camera
+  access). Go screens discover `scan-document` under `files/v1`, request up to
+  8 pages and 16 MiB via `files.DocumentScan`, and receive a validated PDF
+  `files.Handle` through the private stream bridge. The Gallery's **Device →
+  Scan document** exercises the workflow. See
+  [document scanning](docs/android.md#document-scanning) and
+  [typed file services](docs/files-services.md#scan-documents-on-android).
+- Native Android screens can prefill the system email composer, SMS composer,
+  or dialer. Go apps can discover each operation through `system-handoff/v1`. See
+  [composers and dialer](docs/android.md#composers-and-dialer).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned
@@ -80,6 +107,8 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps built with `--calendar` can update and delete eligible
   nonrecurring events with provider confirmation. Updates keep the event's
   current calendar. See [calendar events](docs/calendar-events.md).
+- Native Android screens can open their app's system settings with
+  `settings.OpenApp` through `app-settings/v1`. See [app settings](docs/android.md#app-settings).
 - Native Android maps can display regions and selectable pins using an
   explicitly configured HTTPS raster provider. Builds with `--location`
   can offer a foreground position indicator. See [maps](docs/maps.md).
@@ -269,7 +298,8 @@ This repository holds two Go modules, tagged separately:
   Use `Field.ReadOnly` to allow focus while refusing edits.
 - Win32 also supports `files/v1` streams for one file. The copy dialog offers
   Cancel, and Save As replaces an existing file only after the copy succeeds.
-- Win32 supports `files/v1` multi-file import with the `multi-import` operation.
+- Win32 and Windows GPU support `files/v1` multi-file import with the
+  `multi-import` operation.
   Use `files.MultiPick` for up to 32 files with per-file and total byte limits.
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.

@@ -204,7 +204,7 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	}
 	android := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
 		nativeui.CapabilityClipboard:        {sharing.ClipboardRead, sharing.ClipboardWrite},
-		nativeui.CapabilityFiles:            {nativeui.FileStreamOperation},
+		nativeui.CapabilityFiles:            {nativeui.FileStreamOperation, nativeui.FileDocumentScanOperation},
 		nativeui.CapabilityWindowBrightness: {"set", "reset"},
 	})
 	gpu := connectOperations(t, app, "gpu", everything(), map[nativeui.Capability][]string{nativeui.CapabilityOCR: {ocr.Recognize}})
