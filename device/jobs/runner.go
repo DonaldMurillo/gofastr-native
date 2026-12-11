@@ -17,13 +17,14 @@ type progressContextKey struct{}
 type progressReporter func(Progress) error
 
 // ProgressSink receives validated progress updates from a running job.
-// Native hosts implement this interface to persist bounded progress during execution.
+// Native hosts return true after saving the update.
 type ProgressSink interface {
-	OnProgress(completed, total int64, label string)
+	OnProgress(completed, total int64, label string) bool
 }
 
 // UpdateProgress validates progress and forwards it to the active job run's
-// progress sink when ctx belongs to a prepared Run.
+// progress sink when ctx belongs to a prepared Run. It returns an error if the
+// host cannot save the update.
 func UpdateProgress(ctx context.Context, progress Progress) error {
 	if err := progress.Validate(); err != nil {
 		return err
@@ -174,8 +175,11 @@ func (run *Run) reportProgress(progress Progress) error {
 	run.mu.Lock()
 	sink := run.sink
 	run.mu.Unlock()
-	if sink != nil {
-		sink.OnProgress(progress.Completed, progress.Total, progress.Label)
+	if sink != nil && !sink.OnProgress(progress.Completed, progress.Total, progress.Label) {
+		if err := run.ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("jobs: host could not save progress")
 	}
 	return nil
 }

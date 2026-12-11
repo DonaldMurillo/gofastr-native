@@ -140,7 +140,7 @@ type State struct {
 	LastRunAtMillis int64       `json:"lastRunAtMillis,omitempty"`
 	AttemptCount    int         `json:"attemptCount,omitempty"`
 	LastErrorCode   string      `json:"lastErrorCode,omitempty"`
-	Persisted       bool        `json:"persisted,omitempty"`
+	Persisted       bool        `json:"persisted,omitempty"` // The live schedule survives reboot.
 }
 
 // Validate checks every populated field on State. Legacy states that set only
@@ -165,6 +165,9 @@ func (state State) Validate() error {
 	}
 	if state.LastErrorCode != "" && !ValidErrorCode(state.LastErrorCode) {
 		return errors.New("jobs: error code must be a lowercase token of at most 64 bytes")
+	}
+	if state.Persisted && !state.Scheduled {
+		return errors.New("jobs: boot persistence requires a live schedule")
 	}
 	switch state.Phase {
 	case PhaseScheduled:

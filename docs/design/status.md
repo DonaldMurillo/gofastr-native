@@ -2904,10 +2904,11 @@ staying compatible with legacy `{Name, Scheduled}` states. Go contract and
 `nativeui` tests cover validation, progress bounds, error-code sanitization, and
 `ServiceResult.BackgroundJob` settlement. Controlled JVM scheduler fixtures
 cover independent rescheduling, persisted progress updates, sibling-safe
-cancellation, error-code sanitization, simulated process-restart reconciliation
-(including interrupted `running` jobs), simulated device reboot persistence vs.
-non-persisted fallback, constraints, stale delivery, and legacy refresh
-compatibility. The named `JobService` compiles against the Android SDK and
+cancellation, error-code sanitization, failed writes and atomic replacements,
+and restart reconciliation for interrupted runs, schedule replacements, and
+cancellations. The fixtures also cover simulated reboot, loss of a persisted
+schedule, constraints, stale delivery, and legacy refresh compatibility.
+The named `JobService` compiles against the Android SDK and
 generated Go bindings. Android emulator runs, physical-device `JobScheduler`
 trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN** for named jobs.
 

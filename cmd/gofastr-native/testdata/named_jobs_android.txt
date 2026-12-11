@@ -91,6 +91,34 @@ public class PersistableBundle {
     public String getString(String key) { return data.get(key); }
     public void putString(String key, String value) { data.put(key, value); }
 }
+--- android/system/ErrnoException.java
+package android.system;
+public class ErrnoException extends Exception {
+    public ErrnoException(Throwable cause) { super(cause); }
+}
+--- android/system/Os.java
+package android.system;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+public final class Os {
+    public static boolean rejectRename;
+    public static void rename(String from, String to) throws ErrnoException {
+        try {
+            if (rejectRename) throw new IOException("rename rejected");
+            Files.move(Path.of(from), Path.of(to), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException error) {
+            throw new ErrnoException(error);
+        }
+    }
+}
+--- android/util/Log.java
+package android.util;
+public final class Log {
+    public static int errors;
+    public static int e(String tag, String message) { return ++errors; }
+}
 --- android/app/job/JobInfo.java
 package android.app.job;
 import android.content.ComponentName;
@@ -140,6 +168,7 @@ public class JobScheduler {
     public static final int RESULT_SUCCESS = 1;
     public boolean reject;
     public boolean rejectPersisted;
+    public Runnable afterCancel;
     public int writes;
     private final Map<Integer,JobInfo> pending = new HashMap<>();
     public synchronized JobInfo getPendingJob(int id) { return pending.get(id); }
@@ -153,7 +182,11 @@ public class JobScheduler {
         pending.put(job.getId(), job);
         return RESULT_SUCCESS;
     }
-    public synchronized void cancel(int id) { writes++; pending.remove(id); }
+    public synchronized void cancel(int id) {
+        writes++;
+        pending.remove(id);
+        if (afterCancel != null) afterCancel.run();
+    }
     synchronized void complete(JobParameters parameters, boolean retry) {
         if (!retry && !parameters.job.isPeriodic()) pending.remove(parameters.getJobId(), parameters.job);
     }
