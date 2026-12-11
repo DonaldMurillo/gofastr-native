@@ -47,6 +47,20 @@ Android renderer compiled against the Android SDK and generated Go bindings,
 and inspect profiles match renderer declarations. Android emulator runtime,
 Play Store physical-device handoff, and TalkBack checks are **NOT RUN**.
 
+## Android app settings
+
+An explicit Go screen action can open the host app's system details page.
+The `app-settings/v1` capability advertises `open-app` when the Android
+renderer finds a system handler. Discovery performs a package-manager query.
+The typed result confirms handoff. Apps can read permission status with their
+existing service operations after returning. See [app settings](../android.md#app-settings).
+
+Go tests cover operation admission, result validation and draft preservation.
+An executable Java check covers discovery, launch and failure outcomes.
+The renderer compiles against the Android SDK and generated Go bindings.
+The Android 14 emulator exited before boot. Emulator and physical-device
+runtime checks and TalkBack acceptance: **NOT RUN**.
+
 ## Android Bluetooth LE discovery
 
 Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
