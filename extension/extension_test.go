@@ -100,10 +100,13 @@ func TestAndroidOnlyManifestFields(t *testing.T) {
 	}{
 		{"android only", ``, true},
 		{"bind, permissions and services", `,"bind":["camerabind"],"permissions":["android.permission.CAMERA"],"services":[{"class":"CameraService","foregroundServiceType":"camera|location"}]`, true},
+		{"health connect permissions", `,"permissions":["android.permission.health.READ_STEPS","android.permission.health.WRITE_SLEEP"]`, true},
 		{"background service", `,"services":[{"class":"CameraService"}]`, true},
 		{"bind outside the package", `,"bind":["../other"]`, false},
 		{"bind with a path separator style", `,"bind":["Camera/Bind"]`, false},
 		{"permission outside android", `,"permissions":["com.example.SECRET"]`, false},
+		{"permission in unknown android namespace", `,"permissions":["android.permission.other.READ_STEPS"]`, false},
+		{"health permission lowercase suffix", `,"permissions":["android.permission.health.read_steps"]`, false},
 		{"duplicate permission", `,"permissions":["android.permission.CAMERA","android.permission.CAMERA"]`, false},
 		{"service class in the library's package", `,"services":[{"class":"com.example.camera.CameraService"}]`, true},
 		{"factory class in the library's package", `,"services":[{"class":"com.example.Service"}]`, true},

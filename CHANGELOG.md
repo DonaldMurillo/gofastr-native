@@ -12,6 +12,14 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Added the compiled `extension/health` service extension (`gofastr.health/v1`,
+  adapter API 2) with per-type authorization (`status`, `authorize`), bounded
+  time-window queries (`read`, up to 31 days and 64 records), and validated
+  record writes (`write`) for `steps`, `heart-rate`, `weight`, and `sleep`,
+  backed by a zero-dependency Android 14+ Health Connect adapter
+  (`GofastrHealth.java` and `HealthConnectPolicy.java`). Android extension
+  manifests now also validate `android.permission.health.*` permissions. See
+  [health data service extension](docs/health.md).
 - Trusted iOS WKWebView screens now discover per-operation service support
   through `gofastrServices` and can invoke additional `GofastrServiceRunner`
   services: `browser/v1` (`open`), `network/v1` (`status`), `deviceinfo/v1`
