@@ -387,6 +387,15 @@ enum ListSectionsReorderChecks {
         precondition(legacyCommand.availableCapabilities.contains("navigation/v1"))
         precondition(!legacyCommand.downgrade(commandError: "nativeui: invalid command"), "invalid command downgrade must not loop")
 
+        let alternating: [[String: Any]] = (0..<10000).map { index in
+            ["id": "row-\(index)", "title": "Row \(index)", "destination": "", "disabled": index.isMultiple(of: 2)]
+        }
+        let alternatingList = try decoder.decode(MobileList.self, from: JSONSerialization.data(withJSONObject: [
+            "rows": alternating, "reorderAction": "move",
+        ]))
+        precondition(!alternatingList.hasMovableRows)
+        precondition(alternatingList.rows.indices.allSatisfy { !alternatingList.canMoveRow(at: $0) })
+
         // 2. Sectioned list decoding (raw Go RenderJSON with "rows":null), headers, empty sections, selection.
         let sectionedResp = try decoder.decode(MobileResponse.self, from: Data(fixture.sectioned.utf8))
         let sectionedList = sectionedResp.screen!.list!
@@ -552,3 +561,41 @@ enum ListSectionsReorderChecks {
     }
 }
 `
+
+func TestUIKitReorderKeepsBackOnPushedList(t *testing.T) {
+	runUIKitCatalystChecks(t, `
+import UIKit
+
+@main
+enum ReorderNavigationChecks {
+    static func main() throws {
+        let parent = UIViewController()
+        parent.title = "Previous screen"
+        let navigation = UINavigationController(rootViewController: parent)
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure("Unexpected render") },
+            dispatch: { _, _, _ in preconditionFailure("Unexpected dispatch") }))
+        let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(#"""
+            {"route":"/steps","title":"Steps","list":{"reorderAction":"move","rows":[
+                {"id":"a","title":"First","destination":"/a"},
+                {"id":"b","title":"Second","destination":"/b"}
+            ]}}
+            """#.utf8))
+        let controller = NativeScreenController(screen, host: host)
+        navigation.pushViewController(controller, animated: false)
+        controller.loadViewIfNeeded()
+        precondition(navigation.viewControllers.first === parent && navigation.topViewController === controller)
+        func check(_ label: String) {
+            let item = controller.navigationItem
+            precondition(item.leftItemsSupplementBackButton && !item.hidesBackButton, "Reorder must preserve system Back")
+            precondition(item.leftBarButtonItems?.first(where: { $0.accessibilityIdentifier == "native.reorder-mode" })?.title == label)
+        }
+        check("Reorder")
+        controller.setReorderMode(true, animated: false)
+        check("Done")
+        controller.setReorderMode(false, animated: false)
+        check("Reorder")
+    }
+}
+`)
+}

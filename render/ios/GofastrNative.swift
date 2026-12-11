@@ -686,6 +686,7 @@ public final class GofastrNativeRenderer {
 
 final class NativeScreenController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchResultsUpdating, UITextFieldDelegate, UITextViewDelegate {
     private var screen: MobileScreen
+    private var listHasMovableRows: Bool
     private let host: MobileHost
     private var table: UITableView?
     private var search: UISearchController?
@@ -750,11 +751,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         )
     }
     private var canReorderList: Bool {
-        reorderGuard.allowsInteraction && screen.list?.hasMovableRows == true
+        reorderGuard.allowsInteraction && listHasMovableRows
     }
 
     init(_ screen: MobileScreen, host: MobileHost, reply: MobileReply? = nil) {
         self.screen = screen
+        listHasMovableRows = screen.list?.hasMovableRows == true
         self.host = host
         protectionReturnRoute = screen.protection?.lockRoute
         instance = reply?.instance
@@ -859,6 +861,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             more.accessibilityIdentifier = "native.action.more"
             trailing.append(more)
         }
+        navigationItem.leftItemsSupplementBackButton = host.supports("list-reorder/v1") && listHasMovableRows
         navigationItem.leftBarButtonItems = plan.leading.map(item)
         if screen.list?.selection != nil {
             let select = UIBarButtonItem(title: selectionMode ? "Done" : "Select", primaryAction: UIAction { [weak self] _ in
@@ -870,7 +873,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             select.accessibilityIdentifier = "native.selection-mode"
             navigationItem.leftBarButtonItems = (navigationItem.leftBarButtonItems ?? []) + [select]
         }
-        if host.supports("list-reorder/v1"), screen.list?.hasMovableRows == true {
+        if host.supports("list-reorder/v1"), listHasMovableRows {
             let reorder = UIBarButtonItem(title: reorderMode ? "Done" : "Reorder", primaryAction: UIAction { [weak self] _ in
                 guard let self, !self.navigationBlocked, !self.listLoading else { return }
                 self.setReorderMode(!self.reorderMode, animated: true)
@@ -954,7 +957,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             listHeaderLabel?.text = nil
             listHeaderLabel?.isHidden = true
         }
-        if reorderMode && (!host.supports("list-reorder/v1") || screen.list?.hasMovableRows != true) {
+        if reorderMode && (!host.supports("list-reorder/v1") || !listHasMovableRows) {
             reorderMode = false
             table?.setEditing(false, animated: false)
         }
@@ -1097,6 +1100,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.send("close") { _ in }
                 self.instance = reply.instance
                 self.screen = model
+                self.listHasMovableRows = model.list?.hasMovableRows == true
                 self.liveVersion = reply.dataVersion ?? model.live?.version
                 self.listNeedsRefresh = false
                 self.renderedMutationRevision = self.host.mutationRevision
@@ -1121,6 +1125,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let response):
                 guard let model = response.screen, model.list != nil else { self.listReadFailed("The list could not be loaded."); return }
                 self.screen = model
+                self.listHasMovableRows = model.list?.hasMovableRows == true
                 self.liveVersion = model.live?.version
                 self.listNeedsRefresh = false
                 self.renderedMutationRevision = self.host.mutationRevision
@@ -1336,7 +1341,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         } else {
             cell.accessibilityTraits.remove(.notEnabled)
         }
-        let reorderMoves = canReorderList ? (screen.list?.availableMoves(forRowID: row.id) ?? []) : []
+        let reorderMoves = canReorderList ? (screen.list?.availableMoves(at: indexPath.row, section: indexPath.section) ?? []) : []
         let accessories = UIStackView()
         accessories.spacing = 8
         if selectionMode, screen.list?.selection != nil {
@@ -1475,8 +1480,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func setReorderMode(_ enabled: Bool, animated: Bool) {
-        let active = enabled && host.supports("list-reorder/v1") && screen.list?.hasMovableRows == true
+    func setReorderMode(_ enabled: Bool, animated: Bool) {
+        let active = enabled && host.supports("list-reorder/v1") && listHasMovableRows
         guard reorderMode != active || table?.isEditing != active else { return }
         reorderMode = active
         table?.allowsSelectionDuringEditing = false
@@ -1643,6 +1648,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.values = nil
         screen.form = nil
         screen.list = nil
+        listHasMovableRows = false
         screen.text = "Protected content locked."
         screen.filePreview = nil
         screen.images = nil
