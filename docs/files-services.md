@@ -120,10 +120,10 @@ extensions in the dialog.
 
 ## Import multiple files
 
-AppKit and Win32 advertise the `multi-import` operation alongside `stream`
-under `files/v1`. Check the renderer contract for `FileMultiImportOperation`
-(`multi-import`) under `files/v1` before offering the action. Return a
-`MultiPick` and register its ID in `Route.Files`.
+AppKit, Win32, and Windows GPU advertise the `multi-import` operation alongside
+`stream` under `files/v1`. Check the renderer contract for
+`FileMultiImportOperation` (`multi-import`) under `files/v1` before offering
+the action. Return a `MultiPick` and register its ID in `Route.Files`.
 
 ```go
 return nativeui.Result{Files: &nativeui.FileRequest{
@@ -136,10 +136,12 @@ return nativeui.Result{Files: &nativeui.FileRequest{
 ```
 
 `MaxFiles` must be 1 through `files.MaxPickedFiles` (32). Both byte limits
-must be positive. The active window or sheet owns the Open and copy dialogs.
-The host keeps selected paths and rejects the whole selection if any file
-cannot be copied or the selection exceeds a limit. Cancel in either dialog
-discards all snapshots and keeps the editor's draft and focus.
+must be positive. The active Win32 window or sheet owns the Open and copy
+dialogs. Windows GPU opens the system picker from its window and shows the
+cancellable copy dialog in that window. The host keeps selected paths and
+rejects the whole selection if any file cannot be copied or the selection
+exceeds a limit. Cancel in either dialog discards all snapshots and keeps the
+editor's draft and focus.
 
 The continuation receives `FileResult.Handles` in the order returned by
 the platform picker. Each handle is a private snapshot for the current
@@ -233,8 +235,38 @@ That confirms job submission to Windows. Final printer delivery is unverified.
 
 In Notes, open a PDF attachment and choose **More → Print PDF**. On a Win32
 attachment sheet, use the **Print PDF** button. The attachment, control focus
-and note draft stay in place when the print result is shown. Document scanning
-and PDF OCR are tracked in
+and note draft stay in place when the print result is shown.
+
+### Scan documents on Android
+
+Native Android builds with `--android-document-scan` and camera access enabled
+advertise `FileDocumentScanOperation` (`scan-document`) alongside `stream`
+under `files/v1` when an installed camera app can handle image capture. Check
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDocumentScanOperation)`
+for `nativeui.SupportAvailable` before offering a scan action.
+
+Return a `DocumentScan` request from an explicit action that preserves the
+screen and editor, and register its ID in `Route.Files`:
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "scan",
+    DocumentScan: &files.DocumentScan{MaxPages: 4, MaxBytes: files.MaxScanBytes},
+}}, nil
+```
+
+`MaxPages` must be 1 through `files.MaxScanPages` (8) and `MaxBytes` must be 1
+through `files.MaxScanBytes` (16 MiB). The renderer captures pages through the
+system camera app into private temporary storage, normalizes EXIF orientation
+without keeping source metadata, builds a multi-page PDF, and streams it back
+through the private file bridge as `scan.pdf` (`application/pdf`). Go verifies
+the metadata, byte limit, and `%PDF-` signature before delivering
+`FileResult.Handle` to the continuation. The continuation owns the handle on
+success and must call `Close()`. Cancellation, denial, unsupported providers,
+owner loss, and protected-screen locks discard temporary files and revoke the
+transfer without running the continuation. See
+[Android document scanning](android.md#document-scanning). Other platforms'
+document scanning, native PDF preview, and PDF OCR remain tracked in
 [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
 
 ### Local text recognition on Windows

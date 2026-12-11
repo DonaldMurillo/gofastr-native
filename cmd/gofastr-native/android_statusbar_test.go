@@ -110,7 +110,7 @@ func TestAndroidStatusBarActivityAdmission(t *testing.T) {
 		statements(mutate, "        boolean activeWindow", "foregroundGeneration : -1;\n") +
 		"        return actionGeneration;\n    }\n" +
 		"    boolean admitted(Frame f, long actionGeneration) {\n" +
-		statements(apply, "                boolean admittedAction", ";\n") +
+		statements(apply, "        boolean admittedAction", ";\n") +
 		"        return admittedAction;\n    }\n"
 	dispatch := androidJavaSection(t, services, `            else if(request.has("statusBar")) {`, `            else if(request.has("deviceInfo"))`)
 	fixture := strings.NewReplacer("    // Production activity status bar\n", production,

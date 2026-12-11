@@ -20,6 +20,9 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.AndroidMapConfig != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--android-map-config requires Android and --renderer native")
 	}
+	if a.AndroidDocumentScan && (a.Renderer != "native" || !strings.HasPrefix(platform, "android") || a.CameraUsage == "") {
+		return errors.New("--android-document-scan requires native Android with camera access enabled")
+	}
 	if a.ARCoreAAR != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--arcore-aar requires Android and --renderer native")
 	}
@@ -30,11 +33,12 @@ func validateDeviceFeatures(a app, platform string) error {
 		return errors.New("--network-status requires Android")
 	}
 	if a.Location || a.LocationUsage != "" {
-		if a.Renderer != "native" {
-			return errors.New("location flags require --renderer native")
-		}
-		if platform != "ios-sim" && platform != "ios-device" && !strings.HasPrefix(platform, "android") {
+		iosPlatform := platform == "ios-sim" || platform == "ios-device"
+		if !iosPlatform && !strings.HasPrefix(platform, "android") {
 			return errors.New("--location is supported only on iOS and Android")
+		}
+		if a.Renderer != "native" && !(a.Renderer == "webview" && iosPlatform) {
+			return errors.New("location flags require --renderer native")
 		}
 	}
 	if !uitext.Plain(a.LocationUsage, 512) {
@@ -52,7 +56,10 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.Push && (a.Renderer != "native" || platform != "ios-sim" && platform != "ios-device") {
 		return errors.New("--push requires the iOS native renderer")
 	}
-	if (a.Calendar || a.ReceiveShares || a.SecureStorage || a.Widgets || a.BackgroundRefresh || a.AppGroup != "" || a.BiometricUsage != "") && a.Renderer != "native" {
+	if a.Calendar && a.Renderer != "native" && !(a.Renderer == "webview" && (platform == "ios-sim" || platform == "ios-device")) {
+		return errors.New("--calendar requires --renderer native on this platform")
+	}
+	if (a.ReceiveShares || a.SecureStorage || a.Widgets || a.BackgroundRefresh || a.AppGroup != "" || a.BiometricUsage != "") && a.Renderer != "native" {
 		return errors.New("device feature flags require --renderer native")
 	}
 	if a.Calendar && (strings.TrimSpace(a.CalendarUsage) == "" || !uitext.Plain(a.CalendarUsage, 512)) {
