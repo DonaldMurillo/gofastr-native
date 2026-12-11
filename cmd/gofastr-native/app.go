@@ -88,8 +88,9 @@ type app struct {
 	Calendar        bool
 	CalendarUsage   string
 	BiometricUsage  string
-	Location        bool
-	LocationUsage   string
+	Location         bool
+	LocationUsage    string
+	AndroidGeofences bool
 	Widgets         bool
 	SignInWithApple bool
 	Push            bool

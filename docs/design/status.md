@@ -25,6 +25,31 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android geofences
+
+`device/location`, `nativeui`, and opt-in native Android builds
+(`--location --location-usage "<purpose>" --android-geofences`) support bounded
+geofence registration, removal, listing, and entry/exit event delivery under
+`location/v1` (`register-geofence`, `remove-geofence`, `list-geofences`,
+`observe-geofences`). The Android adapter uses `LocationManager` proximity
+alerts with a non-exported `GeofenceReceiver`, enforces a 20-region cap and
+`ACCESS_FINE_LOCATION` without declaring `ACCESS_BACKGROUND_LOCATION` or adding
+external dependencies, persists registrations and a bounded pending event queue
+in private storage for delivery after relaunch, and omits geofences from default
+builds. See [geofences](../location.md#geofences).
+
+Go checks cover `device/location` geofence bounds and acceptance, `nativeui`
+operation discovery, non-committing action and continuation refusal, renderer
+gating, event delivery, malformed event rejection, and teardown. Controlled
+JDK 17 JVM checks cover `Geofences.java` and `GeofenceReceiver.java` discovery,
+register/list/remove, 20-region limit, fine-location denial, `SecurityException`
+mapping, enter/exit delivery, relaunch queue drain, `admittedAction &&
+foreground` gating, `Services.run` dispatch, and `GofastrActivity.connect`
+legacy-hello downgrade. The renderer compiled against the Android SDK and
+generated Go bindings, and inspect profiles match renderer declarations.
+Android emulator runtime checks, physical-device GPS/geofence transition tests,
+and TalkBack checks are **NOT RUN**.
+
 ## Android app settings
 
 An explicit Go screen action can open the host app's system details page.

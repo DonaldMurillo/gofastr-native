@@ -12,6 +12,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- `device/location`, `nativeui`, and opt-in native Android builds
+  (`--location --location-usage "..." --android-geofences`) support bounded
+  geofence registration, removal, listing, and entry/exit transition delivery
+  (`register-geofence`, `remove-geofence`, `list-geofences`, and
+  `observe-geofences` under `location/v1`) through `LocationManager` proximity
+  alerts and a non-exported `GeofenceReceiver`, including buffered transition
+  delivery on relaunch. See [geofences](docs/location.md#geofences).
 - Go-authored lists can group rows under ordered headers with stable
   section IDs. Win32 and Windows GPU support `sectioned-list/v1` and keep
   row focus and selection when sections reorder. The Gallery's **Sectioned

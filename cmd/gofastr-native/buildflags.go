@@ -16,9 +16,10 @@ type buildFlags struct {
 	fs            *flag.FlagSet
 	networkStatus *bool
 	bluetoothLE   *bool
-	location      *bool
-	locationUsage *string
-	calendar      *bool
+	location         *bool
+	locationUsage    *string
+	androidGeofences *bool
+	calendar         *bool
 	calendarUsage *string
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
@@ -48,7 +49,8 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		networkStatus:     fs.Bool("network-status", false, "enable Android network status queries"),
 		bluetoothLE:       fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native Android 12+"),
 		location:          fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
-		locationUsage:     fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
+		locationUsage:     fs.String("location-usage", "", "location purpose text; required on iOS and with --android-geofences, optional on Android"),
+		androidGeofences:  fs.Bool("android-geofences", false, "enable opt-in Android geofence monitoring (requires --location and --location-usage)"),
 		calendar:          fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
 		calendarUsage:     fs.String("calendar-usage", "Read and manage calendar events when you use calendar features.", "calendar permission purpose text"),
 		platform:          fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
@@ -142,6 +144,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-background-jobs") {
 			fmt.Fprintln(stderr, "--android-background-jobs applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-geofences") {
+			fmt.Fprintln(stderr, "--android-geofences applies only to build, run, and dev")
 			return 2
 		}
 		if *f.debugTrace {
@@ -332,6 +338,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 		}
 	}
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
+	a.AndroidGeofences = *f.androidGeofences
 	a.BluetoothLE = *f.bluetoothLE
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		fmt.Fprintln(stderr, err)
