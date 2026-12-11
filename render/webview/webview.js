@@ -260,7 +260,7 @@
   }));
 
   const command = async (root, state, kind, extra = {}, options = {}) => {
-    if (!['checkpoint', 'watch'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
+    if (!['checkpoint', 'watch', 'render-media'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
     const hello = await connect(root);
     return request(root, { kind, connection: hello.connection, instance: state.instance,
       revision: state.revision, values: currentValues(state, kind === 'action'), ...extra }, options);
@@ -320,7 +320,7 @@
     if (screen?.filePreview) return 'file-preview';
     if (screen?.text) return 'text';
     if (screen?.richText?.length) return 'rich-text';
-    if (screen?.progress || screen?.components?.length) return 'read-only';
+    if (screen?.route || screen?.progress || screen?.components?.length) return 'read-only';
   };
 
   const start = async (root, state) => {
@@ -610,15 +610,15 @@
     state.config.richText = spans;
   };
 
-  const refreshScreenInPlace = async (root, state) => {
-    if (!current(state) || !root.isConnected) return;
+  const refreshScreenInPlace = async (root, state, stillCurrent) => {
+    if (!stillCurrent()) return;
     const hello = await connect(root);
     const reply = await request(root, { kind: 'open', connection: hello.connection, route: state.config.route, values: {} });
     const discard = () => {
       if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
     };
     const kind = screenContentKind(reply.screen);
-    if (!current(state) || !root.isConnected || reply.error || !kind) { discard(); return; }
+    if (!stillCurrent() || reply.error || !reply.instance || !kind) { discard(); return; }
     if (kind !== state.contentKind) {
       discard();
       navigate(root, state, state.config.route, { replace: true, force: true });
@@ -636,6 +636,20 @@
     root.dataset.gfwConfig = JSON.stringify(state.config);
     state.source = root.dataset.gfwConfig;
     if (oldInstance) void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
+  };
+
+  const refreshContentAfterResponse = async state => {
+    const { root, instance, revision, responseGeneration, navigationEpoch } = state;
+    const stillCurrent = () => current(state) && root.isConnected && !state.busy && !state.leaving &&
+      !state.queryPending && !state.uncertain && !historyBarrier?.pending &&
+      state.instance === instance && state.revision === revision && state.responseGeneration === responseGeneration &&
+      state.navigationEpoch === navigationEpoch;
+    if (state.hasEditor && stillCurrent()) {
+      const refreshed = await command(root, state, 'render-media');
+      if (stillCurrent() && !refreshed.error && refreshed.screen) showProgress(root, state, refreshed.screen.progress);
+    } else if (!state.hasEditor) {
+      await refreshScreenInPlace(root, state, stillCurrent);
+    }
   };
 
   const showAttachments = (root, state, attachments) => {
@@ -1335,6 +1349,7 @@
 
   const beginResponse = (state) => {
     state.live?.suspend();
+    state.responseGeneration = (state.responseGeneration || 0) + 1;
     const buttons = new Map(Array.from(state.root.querySelectorAll('button[form="gfw-form"]')).map((button) => [button, button.disabled]));
     const sliders = new Map(Array.from(state.root.querySelectorAll('input[type="range"][data-gfw-field]')).map((slider) => [slider, slider.disabled]));
     state.busy = true;
@@ -1357,6 +1372,10 @@
         void state.live.refresh({ live: true });
       } else state.live?.resume();
       release?.();
+      if (state.refreshContentAfterResponse) {
+        state.refreshContentAfterResponse = false;
+        void refreshContentAfterResponse(state).catch(() => {});
+      }
     };
   };
 
@@ -1587,17 +1606,8 @@
         state.refreshAfterResponse = true;
         pendingAnnouncement = '';
       } else navigate(root, state, state.config.route, { replace: true, force: true });
-    } else if (!result.presentation && !result.files && !result.service) {
-      if (state.hasEditor) {
-        try {
-          const refreshed = await command(root, state, 'render-media');
-          if (current(state) && root.isConnected && !refreshed.error && refreshed.screen) {
-            showProgress(root, state, refreshed.screen.progress);
-          }
-        } catch (_) {}
-      } else if (state.contentKind) {
-        try { await refreshScreenInPlace(root, state); } catch (_) {}
-      }
+    } else if (!result.presentation && !result.files && !result.service && (state.hasEditor || state.contentKind)) {
+      state.refreshContentAfterResponse = true;
     }
   };
 
