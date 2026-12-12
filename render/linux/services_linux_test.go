@@ -12,9 +12,44 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
-
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 )
+
+func TestGTKWindowCloseAfterURLResultWithInvalidDraft(t *testing.T) {
+	var calls []framefixture.ServiceCall
+	test := newGTKWindowTest(t, gtkServiceApp(t, &calls))
+	w := test.main
+	backend := newFakeServiceBackend()
+	w.services.backend = backend
+	w.activate()
+	test.wait("service editor", w.controller.Started)
+	backend.activeOwner = w.win
+	w.controller.Action(0, "open")
+	test.wait("URL launch", func() bool { return backend.launchDone != nil })
+	url := w.main.form.fields[1]
+	gtkEditableSetText(url.control, "")
+	backend.launchDone(uriLaunchInput{ok: true})
+	test.wait("required URL error", func() bool { return url.shownError != "" })
+	if !w.controller.Busy() || len(w.services.pending) != 0 || len(calls) != 0 {
+		t.Fatal("expected a completed launch with its result held for validation")
+	}
+
+	w.requestClose()
+	test.answer(w, "Keep Editing")
+	state, ok := w.controller.State(0)
+	if w.controller.Busy() || w.checkingClose || w.closing || !ok || !state.Dirty || state.Values["url"] != "" {
+		t.Fatalf("Keep Editing lost the draft or left close blocked: %+v", state)
+	}
+	if len(calls) != 1 || calls[0].Outcome.Status != nativeui.EffectCompleted || calls[0].Request.Values["url"] != "https://example.org/docs" {
+		t.Fatalf("expected one successful handoff with the original URL, got %+v", calls)
+	}
+	w.requestClose()
+	test.answer(w, "Discard Changes")
+	test.wait("window close", func() bool { return windows[w.id] == nil })
+	if len(calls) != 1 || backend.launchStarts != 1 || backend.launchCancelCnt != 0 {
+		t.Fatal("closing repeated or cancelled the completed handoff")
+	}
+}
 
 func TestGTKBoundedClipboardDisplayType(t *testing.T) {
 	previous := gTypeNameFromInstance

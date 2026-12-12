@@ -27,10 +27,13 @@ func TestHelloDowngradesUnknownOptionalCapabilities(t *testing.T) {
 
 	r := testRenderer
 	r.Capabilities = maps.Clone(testRenderer.Capabilities)
-	r.Capabilities[nativeui.CapabilityTable] = nativeui.SupportAvailable
-	r.Capabilities[nativeui.CapabilityGrid] = nativeui.SupportAvailable
-	r.Capabilities[nativeui.CapabilityRichText] = nativeui.SupportAvailable
-	r.Capabilities[nativeui.CapabilitySecondaryWindows] = nativeui.SupportAvailable
+	optional := []nativeui.Capability{
+		nativeui.CapabilityTable, nativeui.CapabilityGrid, nativeui.CapabilityRichText,
+		nativeui.CapabilitySecondaryWindows,
+	}
+	for _, cap := range optional {
+		r.Capabilities[cap] = nativeui.SupportAvailable
+	}
 
 	var helloCount int
 	app := App{
@@ -40,7 +43,7 @@ func TestHelloDowngradesUnknownOptionalCapabilities(t *testing.T) {
 			var cmd nativeui.Command
 			if err := json.Unmarshal([]byte(payload), &cmd); err == nil && cmd.Kind == "hello" && cmd.Hello != nil {
 				helloCount++
-				for _, cap := range []nativeui.Capability{nativeui.CapabilityTable, nativeui.CapabilityGrid, nativeui.CapabilityRichText, nativeui.CapabilitySecondaryWindows} {
+				for _, cap := range optional {
 					if _, present := cmd.Hello.Capabilities[cap]; present {
 						raw, _ := json.Marshal(nativeui.Reply{
 							Version: nativeui.ProtocolVersion,
@@ -50,19 +53,25 @@ func TestHelloDowngradesUnknownOptionalCapabilities(t *testing.T) {
 					}
 				}
 			}
+			if cmd.Kind == "disconnect" {
+				t.Error("single-window runtime received disconnect")
+			}
 			return rt.CommandJSON(t.Context(), payload)
 		},
 	}
 	surface := &recorder{}
 	c := NewController(r, app, surface, inline)
 	c.Start(t.TempDir())
-	if !c.Started() || len(surface.alerts) != 0 || helloCount != 5 {
+	if !c.Started() || len(surface.alerts) != 0 || helloCount != len(optional)+1 {
 		t.Fatalf("started=%v alerts=%v helloCount=%d", c.Started(), surface.alerts, helloCount)
 	}
-	for _, cap := range []nativeui.Capability{nativeui.CapabilityTable, nativeui.CapabilityGrid, nativeui.CapabilityRichText, nativeui.CapabilitySecondaryWindows} {
+	for _, cap := range optional {
 		if _, present := c.renderer.Capabilities[cap]; present {
 			t.Errorf("controller retained downgraded capability %s", cap)
 		}
+	}
+	if err := c.Shutdown(); err != nil {
+		t.Fatal(err)
 	}
 }
 
