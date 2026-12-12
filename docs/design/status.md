@@ -2145,8 +2145,10 @@ from a preselected grid to a flat list with no selection binding displays all
 checks that Select supplements the system Back button on a pushed grid,
 interactive pop is enabled when idle, and actions, including Save, block
 navigation without rewriting unchanged Back visibility or titles. Compact
-and standard layouts on the iOS 26.5 simulator also cover retained row
-actions and sort buttons, dirty draft confirmation and checkpoint recovery.
+and standard layouts on the iOS 26.5 simulator also cover retained sort
+buttons, selection after a Dynamic Type change during Save, reorder actions
+on reused cells, stale read cancellation, dirty draft confirmation and
+checkpoint recovery.
 iOS 27 runtime checks, manual edge swipes, physical iOS device checks,
 VoiceOver, and Dynamic Type visual checks are **NOT RUN** for these changes.
 

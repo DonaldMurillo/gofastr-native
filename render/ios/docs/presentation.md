@@ -47,9 +47,16 @@ blocked. Pending or unknown saves and active foreground presentations can
 still require hiding Back. A service without a presented controller does not.
 
 Only the loading indicator and Cancel control wait 150 ms on a list read;
-the request and interaction guards start immediately. An unchanged result
-can update the navigation title without replacing row controls. Sorting
-updates the existing column buttons and their accessibility descriptions.
+the request and interaction guards start immediately. Entering Select mode
+does not shorten that delay. The footer tracks the read revision so a retained
+Cancel button cannot cancel a completed read or a later one. A title or footer
+change alone does not replace table row controls. Sorting updates the existing
+column buttons and their accessibility descriptions.
+
+The mounted checks change Dynamic Type during Save on selectable tables,
+scroll a reorderable list away and back before a fast reply, and invoke a
+retained Cancel button after settlement. They check enabled state, accessory
+identity and custom accessibility actions, not visual appearance or VoiceOver.
 
 Run `go test ./cmd/gofastr-native ./render/ios`.
 On macOS, this typechecks all embedded UIKit sources without Go bindings and runs

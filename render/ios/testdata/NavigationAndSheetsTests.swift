@@ -218,6 +218,131 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertTrue(button.window === window)
     }
 
+    private func mountTitleOnlyRefresh(_ content: String, holdSave: DispatchSemaphore? = nil,
+                                       holdRead: DispatchSemaphore? = nil) async throws -> (UIWindow, NativeScreenController, UITableView) {
+        let initial = #"{"route":"/fruit","title":"Fruit",\#(content)}"#
+        let refreshed = #"{"route":"/fruit","title":"Fresh fruit",\#(content)}"#
+        let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(initial.utf8))
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/fruit" }, render: { _, _ in
+            if let holdRead { XCTAssertEqual(holdRead.wait(timeout: .now() + 5), .success) }
+            return #"{"version":1,"screen":\#(refreshed)}"#
+        }, dispatch: { _, action, _ in
+            XCTAssertEqual(action, "save")
+            if let holdSave { XCTAssertEqual(holdSave.wait(timeout: .now() + 5), .success) }
+            return #"{"version":1}"#
+        })
+        let controller = NativeScreenController(screen, host: MobileHost(backend))
+        let window = try await mount(UINavigationController(rootViewController: controller))
+        try await waitUntil { controller.viewIfLoaded?.window === window }
+        window.layoutIfNeeded()
+        let table = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UITableView }.first)
+        return (window, controller, table)
+    }
+
+    func testTableSelectionAfterDynamicTypeChangeDuringSave() async throws {
+        for disabled in [false, true] {
+            let release = DispatchSemaphore(value: 0)
+            let (window, controller, table) = try await mountTitleOnlyRefresh(#"""
+                "actions":[{"id":"save","label":"Save"}],"table":{"selection":{"key":"selected","maximum":1},
+                "columns":[{"id":"name","label":"Name","sort":"text"}],
+                "rows":[{"id":"a","cells":["Apple"],"disabled":\#(disabled)}]}
+                """#, holdSave: release)
+            defer { release.signal(); window.isHidden = true }
+            func selectionButton() throws -> UIButton {
+                try XCTUnwrap(descendants(table).first { $0.accessibilityIdentifier == "native.table.select.a" } as? UIButton)
+            }
+            XCTAssertEqual(try selectionButton().isEnabled, !disabled)
+            controller.perform("save")
+            window.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+            window.layoutIfNeeded()
+            try await waitUntil { table.traitCollection.preferredContentSizeCategory == .accessibilityLarge }
+            table.layoutIfNeeded()
+            XCTAssertTrue(controller.navigationBlocked)
+            XCTAssertFalse(table.isUserInteractionEnabled)
+            try selectionButton().sendActions(for: .touchUpInside)
+            release.signal()
+            try await waitUntil { controller.title == "Fresh fruit" && !controller.navigationBlocked }
+            window.layoutIfNeeded()
+            XCTAssertTrue(table.isUserInteractionEnabled)
+            XCTAssertEqual(try selectionButton().isEnabled, !disabled)
+            XCTAssertEqual(try selectionButton().accessibilityValue, "Not selected")
+            try selectionButton().sendActions(for: .touchUpInside)
+            table.layoutIfNeeded()
+            XCTAssertEqual(try selectionButton().accessibilityValue, disabled ? "Not selected" : "Selected")
+        }
+    }
+
+    func testReusedRowKeepsReorderActionsAcrossFastRefresh() async throws {
+        let rows = (0..<90).map { #"{"id":"\#($0)","title":"Fruit \#($0)","destination":""}"# }.joined(separator: ",")
+        let (window, controller, table) = try await mountTitleOnlyRefresh(
+            #""list":{"refreshable":true,"reorderAction":"move","rows":[\#(rows)]}"#)
+        defer { window.isHidden = true }
+        let first = IndexPath(row: 0, section: 0)
+        func moveDown() throws -> UIAccessibilityCustomAction {
+            let cell = try XCTUnwrap(table.cellForRow(at: first))
+            XCTAssertNotNil(cell.accessoryView)
+            return try XCTUnwrap(cell.contentView.accessibilityCustomActions?.first { $0.name == "Move down" })
+        }
+        _ = try moveDown()
+        try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+        for row in [70, 0] {
+            let index = IndexPath(row: row, section: 0)
+            table.scrollToRow(at: index, at: .top, animated: false)
+            table.layoutIfNeeded()
+            XCTAssertNotNil(table.cellForRow(at: index))
+        }
+        let accessory = try XCTUnwrap(table.cellForRow(at: first)?.accessoryView)
+        let move = try moveDown()
+        let invoke = try XCTUnwrap(move.actionHandler)
+        XCTAssertFalse(invoke(move))
+        try await waitUntil { controller.title == "Fresh fruit" }
+        window.layoutIfNeeded()
+        XCTAssertTrue(try moveDown() === move)
+        XCTAssertTrue(table.cellForRow(at: first)?.accessoryView === accessory)
+        controller.setNavigationInFlight(true)
+        XCTAssertFalse(invoke(move))
+        controller.setNavigationInFlight(false)
+    }
+
+    func testSelectDuringFastRefreshLeavesNoStaleCancel() async throws {
+        let reads = DispatchSemaphore(value: 1)
+        let (window, controller, table) = try await mountTitleOnlyRefresh(#"""
+            "list":{"refreshable":true,"selection":{"key":"selected"},"rows":[{"id":"a","title":"Apple","destination":""}]}
+            """#, holdRead: reads)
+        defer { reads.signal(); window.isHidden = true }
+        func cancelButton() -> UIButton? {
+            table.tableFooterView.flatMap { descendants($0).first { $0.accessibilityIdentifier == "native.list.cancel" } as? UIButton }
+        }
+        let refresh = try XCTUnwrap(table.refreshControl)
+        let select = try XCTUnwrap(controller.navigationItem.leftBarButtonItem?.primaryAction)
+        refresh.sendActions(for: .valueChanged)
+        UIButton().sendAction(select)
+        XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.title, "Done")
+        XCTAssertNil(cancelButton())
+        try await waitUntil { controller.title == "Fresh fruit" }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(table.tableFooterView)
+        XCTAssertNil(cancelButton())
+
+        let selection = try XCTUnwrap(descendants(table).first { $0.accessibilityIdentifier == "native.select.a" })
+        refresh.sendActions(for: .valueChanged)
+        try await waitUntil { cancelButton() != nil }
+        let stale = try XCTUnwrap(cancelButton())
+        XCTAssertEqual(stale.accessibilityLabel, "Cancel loading")
+        reads.signal()
+        try await waitUntil { table.tableFooterView == nil }
+        stale.sendActions(for: .touchUpInside)
+        XCTAssertNil(table.tableFooterView)
+        XCTAssertFalse(descendants(controller.view).contains { $0.accessibilityIdentifier == "native.list.retry" })
+        XCTAssertTrue(selection.window === window)
+
+        refresh.sendActions(for: .valueChanged)
+        stale.sendActions(for: .touchUpInside)
+        try await waitUntil { cancelButton() != nil }
+        reads.signal()
+        try await waitUntil { table.tableFooterView == nil }
+    }
+
     func testSlowRefreshStillOffersCancellation() async throws {
         let release = DispatchSemaphore(value: 0)
         let (window, _, controller) = try await pushGrid(holdRead: release)

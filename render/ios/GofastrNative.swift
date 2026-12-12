@@ -800,6 +800,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var pendingFocusRowID: String?
     private var listHeaderLabel: UILabel?
     private var listLoading = false
+    private var loadingFooterRevision: Int?
     private var listNeedsRefresh = false
     private var liveVisible = false
     private var watchPaused = false
@@ -833,9 +834,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             capabilityNegotiated: host.supports("list-reorder/v1")
         )
     }
-    private var canReorderList: Bool {
-        reorderGuard.allowsInteraction && listHasMovableRows
-    }
+    private var offersReorder: Bool { listHasMovableRows && host.supports("list-reorder/v1") }
+    private var canReorderList: Bool { listHasMovableRows && reorderGuard.allowsInteraction }
 
     init(_ screen: MobileScreen, host: MobileHost, reply: MobileReply? = nil) {
         self.screen = screen
@@ -949,7 +949,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let titleMode: UINavigationItem.LargeTitleDisplayMode = screen.largeTitle == true ? .always : .never
         if navigationItem.largeTitleDisplayMode != titleMode { navigationItem.largeTitleDisplayMode = titleMode }
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
-        let reorderState: Bool? = host.supports("list-reorder/v1") && listHasMovableRows ? reorderMode : nil
+        let reorderState: Bool? = offersReorder ? reorderMode : nil
         let actions = screen.actions ?? []
         if renderedChromeActions == actions && renderedChromeSelectionMode == selectionState
             && renderedChromeReorderMode == reorderState {
@@ -1006,7 +1006,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.setReorderMode(!self.reorderMode, animated: true)
             })
             reorder.accessibilityIdentifier = "native.reorder-mode"
-            reorder.isEnabled = !busy && !listLoading
             leading.append(reorder)
         }
         navigationItem.leftBarButtonItems = leading
@@ -1308,10 +1307,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             listHeaderLabel?.text = nil
             listHeaderLabel?.isHidden = true
         }
-        if reorderMode && (!host.supports("list-reorder/v1") || !listHasMovableRows) {
+        if reorderMode && !offersReorder {
             reorderMode = false
             table?.setEditing(false, animated: false)
         }
+        showListFooter(loadingRevision: listLoading && loadingFooterRevision == revision ? revision : nil)
+        guard let table else { return }
+        table.reloadData()
+        sizeListHeader()
+    }
+
+    private func showListFooter(loadingRevision: Int? = nil) {
+        loadingFooterRevision = loadingRevision
+        let showsLoading = loadingRevision != nil
         let footer = UIStackView()
         footer.axis = .vertical
         footer.spacing = 8
@@ -1321,9 +1329,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         activity.axis = readFailed || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
         activity.alignment = .center
         activity.spacing = 12
-        if let readMessage {
+        if let message = showsLoading ? "Loading…" : readMessage {
             let label = UILabel()
-            label.text = readMessage
+            label.text = message
             label.numberOfLines = 0
             label.font = .preferredFont(forTextStyle: .footnote)
             label.adjustsFontForContentSizeCategory = true
@@ -1331,16 +1339,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             label.accessibilityIdentifier = "native.list.status"
             activity.addArrangedSubview(label)
         }
-        if listLoading || (screen.live != nil && !watchPaused && !readFailed) {
+        if showsLoading || (screen.live != nil && !watchPaused && !readFailed) {
             let cancel = UIButton(type: .system)
-            cancel.setTitle(listLoading ? "Cancel loading" : "Pause", for: .normal)
-            cancel.accessibilityLabel = listLoading ? "Cancel loading" : "Pause live updates"
+            cancel.setTitle(showsLoading ? "Cancel loading" : "Pause", for: .normal)
+            cancel.accessibilityLabel = showsLoading ? "Cancel loading" : "Pause live updates"
             cancel.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
             cancel.titleLabel?.adjustsFontForContentSizeCategory = true
             cancel.setContentHuggingPriority(.required, for: .horizontal)
             cancel.accessibilityIdentifier = "native.list.cancel"
             cancel.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-            cancel.addAction(UIAction { [weak self] _ in self?.cancelListRead() }, for: .touchUpInside)
+            cancel.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                if let loadingRevision {
+                    guard self.listLoading, self.revision == loadingRevision else { return }
+                } else {
+                    guard !self.listLoading, self.screen.live != nil, !self.watchPaused, !self.readFailed else { return }
+                }
+                self.cancelListRead()
+            }, for: .touchUpInside)
             activity.addArrangedSubview(cancel)
         } else if readFailed || watchPaused {
             let retry = UIButton(type: .system)
@@ -1379,8 +1395,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         table?.backgroundView = nil
         table?.tableFooterView = footer.arrangedSubviews.isEmpty ? nil : footer
-        table?.reloadData()
-        sizeListHeader()
         sizeListFooter()
     }
 
@@ -1452,8 +1466,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let anchor = listScrollAnchor()
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
             guard let self, self.revision == current, self.listLoading else { return }
-            self.readMessage = "Loading…"
-            self.showList()
+            self.showListFooter(loadingRevision: current)
             self.restoreListScroll(anchor)
         }
         let queryValues = screen.list?.queryValues(values) ?? [:]
@@ -1496,8 +1509,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
-        let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress
-            || (screen.live != nil) != (model.live != nil) || readMessage != message || pendingFocusRowID != nil
+        let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress || pendingFocusRowID != nil
+        let footerChanged = loadingFooterRevision != nil || (screen.live != nil) != (model.live != nil) || readMessage != message
         readMessage = message
         screen = model
         listNeedsRefresh = false
@@ -1531,6 +1544,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             buildListContent(list)
         } else if contentChanged {
             showList()
+        } else if footerChanged {
+            showListFooter()
         }
         if layoutChanged || filtersChanged { configureInputs(modelChanged: true) }
     }
@@ -1738,7 +1753,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         } else {
             cell.accessibilityTraits.remove(.notEnabled)
         }
-        let reorderMoves = canReorderList ? (screen.list?.availableMoves(at: indexPath.row, section: indexPath.section) ?? []) : []
+        let reorderMoves = offersReorder ? (screen.list?.availableMoves(at: indexPath.row, section: indexPath.section) ?? []) : []
         let accessories = UIStackView()
         accessories.spacing = 8
         if selectionMode, screen.list?.selection != nil {
@@ -1747,7 +1762,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             select.accessibilityLabel = "Select \(row.title)"
             select.accessibilityValue = selection.selected.contains(row.id) ? "Selected" : "Not selected"
             select.accessibilityIdentifier = "native.select.\(row.id)"
-            select.isEnabled = !disabled && !busy
+            select.isEnabled = !disabled
             select.addAction(UIAction { [weak self] _ in self?.toggleSelection(row.id) }, for: .touchUpInside)
             select.widthAnchor.constraint(equalToConstant: 44).isActive = true
             accessories.addArrangedSubview(select)
@@ -1879,7 +1894,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func setReorderMode(_ enabled: Bool, animated: Bool) {
-        let active = enabled && host.supports("list-reorder/v1") && listHasMovableRows
+        let active = enabled && offersReorder
         guard reorderMode != active || table?.isEditing != active else { return }
         reorderMode = active
         table?.allowsSelectionDuringEditing = false
@@ -1890,6 +1905,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     @discardableResult
     private func performReorder(_ move: MobileListReorderMove) -> Bool {
+        guard reorderGuard.allowsInteraction else { return false }
         guard let verified = reorderGuard.validateMove(screen.list, rowID: move.rowID, offset: move.direction.offset),
               verified == move else {
             if screen.list != nil {
