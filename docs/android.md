@@ -27,8 +27,11 @@ an activity. Enable `--background-refresh` for the native renderer. No
 WorkManager, AndroidX, or Gradle dependency is added.
 
 Use [named background jobs](background-refresh.md#named-jobs-on-android) for
-independent one-shot or periodic Go handlers. Declare their names with
-`--android-background-jobs`.
+independent one-shot or periodic Go handlers with persisted lifecycle status,
+bounded progress, monotonic attempt counts, sanitized error codes, and honest
+boot-persistence reporting. Declare their names with
+`--android-background-jobs`. Emulator runs, physical-device `JobScheduler`
+trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
 
 - Native lists, search, collapsed filters, refresh, accumulated paging,
   stable-ID selection, row action menus, and declared swipe actions.
