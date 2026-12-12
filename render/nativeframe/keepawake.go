@@ -64,8 +64,8 @@ func (c *Controller) stopKeepAwakeRetry() {
 
 // SetWindowVisible reports whether the host window is currently visible on
 // screen (neither minimized nor hidden). Hiding or minimizing releases any
-// active keep-awake request; becoming visible again does not re-acquire it
-// until a new action requests keep-awake.
+// active keep-awake request and cancels speech. Restoring visibility leaves
+// both services idle until another action requests them.
 func (c *Controller) SetWindowVisible(visible bool) {
 	hidden := !visible
 	if c.windowHidden == hidden {
@@ -74,6 +74,7 @@ func (c *Controller) SetWindowVisible(visible bool) {
 	c.windowHidden = hidden
 	if hidden {
 		c.ReleaseKeepAwake()
+		c.cancelSpeechIfInactive()
 	}
 }
 

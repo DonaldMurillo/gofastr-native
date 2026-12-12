@@ -52,8 +52,6 @@ type View struct {
 	notificationArea screenNotificationArea
 	// teardown runs on window exit while the main UI thread is still live.
 	teardown func() error
-	// visibility hears whether the GPU window is visible and not minimized.
-	visibility func(visible bool)
 }
 
 // Button is a push button. With an Icon the GPU window knows, it shows

@@ -1364,11 +1364,6 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 		}
 		return 0
-	case wmShowWindow:
-		if w.owner == nil && w.controller != nil && !w.closing {
-			minimized, _, _ := isIconic.Call(w.hwnd)
-			w.controller.SetWindowVisible(wparam != 0 && minimized == 0)
-		}
 	case wmEraseBackground:
 		return 1
 	case wmPaint:

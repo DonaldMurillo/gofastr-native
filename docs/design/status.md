@@ -55,6 +55,47 @@ clipboard focus updates through a consuming input hook, mouse copy opt-in and
 focus checks, and terminal restoration before app cleanup on a disconnect
 panic. Interactive real-TTY runs and screen-reader checks are **NOT RUN**.
 
+## WebView shared collections
+
+The WebView renderer (`render/webview`) advertises `table/v1`, `grid/v1`,
+`sectioned-list/v1`, and `list-reorder/v1` as `available` in protocol `hello`
+and in the synthetic `webview` inspect profile:
+
+- **Sortable tables (`table/v1`)**: Semantic `<table>`, `<thead>`,
+  `<th scope="col" aria-sort="none|ascending|descending">`, sortable header
+  buttons cycling deterministic UTF-8 text and signed `int64` numeric order
+  with stable source-order tie-breaks, disabled rows (`aria-disabled="true"`),
+  single-row selection bound to `Selection.Key`, `Enter`/click activation for
+  navigable enabled rows, empty-state messaging, and local sort/selection
+  preservation across same-route refreshes (resetting on route change).
+- **Collection grids (`grid/v1`)**: Responsive CSS Grid
+  (`repeat(auto-fill, minmax(...))`) bounded to the declared column limit
+  (`1` to `6`), escaped plain-text tile cards with optional icon/media,
+  subtitle, and badge metadata, `role="grid"` / `role="gridcell"` /
+  `aria-selected`, multi-select honoring `SelectionMax` and disabled tiles,
+  click/keyboard activation, and busy/modal gating.
+- **Sectioned lists (`sectioned-list/v1`)**: Non-empty `List.Sections` rendered
+  in declared order with semantic `<h3>` (`role="heading"`) section headings,
+  empty sections omitted, flat-list rendering preserved when no sections are
+  declared, and selection, row actions, disabled rows, search, and load-more
+  preserved across sections.
+- **List reordering (`list-reorder/v1`)**: Accessible **Move up** and **Move
+  down** buttons per enabled row (no pointer-only drag dependency), disabled at
+  boundaries, adjacent to disabled rows, or while busy/modal, submitting the
+  exact `row` + `moveBefore`/`moveAfter` payload under `List.ReorderAction` and
+  restoring focus to the moved row after refresh.
+
+Go tests cover SSR HTML markup and escaping, HTTP JSON and form-urlencoded
+action boundaries, `"webview"` protocol capability admission, Gallery routes
+(`/gallery/table`, `/lists/grid`, `/lists/sections`, `/lists/reorder`), and
+`inspect` profile alignment. Node tests (`node --test`) cover local table
+sorting (UTF-8, full `int64` range, stable tie-breaks), `aria-sort` cycling,
+same-route persistence vs route-change reset, grid selection caps and disabled
+tiles, sectioned-list omission/selection, and reorder payloads, boundary/modal
+gating, and focus restoration. Live WKWebView, Android WebView, and WebView2
+browser runs and screen-reader (VoiceOver, TalkBack, NVDA) checks are
+**NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
@@ -729,9 +770,8 @@ reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
 Controller tests cover pending opens, duplicate destinations, modal guards,
 and an unsaved detail that stays open when a row action moves its row.
-The all-profile inspection opened the Gallery demo under Win32 and Windows
-GPU and refused it under the other seven profiles. The WebView Gallery
-confirmed the refusal in both phone shapes.
+The all-profile inspection opens the Gallery demo under Win32, Windows GPU,
+WebView, and Android WebView.
 
 Interactive Gallery runs, end-to-end UI Automation, and screen readers are
 **NOT RUN** for sectioned lists.
@@ -2895,7 +2935,8 @@ Native Android uses an installed
 [Custom Tabs provider](../android.md#in-app-browsing) and reports availability
 from package-manager queries. Starter offers **Open docs** in About and from
 the item editor. Android OAuth sign-in remains open in [#111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
-Plain browsers and Android WebView advertise the browser service as unavailable.
+Trusted Android WebView hosts also use Custom Tabs when a provider is available.
+Plain browsers advertise the browser service as unavailable.
 
 On Android, executable Java tests with a fake package manager and activity cover
 provider discovery, URL rejection, unavailable providers, backgrounding,

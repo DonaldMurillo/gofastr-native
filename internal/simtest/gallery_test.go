@@ -87,7 +87,7 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 			t.Fatal(err)
 		}
 		for _, row := range rendered.List.Rows {
-			if row.Destination == "/device/protected" || row.Destination == "/lists/sections" || row.Destination == "/lists/reorder" {
+			if row.Destination == "/device/protected" {
 				continue
 			}
 			run("row "+row.Destination, screen(row.Destination))
@@ -104,9 +104,10 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("rich text switches", screen("/gallery/rich-text"), bodyHas("10 a.m. to 4 p.m."), clickMobileAction("Switch hours"), bodyHas("Noon to 6 p.m."))
 	run("secure text submits", screen("/gallery/secure-text"), setMobileField(`[name="sample"]`, "blue kite"), clickMobileAction("Submit"), bodyHas("Sample received."))
 	run("slider saves", screen("/gallery/slider"), clickMobileAction("Save"), bodyHas("Gain saved in memory."))
-	run("list reorder refuses", chromedp.Navigate(origin+"/lists/reorder"), bodyHas("Screen unavailable"),
-		bodyHas("List reordering is available in the Windows native and GPU renderers."))
-	run("sectioned list refuses", chromedp.Navigate(origin+"/lists/sections"), bodyHas("This screen needs a sectioned list."))
+	run("list reorder", screen("/lists/reorder"), bodyHas("Plan the route"), bodyHas("Move up"), bodyHas("Move down"))
+	run("sectioned list", screen("/lists/sections"),
+		chromedp.Poll[chromedp.Void](`Array.from(document.querySelectorAll('.gfm-section-heading')).map(e => e.textContent.trim()).join('|') === 'To do|Done'`, chromedp.WithPollingTimeout(10*time.Second)),
+		bodyHas("Send agenda"), bodyHas("Book venue"))
 	run("capability matrix", screen("/device/capabilities"),
 		// The WebView paints pages on the server through App.Render, before any
 		// hello, so no negotiated contract exists there. The matrix must say so.

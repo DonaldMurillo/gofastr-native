@@ -38,7 +38,7 @@ type gpuWindow struct {
 	// viewWidth is the width last given to the view's resize.
 	viewWidth       int
 	visibilityKnown bool
-	windowVisible   bool
+	lastVisible     bool
 	firstFrame      bool
 	// closing is set once the view lets the window close.
 	closing    bool
@@ -324,11 +324,11 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 }
 
 func (w *gpuWindow) syncWindowVisibility(visible bool) {
-	if w.visibilityKnown && w.windowVisible == visible {
+	if w.visibilityKnown && w.lastVisible == visible {
 		return
 	}
 	w.visibilityKnown = true
-	w.windowVisible = visible
+	w.lastVisible = visible
 	if w.current.visibility != nil && w.current.visibility(visible) {
 		w.dirty.Store(true)
 	}
@@ -357,14 +357,13 @@ func (w *gpuWindow) Update() (err error) {
 		w.confirmInput()
 		return ebiten.Termination
 	}
-	w.syncVisibility(w.isWindowVisible())
 	if width := w.layoutSize.X; width != 0 && width != w.viewWidth {
 		w.viewWidth = width
 		if w.current.resize != nil && w.current.resize(width, w.scene.focus) {
 			w.dirty.Store(true)
 		}
 	}
-	w.syncWindowVisibility(ebiten.IsWindowVisible() && !ebiten.IsWindowMinimized())
+	w.syncWindowVisibility(w.isWindowVisible())
 	if w.dirty.Swap(false) {
 		w.refresh()
 	}
@@ -391,12 +390,6 @@ func (w *gpuWindow) isWindowVisible() bool {
 		return w.windowVisible()
 	}
 	return ebiten.IsWindowVisible() && !ebiten.IsWindowMinimized()
-}
-
-func (w *gpuWindow) syncVisibility(visible bool) {
-	if w.current.visibility != nil {
-		w.current.visibility(visible)
-	}
 }
 
 func (w *gpuWindow) pointer(point image.Point) {

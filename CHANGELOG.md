@@ -30,6 +30,10 @@ This repository holds two Go modules, tagged separately:
   locale/time zone. Observation and thermal reads remain unadvertised on
   Windows. See [device information](docs/deviceinfo.md) and
   [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
+- Win32 screens can recognize text in one app-owned PNG or JPEG through
+  `ocr/v1` when Windows has a recognizer for a profile language. Recognition
+  runs off the UI thread and can be cancelled from the status bar. See
+  [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
 - Win32 and Windows GPU renderers support foreground text-to-speech through
   `text-to-speech/v1` (`speech.Speak`) using pure-Go Windows SAPI5 COM
   (`ISpVoice`). Spoken text runs off the UI thread with `SPF_IS_NOT_XML` and
@@ -67,6 +71,14 @@ This repository holds two Go modules, tagged separately:
   clamp and snap stepped values with a live `<output>` readout; progress renders
   semantic `<progress>` bars; and rich text renders coalesced literal text and
   `<strong>` DOM nodes without `innerHTML`.
+- The WebView renderer (`render/webview`) now advertises and renders shared
+  collections: sortable tables (`table/v1`) with deterministic UTF-8 text and
+  signed 64-bit integer sorting, stable tie-breaks, `aria-sort`, single-row
+  selection, and same-route refresh persistence; responsive CSS grids
+  (`grid/v1`) with bounded columns, multi-select caps, and keyboard/click
+  activation; sectioned lists (`sectioned-list/v1`) with semantic section
+  headings and empty-section omission; and accessible list reordering
+  (`list-reorder/v1`) with Move up and Move down buttons and focus restoration.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
@@ -454,8 +466,8 @@ This repository holds two Go modules, tagged separately:
   window thread with a 10-second deadline, and closing or changing the
   preview cancels it. See
   [PDF previews on Windows](docs/files-services.md#pdf-previews-on-windows).
-- Win32 and Windows GPU screens can recognize text in one app-owned PNG or JPEG
-  through `ocr/v1` when Windows has a recognizer for a profile language. See
+- Windows GPU screens can recognize text in one app-owned PNG or JPEG through
+  `ocr/v1` when Windows has a recognizer for a profile language. See
   [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
 - Windows GPU screens can open the system print dialog for a PDF through
   `print/v1`. Notes offers Print PDF on eligible attachments.

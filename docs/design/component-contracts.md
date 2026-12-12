@@ -22,8 +22,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
   stable row IDs and optional single-row selection binding. Go adds a strict
-  `table/v1` requirement. Win32 and Windows GPU advertise it independently of
-  form and navigation capabilities.
+  `table/v1` requirement. Win32, Windows GPU, and WebView advertise it
+  independently of form and navigation capabilities.
 - `nativeui.List.Sections []ListSection` groups rows in slice order. Each
   section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
 - `nativeui.List.Grid *GridLayout` draws the rows as tiles with up to
@@ -139,13 +139,13 @@ message appears when there are no rows in any section.
 
 Selection, destinations, row actions, search, filters, and paging keep
 their existing contracts. Selection IDs and the `row` action value always
-identify rows. Win32 and Windows GPU display headers in reading order and
-skip them when moving through rows with the keyboard.
+identify rows. Win32, Windows GPU, and WebView display headers in reading order;
+Win32 and Windows GPU skip them when moving through rows with the keyboard.
 
 Go adds a strict `sectioned-list/v1` requirement when the list declares
-sections. Win32 and Windows GPU advertise it. Other negotiated renderers
-refuse the screen. An application that can offer a flat view can return an
-ordinary list for those renderers.
+sections. Win32, Windows GPU, and WebView advertise it. Other negotiated
+renderers refuse the screen. An application that can offer a flat view can
+return an ordinary list for those renderers.
 
 ### Numeric form fields
 
@@ -293,8 +293,8 @@ mutations that attempt to bypass that transition with a stale query/selection.
 An ordinary list can set `List.ReorderAction` to the ID of a registered Go
 handler reserved for moves. Each row needs a unique, stable ID. Use this
 option on a list without search, filters, paging or multiple selection.
-Win32 and Windows GPU advertise `list-reorder/v1`. A screen can require
-that capability when reordering is essential to the task.
+Win32, Windows GPU, and WebView advertise `list-reorder/v1`. A screen can
+require that capability when reordering is essential to the task.
 
 Move up submits `row` and `moveBefore`. Move down submits `row` and
 `moveAfter`. Both values are row IDs. The second identifies the adjacent

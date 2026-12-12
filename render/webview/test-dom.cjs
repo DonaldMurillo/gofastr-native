@@ -213,7 +213,7 @@ const connected = async (handle, options = {}) => {
   const form = document.createElement('form'); form.setAttribute('data-gfw-form', '');
   const field = document.createElement('input'); field.setAttribute('data-gfw-field', 'title'); field.setAttribute('type', 'text');
   field.value = field.defaultValue = 'Saved title';
-  if (!options.list) form.append(field);
+  if (!options.list && !options.table) form.append(field);
   const status = document.createElement('p'); status.setAttribute('data-gfw-status', '');
   root.append(form, status);
   const config = { root: '/items', route: '/items', routes: [{ path: '/items', actions: ['show'] }], ...options.config };
@@ -222,6 +222,11 @@ const connected = async (handle, options = {}) => {
     const list = document.createElement('div'); list.setAttribute('data-gfw-list', '');
     const body = document.createElement('div'); body.setAttribute('data-gfw-collection-content', ''); list.append(body); root.append(list);
   }
+  if (options.table) {
+    config.table = options.table;
+    const section = document.createElement('section'); section.setAttribute('data-gfw-table-section', '');
+    const content = document.createElement('div'); content.setAttribute('data-gfw-table-content', ''); section.append(content); root.append(section);
+  }
   root.dataset.gfwConfig = JSON.stringify(config);
   const commands = [], signals = [];
   let opens = 0;
@@ -229,7 +234,7 @@ const connected = async (handle, options = {}) => {
     const command = JSON.parse(transport.body); commands.push(command); signals.push(transport.signal);
     let reply;
     if (command.kind === 'hello') reply = { connection: 'connection', contract: { capabilities: command.hello.capabilities } };
-    else if (command.kind === 'open' && ++opens === 1) reply = { instance: 'instance-1', screen: { ...(options.list ? { list: options.list } : {}), ...options.openScreen }, ...options.openReply };
+    else if (command.kind === 'open' && ++opens === 1) reply = { instance: 'instance-1', screen: { ...(options.list ? { list: options.list } : {}), ...(options.table ? { table: options.table } : {}), ...options.openScreen }, ...options.openReply };
     else reply = await handle(command, fixture, transport.signal);
     return { ok: true, json: async () => ({ version: 1, revision: command.revision || 0, ...reply }) };
   };
