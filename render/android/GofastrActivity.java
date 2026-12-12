@@ -129,6 +129,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put(StatusBar.CAPABILITY, "available");
                 caps.put("table/v1", "available");
                 caps.put(Grids.CAPABILITY, "available");
+                caps.put(VideoPlayer.CAPABILITY, "available");
                 boolean storeReview = StoreReview.available(this);
                 caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
@@ -170,6 +171,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!photoOperations.isEmpty()) operations.put(PhotoLibrary.CAPABILITY, photoOperations);
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
+                operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations());
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
                 else operations.remove(StoreReview.CAPABILITY);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
@@ -244,6 +246,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override protected void onStop() {
         appVisible = false;
+        if (current != null) current.suspend();
         services.stopped();
         if (events != null) events.visibility(false);
         super.onStop();
@@ -465,6 +468,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "table/v1", message)) continue;
                 if (omitUnknownCapability(hello, Grids.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, VideoPlayer.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
@@ -477,6 +481,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitStatusBar(hello);
                     advertised.remove("table/v1");
                     advertised.remove(Grids.CAPABILITY);
+                    omitVideo(hello);
                     omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
@@ -493,10 +498,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("app-settings/v1");
             advertised.remove("background-jobs/v1");
             advertised.remove("table/v1");
+            advertised.remove(VideoPlayer.CAPABILITY);
             omitMotion(hello);
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
             omitStatusBar(hello);
+            omitVideo(hello);
             omitStoreReview(hello);
             List<String> photoOps = operations.get(PhotoLibrary.CAPABILITY);
             if (photoOps != null && !photoOps.contains(PhotoLibrary.LIBRARY)) {
@@ -518,6 +525,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitStatusBar(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(StatusBar.CAPABILITY);
         hello.getJSONObject("operations").remove(StatusBar.CAPABILITY);
+    }
+    private static void omitVideo(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(VideoPlayer.CAPABILITY);
+        hello.getJSONObject("operations").remove(VideoPlayer.CAPABILITY);
     }
     private static void omitStoreReview(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(StoreReview.CAPABILITY);
@@ -1048,6 +1059,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String,ComponentSlot> components=new LinkedHashMap<>();
         MediaContent legacy;
         Tables tableView;
+        VideoPlayer video;
         SwipeRow revealedRow;
         final Grids.State gridState=new Grids.State();
         View retainedFocus;String retainedFocusTag="";int caretStart,caretEnd;boolean retainedKeyboard;
@@ -1281,6 +1293,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(images.length()+files.length()>0 || preview!=null){Map<String,String> routes=new LinkedHashMap<>();for(int i=0;i<images.length();i++)routes.put("image."+i,images.optJSONObject(i).optString("destination"));for(int i=0;i<files.length();i++)routes.put("file."+i,files.optJSONObject(i).optString("destination"));JSONObject payload=JSON.object("images",images,"attachments",files);if(preview!=null)put(payload,"preview",preview);Consumer<String> emit=key->{String route=routes.getOrDefault(key,"");if(!route.isEmpty() && this==current)navigate(route);};if(legacy==null){legacy=new MediaContent(GofastrActivity.this,payload,emit);media.addView(legacy.view(),0);}else legacy.update(payload,emit);}
                 else if(legacy!=null){legacy.dispose();media.removeView(legacy.view());legacy=null;}
             }catch(Exception e){failure("The media preview could not be displayed.",e);}
+            JSONObject videoModel=screen.optJSONObject("video");
+            if(videoModel!=null) {
+                try {
+                    if(video==null) {
+                        video=new VideoPlayer(GofastrActivity.this,new java.io.File(getFilesDir(),"app"),main,videoModel);
+                        media.addView(video.view(),legacy==null?0:1);
+                        if(componentsVisible)video.resume();
+                    }else {
+                        video.update(videoModel);
+                    }
+                }catch(Exception e){failure("The video player could not be displayed.",e);}
+            }else if(video!=null){video.release();media.removeView(video.view());video=null;}
             Set<String> retained=new HashSet<>();JSONArray models=JSON.array(screen,"components");
             for(int i=0;i<models.length();i++) {
                 JSONObject model=models.optJSONObject(i);String id=model.optString("id"),name=model.optString("name");retained.add(id);
@@ -1313,10 +1337,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void resumeComponents() {
             if(componentsVisible)return;
             componentsVisible=true;
+            if(video!=null)video.resume();
             for(ComponentSlot slot:components.values())slot.component.resume();
         }
-        void suspend() { componentsVisible=false;if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void suspend() { componentsVisible=false;if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
+        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

@@ -54,6 +54,35 @@ Windows host with an Android SDK and JDK installed (CI hosts do not install an
 Android SDK and skip that check). Android emulator runtime checks, physical
 Android gallery verification, and TalkBack checks are **NOT RUN**.
 
+## Android foreground video player
+
+`device/video` and `nativeui.Screen.Video` define a bounded foreground video
+player contract under `video/v1` with `play-local`, `play-stream`, and `seek`
+operations. Go validates single-source exclusivity (relative app-private
+`.mp4`/`.webm`/`.m4v` key or credential-free `https://` URL), label and seek
+bounds, and bounded `video.PlaybackEvent` values with safe error codes, and
+gates `open` and `render-media` on capability and operation support. Native
+Android implements `render/android/VideoPlayer.java` with `MediaPlayer`,
+`SurfaceView`, and `SeekBar` plus play/pause/mute controls and TalkBack
+descriptions. It validates app-private paths, owns transient audio focus
+during visible playback, and supports legacy `hello` downgrade.
+`GofastrActivity` drives playback controls locally and does not yet deliver
+`video.PlaybackEvent` transitions back to Go screens. See
+[foreground video playback](../video.md).
+
+Go tests cover contract validation, capability/operation gating, and redacted
+outlines. Controlled JVM fixture checks compile unmodified `VideoPlayer.java`
+and `GofastrActivity.java` mount/visibility wiring against stubbed Android
+media/view classes and round-trip Go-marshaled JSON across sandbox/symlink
+rejection, stream URL validation, foreground-only playback, mute preservation
+on unchanged `render-media` replies, cleanup on failed updates, bounded seeks,
+focus-free preparation and audio focus release on pause, late completion after
+suspension, surface recreation, and legacy `hello` downgrade.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed locally with
+an Android SDK and JDK 17; CI has no Android SDK job, so SDK compilation is
+**NOT RUN** in CI. Android emulator playback, physical-device
+codec/stream/audio-focus acceptance, and TalkBack checks: **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

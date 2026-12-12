@@ -72,6 +72,7 @@ type ScreenOutline struct {
 	Images       int                `json:"images,omitempty"`
 	Attachments  int                `json:"attachments,omitempty"`
 	Progress     bool               `json:"progress,omitempty"`
+	Video        bool               `json:"video,omitempty"`
 	Destinations []string           `json:"destinations,omitempty"`
 	Live         bool               `json:"live"`
 	Draft        bool               `json:"draft"`
@@ -151,10 +152,13 @@ func Outline(app *App, screen Screen) ScreenOutline {
 		outline.Content = "components"
 	case screen.Progress != nil:
 		outline.Content = "progress"
+	case screen.Video != nil:
+		outline.Content = "video"
 	default:
 		outline.Content = "none"
 	}
 	outline.Progress = screen.Progress != nil
+	outline.Video = screen.Video != nil
 	for _, requirement := range screen.Requires {
 		if app.declaredCapability(requirement.Capability) {
 			outline.Requires = append(outline.Requires, requirement)
