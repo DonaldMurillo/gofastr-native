@@ -64,6 +64,22 @@ This repository holds two Go modules, tagged separately:
   Library integration. Android Auto DHU, CarPlay Simulator, physical head-unit
   hardware, and voice/rotary accessibility checks are NOT RUN. See
   [car templates](docs/car-templates.md).
+- Added the `extension/wallet` (`gofastr.wallet/v1`) compiled service extension
+  for bounded wallet payment flows (`can-pay` no-UI readiness and `pay`
+  explicit foreground payment sheet) with registration-time merchant, gateway,
+  and `test`/`production` environment configuration (`wallet.Config` /
+  `WalletPolicy.ProviderConfig`), explicit foreground user-action admission in
+  Go (`extension.Definition.RequiresExplicitAction`) and Android
+  (`Extensions.ServiceFactory`), ISO 4217 currency/minor-unit exponent
+  validation, exact Google Pay price formatting, ISO 3166-1 alpha-2 country
+  validation, line-item total checks, fixed non-sensitive errors, and
+  redaction helpers. Android apps supply a Google Pay provider through
+  `GofastrWallet.installProvider(config, provider)`. An in-flight payment can
+  complete after host pause or stop. A finishing or destroyed host, loss of
+  the initiating screen, or disposal cancels the payment. iOS and WebView
+  settle wallet requests as `unsupported`. Completing a wallet sheet returns
+  a token for backend authorization and capture. See
+  [wallet payments](docs/wallet-payments.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

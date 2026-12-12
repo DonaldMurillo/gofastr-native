@@ -156,6 +156,12 @@ require a current foreground screen action. Check this flag and start any
 permission prompt synchronously within that call. The default overload calls
 the three-argument method. Core capability replacements keep using that method.
 
+To track the initiating screen, override
+`perform(host, request, boolean admittedAction, Object owner, result)`.
+Compare the owner by identity in `ownerLost(owner)`. The active service also
+receives `onPause()`, `onStop()` and `dispose()` from the activity. The default
+method passes the admission flag to the four-argument method.
+
 Named services that need screen ownership implement `Extensions.ScopedServiceFactory`
 and its `perform(host, request, scope, result)` method with an `Extensions.ForegroundScope`.
 The renderer supplies an active scope for an explicit action that still belongs
@@ -165,13 +171,13 @@ the foreground, or the activity is destroyed. The scope can outlive the service
 result and is shared by actions on the same screen while it stays foreground.
 The returned function removes the cleanup callback.
 
-For a service operation that requires a live foreground user action, override
-`perform(host, request, Extensions.ForegroundAction action, result)`. Require a
+For cancellation tied to one request, implement `Extensions.ActionServiceFactory`
+and `perform(host, request, Extensions.ForegroundAction action, result)`. Require a
 non-null action with `action.isCurrent()` before starting the operation.
 Register a cancellation callback with `action.onLost(callback)` to stop work
 and settle when the screen leaves the foreground or its owner closes. Use the
-action and its callback on the main thread. The default overload forwards to the
-three-argument method for existing adapters.
+action and its callback on the main thread. The action ends when the request
+finishes. Choose only one of the two specialized factory interfaces.
 
 If availability and operation names depend on the same changing state,
 override `discover(host)` to return an `Extensions.Discovery` with both maps

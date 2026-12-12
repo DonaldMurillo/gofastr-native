@@ -251,6 +251,7 @@ public final class USBAdapterTest {
         boolean disposed;
         final Frame owner = current;
         Extensions.ForegroundAction extensionAction;
+        Extensions.ServiceFactory activeExtension;
         boolean isFinishing() { throw new AssertionError("USB must not request watch authority"); }
         Extensions.ForegroundScope foregroundExtensionScope(Object owner) {
             throw new AssertionError("USB must use foreground admission, not a screen scope");
@@ -286,7 +287,7 @@ public final class USBAdapterTest {
         }
         static String plainMessage(String message) { return message; }
         Consumer<JSONObject> taskCallback(Consumer<JSONObject> callback) { return callback; }
-        void finish(JSONObject outcome) { result.accept(outcome); }
+        void finish(JSONObject outcome) { activeExtension = null; result.accept(outcome); }
         void failed(Exception error) { throw new AssertionError(error); }
         void drain() { while (!posted.isEmpty()) posted.remove().run(); }
         void timeout() { delayed.run(); drain(); }

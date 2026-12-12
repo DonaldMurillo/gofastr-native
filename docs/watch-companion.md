@@ -75,7 +75,7 @@ payload varies with those fields. Replies and inbox messages use the separate
 
 ## Native Android adapter
 
-`GofastrWatch.java` implements `Extensions.ServiceFactory` using only
+`GofastrWatch.java` implements `Extensions.ActionServiceFactory` using only
 `ExtensionHost` and standard Android SDK APIs (API 24+, with
 `android.companion.CompanionDeviceManager` guarded on API 26+).
 It declares no broad Android

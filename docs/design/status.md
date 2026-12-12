@@ -205,6 +205,50 @@ and pass `gofastr-native extension check --pkg ./extension/car --java`.
 Android Auto Desktop Head Unit (DHU), CarPlay Simulator, physical head-unit
 hardware, and voice/rotary accessibility checks are **NOT RUN**.
 
+## Wallet payments service extension (`gofastr.wallet/v1`)
+
+`extension/wallet` adds an opt-in compiled service extension
+(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows. There is
+**no iOS / Apple Pay adapter yet** (the manifest declares Android only; iOS and
+WebView settle as `unsupported`). On Android, `WalletPolicy.java` and
+`GofastrWallet.java` compile with zero external dependencies against Android SDK
+API 24+ and provide a **provider seam** (`GofastrWallet.installProvider(config, provider)`)
+where the host app supplies the Google Play Services Wallet (`PaymentsClient`)
+integration once before the activity starts (and must not swap it while a
+payment is in flight).
+
+Merchant, gateway, gateway parameters, and `test`/`production` environment are
+fixed at registration time (`wallet.Config` in Go, `WalletPolicy.ProviderConfig`
+on Android), not in runtime requests, and Android refuses a provider whose
+`environment()` does not match `config.environment`. Wallet `pay` requires an
+explicit foreground user action in both Go (`RequiresExplicitAction` on
+`extension.Definition`, refusing continuations and file-drop replies) and
+Android (`Services.run` passes `admittedAction && foreground` and screen
+`owner` to `Extensions.ServiceFactory.perform`, settling unadmitted or
+non-foreground `pay` requests as `cancelled`). Both Go and Java validate active
+ISO 4217 currency codes with exact minor-unit exponents (`0`, `2`, `3`), format
+decimal price strings deterministically (`FormatMinorAmount` /
+`WalletPolicy.formatDecimalAmount`), validate ISO 3166-1 alpha-2 country codes,
+and require line items to sum to `AmountMinor`. Both reject totals and line
+items that Google Pay cannot represent exactly. Android gives the provider
+a total price string with zero or two fractional digits. An in-flight
+payment can complete after a host pause or stop. A finishing or destroyed
+host, loss of the initiating screen, disposal, or timeout ends the request.
+Completing a wallet sheet returns an opaque token for backend authorization
+and capture. `Last4` is card data and apps should not persist it. See
+[wallet payments](../wallet-payments.md).
+
+Go tests cover request validation, registration, action admission, and
+redaction. The JVM tests run the wallet policy and adapter against fake
+providers. The adapter test runs the `Services.java` dispatch block in a
+fixture with its own lifecycle methods. It checks the renderer's lifecycle
+wiring in source. A separate test compiles the wallet adapter against an
+installed Android SDK. Package-level CI logs do not report individual test
+outcomes.
+Android emulator runs, live Google Pay test-environment payment sheet runs,
+Apple Pay and iOS runs, physical-device checks, and TalkBack checks are
+**NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
