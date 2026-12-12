@@ -332,15 +332,25 @@ func (w *gpuWindow) resumeInput(item placedNode) {
 	w.startInput(item.node.key)
 }
 
-// gpuKeyboard reads the keyboard and updates the input method for
-// inputKeys. Tests replace it to run the keyboard loop without a game.
+// gpuKeyboard supplies editor input and screen shortcuts. Tests replace
+// it to run the keyboard loop without a game.
 var gpuKeyboard = struct {
-	focused     func() bool
-	chars       func([]rune) []rune
-	justPressed func(ebiten.Key) bool
-	pressed     func(ebiten.Key) bool
-	update      func(*textinput.Composer) (bool, error)
-}{ebiten.IsFocused, ebiten.AppendInputChars, inpututil.IsKeyJustPressed, ebiten.IsKeyPressed, (*textinput.Composer).Update}
+	focused           func() bool
+	chars             func([]rune) []rune
+	justPressed       func(ebiten.Key) bool
+	pressed           func(ebiten.Key) bool
+	appendJustPressed func([]ebiten.Key) []ebiten.Key
+	keyName           func(ebiten.Key) string
+	update            func(*textinput.Composer) (bool, error)
+}{
+	focused:           ebiten.IsFocused,
+	chars:             ebiten.AppendInputChars,
+	justPressed:       inpututil.IsKeyJustPressed,
+	pressed:           ebiten.IsKeyPressed,
+	appendJustPressed: inpututil.AppendJustPressedKeys,
+	keyName:           ebiten.KeyName,
+	update:            (*textinput.Composer).Update,
+}
 
 func (w *gpuWindow) inputKeys() bool {
 	item, ok := w.scene.find(w.scene.focus)

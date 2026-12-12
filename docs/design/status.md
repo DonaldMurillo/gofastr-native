@@ -3936,9 +3936,15 @@ search and presentations. It names itself `gpu` in the runtime's
 on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 [Linux GPU window](#linux-gpu-window)).
 
-- On Windows, `nativeui.Action.Shortcut` invokes screen actions from
-  the focused pane or active sheet. See the [contract and Windows test
-  coverage](#windows-native-renderer).
+- [`nativeui.Action.Shortcut`](desktop-renderers.md#keyboard-shortcuts-for-screen-actions)
+  invokes actions in the focused pane or active sheet. Windows and Linux use
+  Control. macOS uses Command and reserves Command+Q, Command+Shift+Q and
+  Command+W. Windows tests with simulated key presses checked both modifier
+  mappings, split-pane focus, submission of the current draft and sheet
+  ownership. Open menus, choices, alerts and active text composition blocked
+  dispatch. Interactive GPU runs on Windows, macOS and Linux, physical keyboard
+  input, alternate layouts, live input methods and screen-reader checks for
+  these shortcuts were **NOT RUN**.
 - On Windows, `nativeui.Screen.AppMenu` shows the top screen's native menu
   bar, including when the top screen is beside its list. A sheet, prompt
   or pending command disables the bar. Selecting an item uses the screen's
