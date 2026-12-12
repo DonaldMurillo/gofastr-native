@@ -179,8 +179,9 @@ ID cannot carry an app group, so these profiles must be explicit.
 
 The CLI generates device entitlements in Go from the profile: the
 `<prefix>.<id>` application identifier, team, `get-task-allow`, and the app
-group. Only the app gets `keychain-access-groups` (with `--secure-storage`).
-Extensions never do, so they cannot read the app's private Keychain items.
+group. With `--secure-storage`, only the app gets `keychain-access-groups`.
+The on-device check that an extension cannot read the app's private
+Keychain item remains **NOT RUN**.
 After signing, `codesign -d --entitlements` must return exactly the generated
 set for every bundle.
 
@@ -203,6 +204,20 @@ device". If the install outcome is unclear, the CLI prints UNKNOWN with
 the command to check and does not retry. It never uninstalls, resets, pairs or
 enables Developer Mode.
 
+### Physical iPhone verification
+
+On December 12, 2026, the development workflow passed on an iPhone 18 Pro
+Max running iOS 27.2.1 (24B156) over wireless CoreDevice. The build used
+`v0.4.0` (`4a6ae08d`, `GOWORK=off`), macOS 27.2.1 (26B131), Xcode 27.2
+(27B52), the iPhoneOS 27.2 SDK and an Xcode-managed wildcard development
+profile. Gallery and Notes passed signature and entitlement checks,
+installed and launched. Gallery also updated in place from 1.0.0 to 1.0.1.
+
+Free Apple ID Personal Team signing, independent launch while unplugged
+and offline, and the [owner-operated checks](ios-device-acceptance.md#repeatable-owner-operated-acceptance-matrix)
+remain **NOT RUN**. The [device results](ios-device-acceptance.md) list the
+missing profiles for the ad hoc and extension checks.
+
 ## release-report.json
 
 The report sits next to the artifact with mode 0600. It holds the profile,
@@ -212,26 +227,27 @@ SHA-256 (Android) or identity SHA-1 and profile UUIDs, kinds and entitlements
 an environment variable name or a keystore path. The CLI refuses to write a
 report that contains a FAIL.
 
-Checks that need hardware or a store always stay NOT RUN:
+The build writes the report before installation. It records hardware and
+store checks as **NOT RUN** even when a separate development run passed.
 
-| Gate | Status until someone runs it |
+| Release check | Status in the build report |
 | --- | --- |
 | Launch on an ARM64 Android phone | NOT RUN |
 | Play Console upload of the AAB | NOT RUN |
-| Install and launch on a registered iPhone | NOT RUN |
+| Install and launch an ad hoc release IPA on a registered iPhone | NOT RUN |
 | Share extension and widget through the app-group container on device | NOT RUN |
 | Keychain isolation on device (extension cannot read the app's item) | NOT RUN |
 
-## Unconfirmed tool flags
+## Tool flag verification
 
-These flags come from vendor documentation and have not run on a real host for
-this CLI yet. If one fails, the step's command is in the log.
-
-- bundletool `build-bundle`, `validate`, `dump config` and
-  `build-apks --mode=universal`.
+The bundletool commands `build-bundle`, `validate`, `dump config` and
+`build-apks --mode=universal` remain **NOT RUN** on a real host for this CLI.
 
 `zipalign -P 16`, `zipalign -c`, `apksigner verify -Werr --print-certs` and
 `gomobile bind -trimpath` were confirmed on Windows with build-tools 36.
-`codesign --generate-entitlement-der --timestamp=none` and `xcrun devicectl
-device install app --json-output` with its `info.outcome` field were
-confirmed on macOS 27.2.1 with Xcode 27.2.
+
+On macOS 27.2.1 with Xcode 27.2, both
+`codesign --generate-entitlement-der --timestamp=none` and
+`xcrun devicectl device install app --json-output` passed with exit 0.
+The install report used JSON schema version 5 with `info.outcome` set to
+`"success"` and a `result.installedApplications[]` array.
