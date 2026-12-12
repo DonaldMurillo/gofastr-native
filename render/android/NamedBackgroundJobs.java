@@ -662,7 +662,9 @@ public abstract class NamedBackgroundJobs extends JobService {
                 }
                 prepared.setProgressListener((completed, total, label) -> {
                     synchronized (active) {
-                        return !stopped && pending() != null
+                        // Successive periodic runs share a schedule generation.
+                        // Only the current worker may update its attempt.
+                        return !stopped && active.get(id) == slot && slot.worker == this && pending() != null
                                 && recordProgress(NamedBackgroundJobs.this, name, generation, completed, total, label);
                     }
                 });
