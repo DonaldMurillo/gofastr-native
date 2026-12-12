@@ -94,7 +94,7 @@ type runtimeSession struct {
 	watchWorker     bool
 	uncertain       bool
 	privacyRevoked  bool
-	lockedExportID  string
+	revokedExport   *revokedExport
 	restoreBaseline behavior.Values
 }
 
@@ -330,8 +330,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.ack(session, command, reply)
 	}
 	if session.closed {
-		if session.lockedExportID != "" && command.Kind == "file-result" && command.FileID == session.lockedExportID {
-			return runtime.finishLockedExport(session, command, reply)
+		if export := session.revokedExport; export != nil {
+			return export.settle(command, reply)
 		}
 		reply.Error = commandFailure("expired", "This screen instance is no longer active.")
 		return reply
@@ -902,7 +902,10 @@ func (runtime *Runtime) expire() {
 	for identifier, session := range runtime.sessions {
 		session.mu.Lock()
 		idle := session.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(session.used) > runtime.options.IdleTimeout
-		if !session.active && (idle || session.closed && session.lockedExportID == "") {
+		// A closed UIKit export can still have a provider's move in flight.
+		export := session.revokedExport
+		awaitingExport := export != nil && !export.settled && !idle
+		if !session.active && (session.closed || idle) && !awaitingExport {
 			runtime.retireSession(session)
 			delete(runtime.sessions, identifier)
 		}

@@ -18,7 +18,9 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	requireTokens(t, native, "missing file foreground/wire contract",
 		`"files/v1": "available"`, "let files: MobileFiles?", "let fileId: String?",
 		"let foreground = MobileForegroundCoordinator()", "guard !busy, !host.foreground.isActive",
-		`["kind": kind, "instance": instance, "revision": bufferRevision, "values": values]`,
+		`["kind": kind, "instance": target, "revision": privacyRevoked ? 0 : bufferRevision]`,
+		`let statusOnly = privacyRevoked || (kind == "file-result" && settlementInstance != nil && protectionReturnRoute != nil)`,
+		`if !statusOnly { fields["values"] = values }`,
 		"let chained = reply.response?.presentation != nil || reply.response?.files != nil",
 		"if !editor.dirty && response.presentation == nil && response.files == nil",
 		"fileID: reply.fileId", "self.finishCompletedForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained)")
@@ -29,10 +31,10 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	}
 	submission := native[start:end]
 	requireTokens(t, submission, "file results must write once then settle",
-		"let request = UUID().uuidString", `send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire])`,
-		"self.complete(request, foregroundID: identifier, fileRejection: rejection)",
+		"let request = UUID().uuidString", `send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire],`,
+		"self.complete(request, foregroundID: identifier, fileRejection: rejection, exportInstance: exportInstance)",
 		`response.response == nil, let error = response.error`,
-		`self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error)`)
+		`self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error,`)
 	if strings.Count(submission, `send("file-result"`) != 1 || strings.Contains(submission, "self.fileResult(identifier, result: result") {
 		t.Error("file-result must never resubmit the same outcome")
 	}

@@ -15,12 +15,13 @@ import (
 )
 
 type runtimeFiles struct {
-	id         string
-	definition FileRequest
-	resolved   bool
-	action     string
-	values     map[string]string
-	transfer   *filebridge.Transfer
+	id           string
+	definition   FileRequest
+	resolved     bool
+	action       string
+	values       map[string]string
+	transfer     *filebridge.Transfer
+	exportResult exportResult
 	// A drop imports only against the revision that admitted its action.
 	dropRevision *uint64
 }
@@ -234,6 +235,9 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
+	if pending.definition.StreamExport != nil {
+		pending.exportResult = exportResult{requestID: command.RequestID, status: outcome.Status}
+	}
 	definition, routeName := pending.definition, session.screen.Route
 	screen := runtime.actionScreen(session)
 	session.mu.Unlock()

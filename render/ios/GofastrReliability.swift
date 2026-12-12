@@ -5,8 +5,13 @@ final class MobileCommandSequencer {
         weak var operation: Operation?
     }
     private var pending: [String: Pending] = [:]
+    private weak var privacyLock: Operation?
 
-    func prepare(_ operation: Operation, kind: String, instance: String?) {
+    func prepare(_ operation: Operation, kind: String, instance: String?, afterPrivacyLock: Bool = false) {
+        if kind == "lock" { privacyLock = operation }
+        if afterPrivacyLock, let privacyLock, !privacyLock.isFinished {
+            operation.addDependency(privacyLock)
+        }
         guard kind != "watch", let instance, !instance.isEmpty else { return }
         pending = pending.filter { $0.value.operation?.isFinished == false }
         if let previous = pending[instance]?.operation { operation.addDependency(previous) }

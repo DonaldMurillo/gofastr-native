@@ -21,6 +21,7 @@ final class MobileForegroundCoordinator {
 
     func cancel(ownedBy source: UIViewController) {
         guard owner === source else { return }
+        if let task = active as? MobileFileTask, task.retireOwnerDuringPublication() { return }
         cancel()
     }
 
@@ -30,11 +31,6 @@ final class MobileForegroundCoordinator {
 
     func suspendFileStreams() {
         (active as? MobileFileTask)?.suspendForBackground()
-    }
-
-    func isPublishingExport(ownedBy source: UIViewController) -> Bool {
-        guard owner === source, let task = active as? MobileFileTask else { return false }
-        return task.isPublishingExport
     }
 
     func cancelFileStream(ownedBy source: UIViewController) {

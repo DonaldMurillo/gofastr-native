@@ -42,6 +42,8 @@ cancellation and scene backgrounding stop transfers before submission.
 A submitted result keeps its ticket through admission or settles as cancellation
 if revocation wins. On owner loss, UIKit retires the Go instance after command
 settlement. Streamed export starts reading only after folder selection.
+When a protected exporter locks during publication, its editor and ticket
+are revoked immediately, and its worker can still settle the move outcome.
 Selected paths stay in UIKit. See
 [typed file services](../files-services.md#import-multiple-files-on-uikit) and
 [UIKit typed files adapter](../../render/ios/docs/files.md).
@@ -57,8 +59,8 @@ checks cover `hello` advertisement and selective legacy downgrade of
 per-file and total byte caps, empty/over-count rejection, symlink/non-regular
 refusal, security-scoped start/stop pairing on success/failure/cancel,
 mid-stream cancellation cleanup, zero OS paths on the wire, delegate ordering
-for cancellation and owner loss, and optimized UIKit simulator object
-compilation. Interactive iOS Simulator runs, physical
+for cancellation, owner loss, and locking the publishing export owner, and
+optimized UIKit simulator object compilation. Interactive iOS Simulator runs, physical
 iOS device Files app multi-selection, iCloud/File Provider security-scoped
 bookmarks, and VoiceOver checks are **NOT RUN**.
 

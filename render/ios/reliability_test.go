@@ -122,6 +122,15 @@ final class CheckpointEvents: @unchecked Sendable {
             precondition(close.dependencies.contains { $0 === next }, "close must not release ownership ahead of a submitted checkpoint")
         }
 
+        let inFlightExport = BlockOperation {}
+        sequencer.prepare(inFlightExport, kind: "file-result", instance: "exporter")
+        let lock = BlockOperation {}
+        sequencer.prepare(lock, kind: "lock", instance: nil)
+        let lateExport = BlockOperation {}
+        sequencer.prepare(lateExport, kind: "file-result", instance: "exporter", afterPrivacyLock: true)
+        precondition(lock.dependencies.isEmpty, "privacy lock must not wait for an outstanding export")
+        precondition(lateExport.dependencies == [lock], "status-only export settlement must wait for privacy lock")
+
         var fence = MobileCheckpointFence()
         let beforeSave = fence.begin(revision: 3)
         precondition(fence.accepts(beforeSave, revision: 3, replyRevision: 3))

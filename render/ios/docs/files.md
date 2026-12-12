@@ -93,10 +93,12 @@ destination handle closes. An existing filename fails the export and is
 preserved. Cancellation before publication removes staging without publishing
 a file. Once publication begins, the worker reports whether the move succeeded,
 including if the scene suspends while the provider is finishing the move.
-If a protected screen locks during publication, Go revokes its access and accepts
-only the terminal status for that export ticket. This carries no editor values
-or file data and cannot reopen the screen or run a continuation.
-Cancelling the folder picker leaves the source unopened.
+Locking the exporting screen immediately dismisses its picker and revokes its
+editor and file ticket. If the source reached clean EOF, Go retains a bounded
+status-only settlement for that export so UIKit can report the move outcome
+using the original instance and file IDs. The retired screen sends no editor
+values and applies no continuation, announcement, or focus change. Cancelling
+the folder picker leaves the source unopened.
 
 ## Bounded inline handoff
 
@@ -122,9 +124,10 @@ The command package typechecks all bundled UIKit sources without Go bindings;
 the renderer package executes actual Swift DTO, bounded I/O, filename, export,
 permission mapping, and duplicate-callback state regressions on macOS.
 Picker delegate checks exercise suspension after a successful submission,
-owner loss before selection, and export cancellation without a source read.
-Go checks cover revocation before result admission and reuse of the window's
-foreground slot. Source contract checks guard shared foreground ownership, one-write/read-only-settle
+owner loss before selection, export cancellation without a source read, and
+locking the exporting owner after publication and before callback delivery.
+Go checks cover revocation before result admission, status-only settlement
+after privacy lock, and reuse of the window's foreground slot. Source contract checks guard shared foreground ownership, one-write/read-only-settle
 ordering, optional DTOs, and the existing system-alert delegate fix.
 
 On November 5, 2026, a fresh bound simulator build displayed the synthetic private

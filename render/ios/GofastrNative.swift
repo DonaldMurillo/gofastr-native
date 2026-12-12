@@ -236,7 +236,8 @@ final class MobileHost {
     }
 
     @discardableResult
-    func command(_ fields: [String: Any], completion: @escaping (Result<MobileReply, Error>) -> Void) -> Operation? {
+    func command(_ fields: [String: Any], afterPrivacyLock: Bool = false,
+                 completion: @escaping (Result<MobileReply, Error>) -> Void) -> Operation? {
         var payload = fields
         payload["version"] = 1
         payload["connection"] = connection
@@ -254,7 +255,8 @@ final class MobileHost {
             }
             DispatchQueue.main.async { completion(result) }
         }
-        commandSequencer.prepare(operation, kind: fields["kind"] as? String ?? "", instance: fields["instance"] as? String)
+        commandSequencer.prepare(operation, kind: fields["kind"] as? String ?? "", instance: fields["instance"] as? String,
+                                 afterPrivacyLock: afterPrivacyLock)
         (fields["kind"] as? String == "watch" ? watchWorkers : workers).addOperation(operation)
         return operation
     }
@@ -721,8 +723,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
     private var privacyRevoked = false
-    private var lockedExportSource: (instance: String, revision: Int)?
-    private var exportResultSubmitted = false
     private var ownerClosed = false
     let protectionReturnRoute: String?
     var skipRefreshOnAppear = false
@@ -1426,11 +1426,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
-        if !exportResultSubmitted, let instance, host.foreground.isPublishingExport(ownedBy: self) {
-            lockedExportSource = (instance, bufferRevision)
-        } else {
-            host.foreground.cancel(ownedBy: self)
-        }
+        host.foreground.cancel(ownedBy: self)
         suspendReads()
         pendingCheckpoint?.cancel()
         pendingCheckpoint = nil
@@ -1456,6 +1452,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.components = nil
         screen.actions = nil
         if isViewLoaded { view.subviews.forEach { $0.removeFromSuperview() } }
+        finishCheckpointDeferral(discarded: true)
     }
 
     func setNavigationInFlight(_ value: Bool) { setBusy(value) }
@@ -1992,13 +1989,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func send(_ kind: String, extra: [String: Any] = [:], completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        guard !privacyRevoked, let instance else { return }
+    private func send(_ kind: String, extra: [String: Any] = [:], exportInstance: String? = nil,
+                      completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        // A published export can settle by instance ID after its editor is revoked.
+        let settlementInstance = (kind == "file-result" || kind == "complete") ? exportInstance : nil
+        guard let target = privacyRevoked ? settlementInstance : instance else { return }
         if kind != "checkpoint" { checkpointFence.invalidate() }
-        var fields: [String: Any] = ["kind": kind, "instance": instance, "revision": bufferRevision, "values": values]
+        var fields: [String: Any] = ["kind": kind, "instance": target, "revision": privacyRevoked ? 0 : bufferRevision]
+        let statusOnly = privacyRevoked || (kind == "file-result" && settlementInstance != nil && protectionReturnRoute != nil)
+        if !statusOnly { fields["values"] = values }
         fields.merge(extra) { _, new in new }
-        host.command(fields) { [weak self] result in
-            guard self?.privacyRevoked == false else { return }
+        host.command(fields, afterPrivacyLock: privacyRevoked) { [weak self] result in
+            guard settlementInstance != nil || self?.privacyRevoked == false else { return }
             completion(result)
         }
     }
@@ -2054,38 +2056,23 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func fileResult(_ identifier: String, result: MobileFileResult, streamed: Bool, rejection: MobileFailure? = nil) {
+    private func fileResult(_ identifier: String, result: MobileFileResult, streamed: Bool,
+                            rejection: MobileFailure? = nil, exportInstance: String? = nil) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
-        setBusy(true)
-        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire]) { reply in
+        if !privacyRevoked { setBusy(true) }
+        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire],
+             exportInstance: exportInstance) { reply in
             // A definite rejection can leave the task pending. Settle it with a new
             // cancellation, without repeating the completion or its continuation.
-            if streamed, result.status == .completed, case .success(let response) = reply,
+            if !self.privacyRevoked, streamed, result.status == .completed, case .success(let response) = reply,
                response.response == nil, let error = response.error,
                error.code == "validation" || error.code == "stale" {
-                self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error)
+                self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error,
+                                exportInstance: exportInstance)
                 return
             }
-            self.complete(request, foregroundID: identifier, fileRejection: rejection)
-        }
-    }
-
-    private func streamExportResult(_ identifier: String, result: MobileFileResult) {
-        guard let source = lockedExportSource ?? instance.map({ (instance: $0, revision: bufferRevision) }) else { return }
-        lockedExportSource = nil
-        exportResultSubmitted = true
-        let request = UUID().uuidString
-        pendingCheckpoint?.cancel()
-        checkpointFence.invalidate()
-        if !privacyRevoked { setBusy(true) }
-        host.command(["kind": "file-result", "instance": source.instance, "revision": source.revision,
-                      "requestId": request, "fileId": identifier, "fileResult": result.wire]) { [self] _ in
-            if privacyRevoked {
-                finishForeground(identifier, restoreFocus: false) {}
-            } else {
-                complete(request, foregroundID: identifier)
-            }
+            self.complete(request, foregroundID: identifier, fileRejection: rejection, exportInstance: exportInstance)
         }
     }
 
@@ -2120,11 +2107,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func complete(_ request: String, foregroundID: String? = nil, remainingReads: Int = 1,
-                          fileRejection: MobileFailure? = nil, fileGeneration: Int? = nil) {
-        guard instance != nil else { return }
+                          fileRejection: MobileFailure? = nil, fileGeneration: Int? = nil, exportInstance: String? = nil) {
+        guard instance != nil || exportInstance != nil else { return }
         let fileGeneration = fileGeneration ?? host.filePresentationGeneration
-        checkpointDeferral.begin()
-        send("complete", extra: ["requestId": request]) { result in
+        if !privacyRevoked { checkpointDeferral.begin() }
+        send("complete", extra: ["requestId": request], exportInstance: exportInstance) { result in
+            if self.privacyRevoked {
+                self.finishForeground(foregroundID, restoreFocus: false) {}
+                return
+            }
             if self.ownerClosed {
                 self.finishClosedForeground(foregroundID)
                 return
@@ -2145,7 +2136,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     return
                 }
                 self.complete(request, foregroundID: foregroundID, remainingReads: remainingReads - 1,
-                              fileRejection: fileRejection, fileGeneration: fileGeneration)
+                              fileRejection: fileRejection, fileGeneration: fileGeneration, exportInstance: exportInstance)
                 return
             }
             self.editor = reply.editor
@@ -2260,13 +2251,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             setBusy(true)
-            exportResultSubmitted = false
+            let exportInstance = files.streamExport == nil ? nil : instance
             if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams, respond: { [weak self] result in
-                if files.streamExport != nil && self?.protectionReturnRoute != nil {
-                    self?.streamExportResult(fileID, result: result)
-                } else {
-                    self?.fileResult(fileID, result: result, streamed: files.isStream)
-                }
+                self?.fileResult(fileID, result: result, streamed: files.isStream, exportInstance: exportInstance)
             }) {
                 fileResult(fileID, result: MobileFileResult(status: .failed), streamed: files.isStream)
             }
