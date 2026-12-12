@@ -874,12 +874,15 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 		for capability, available := range map[string]bool{
 			"deviceinfo/v1":         uikit || profile.Name == "android" || windowsDesktop,
 			"network/v1":            uikit || windowsDesktop,
-			"text-to-speech/v1":     uikit,
+			"text-to-speech/v1":     uikit || windowsDesktop,
 			"speech-recognition/v1": false,
 		} {
 			if got := profile.Caps[capability]; (got == "available") != available {
 				t.Errorf("%s %s support = %q", profile.Name, capability, got)
 			}
+		}
+		if windowsDesktop && !slices.Equal(profile.Operations["text-to-speech/v1"], []string{"speak"}) {
+			t.Errorf("%s text-to-speech/v1 operations = %v, want [speak]", profile.Name, profile.Operations["text-to-speech/v1"])
 		}
 		if windowsDesktop && !slices.Equal(profile.Operations["network/v1"], []string{"status"}) {
 			t.Errorf("%s network/v1 operations = %v, want [status]", profile.Name, profile.Operations["network/v1"])

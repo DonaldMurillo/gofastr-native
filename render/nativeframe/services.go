@@ -10,6 +10,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -34,6 +35,8 @@ type DesktopServices struct {
 	PrintPDF func(nativeui.PrintRequest, func(nativeui.EffectStatus))
 	// RecognizeText works off the window thread and answers on it.
 	RecognizeText func(context.Context, ocr.Request, func(ocr.Result, error))
+	// SpeakText works off the window thread and answers on it.
+	SpeakText func(context.Context, speech.Request, func(nativeui.ServiceResult))
 	// ShareFiles handles requests that include documents, with the same answer contract.
 	ShareFiles func(request sharing.Request, answer func(nativeui.EffectStatus))
 	// KeepAwake enables or clears the window thread's continuous keep-awake request.
@@ -81,6 +84,9 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 	if services.RecognizeText != nil && (hello.Renderer == "gpu" || hello.Renderer == "win32") {
 		add(nativeui.CapabilityOCR, ocr.Recognize)
+	}
+	if services.SpeakText != nil && (hello.Renderer == "win32" || hello.Renderer == "gpu") {
+		add(nativeui.CapabilityTextToSpeech, string(speech.Speak))
 	}
 	if services.PrintPDF != nil {
 		add(nativeui.CapabilityPrint, nativeui.PrintPDFOperation)
@@ -280,7 +286,61 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 		c.performKeepAwake(s, *service.KeepAwake, answer)
 		return
 	}
+	if service.Speech != nil {
+		c.speakText(s, id, *service.Speech, func(outcome nativeui.ServiceResult, stale bool) {
+			if answered {
+				return
+			}
+			answered = true
+			if s.closed {
+				c.servicePending = false
+				c.finish("")
+				return
+			}
+			if stale {
+				c.settleStaleService(s, values, id, outcome)
+				return
+			}
+			c.settleService(s, values, id, outcome, false)
+		})
+		return
+	}
 	c.services.perform(service, answer)
+}
+
+func (c *Controller) settleStaleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult) {
+	s.stopCheckpoint()
+	submitted := maps.Clone(values)
+	if s.isForm() {
+		maps.Copy(submitted, s.values)
+	}
+	c.sendStaleServiceResult(s, values, submitted, id, outcome, true)
+}
+
+func (c *Controller) sendStaleServiceResult(s *session, admitted, submitted map[string]string, id string, outcome nativeui.ServiceResult, allowFallback bool) {
+	request := requestID()
+	c.send(s, "service-result", func(command *nativeui.Command) {
+		command.RequestID, command.ServiceID, command.ServiceResult, command.Values = request, id, &outcome, submitted
+	}, func(reply nativeui.Reply, err error) {
+		if s.closed {
+			c.servicePending = false
+			c.finish(c.status)
+			return
+		}
+		if allowFallback && err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code == "validation" && s.isForm() {
+			c.sendStaleServiceResult(s, admitted, maps.Clone(admitted), id, outcome, false)
+			return
+		}
+		if err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code != "pending" {
+			c.servicePending = false
+			c.finish(c.status)
+			return
+		}
+		c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(nativeui.Reply, error) {
+			c.filePending, c.servicePending = false, false
+			c.finish(c.status)
+		})
+	})
 }
 
 func (c *Controller) settleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult, keepScreen bool) {

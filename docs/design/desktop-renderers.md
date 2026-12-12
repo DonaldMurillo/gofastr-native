@@ -217,6 +217,12 @@ also advertises `ocr/v1` with `recognize`, runs recognition off the UI
 thread with a cancellable status-bar control, and preserves drafts,
 selection and focus; see
 [local text recognition](../files-services.md#local-text-recognition-on-windows).
+
+When Windows SAPI5 has an installed voice, both `win32` and Windows `gpu`
+advertise `text-to-speech/v1` with `speak` and run synthesis off the UI
+thread using `SPF_IS_NOT_XML` and `SPF_ASYNC`, purging playback on cancel,
+navigation, modal sheets, window close, or shutdown; `speech-recognition/v1`
+is not advertised. See [foreground speech](../speech.md#windows-win32-and-gpu).
 Both Win32 and Windows GPU also advertise `network/v1` with the one-shot
 `status` operation backed by the Windows Network List Manager and default
 route table (see [network status](../network-status.md)); macOS and Linux

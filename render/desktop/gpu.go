@@ -36,8 +36,10 @@ type gpuWindow struct {
 	deviceScale   dpiScale
 	layoutSize    image.Point
 	// viewWidth is the width last given to the view's resize.
-	viewWidth  int
-	firstFrame bool
+	viewWidth       int
+	visibilityKnown bool
+	windowVisible   bool
+	firstFrame      bool
 	// closing is set once the view lets the window close.
 	closing    bool
 	drag       string
@@ -321,6 +323,17 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 	return w.closing
 }
 
+func (w *gpuWindow) syncWindowVisibility(visible bool) {
+	if w.visibilityKnown && w.windowVisible == visible {
+		return
+	}
+	w.visibilityKnown = true
+	w.windowVisible = visible
+	if w.current.visibility != nil && w.current.visibility(visible) {
+		w.dirty.Store(true)
+	}
+}
+
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
@@ -351,6 +364,7 @@ func (w *gpuWindow) Update() (err error) {
 			w.dirty.Store(true)
 		}
 	}
+	w.syncWindowVisibility(ebiten.IsWindowVisible() && !ebiten.IsWindowMinimized())
 	if w.dirty.Swap(false) {
 		w.refresh()
 	}

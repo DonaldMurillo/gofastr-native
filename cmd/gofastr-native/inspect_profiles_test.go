@@ -154,7 +154,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
 		}
-		operation := regexp.MustCompile(`\b` + match[3] + `\s+(?:\w+\s+)?=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
+		operation := regexp.MustCompile(`\b` + match[3] + `(?:\s+\w+)?\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
 		capability := constants[match[1]]
 		if len(operation) != 2 || capability == "" {
 			t.Fatalf("could not resolve %s", match[0])
