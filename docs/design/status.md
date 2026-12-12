@@ -44,6 +44,8 @@ if revocation wins. On owner loss, UIKit retires the Go instance after command
 settlement. Streamed export starts reading only after folder selection.
 When a protected exporter locks during publication, its editor and ticket
 are revoked immediately, and its worker can still settle the move outcome.
+The retired export releases the screen slot and a new Files task can run
+while the old provider finishes.
 Selected paths stay in UIKit. See
 [typed file services](../files-services.md#import-multiple-files-on-uikit) and
 [UIKit typed files adapter](../../render/ios/docs/files.md).

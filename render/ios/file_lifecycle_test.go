@@ -10,6 +10,12 @@ func TestStreamedFilePickerLifecycle(t *testing.T) {
 	requireSwift(t)
 	controller := readSource(t, Sources, "GofastrFileController.swift")
 	controller = strings.Replace(controller, "import UIKit", "import Foundation\nimport UniformTypeIdentifiers", 1)
+	const exportMove = "stream.writeExport(streamExport, to: url)"
+	if strings.Count(controller, exportMove) != 1 {
+		t.Fatal("missing document picker export move")
+	}
+	controller = strings.Replace(controller, exportMove,
+		"stream.writeExport(streamExport, to: url, move: ExportMoveGate.move)", 1)
 	foreground := readSource(t, Sources, "GofastrForeground.swift")
 	before, _, found := strings.Cut(foreground, "final class MobileServiceTask")
 	if !found {
@@ -21,7 +27,7 @@ func TestStreamedFilePickerLifecycle(t *testing.T) {
 	checks := controller + "\n" + coordinator + "\n" + filePickerLifecycleChecks
 	executable := compileRunChecks(t, directory, "file-lifecycle-checks", checks,
 		"file lifecycle checks do not compile", "", sources, nil)
-	for _, scenario := range []string{"suspend", "owner", "export", "published-export", "locked-export"} {
+	for _, scenario := range []string{"suspend", "owner", "export", "published-export", "locked-export", "blocked-export"} {
 		t.Run(scenario, func(t *testing.T) {
 			if output, err := exec.CommandContext(t.Context(), executable, scenario).CombinedOutput(); err != nil {
 				t.Fatalf("file picker command lifetime regression: %v\n%s", err, output)
@@ -113,6 +119,19 @@ final class FileTicket {
             check: { _ in },
             cancel: { _ in self.lock.withLock { self.events.append("cancel") } },
             release: { _ in self.lock.withLock { self.events.append("release") } })
+    }
+}
+
+enum ExportMoveGate {
+    static let entered = DispatchSemaphore(value: 0)
+    static let resume = DispatchSemaphore(value: 0)
+
+    static func move(_ from: URL, _ to: URL) throws {
+        if to.lastPathComponent == "blocked-export.txt" {
+            entered.signal()
+            precondition(resume.wait(timeout: .now() + 10) == .success, "export provider remained blocked")
+        }
+        try FileManager.default.moveItem(at: from, to: to)
     }
 }
 
@@ -244,6 +263,46 @@ enum FilePickerLifecycleChecks {
         precondition(ticket.lifecycle == ["cancel", "release"])
     }
 
+    static func importWhileRetiredExportIsBlocked(_ file: URL, folder: URL) throws {
+        let destination = folder.appendingPathComponent("destination", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        let foreground = MobileForegroundCoordinator()
+        let exporter = UIViewController()
+        let exportTicket = FileTicket()
+        var exportStatuses: [MobileFileStatus] = []
+        let export = MobileStreamExport(name: "blocked-export.txt", mediaType: "text/plain")
+        precondition(foreground.show(MobileFiles(id: "export", streamExport: export),
+            identifier: "old", from: exporter, fileStreams: exportTicket.bridge) {
+            exportStatuses.append($0.status)
+            foreground.finish("old", restoreFocus: false) {}
+        })
+        let exportPicker = exporter.presentedViewController as! UIDocumentPickerViewController
+        (exportPicker.delegate as! MobileFileTask).documentPicker(exportPicker, didPickDocumentsAt: [destination])
+        precondition(ExportMoveGate.entered.wait(timeout: .now() + 5) == .success, "export never reached the provider move")
+        foreground.suspendFileStreams()
+        foreground.cancel(ownedBy: exporter)
+        precondition(!foreground.isActive)
+
+        let importer = UIViewController()
+        let importTicket = FileTicket()
+        let request = MobileFiles(id: "import", multiPick: MobileMultiPick(title: "Pick", extensions: [".txt"],
+            maxFiles: 2, maxBytes: 16, maxTotalBytes: 32))
+        var importStatuses: [MobileFileStatus] = []
+        precondition(foreground.show(request, identifier: "new", from: importer, fileStreams: importTicket.bridge) {
+            importStatuses.append($0.status)
+        })
+        let importPicker = importer.presentedViewController as! UIDocumentPickerViewController
+        (importPicker.delegate as! MobileFileTask).documentPicker(importPicker, didPickDocumentsAt: [file])
+        waitFor { importStatuses == [.completed] }
+        precondition(exportStatuses.isEmpty, "the new import waited for the retired provider")
+
+        ExportMoveGate.resume.signal()
+        waitFor { exportStatuses == [.completed] }
+        precondition(foreground.isActive, "the retired export finished the new Files task")
+        foreground.finish("new", restoreFocus: false) {}
+        precondition(!foreground.isActive)
+    }
+
     static func main() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -261,6 +320,8 @@ enum FilePickerLifecycleChecks {
             publishedExport(to: directory, change: .remove)
         case "locked-export":
             publishedExport(to: directory, change: .lockOwner)
+        case "blocked-export":
+            try importWhileRetiredExportIsBlocked(input, folder: directory)
         default: preconditionFailure("unknown file lifecycle case")
         }
     }
