@@ -202,12 +202,7 @@ import java.util.*;
 import java.util.function.Consumer;
 
 class GeofencesDispatchAndConnectChecks {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -464,6 +459,9 @@ class GeofencesEligibilityAndLifecycleChecks {
     static class ServicesLifecycleHarness {
         final FakeHost host = new FakeHost();
         final NoOpComponent bluetoothLE = new NoOpComponent();
+        final NoOpComponent nfc = new NoOpComponent();
+        final NoOpComponent passkeys = new NoOpComponent();
+        final NoOpComponent mediaControls = new NoOpComponent();
         final NoOpComponent documentScan = new NoOpComponent();
         final NoOpComponent speech = new NoOpComponent();
         final NoOpComponent secureStorage = new NoOpComponent();

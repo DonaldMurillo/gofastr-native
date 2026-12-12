@@ -143,6 +143,10 @@ import java.util.*;
 final class WebLinks {
     static String route(String value, List<String> hosts) { return ""; }
 }
+final class ReminderReceiver {
+    static String tapRoute(Context host, Intent intent) { throw new AssertionError("unexpected reminder tap"); }
+    static void dismissNotification(Context host, Intent intent) { throw new AssertionError("unexpected reminder dismissal"); }
+}
 
 class ActivityRouteBase extends Context {
     private final Context app;
@@ -197,14 +201,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.*;
 
-final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-final class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-final class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
-
 final class WidgetConnectHarness {
+` + androidConnectCapabilities + `
     private final int mode;
     int attempts;
     WidgetConnectHarness(int mode) { this.mode = mode; }

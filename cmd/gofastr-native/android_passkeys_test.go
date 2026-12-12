@@ -536,12 +536,6 @@ public class JSON {
         return result;
     }
 }`,
-		"MotionSensors.java":     `package dev.gofastr.nativeui; class MotionSensors { static final String CAPABILITY = "motion/v1"; }`,
-		"WindowBrightness.java":  `package dev.gofastr.nativeui; class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }`,
-		"ScreenOrientation.java": `package dev.gofastr.nativeui; class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }`,
-		"StatusBar.java":         `package dev.gofastr.nativeui; class StatusBar { static final String CAPABILITY = "status-bar/v1"; }`,
-		"StoreReview.java":       `package dev.gofastr.nativeui; class StoreReview { static final String CAPABILITY = "store-review/v1"; }`,
-		"SystemHandoff.java":     `package dev.gofastr.nativeui; class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }`,
 	}
 	for name, source := range extra {
 		sources[name] = source
@@ -602,6 +596,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class PasskeysChecks {
+` + androidConnectPeers + `
     private static final String CREATE_REQ = "{\"challenge\":\"CAFECAFECAFECAFECAFECA\",\"rp\":{\"id\":\"example.com\",\"name\":\"Example\"},"
             + "\"user\":{\"id\":\"dXNlci1jYW5hcnk\",\"name\":\"account-canary@example.com\",\"displayName\":\"Display Canary\"},"
             + "\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7}],"

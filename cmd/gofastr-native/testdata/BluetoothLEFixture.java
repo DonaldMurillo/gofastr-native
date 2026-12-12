@@ -693,7 +693,13 @@ final class GofastrActivity extends Activity {
         void resume() {}
     }
     final KeepAwake keepAwake = new KeepAwake();
-    final class Events { void motionVisibility(boolean visible) {} }
+    final class Events {
+        void motionVisibility(boolean visible) { motion = visible; }
+        void audioVisibility(boolean visible) { audio = visible; }
+        boolean motion, audio;
+    }
+    final Runnable geofenceMaintenance = this::maintainGeofences;
+    void maintainGeofences() { main.removeCallbacks(geofenceMaintenance); }
     Events events;
     final class StatusBar { void clearOverride() {} }
     final StatusBar statusBar = new StatusBar();

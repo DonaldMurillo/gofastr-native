@@ -100,6 +100,28 @@ func TestAndroidAppEventWiring(t *testing.T) {
 	}
 }
 
+// The JVM hello fixtures compile the same activity negotiation code.
+// The passkey fixture provides the real Passkeys class.
+const androidConnectPeers = `
+    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
+    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
+    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class NfcReader { static final String CAPABILITY = "nfc/v1"; }
+    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
+    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+    static class BluetoothLE {
+        static final String CAPABILITY = "bluetooth-le/v1";
+        static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
+        static final String SCAN = "scan";
+        static final String CONNECT = "connect";
+    }
+`
+
+const androidConnectCapabilities = androidConnectPeers + `
+    static class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
+`
+
 func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
@@ -110,20 +132,7 @@ func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
 import java.util.*;
 
 class AppEventHelloChecks {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class NfcReader { static final String CAPABILITY = "nfc/v1"; }
-    static class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
-    static class BluetoothLE {
-        static final String CAPABILITY = "bluetooth-le/v1";
-        static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
-        static final String SCAN = "scan";
-        static final String CONNECT = "connect";
-    }
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
