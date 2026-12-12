@@ -116,6 +116,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android photo-library save capability declaration")
 	}
 	android[photoLibraryCapability[1]] = "available"
+	clipboardSource := read("render/android/ClipboardAccess.java")
+	var clipboardOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(clipboardSource, "private static final String READ", ";"), -1) {
+		clipboardOps = append(clipboardOps, match[1])
+	}
+	if len(clipboardOps) == 0 || !strings.Contains(activity, `operations.put("clipboard/v1", clipboardModes)`) {
+		t.Fatal("could not find the Android clipboard operation declaration")
+	}
 	storeReview := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/StoreReview.java"))
 	if len(storeReview) != 2 || !strings.Contains(androidHello, "caps.put(StoreReview.CAPABILITY,") {
 		t.Fatal("could not find the Android store-review capability declaration")
@@ -227,6 +235,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[photoLibraryCapability[1]]; !slices.Equal(modes, []string{photoLibrarySave[1]}) {
 					t.Errorf("photo-library operations are %v in the profile and %v in the renderer", modes, []string{photoLibrarySave[1]})
+				}
+				if modes := profile.Operations["clipboard/v1"]; !slices.Equal(modes, clipboardOps) {
+					t.Errorf("clipboard operations are %v in the profile and %v in the renderer", modes, clipboardOps)
 				}
 			}
 			if profile.Name == "uikit" {

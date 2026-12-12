@@ -58,8 +58,13 @@ This repository holds two Go modules, tagged separately:
   row focus and selection when sections reorder. The Gallery's **Sectioned
   list** shows how a row action can move a task between sections.
 - Native Android supports explicit plain-text clipboard reads up to 64 KiB
-  from a focused screen. Gallery's **Device → Clipboard** demonstrates the
-  typed result. See [Android clipboard access](docs/android.md#clipboard).
+  and bounded PNG image clipboard reads and writes (`read-image` and
+  `write-image` under `clipboard/v1`, up to 1 MiB and 2048 pixels per side)
+  from a focused screen. Image writes stage a private `content://` URI through
+  `TransferProvider`; image reads validate PNG bytes directly or transcode
+  bounded static JPEG and WebP images to PNG. Gallery's **Device → Clipboard**
+  demonstrates the typed text result. See
+  [Android clipboard access](docs/android.md#clipboard).
 - Native Android screens can request portrait, landscape, or restoration of the
   previous [app orientation preference](docs/android.md#app-orientation).
 - Native Android screens can set light or dark status-bar icons and restore
