@@ -136,20 +136,24 @@ Go route entry as `openURL`.
 such as `URL(string: "/notes")` are also supported by `openURL`. HTTP(S), file and other
 external-service schemes, userinfo, ports, fragments, nonlocal paths, traversal,
 encoded slashes/control characters, and malformed/bounded-out input return false.
-No bootstrap domain validator is required: a synchronous, read-only backend
-render preflight checks the registered route/current screen and supported required
-capabilities before acceptance. Only this infrequent URL admission can synchronously
-enter Go; typing/filter updates never do. New destinations then use `host.open`
-and the existing authoritative draft/leave policy. A retained route/semantic draft
-reuses its controller rather than opening a second editor for the same draft.
+A synchronous, read-only backend render preflight checks the registered route and
+current screen. Once hello succeeds it also checks the screen's requirements
+against the negotiated capabilities. New destinations use `host.open` and the
+existing draft and leave policy. A retained route or semantic draft reuses its
+controller.
 
-The Bool means **validated URL admitted**, not a promise that an asynchronous
-checkpoint, fresh Go open, or OS transition finished. Later failures are reported
-without retrying writes. Malformed, unregistered, unsupported, stopped, or currently
-blocked targets return false, rather than launching another app or faking a screen.
-One validated cold-start target is queued until host negotiation/tab restoration
-finish; another URL while that slot is occupied returns false. URL handling requires
-the versioned command backend; legacy render/dispatch applications return false.
+Before hello, preflight can retain one candidate URL and its requirements without
+probing device capabilities. When negotiation and tab restoration finish, UIKit
+checks those requirements against the successful hello, then revalidates the
+current screen before opening it. A declined capability discards the candidate
+and leaves the startup destination in place.
+
+`true` accepts a URL for handling. For a cold URL, this can mean retaining a
+candidate while negotiation is pending. Checkpoint, open, and OS transitions may
+complete later. Malformed, unregistered, stopped, or currently blocked requests
+return `false`, as do requests for a capability already known to be unavailable
+and requests received while the startup slot is occupied. Both URL entry points
+require the versioned command backend.
 
 The renderer observes will-resign-active/did-enter-background to call `suspend()`,
 did-become-active to call `resume()`, and will-terminate for a best-effort checkpoint.
@@ -217,6 +221,12 @@ is deferred.
 - Evidence: `TestSectionedListAndReorderSwiftContracts` covers omitted and null headers and queries the row count, section and row for 10,000 one-row sections.
 - Next time: keep section count and indexed table lookups independent of flattened rows.
 - Status: active.
+
+### 2026-12-11 — cold links and Catalyst capability discovery
+
+- Catalyst sampling located the startup fixture timeout in `AVCaptureDevice.default(for:)` during route preflight.
+- Keep capability discovery in hello and skip camera discovery when the camera usage description is absent or a scanner fixture supplies live mode.
+- Run `TestSectionedListAndReorderSwiftContracts` for legacy and contract declines. Use `TestUIKitReorderKeepsBackOnPushedList` for the pushed navigation item and `TestScannerSwiftContract` for the camera probe guard.
 
 ### 2026-11-05 — component and restoration maintenance
 - Scope: UIKit components/navigation.

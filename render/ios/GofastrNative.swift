@@ -146,11 +146,14 @@ struct MobileReply: Decodable {
     }
 }
 extension MobileResponse {
-    static func routeScreen(from encoded: String, available: Set<String>) -> MobileScreen? {
+    static func routeScreen(from encoded: String, available: Set<String>?) -> MobileScreen? {
         guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
               response.version == 1, let screen = response.screen, response.navigation == nil,
-              response.presentation == nil, response.files == nil, response.service == nil, response.share == nil,
-              (screen.requires ?? []).allSatisfy({ available.contains($0.capability) }) else { return nil }
+              response.presentation == nil, response.files == nil, response.service == nil,
+              response.share == nil else { return nil }
+        if let available, (screen.requires ?? []).contains(where: { !available.contains($0.capability) }) {
+            return nil
+        }
         return screen
     }
 
@@ -167,6 +170,21 @@ extension MobileResponse {
             return MobileFailure(code: "unsupported", message: "Device services require a versioned mobile command backend.", fields: nil)
         }
         return nil
+    }
+}
+
+struct MobilePendingRoute {
+    private let route: String
+    private let requirements: Set<String>
+
+    init(route: String, screen: MobileScreen) {
+        self.route = route
+        requirements = Set((screen.requires ?? []).map(\.capability))
+    }
+
+    func routeIfSupported(by negotiatedCapabilities: Set<String>?) -> String? {
+        guard let negotiatedCapabilities, requirements.isSubset(of: negotiatedCapabilities) else { return nil }
+        return route
     }
 }
 
@@ -187,7 +205,7 @@ final class MobileHost {
     }()
     private var connection = ""
     private var appEvents = false
-    private var negotiatedCapabilities: Set<String>?
+    private(set) var negotiatedCapabilities: Set<String>?
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -267,8 +285,9 @@ final class MobileHost {
         negotiatedCapabilities?.contains(capability) ?? (backend.command == nil)
     }
 
-    func routeScreen(_ route: String) -> MobileScreen? {
-        let available = negotiatedCapabilities ?? Set(advertisedCapabilities.filter { $0.value == "available" }.keys)
+    func routeScreen(_ route: String, duringStartup: Bool) -> MobileScreen? {
+        let available = negotiatedCapabilities
+        guard available != nil || duringStartup else { return nil }
         return queue.sync {
             guard let encoded = try? backend.render(route, "{}") else { return nil }
             return MobileResponse.routeScreen(from: encoded, available: available)
@@ -363,7 +382,7 @@ public final class GofastrNativeRenderer {
     private let startOutcome = StartOutcome()
     private var starting = true
     private var stopped = false
-    private var queuedRoutes: [String] = []
+    private var pendingStartupRoute: MobilePendingRoute?
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var checkpointBatches: [UUID: MobileCheckpointBatch] = [:]
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -477,7 +496,7 @@ public final class GofastrNativeRenderer {
 
     private func openLocalRoute(_ route: String) -> Bool {
         guard Thread.isMainThread else { return DispatchQueue.main.sync { self.openLocalRoute(route) } }
-        guard !stopped, window != nil, host.backend.command != nil, queuedRoutes.isEmpty else { return false }
+        guard !stopped, window != nil, host.backend.command != nil, pendingStartupRoute == nil else { return false }
         if !starting {
             if let tabs = window?.rootViewController as? MobileTabController {
                 guard tabs.canOpenRoute else { return false }
@@ -486,8 +505,8 @@ public final class GofastrNativeRenderer {
                       !screen.navigationBlocked, screen.presentedViewController == nil else { return false }
             } else { return false }
         }
-        guard let target = host.routeScreen(route) else { return false }
-        if starting { queuedRoutes.append(route) }
+        guard let target = host.routeScreen(route, duringStartup: starting) else { return false }
+        if starting { pendingStartupRoute = MobilePendingRoute(route: route, screen: target) }
         else { openRoute(route, draftKey: target.form?.draft?.key) }
         return true
     }
@@ -603,9 +622,11 @@ public final class GofastrNativeRenderer {
 
     private func finishStartup() {
         starting = false
-        let route = queuedRoutes.last
-        queuedRoutes.removeAll()
-        if let target = route { _ = openLocalRoute(target) }
+        let pending = pendingStartupRoute
+        pendingStartupRoute = nil
+        if let route = pending?.routeIfSupported(by: host.negotiatedCapabilities) {
+            _ = openLocalRoute(route)
+        }
     }
 
     private func openRoute(_ route: String, draftKey: String?) {
@@ -670,7 +691,7 @@ public final class GofastrNativeRenderer {
         retainedScreens.forEach { $0.suspendReads() }
         expireCheckpoints()
         host.foreground.cancel()
-        queuedRoutes.removeAll()
+        pendingStartupRoute = nil
         lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         lifecycleObservers.removeAll()
         host.closeAppEvents()

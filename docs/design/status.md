@@ -689,8 +689,9 @@ non-empty sections in its inset-grouped table with plain-text Dynamic Type
 headers (`.header` VoiceOver trait, omitting empty section headers), preserves
 flat lists when no sections are declared, and keeps selection, row actions,
 and scroll anchors across sections and refreshes. UIKit `hello` selectively
-downgrades `sectioned-list/v1` when an older Go runtime rejects it. Win32 uses
-native list-view groups. Windows GPU exposes read-only heading nodes and
+downgrades `sectioned-list/v1` when an older Go runtime rejects it. A pending
+cold link opens only when the negotiated capabilities satisfy its requirements.
+Win32 uses native list-view groups. Windows GPU exposes read-only heading nodes and
 scrolls the keyed row controls with their headers. Both desktop renderers keep
 selection and focus on the same row when sections reorder. Win32 offers row
 actions in a context menu. Windows GPU offers them next to the row. See the
