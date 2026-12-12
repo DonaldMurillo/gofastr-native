@@ -9,6 +9,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"golang.org/x/sys/windows"
 )
@@ -91,6 +92,18 @@ func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui
 		title = "Importing files"
 		copyFile = func() nativeui.EffectStatus {
 			return hostfiles.TransferMultiImport(id, paths, w.dataDir, *pick)
+		}
+	} else if pick := request.FolderPick; pick != nil {
+		focus = focused()
+		choose := w.chooseFolder
+		if choose == nil {
+			choose = winhost.ChooseFolder
+		}
+		var folderPath string
+		folderPath, status = choose(owner, request)
+		title = "Importing folder"
+		copyFile = func() nativeui.EffectStatus {
+			return winhost.TransferFolderImport(id, folderPath, w.dataDir, *pick)
 		}
 	} else {
 		if path == "" {

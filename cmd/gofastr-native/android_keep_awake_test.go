@@ -49,12 +49,12 @@ func TestAndroidKeepAwakeWiring(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		supported := profile.Caps["keep-awake/v1"] == "available"
 		operations := profile.Operations["keep-awake/v1"]
-		if profile.Renderer == "android" {
+		if profile.Renderer == "android" || profile.Name == "win32" || profile.Name == "windows-gpu" {
 			if !supported || len(operations) != 1 || operations[0] != keepawake.Set {
-				t.Errorf("Android inspect profile lacks keep-awake set: %+v", profile)
+				t.Errorf("%s inspect profile lacks keep-awake set: %+v", profile.Name, profile)
 			}
 		} else if supported || len(operations) != 0 {
-			t.Errorf("%s inspect profile advertises Android keep-awake", profile.Name)
+			t.Errorf("%s inspect profile advertises keep-awake", profile.Name)
 		}
 	}
 	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", nativeApp(t).forAndroid(34))

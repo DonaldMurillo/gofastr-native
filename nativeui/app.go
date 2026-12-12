@@ -255,6 +255,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: media controls require a non-committing action")
 		}
 	}
+	if result.Files != nil && result.Files.FolderPick != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: folder import requires a non-committing action")
+		}
+	}
 	form := screen.Form
 	if previous != nil {
 		form = previous.Form
@@ -390,6 +396,15 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 			}
 			frozen, scan := *result.Files, *result.Files.DocumentScan
 			frozen.DocumentScan = &scan
+			response.Files = &frozen
+		}
+		if result.Files.FolderPick != nil {
+			if !explicitAction || result.Saved != nil || result.ClearDraft {
+				return Response{}, errors.New("nativeui: folder import requires an explicit action that preserves the screen and editor")
+			}
+			frozen, pick := *result.Files, *result.Files.FolderPick
+			pick.Extensions = slices.Clone(pick.Extensions)
+			frozen.FolderPick = &pick
 			response.Files = &frozen
 		}
 		if result.Files.Extension != nil {

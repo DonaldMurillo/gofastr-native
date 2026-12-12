@@ -43,6 +43,10 @@ func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.Desk
 			withOwner(func(hwnd uintptr) { ok = openURL(hwnd, url) })
 			return ok
 		},
+		KeepAwake:         NewKeepAwakeGroup().Bind(withOwner),
+		ReadDeviceInfo:    readDeviceInfoSnapshot,
+		ReadDeviceBattery: readDeviceBatterySnapshot,
+		ReadDeviceLocale:  readDeviceLocaleSnapshot,
 	}
 	if format := clipboardPNGFormat(); format != 0 {
 		clipboard := windowsPNGClipboard(format)

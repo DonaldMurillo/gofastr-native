@@ -34,10 +34,75 @@
     icon.append(svg);
     return icon;
   };
+  const isSecureField = field => field?.dataset?.gfwSecure === 'true' || field?.getAttribute?.('data-gfw-secure') === 'true';
+  const numberInputMode = range => {
+    if (!range || typeof range !== 'object') return 'decimal';
+    const min = Number(range.min), max = Number(range.max);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return 'decimal';
+    if (min === max && Number.isInteger(min) && min >= 0) return 'numeric';
+    const step = Number(range.step);
+    if (Number.isInteger(step) && step >= 1 && Number.isInteger(min) && Number.isInteger(max) && min >= 0) return 'numeric';
+    return 'decimal';
+  };
+  const snapSlider = (raw, min, max, step) => {
+    const low = Number(min), high = Number(max), increment = Number(step);
+    if (!Number.isInteger(low) || !Number.isInteger(high) || !Number.isInteger(increment) || increment < 1 || low >= high) {
+      return String(raw ?? '');
+    }
+    let numeric = Number(raw);
+    if (!Number.isFinite(numeric)) numeric = low;
+    const clamped = Math.min(high, Math.max(low, numeric));
+    let snapped = low + Math.round((clamped - low) / increment) * increment;
+    if (snapped < low) snapped = low;
+    if (snapped > high) snapped = low + Math.floor((high - low) / increment) * increment;
+    return String(snapped);
+  };
+  const syncSlider = field => {
+    if (!field || field.type !== 'range') return '';
+    const snapped = snapSlider(field.value, field.getAttribute?.('min'), field.getAttribute?.('max'), field.getAttribute?.('step'));
+    if (field.value !== snapped) field.value = snapped;
+    field.setAttribute?.('aria-valuetext', snapped);
+    const key = field.dataset?.gfwField;
+    const container = field.closest?.('.gfw-field') || field.closest?.('[data-gfw-screen]') || field.parentElement;
+    const output = key && container?.querySelector?.(`[data-gfw-slider-output="${key}"]`);
+    if (output) {
+      output.textContent = snapped;
+      if ('value' in output) output.value = snapped;
+    }
+    return snapped;
+  };
+  const setSecureVisibility = (field, toggle, visible) => {
+    if (!field) return false;
+    const reveal = !!visible && !field.disabled;
+    field.setAttribute?.('type', reveal ? 'text' : 'password');
+    if (toggle) {
+      const label = toggle.dataset?.gfwSecureLabel || 'text';
+      toggle.setAttribute?.('aria-pressed', String(reveal));
+      toggle.textContent = reveal ? 'Hide' : 'Show';
+      toggle.setAttribute?.('aria-label', (reveal ? 'Hide ' : 'Show ') + label);
+    }
+    return reveal;
+  };
+  const remaskSecureFields = (root, clear = false) => {
+    if (!root?.querySelectorAll) return;
+    for (const field of root.querySelectorAll('[data-gfw-secure="true"]')) {
+      const key = field.dataset?.gfwField;
+      const toggle = key ? Array.from(root.querySelectorAll('[data-gfw-secure-toggle]')).find(item => item.dataset?.gfwSecureToggle === key) : null;
+      setSecureVisibility(field, toggle, false);
+      if (clear) {
+        field.value = '';
+        field.setAttribute?.('value', '');
+      }
+    }
+  };
   const fieldValue = (field, defaults = false) => {
     if (field.type === 'checkbox') {
       if (defaults) return field.dataset.gfwInitial ?? String(!!field.defaultChecked);
       return field.checked ? 'true' : field.dataset.gfwOptionalEmpty === 'true' ? '' : 'false';
+    }
+    if (field.type === 'range') {
+      const raw = defaults ? field.defaultValue : field.value;
+      return snapSlider(raw, field.getAttribute?.('min'), field.getAttribute?.('max'), field.getAttribute?.('step'));
     }
     if (defaults && field.tagName === 'SELECT') {
       return Array.from(field.options).find(option => option.defaultSelected)?.value ?? field.options[0]?.value ?? '';
@@ -60,13 +125,24 @@
   };
   const setField = (field, value) => {
     if (field.disabled) return;
+    if (isSecureField(field)) {
+      if (value === '') {
+        field.value = '';
+        field.setAttribute?.('value', '');
+      }
+      return;
+    }
     if (field.type === 'checkbox') {
       field.checked = value === 'true';
       field.dataset.gfwOptionalEmpty = String(value === '');
+    } else if (field.type === 'range') {
+      const snapped = snapSlider(value, field.getAttribute?.('min'), field.getAttribute?.('max'), field.getAttribute?.('step'));
+      if (field.value !== snapped) field.value = snapped;
+      syncSlider(field);
     } else if (field.value !== value) field.value = value;
   };
-  const serialize = (fields, marker = 'gfwField', visibleOnly = false, defaults = false) => Object.fromEntries(
-    Array.from(fields).filter(field => !visibleOnly || field.type !== 'hidden')
+  const serialize = (fields, marker = 'gfwField', visibleOnly = false, defaults = false, includeSecure = false) => Object.fromEntries(
+    Array.from(fields).filter(field => (!visibleOnly || field.type !== 'hidden') && (includeSecure || !isSecureField(field)))
       .map(field => [field.dataset[marker], fieldValue(field, defaults)]));
 
   const matchRoutePath = (routePath, segments) => {
@@ -74,8 +150,9 @@
     return expected.length === segments.length && expected.every((segment, index) =>
       segment.startsWith('{') && segment.endsWith('}') ? segments[index] !== '' : segment === segments[index]);
   };
-  const actionTarget = (route, actionId, rowId) => '/_mobile/actions?' + new URLSearchParams(
-    rowId === undefined ? { route, action: actionId } : { route, action: actionId, row: rowId });
+  const actionTarget = (route, actionId, rowId, extra) => '/_mobile/actions?' + new URLSearchParams({
+    route, action: actionId, ...(rowId === undefined ? {} : { row: rowId }), ...(extra || {}),
+  });
   const localRoute = (config, destination, base) => {
     if (typeof destination !== 'string' || destination.length > 4096 || !destination.startsWith('/') ||
         destination.startsWith('//') || /[\\#\u0000-\u0020\u007f]/.test(destination)) return null;
@@ -90,6 +167,85 @@
     return matched ? parsed.pathname + parsed.search : null;
   };
 
+  const listRows = list => {
+    if (!list) return [];
+    if (Array.isArray(list.sections) && list.sections.length) {
+      return list.sections.flatMap(section => Array.isArray(section?.rows) ? section.rows : []);
+    }
+    return Array.isArray(list.rows) ? list.rows : [];
+  };
+  const gridColumns = grid => Math.max(1, Math.min(6, Math.trunc(Number(grid?.columns) || 1)));
+  const moveNeighbor = (list, rowId, offset) => {
+    if (!list?.reorderAction || !rowId || (offset !== -1 && offset !== 1) || list.grid || (Array.isArray(list.sections) && list.sections.length)) return '';
+    const rows = Array.isArray(list.rows) ? list.rows : [];
+    const index = rows.findIndex(row => row?.id === rowId && !row.disabled);
+    if (index < 0) return '';
+    const neighbor = rows[index + offset];
+    return neighbor && !neighbor.disabled ? neighbor.id : '';
+  };
+  const utf8Encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+  const compareUTF8 = (left, right) => {
+    const aText = String(left ?? '');
+    const bText = String(right ?? '');
+    if (aText === bText) return 0;
+    if (utf8Encoder) {
+      const a = utf8Encoder.encode(aText);
+      const b = utf8Encoder.encode(bText);
+      const limit = Math.min(a.length, b.length);
+      for (let i = 0; i < limit; i++) {
+        if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+      }
+      return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
+    }
+    return aText < bText ? -1 : 1;
+  };
+  const parseInt64 = value => {
+    try { return BigInt(String(value ?? '').trim()); } catch (_) { return 0n; }
+  };
+  const canSortTable = (table, columnId) => {
+    if (!table || !columnId || !Array.isArray(table.columns)) return false;
+    return table.columns.some(column => column?.id === columnId && (column.sort === 'text' || column.sort === 'integer'));
+  };
+  const initialTableOrder = table => {
+    const column = table?.order?.column || '';
+    if (column && canSortTable(table, column)) return { column, descending: !!table.order.descending };
+    return { column: '', descending: false };
+  };
+  const nextTableOrder = (table, currentOrder, columnId) => {
+    if (!canSortTable(table, columnId)) return null;
+    return { column: columnId, descending: currentOrder?.column === columnId && !currentOrder?.descending };
+  };
+  const reconcileTableOrder = (table, previousOrder) => {
+    if (!previousOrder) return initialTableOrder(table);
+    if (!previousOrder.column) return { column: '', descending: false };
+    if (canSortTable(table, previousOrder.column)) return { column: previousOrder.column, descending: !!previousOrder.descending };
+    return initialTableOrder(table);
+  };
+  const reconcileTableSelection = (table, selected) => reconcile(selected, Array.isArray(table?.rows) ? table.rows : [], 1);
+  const sortTableRows = (table, order) => {
+    const rows = Array.isArray(table?.rows) ? table.rows : [];
+    const columns = Array.isArray(table?.columns) ? table.columns : [];
+    const colIndex = order?.column ? columns.findIndex(col => col?.id === order.column && (col.sort === 'text' || col.sort === 'integer')) : -1;
+    if (colIndex < 0) return rows.slice();
+    const numeric = columns[colIndex].sort === 'integer';
+    const indexed = rows.map((row, index) => ({ row, index }));
+    indexed.sort((left, right) => {
+      const a = order.descending ? right.row : left.row;
+      const b = order.descending ? left.row : right.row;
+      const av = Array.isArray(a.cells) ? a.cells[colIndex] ?? '' : '';
+      const bv = Array.isArray(b.cells) ? b.cells[colIndex] ?? '' : '';
+      let delta = 0;
+      if (numeric) {
+        const x = parseInt64(av);
+        const y = parseInt64(bv);
+        delta = x < y ? -1 : x > y ? 1 : 0;
+      } else {
+        delta = compareUTF8(av, bv);
+      }
+      return delta !== 0 ? delta : left.index - right.index;
+    });
+    return indexed.map(item => item.row);
+  };
   const reconcile = (selected, rows, maximum = 0) => {
     const allowed = new Set((Array.isArray(rows) ? rows : []).filter(row => !row.disabled).map(row => row.id));
     const identifiers = Array.from(new Set((Array.isArray(selected) ? selected : []).filter(identifier => typeof identifier === 'string' && allowed.has(identifier))));
@@ -104,11 +260,14 @@
     if (list.selection) destination.searchParams.delete(list.selection.key);
     return destination.pathname + destination.search;
   };
-  const listValues = (config, original, filters, selected) => {
+  const listValues = (config, original, filters, selected, tableSelected) => {
     const result = { ...original, ...filters };
     if (config.list?.selection) {
       const selection = config.list.selection;
-      result[selection.key] = JSON.stringify(reconcile(selected, config.list.rows, selection.maximum));
+      result[selection.key] = JSON.stringify(reconcile(selected, listRows(config.list), selection.maximum));
+    }
+    if (config.table?.selection) {
+      result[config.table.selection.key] = JSON.stringify(reconcileTableSelection(config.table, tableSelected ?? selected));
     }
     return result;
   };
@@ -174,7 +333,10 @@
     return side.length ? { kind: 'menu', side: gesture.side } : { kind: 'cancel' };
   };
 
-  const api = { element, decodeBase64, encodeBase64, matchRoutePath, actionTarget, fileIcon, matchedParts, fieldValue, setField, serialize, localRoute,
+  const api = { element, decodeBase64, encodeBase64, matchRoutePath, actionTarget, fileIcon, matchedParts,
+    isSecureField, numberInputMode, snapSlider, syncSlider, setSecureVisibility, remaskSecureFields,
+    fieldValue, setField, serialize, localRoute,
+    listRows, gridColumns, moveNeighbor, compareUTF8, canSortTable, initialTableOrder, nextTableOrder, reconcileTableOrder, reconcileTableSelection, sortTableRows,
     reconcile, queryRoute, listValues, collectionIdentity, tabSignature, emptyMetadata, restoreMetadata, metadataKey,
     gestureStart, gestureMove, gestureEnd };
   if (typeof module === 'object' && module.exports) module.exports = api;

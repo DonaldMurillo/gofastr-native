@@ -166,24 +166,33 @@ func NewRuntime(app *App, options RuntimeOptions) (*Runtime, error) {
 
 // CommandJSON is the bounded gomobile boundary for built-in screen services.
 func (runtime *Runtime) CommandJSON(ctx context.Context, encoded string) (string, error) {
+	reply, err := runtime.HandleJSON(ctx, encoded)
+	if err != nil {
+		return "", err
+	}
+	result, err := json.Marshal(reply)
+	return string(result), err
+}
+
+// HandleJSON validates and executes a wire command for adapters that compose
+// their own presentation with the reply.
+func (runtime *Runtime) HandleJSON(ctx context.Context, encoded string) (Reply, error) {
 	if len(encoded) > 8<<20 {
 		runtime.emitInvalid(time.Now())
-		return "", errors.New("nativeui: command is too large")
+		return Reply{}, errors.New("nativeui: command is too large")
 	}
 	var command Command
 	decoder := json.NewDecoder(strings.NewReader(encoded))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&command); err != nil {
 		runtime.emitInvalid(time.Now())
-		return "", errors.New("nativeui: invalid command")
+		return Reply{}, errors.New("nativeui: invalid command")
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		runtime.emitInvalid(time.Now())
-		return "", errors.New("nativeui: expected one command")
+		return Reply{}, errors.New("nativeui: expected one command")
 	}
-	reply := runtime.Handle(ctx, command)
-	result, err := json.Marshal(reply)
-	return string(result), err
+	return runtime.Handle(ctx, command), nil
 }
 
 // Handle executes one local command. Repeated action IDs never execute twice
@@ -242,12 +251,15 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Connection = runtimeID()
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		android := contract.Renderer == "android"
+		androidOrWebView := android || contract.Renderer == "webview"
+		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
 		if !reply.AppEvents || !android {
 			if operations := contract.Operations[CapabilityDeviceInfo]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
 					return operation == deviceinfo.ObserveBattery || operation == deviceinfo.ObserveThermal ||
 						operation == deviceinfo.ObserveLocale ||
-						(!android && (operation == string(deviceinfo.ReadThermal) || operation == string(deviceinfo.ReadLocale)))
+						(!androidOrWebView && operation == string(deviceinfo.ReadThermal)) ||
+						(!localeRead && operation == string(deviceinfo.ReadLocale))
 				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityDeviceInfo)
@@ -350,7 +362,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		runtime.lockConnection(command.Connection)
 		return reply
 	}
-	if command.Kind == "open" {
+	if command.Kind == "open" || command.Kind == "open-collection" {
 		return runtime.open(ctx, command, connection.contract, reply)
 	}
 	if command.Kind == "disconnect" {
@@ -401,7 +413,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
-	if command.Kind == "render-media" {
+	if command.Kind == "render-media" || command.Kind == "render-screen" {
 		// Read presentation data without replacing the editor instance,
 		// checkpointing its inputs, or taking ownership of its draft.
 		route, query := session.screen.Route, authorizedQuery(session.screen)
@@ -409,11 +421,19 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		screen, err := runtime.app.Render(ctx, route, query)
 		session.mu.Lock()
 		if session.closed || session.screen.Route != route || !runtime.ownsDraft(session) {
-			reply.Error = commandFailure("stale", "This screen changed while its attachments were refreshed.")
+			reply.Error = commandFailure("stale", "This screen changed while it was refreshed.")
 		} else if err != nil {
 			reply.Error = runtime.fail(ctx, err)
 		} else if err := connection.contract.Check(screen.Requires); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
+		} else if command.Kind == "render-screen" {
+			// A refresh can discover a new editor without opening it or
+			// exposing its fields before the renderer navigates.
+			if screen.Form != nil {
+				reply.Screen = &Screen{Route: screen.Route, Form: &Form{}}
+			} else {
+				reply.Screen = &screen
+			}
 		} else {
 			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}
@@ -484,6 +504,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 }
 
 func (runtime *Runtime) open(ctx context.Context, command Command, contract Contract, reply Reply) Reply {
+	collectionOnly := command.Kind == "open-collection"
 	runtime.mu.Lock()
 	privacyGeneration := runtime.privacyGeneration
 	runtime.mu.Unlock()
@@ -495,6 +516,16 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	if err := contract.Check(screen.Requires); err != nil {
 		runtime.noteRefused(ctx, contract, screen.Requires)
 		reply.Error = commandFailure("unsupported", err.Error())
+		return reply
+	}
+	if collectionOnly && (screen.List == nil || screen.Form != nil) {
+		// The renderer can navigate to the route after accepting the read.
+		// A collection read never creates an editor or claims its draft.
+		reply.Instance = ""
+		reply.Screen = &Screen{Route: screen.Route}
+		if screen.Form != nil {
+			reply.Screen.Form = &Form{}
+		}
 		return reply
 	}
 	reply.Instance = runtimeID()
@@ -537,6 +568,15 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		}
 	}
 	runtime.sessions[reply.Instance] = session
+	reply.Screen, reply.Editor = &screen, runtime.editorState(session)
+	if screen.Live != nil {
+		reply.DataVersion = screen.Live.Version
+	}
+	if collectionOnly {
+		// A pending collection read leaves other sessions active. The client
+		// closes either the old instance on commit or the unused replacement.
+		return reply
+	}
 	for id, previous := range runtime.sessions {
 		if previous == session {
 			continue
@@ -550,10 +590,6 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 			previous.watchRetired = true
 		}
 		previous.mu.Unlock()
-	}
-	reply.Screen, reply.Editor = &screen, runtime.editorState(session)
-	if screen.Live != nil {
-		reply.DataVersion = screen.Live.Version
 	}
 	return reply
 }

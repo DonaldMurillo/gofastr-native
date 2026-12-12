@@ -146,12 +146,32 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
-	maps.Copy(webview, dictionaryFacts(block(read("render/webview/services.js"), "const fallbackCapabilities =", "const serviceDefinitions =")))
+	webviewServices := read("render/webview/services.js")
+	maps.Copy(webview, dictionaryFacts(block(webviewServices, "const fallbackCapabilities =", "const serviceDefinitions =")))
 	files := regexp.MustCompile(`capability: '(available|fallback|unavailable)'`).FindStringSubmatch(read("render/webview/files.js"))
 	if len(files) != 2 {
 		t.Fatal("could not find the WebView file adapter capability")
 	}
 	webview["files/v1"] = files[1]
+	androidWebView := maps.Clone(webview)
+	androidWebViewOperations := make(map[string][]string)
+	androidCatalog := block(webviewServices, "const snapshotKinds =", "const androidBridged =")
+	operationEntry := regexp.MustCompile(`(?:'([a-z-]+)'|([a-z-]+)):\s*'[a-z-]+'`)
+	for _, match := range regexp.MustCompile(`capability: '([a-z-]+/v1)', operations: \{([^}]+)\}`).FindAllStringSubmatch(androidCatalog, -1) {
+		for _, operation := range operationEntry.FindAllStringSubmatch(match[2], -1) {
+			androidWebViewOperations[match[1]] = append(androidWebViewOperations[match[1]], operation[1]+operation[2])
+		}
+		androidWebView[match[1]] = "available"
+	}
+	androidServices := block(read("mobilehost/android/WebViewServices.java"), "private JSONObject capabilities()", "private boolean available(")
+	androidCapabilities := regexp.MustCompile(`"([a-z-]+/v1)"\s*,`)
+	var javaCapabilities []string
+	for _, match := range androidCapabilities.FindAllStringSubmatch(androidServices, -1) {
+		javaCapabilities = append(javaCapabilities, match[1])
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(javaCapabilities)), slices.Sorted(maps.Keys(androidWebViewOperations))) {
+		t.Fatalf("Android WebView Java advertises %v, JavaScript expects %v", javaCapabilities, slices.Sorted(maps.Keys(androidWebViewOperations)))
+	}
 
 	appkit := read("render/macos/GofastrMac.swift")
 	appkitOperations := make(map[string][]string)
@@ -161,7 +181,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		}
 	}
 	declarations := map[string]map[string]string{
-		"android": android, "uikit": ios, "webview": webview,
+		"android": android, "uikit": ios, "webview": webview, "android-webview": androidWebView,
 		"appkit": dictionaryFacts(block(appkit, "let capabilities = [", "]")),
 	}
 	constants := make(map[string]string)
@@ -169,23 +189,31 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		constants[match[1]] = match[2]
 	}
 	windowsOperations := make(map[string][]string)
-	windowsGPUOperations := make(map[string][]string)
-	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (\w+)\.(\w+)\)`)
+	fileHello := block(read("render/nativeframe/controller.go"), "if _, ok := c.surface.(StreamFileSurface)", "if surface, ok :=")
+	fileOperations := map[string]string{
+		"FileStreamOperation": nativeui.FileStreamOperation, "FileDropOperation": nativeui.FileDropOperation,
+		"FileMultiImportOperation": nativeui.FileMultiImportOperation, "FileFolderImportOperation": nativeui.FileFolderImportOperation,
+	}
+	for _, match := range regexp.MustCompile(`nativeui\.(File\w+Operation)`).FindAllStringSubmatch(fileHello, -1) {
+		operation, ok := fileOperations[match[1]]
+		if !ok {
+			t.Fatalf("unexpected desktop file operation %s", match[1])
+		}
+		capability := string(nativeui.CapabilityFiles)
+		windowsOperations[capability] = append(windowsOperations[capability], operation)
+	}
+	serviceOps := regexp.MustCompile(`add\(nativeui\.(Capability\w+), (?:string\()?(\w+)\.(\w+)\)?\)`)
 	for _, match := range serviceOps.FindAllStringSubmatch(read("render/nativeframe/services.go"), -1) {
 		sourcePath := "device/" + match[2] + "/" + match[2] + ".go"
-		operations := windowsOperations
 		if match[2] == "nativeui" && match[3] == "PrintPDFOperation" {
 			sourcePath = "nativeui/print.go"
-		} else if match[1] == "CapabilityOCR" {
-			// OCR is Windows GPU only; both Windows renderers print.
-			operations = windowsGPUOperations
 		}
-		operation := regexp.MustCompile(`\b` + match[3] + `\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
+		operation := regexp.MustCompile(`\b` + match[3] + `(?:\s+\w+)?\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read(sourcePath))
 		capability := constants[match[1]]
 		if len(operation) != 2 || capability == "" {
 			t.Fatalf("could not resolve %s", match[0])
 		}
-		operations[capability] = append(operations[capability], operation[1])
+		windowsOperations[capability] = append(windowsOperations[capability], operation[1])
 	}
 	for renderer, file := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
 		caps := block(read("render/"+file), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
@@ -200,8 +228,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
-	maps.Copy(windowsGPUOperations, windowsOperations)
-	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsGPUOperations}
+	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsOperations}
 	for renderer, operations := range desktopOperations {
 		for capability := range operations {
 			declarations[renderer][capability] = "available"
@@ -259,6 +286,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 			}
 			if declared, ok := desktopOperations[profile.Name]; ok && !maps.EqualFunc(profile.Operations, declared, slices.Equal[[]string]) {
 				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, declared)
+			}
+			if profile.Name == "android-webview" && !maps.EqualFunc(profile.Operations, androidWebViewOperations, slices.Equal[[]string]) {
+				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, androidWebViewOperations)
 			}
 			if profile.Name == "appkit" && !maps.EqualFunc(profile.Operations, appkitOperations, slices.Equal[[]string]) {
 				t.Errorf("operations are %v in the profile and %v in the renderer", profile.Operations, appkitOperations)
