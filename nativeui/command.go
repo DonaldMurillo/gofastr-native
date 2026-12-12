@@ -45,6 +45,10 @@ type Command struct {
 	// FileDrop marks an action started by an incoming drop. The selected
 	// path stays with the renderer and the file uses the stream continuation.
 	FileDrop bool `json:"fileDrop,omitempty"`
+
+	// ServiceClosing allows GTK to settle an observed desktop service result
+	// with the admitted values when invalid editor values would block close.
+	ServiceClosing bool `json:"serviceClosing,omitempty"`
 }
 
 // EditorState is the renderer-facing result of shared Go editor policy.

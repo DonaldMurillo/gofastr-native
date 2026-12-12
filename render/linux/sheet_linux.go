@@ -14,11 +14,12 @@ import "reflect"
 //
 // Escape, Dismiss and the window's close request all close the sheet
 // through the controller, which asks first when the sheet's form has
-// unsaved changes. Alt+Left goes back within the sheet, and Ctrl+F
-// focuses its search entry.
+// unsaved changes. Alt+Left goes back within the sheet. Ctrl+F focuses
+// its search entry when the screen leaves the chord unclaimed.
 
 // sheetWindow is the sheet on screen.
 type sheetWindow struct {
+	id                                  uint64
 	win, back, dismiss, actions, status uintptr
 	backAction                          uintptr
 	// primary is the suggested action's button, or 0.
@@ -32,7 +33,14 @@ type sheetWindow struct {
 func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
+			w.teardownPane(ws.pane)
 			w.sheet = nil
+			if w.services != nil {
+				w.services.cancelOwner(ws.win)
+			}
+			if w.files != nil {
+				w.files.ownerLost(fileOwner{sheet: true, id: ws.id})
+			}
 			gtkWindowDestroy(ws.win)
 			gtkWindowPresent(w.win)
 		}
@@ -84,8 +92,12 @@ func (w *window) openSheet() bool {
 	gtkAccessibleUpdateFlag(win, accessibleModal, 1, -1)
 	gtkWindowSetDefaultSize(win, 560, 560)
 	connect(win, "close-request", onDialogClose, closeSheet)
+	connect(win, "hide", onWindowHide, 0)
+	connect(win, "notify::is-active", onWindowActive, 0)
+	connect(win, "destroy", onDestroy, destroySheet)
 
-	ws := &sheetWindow{win: win}
+	w.nextSheetID++
+	ws := &sheetWindow{id: w.nextSheetID, win: win}
 	header := gtkHeaderBarNew()
 	// Dismiss and Escape close the sheet, so it has no close button.
 	gtkHeaderBarSetShowTitleButtons(header, false)
@@ -108,15 +120,17 @@ func (w *window) openSheet() bool {
 	gActionMapAddAction(group, ws.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
+	rowAction := gSimpleActionNew("row-action", stringType)
 	gVariantTypeFree(stringType)
 	connect(run, "activate", onAction, actionSheetRun)
 	gActionMapAddAction(group, run)
+	connect(rowAction, "activate", onAction, actionSheetRowAction)
+	gActionMapAddAction(group, rowAction)
 	gtkWidgetInsertActionGroup(win, "win", group)
 	gObjectUnref(group)
 
-	// Alt+Left and Ctrl+F before the focused widget sees them; Escape
-	// after it, so a popover, a drop-down or the search entry takes it
-	// first.
+	// Capture Back and Find. Handle Escape after the focused widget,
+	// giving popovers and the search entry first chance at it.
 	early := gtkShortcutControllerNew()
 	gtkEventControllerSetPropagationPhase(early, phaseCapture)
 	addShortcut(early, "<Alt>Left", shortcutSheetBack)
@@ -125,6 +139,11 @@ func (w *window) openSheet() bool {
 	late := gtkShortcutControllerNew()
 	addShortcut(late, "Escape", shortcutSheetEscape)
 	gtkWidgetAddController(win, late)
+
+	keys := gtkEventControllerKeyNew()
+	gtkEventControllerSetPropagationPhase(keys, phaseBubble)
+	connect(keys, "key-pressed", onKeyPressed, paneSheet)
+	gtkWidgetAddController(win, keys)
 
 	outer := gtkBoxNew(orientationVertical, 0)
 	ws.pane = &pane{index: paneSheet, box: gtkBoxNew(orientationVertical, 12)}
