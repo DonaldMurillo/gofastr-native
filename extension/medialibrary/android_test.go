@@ -79,9 +79,27 @@ public class Bundle extends HashMap<String, Object> {
 `),
 		writeStub("android/os/CancellationSignal.java", `package android.os;
 public final class CancellationSignal {
+    public interface OnCancelListener { void onCancel(); }
     private volatile boolean canceled;
-    public void cancel() { canceled = true; }
+    private OnCancelListener listener;
+    public void cancel() {
+        OnCancelListener notify;
+        synchronized (this) {
+            if (canceled) return;
+            canceled = true;
+            notify = listener;
+        }
+        if (notify != null) notify.onCancel();
+    }
     public boolean isCanceled() { return canceled; }
+    public void setOnCancelListener(OnCancelListener listener) {
+        boolean notify;
+        synchronized (this) {
+            this.listener = listener;
+            notify = canceled;
+        }
+        if (notify && listener != null) listener.onCancel();
+    }
 }
 `),
 		writeStub("android/os/OperationCanceledException.java", `package android.os;
@@ -537,6 +555,7 @@ public final class Extensions {
 		"ExistingBehavior", "MinimumAPIThumbnail", "PermissionGroups", "NarrowingDuringReads",
 		"SelectedPermissionGroups", "QueuedSelectedAlbums", "QueuedSelectedItems", "QueuedSelectedThumbnail",
 		"FinalSelectedAlbums", "FinalSelectedItems", "FinalSelectedThumbnail", "FinalSelectedVerificationTimeout",
+		"InFlightVerificationTimeouts",
 		"FinishingQueuedAlbums", "FinishingQueuedItems", "FinishingQueuedThumbnail",
 		"PauseQueuedAlbums", "PauseQueuedItems", "PauseQueuedThumbnail", "PauseQueuedPicker",
 		"SelectedPermissionQueriesOnWorker", "SelectedPublicationQueriesOnWorker",
