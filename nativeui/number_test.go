@@ -202,3 +202,65 @@ func TestNumberFieldRuntimeDraftAndNegotiation(t *testing.T) {
 		t.Fatalf("settled values: %+v", reply)
 	}
 }
+
+func TestUIKitNumberPreviewSettlesWithRawDraft(t *testing.T) {
+	var received string
+	app, err := nativeui.New("/amount", nativeui.Route{Path: "/amount",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			screen := numberForm()
+			screen.Actions = []nativeui.Action{{ID: "preview", Label: "Preview"}}
+			return screen, nil
+		},
+		Actions: map[string]nativeui.Handle{"preview": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+			received = request.Values["offset"]
+			return nativeui.Result{Announcement: "Preview ready"}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := behavior.NewFileDraftStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(cmd nativeui.Command) nativeui.Reply {
+		t.Helper()
+		cmd.Version = nativeui.ProtocolVersion
+		reply := runtime.Handle(t.Context(), cmd)
+		if reply.Error != nil {
+			t.Fatalf("%s: %v", cmd.Kind, reply.Error)
+		}
+		return reply
+	}
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+			nativeui.CapabilityDrafts: nativeui.SupportAvailable, nativeui.CapabilityNumberField: nativeui.SupportAvailable,
+		}}})
+	open := nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/amount"}
+	editor := send(open)
+	raw := map[string]string{"offset": "1,5", "scale": "0"}
+	command := nativeui.Command{Kind: "checkpoint", Connection: hello.Connection, Instance: editor.Instance, Revision: 1, Values: raw}
+	if snap := send(command).Editor; snap == nil || !snap.DraftStored || snap.Values["offset"] != "1,5" {
+		t.Fatalf("checkpoint did not preserve raw text: %+v", snap)
+	}
+	command.Kind, command.Action, command.RequestID = "action", "preview", "preview"
+	command.Values = map[string]string{"offset": "1.5", "scale": "0"}
+	send(command)
+	if received != "1.5" {
+		t.Fatalf("handler received %q", received)
+	}
+	command.Kind, command.Values = "complete", raw
+	if settled := send(command).Editor; settled == nil || !settled.Dirty || settled.Values["offset"] != "1,5" {
+		t.Fatalf("non-committing preview rewrote the draft: %+v", settled)
+	}
+	command.Kind, command.Values = "close", nil
+	send(command)
+	if reopened := send(open).Editor; reopened == nil || !reopened.Restored || reopened.Values["offset"] != "1,5" {
+		t.Fatalf("reopening did not restore entered text: %+v", reopened)
+	}
+}

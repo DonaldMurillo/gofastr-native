@@ -810,7 +810,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidAppear(animated)
         liveVisible = true
         startWatch()
-        startProgressWatch()
+        if screen.progress != nil && readFailed { refreshProgress() }
+        else { startProgressWatch() }
         MobileNotificationRouter.shared.flush()
         host.navigationChanged?()
     }
@@ -1543,6 +1544,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.activate(screen.components ?? [])
         liveReadRecovery.reset()
         if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+        else if screen.progress != nil && readFailed { refreshProgress() }
         else {
             startWatch()
             startProgressWatch()
@@ -1856,7 +1858,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func refreshProgress() {
-        guard !privacyRevoked, screen.progress != nil else { return }
+        guard !privacyRevoked, !busy, !host.foreground.isActive, screen.progress != nil else { return }
         let current = revision
         if screen.form == nil, let currentInstance = instance {
             guard !listLoading else { return }
@@ -1868,11 +1870,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     return
                 }
                 self.listLoading = false
-                defer { self.startProgressWatch() }
                 guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else {
                     host.closeStale(result)
+                    self.readFailed = true
+                    self.status.text = "Progress could not be refreshed."
                     return
                 }
+                if self.readFailed { self.status.text = nil }
+                self.readFailed = false
                 self.send("close") { _ in }
                 self.instance = reply.instance
                 self.screen = model
@@ -1888,6 +1893,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.attachmentList?.update(model.attachments ?? [])
                 self.componentViews?.reconcile(model.components ?? [])
                 self.applyChrome()
+                self.startProgressWatch()
             }
             return
         }
@@ -2060,12 +2066,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private typealias NumberSubmission = [String: (raw: String, canonical: String)]
 
-    private func formSubmission() -> (values: [String: String], numbers: NumberSubmission) {
+    private func formSubmission(locale: Locale = .current) -> (values: [String: String], numbers: NumberSubmission) {
         var submitted = values
         var numbers: NumberSubmission = [:]
         for field in fields where field.disabled != true && field.readOnly != true && actionValues[field.key] == nil {
             guard let number = inputs[field.key] as? MobileNumberTextField, let raw = submitted[field.key] else { continue }
-            let canonical = number.wireValue()
+            let canonical = number.wireValue(locale: locale)
             if raw != canonical {
                 numbers[field.key] = (raw, canonical)
                 submitted[field.key] = canonical
@@ -2196,14 +2202,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    func perform(_ action: String, extraValues: [String: String] = [:]) {
+    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current) {
         guard !navigationBlocked, !listLoading, presentedViewController == nil else { return }
         cancelWatch()
         actionValues = extraValues
         pendingSearch?.cancel()
         revision += 1
         setBusy(true)
-        let (submitted, numbers) = formSubmission()
+        let (submitted, numbers) = formSubmission(locale: numberLocale)
+        let committingNumbers = screen.actions?.first(where: { $0.id == action })?.commit == true ? numbers : [:]
         let secureSnapshot = secureStore.snapshotForAction()
         let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)
         if instance != nil {
@@ -2212,7 +2219,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             send("action", extra: ["requestId": request, "action": action, "values": submissionValues]) { [weak self] result in
                 guard let self else { return }
                 guard case .success(let reply) = result else {
-                    self.complete(request, secureSnapshot: secureSnapshot, numbers: numbers)
+                    self.complete(request, secureSnapshot: secureSnapshot, numbers: committingNumbers)
                     return
                 }
                 if let error = reply.error, reply.response == nil {
@@ -2226,7 +2233,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if reply.acceptsSecureSubmission {
                     self.clearAcceptedSecureFields(secureSnapshot)
                 }
-                self.complete(request, numbers: numbers)
+                self.complete(request, numbers: reply.editor?.pending == true ? numbers : committingNumbers)
             }
             return
         }
@@ -2294,7 +2301,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
-        let (submitted, numbers) = formSubmission()
+        let (submitted, _) = formSubmission()
         send("respond", extra: ["requestId": request, "presentationId": presentationID, "choice": choice, "selected": selected, "values": submitted]) { [weak self] result in
             guard let self else { return }
             if case .success(let reply) = result, let error = reply.error, reply.response == nil {
@@ -2302,7 +2309,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if error.code == "validation" || error.code == "stale" {
                     self.host.foreground.reject(presentationID, message: self.failureMessage(error, editor: reply.editor))
                 } else if error.code == "unknown" || error.code == "internal" || error.code == "pending" {
-                    self.complete(request, foregroundID: presentationID, numbers: numbers)
+                    self.complete(request, foregroundID: presentationID)
                 } else {
                     self.finishForeground(presentationID) {
                         self.setBusy(false)
@@ -2311,7 +2318,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
-            self.complete(request, foregroundID: presentationID, numbers: numbers)
+            self.complete(request, foregroundID: presentationID)
         }
     }
 
@@ -2319,19 +2326,19 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
-        let (submitted, numbers) = formSubmission()
+        let (submitted, _) = formSubmission()
         send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted]) { [weak self] _ in
-            self?.complete(request, foregroundID: identifier, numbers: numbers)
+            self?.complete(request, foregroundID: identifier)
         }
     }
 
-    private func serviceResult(_ identifier: String, result: MobileServiceResult) {
+    private func serviceResult(_ identifier: String, result: MobileServiceResult, commits: Bool) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
         let (submitted, numbers) = formSubmission()
         send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted]) { [weak self] _ in
-            self?.complete(request, foregroundID: identifier, numbers: numbers)
+            self?.complete(request, foregroundID: identifier, numbers: commits ? numbers : [:])
         }
     }
 
@@ -2499,8 +2506,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             setBusy(true)
             if !host.foreground.show(service, identifier: serviceID, from: self, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
-            }, respond: { [weak self] result in self?.serviceResult(serviceID, result: result) }) {
-                serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."))
+            }, respond: { [weak self] result in self?.serviceResult(serviceID, result: result, commits: service.commit == true) }) {
+                serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."), commits: service.commit == true)
             }
             return
         }

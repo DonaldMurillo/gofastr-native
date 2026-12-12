@@ -252,13 +252,13 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`var progress: MobileProgress?`,
 			`retainedScreens.forEach { $0.remaskSecureFields() }`,
 			`clearSecureFields()`, `remaskSecureFields()`, `clearAcceptedSecureFields(secureSnapshot)`,
-			`for field in fields where !field.isSecureText`, `let canonical = number.wireValue()`,
+			`for field in fields where !field.isSecureText`, `let canonical = number.wireValue(locale: locale)`,
 			`secureStore.stripSecure(from:`,
 			`let secureSnapshot = secureStore.snapshotForAction()`,
 			`let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)`,
 			`send("action", extra: ["requestId": request, "action": action, "values": submissionValues])`,
 			`if reply.acceptsSecureSubmission`,
-			`self.complete(request, secureSnapshot: secureSnapshot, numbers: numbers)`,
+			`self.complete(request, secureSnapshot: secureSnapshot, numbers: committingNumbers)`,
 			`if let secureSnapshot, reply.acceptsSecureSubmission`,
 			`MobileNumberTextField(field`, `MobileSecureTextControl(field)`, `MobileSliderControl(field)`, `MobileProgressView()`,
 			`slider.configure(field, enabled: field.disabled != true && !modalOrBusy)`,
@@ -632,13 +632,16 @@ private final class FormBackend {
 private final class ProgressBackend {
     private let lock = NSLock()
     private var watching: [String] = []
-    private var opened = false
+    private var opened = 0
     private var closed = false
+    let failsOpen: Bool
     let deliverOldWatch = DispatchSemaphore(value: 0)
     let deliverNewInstance = DispatchSemaphore(value: 0)
 
     var watchedInstances: [String] { lock.withLock { watching } }
-    var isOpening: Bool { lock.withLock { opened } }
+    init(failsOpen: Bool = false) { self.failsOpen = failsOpen }
+    var openAttempts: Int { lock.withLock { opened } }
+    var isOpening: Bool { openAttempts > 0 }
     var retiredOldInstance: Bool { lock.withLock { closed } }
 
     func command(_ wire: String) throws -> String {
@@ -650,6 +653,7 @@ private final class ProgressBackend {
                 watching.append(instance)
                 return watching.count == 1
             }
+            if failsOpen { return #"{"version":1,"changed":true,"dataVersion":"stale"}"# }
             if first {
                 precondition(deliverOldWatch.wait(timeout: .now() + 10) == .success)
                 return #"{"version":1,"changed":true,"dataVersion":"stale"}"#
@@ -658,7 +662,8 @@ private final class ProgressBackend {
         case "action", "complete":
             return #"{"version":1,"revision":0,"response":{"version":1}}"#
         case "open":
-            lock.withLock { opened = true }
+            lock.withLock { opened += 1 }
+            if failsOpen { return #"{"version":1,"error":{"code":"busy","message":"Too many open screens."}}"# }
             precondition(deliverNewInstance.wait(timeout: .now() + 10) == .success)
             return #"{"version":1,"instance":"new","screen":{"route":"/progress","title":"New progress","progress":{"label":"Copy","value":2,"max":4},"live":{"version":"two"}}}"#
         case "close":
@@ -679,7 +684,11 @@ private final class NumberBackend {
     func command(_ wire: String) throws -> String {
         let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
         let kind = request["kind"] as! String
-        lock.withLock { stored[kind] = (request["values"] as? [String: String])?["amount"] }
+        let amount = (request["values"] as? [String: String])?["amount"]
+        lock.withLock { stored[kind] = amount }
+        if kind == "complete" || kind == "action" && amount == "1.5" {
+            return #"{"version":1,"revision":0,"response":{"version":1}}"#
+        }
         return #"{"version":1,"error":{"code":"validation","message":"Enter a decimal number."}}"#
     }
 }
@@ -718,7 +727,7 @@ enum FormSettlementChecks {
         let reply = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
             {"version":1,"instance":"number","screen":{"route":"/number","title":"Amount",
              "form":{"fields":[{"key":"amount","label":"Amount","kind":"number","value":"","number":{"min":0,"max":5}}]},
-             "actions":[{"id":"save","label":"Save","primary":true,"commit":true}]}}
+             "actions":[{"id":"save","label":"Save","primary":true,"commit":true},{"id":"preview","label":"Preview"}]}}
             """#.utf8))
         let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
         controller.loadViewIfNeeded()
@@ -729,6 +738,12 @@ enum FormSettlementChecks {
         control.text = "1.234,5"
         controller.perform("save")
         wait("Malformed text did not reach Go unchanged") { wire.amount(for: "action") == "1.234,5" }
+        wait("The rejected action did not return to editing") { !controller.navigationBlocked }
+        control.text = "1,5"
+        controller.perform("preview", numberLocale: Locale(identifier: "fr_FR"))
+        wait("The preview did not settle") { wire.amount(for: "complete") != nil }
+        precondition(wire.amount(for: "action") == "1.5", "The handler must receive the canonical value")
+        precondition(wire.amount(for: "complete") == "1,5", "A non-committing preview must settle with the raw draft")
     }
 
     static func checkProgressWatchReplacement() throws {
@@ -759,9 +774,35 @@ enum FormSettlementChecks {
         precondition(wire.watchedInstances == ["old", "new"], "A watch restarted on the retiring instance")
     }
 
+    static func checkFailedProgressWatch() throws {
+        let wire = ProgressBackend(failsOpen: true)
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/progress" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: wire.command))
+        let reply = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"old","screen":{"route":"/progress","title":"Progress",
+             "progress":{"label":"Copy","value":1,"max":4},"live":{"version":"one"}}}
+            """#.utf8))
+        let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+        controller.loadViewIfNeeded()
+        func findStatus(in view: UIView) -> UILabel? {
+            if let label = view as? UILabel, label.accessibilityIdentifier == "native.status" { return label }
+            return view.subviews.lazy.compactMap { findStatus(in: $0) }.first
+        }
+        let status = findStatus(in: controller.view)!
+        controller.viewDidAppear(false)
+        controller.startProgressWatch(applicationActive: true)
+        wait("The failed progress refresh was not reported") { status.text == "Progress could not be refreshed." }
+        controller.startProgressWatch(applicationActive: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        precondition(wire.openAttempts == 1 && wire.watchedInstances == ["old"],
+                     "A failed reopen must pause the old watch")
+    }
+
     static func main() throws {
         try checkNumberDraft()
         try checkProgressWatchReplacement()
+        try checkFailedProgressWatch()
         for outcome in FormBackend.Outcome.allCases {
             let wire = FormBackend(outcome)
             let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/editor" },
