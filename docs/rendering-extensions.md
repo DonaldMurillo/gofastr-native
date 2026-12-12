@@ -1,12 +1,16 @@
 # Go-authored rendering extensions
 
-Rendering extensions let an imported Go library own a screen piece on UIKit and
-mobile WebView. They also work as the entire content of a screen; core navigation,
+Rendering extensions let an imported Go library own a screen piece on UIKit,
+native Android and mobile WebView. They also work as the entire content of a screen; core navigation,
 toolbar actions, authorization and editor behavior remain shared. They are not a
 new application template language, remotely loaded plugins, or universal widgets
 for desktop, canvas or TUI.
 
 ## Application code
+
+The [standalone chart module](../examples/customcomponent/README.md) shows
+how a Go-only app selects a UIKit and Android component, updates it and
+handles a point selection through a typed Go detail route.
 
 Notes registers the acquisition and rendering libraries once:
 
@@ -81,7 +85,7 @@ custom component write events and service result types are not silently implied.
   data. No asset paths or source code are in a component snapshot.
 - Explicitly register the definition with `nativeui.NewWithExtensions`. Static
   import/discovery packages code; it does not grant runtime permission.
-- Publish bundled WebView metadata at library package init with
+- For libraries with a WebView adapter, publish its metadata at package init with
   `webassets.Register(Definition())`, before GoFastr seals its host manifest.
 - Compile ordinary Swift and Java sources unchanged; the CLI generates only a
   factory catalog. File, component and service adapters have separate

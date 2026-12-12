@@ -1,0 +1,117 @@
+Minimal view, JSON and adapter surfaces for ChartTest.
+--- Context.java
+package android.content;
+public class Context {}
+--- Paint.java
+package android.graphics;
+public class Paint {
+    public static final int ANTI_ALIAS_FLAG = 1;
+    public Paint(int flags) {}
+    public void setColor(int color) {}
+    public void setAlpha(int alpha) {}
+}
+--- Canvas.java
+package android.graphics;
+public class Canvas {
+    public final java.util.List<Float> widths = new java.util.ArrayList<>();
+    public void drawRoundRect(float l, float t, float r, float b, float x, float y, Paint p) { widths.add(r-l); }
+}
+--- Gravity.java
+package android.view;
+public class Gravity { public static final int START = 1, CENTER_VERTICAL = 2; }
+--- View.java
+package android.view;
+import android.content.Context;
+public class View {
+    private Object tag;
+    private java.util.function.Consumer<View> listener;
+    private final Context context;
+    public View(Context context) { this.context = context; }
+    public Context getContext() { return context; }
+    public Object getTag() { return tag; }
+    public void setTag(Object tag) { this.tag = tag; }
+    public void setOnClickListener(java.util.function.Consumer<View> l) { listener = l; }
+    public void performClick() { if (listener != null) listener.accept(this); }
+}
+--- LinearLayout.java
+package android.widget;
+import android.view.View;
+public class LinearLayout extends View {
+    public static final int VERTICAL = 1;
+    private final java.util.List<View> rows = new java.util.ArrayList<>();
+    public LinearLayout(android.content.Context c) { super(c); }
+    public void setOrientation(int value) {}
+    public View getChildAt(int i) { return i < rows.size() ? rows.get(i) : null; }
+    public int getChildCount() { return rows.size(); }
+    public void addView(View row, int i) { rows.add(i, row); }
+    public void removeViewAt(int i) { rows.remove(i); }
+}
+--- Button.java
+package android.widget;
+import android.graphics.Canvas;
+public class Button extends android.view.View {
+    public static final int LAYOUT_DIRECTION_RTL = 1;
+    public String text;
+    public int minHeight;
+    public Button(android.content.Context c) { super(c); }
+    public void setText(String value) { text = value; }
+    public void setMinHeight(int height) { minHeight = height; }
+    public void setAllCaps(boolean value) {}
+    public void setSingleLine(boolean value) {}
+    public void setGravity(int gravity) {}
+    public void setPaddingRelative(int l, int t, int r, int b) {}
+    public void invalidate() {}
+    public int getWidth() { return 132; }
+    public int getHeight() { return minHeight; }
+    public int getPaddingLeft() { return 16; }
+    public int getPaddingRight() { return 16; }
+    public int getLayoutDirection() { return 0; }
+    public int getCurrentTextColor() { return 0; }
+    public void draw(Canvas c) { onDraw(c); }
+    protected void onDraw(Canvas c) {}
+    public static class Resources {
+        public float density = 1;
+        public Resources getDisplayMetrics() { return this; }
+    }
+    public Resources getResources() { return new Resources(); }
+}
+--- JSONObject.java
+package org.json;
+public class JSONObject {
+    private final java.util.Map<String,Object> data = new java.util.HashMap<>();
+    public JSONObject put(String key, Object value) { data.put(key,value); return this; }
+    public String getString(String key) { return (String) data.get(key); }
+    public int getInt(String key) { return (int) data.get(key); }
+    public JSONArray getJSONArray(String key) { return (JSONArray) data.get(key); }
+}
+--- JSONArray.java
+package org.json;
+public class JSONArray {
+    private final JSONObject[] points;
+    public JSONArray(JSONObject[] points) { this.points = points; }
+    public int length() { return points.length; }
+    public JSONObject getJSONObject(int i) { return points[i]; }
+}
+--- JSONException.java
+package org.json;
+public class JSONException extends Exception {}
+--- ExtensionHost.java
+package dev.gofastr.nativeui;
+public interface ExtensionHost { android.content.Context activity(); }
+--- Extensions.java
+package dev.gofastr.nativeui;
+import java.util.function.Consumer;
+import org.json.JSONObject;
+public class Extensions {
+    public interface ComponentFactory {
+        java.util.Map<String,String> capabilities(ExtensionHost host);
+        Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws Exception;
+    }
+    public interface Component {
+        android.view.View view();
+        void update(JSONObject payload, Consumer<String> emit) throws Exception;
+        void suspend();
+        void resume();
+        void dispose();
+    }
+}

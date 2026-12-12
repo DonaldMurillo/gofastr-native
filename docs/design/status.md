@@ -18,6 +18,17 @@ and the [implementation log](agent-notes.md).
   such as [file import](../files-services.md#import-multiple-files); a
   renderer name alone does not guarantee a picker or provider.
 
+## Independent native chart
+
+The [Trail rides module](../../examples/customcomponent/README.md) provides
+an interactive UIKit and native Android chart through the existing API 2
+component factories. Selection uses declared navigation keys. The Go-only
+demo changes weeks and reuses the same chart ID. Both platform catalogs
+include the library sources. Local checks covered the Android build,
+Go protocol and JVM lifecycle tests. Swift compilation, simulator and
+emulator interaction, screen readers, physical devices and device performance
+were NOT RUN locally.
+
 ## iOS push inbox
 
 iOS native apps can opt into `push/v1` with `--push` for explicit APNs
