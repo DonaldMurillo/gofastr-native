@@ -2,10 +2,12 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"debug/elf"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"io/fs"
 	"os"
@@ -18,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // The Android build never touches Gradle or Android Studio. It drives the
@@ -454,14 +458,32 @@ func launchAndroid(r *runner, sdk androidSDK, serial, id string) error {
 
 func screenshotAndroid(r *runner, sdk androidSDK, serial, path string, wait time.Duration) error {
 	r.sleep(wait, "for the first page")
-	png, err := r.outputBytes("take a screenshot", nil, sdk.adb, "-s", serial, "exec-out", "screencap", "-p")
+	data, err := r.outputBytes("take a screenshot", nil, sdk.adb, "-s", serial, "exec-out", "screencap", "-p")
 	if err != nil {
 		return err
 	}
-	if !r.dryRun && len(png) == 0 {
-		return fmt.Errorf("adb returned an empty screenshot from %s. Check the connection with adb devices", serial)
-	}
-	return r.do("write "+path, func() error { return writeOwnerOnly(path, png) })
+	return r.do("write "+path, func() error {
+		src := bytes.NewReader(data)
+		if _, err := png.Decode(src); err != nil {
+			return fmt.Errorf("invalid PNG screenshot from %s: %w", serial, err)
+		}
+		if src.Len() != 0 {
+			return fmt.Errorf("invalid PNG screenshot from %s: trailing data", serial)
+		}
+		f, err := os.CreateTemp(filepath.Dir(path), ".screenshot-*.tmp")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		return os.Rename(f.Name(), path)
+	})
 }
 
 func androidLogArgs(serial string, options ...string) []string {
@@ -479,16 +501,29 @@ func androidRunning(r *runner, sdk androidSDK, serial string, a app, phone bool)
 	}
 }
 
+// Bound discovery separately from device probes and installation.
+func (r *runner) listAndroidDevices(adb, step, placeholder string, startServer bool) (string, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, adbProbeTimeout)
+	defer cancel()
+	list := *r
+	list.ctx = ctx
+	if startServer {
+		list.tolerate("start the adb server", adb, "start-server")
+	}
+	out, err := list.output(step, placeholder, adb, "devices")
+	r.step = list.step
+	return out, err
+}
+
 // androidDevice returns the serial of a running device or emulator,
 // booting an AVD when none is attached. With phone set (--platform
 // android-device) it returns only a physical device and never boots one.
 func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, error) {
-	r.tolerate("start the adb server", sdk.adb, "start-server")
 	step := "list attached devices"
 	if phone {
 		step = "select an attached phone for android-device"
 	}
-	listing, err := r.output(step, "", sdk.adb, "devices")
+	listing, err := r.listAndroidDevices(sdk.adb, step, "", true)
 	if err != nil {
 		return "", err
 	}
@@ -497,25 +532,21 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 			return firstNonEmpty(want, "<phone-serial>"), nil
 		}
 		devices := parseADBDeviceStates(listing)
-		markVirtualDevices(devices, sdk.adb, r.quietOutput)
+		markVirtualDevices(devices, want, sdk.adb, r.adbProbe)
 		return pickAndroidPhone(devices, want)
 	}
-	if !r.dryRun {
+	if !r.dryRun && want != "" {
 		for _, d := range parseADBDeviceStates(listing) {
-			if d.serial == want && !d.ready() {
+			if d.serial != want {
+				continue
+			}
+			if !d.ready() {
 				return "", fmt.Errorf("device %s is %s: %s", want, d.state, androidStateFix(d))
 			}
+			return want, nil
 		}
 	}
 	serials := parseADBDevices(listing)
-	if !r.dryRun && want != "" {
-		if slices.Contains(serials, want) {
-			return want, nil
-		}
-		if strings.HasPrefix(want, "emulator-") || strings.Contains(want, ":") || strings.Contains(want, "._adb-tls-connect.") {
-			return "", fmt.Errorf("requested adb device %q is not attached", want)
-		}
-	}
 	if want == "" && len(serials) == 0 && !r.dryRun {
 		// A phone adb cannot use is skipped for an emulator: say why.
 		for _, d := range parseADBDeviceStates(listing) {
@@ -533,11 +564,14 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 		}
 		for _, s := range serials {
 			if strings.HasPrefix(s, "emulator-") {
-				if name, err := r.quietOutput(sdk.adb, "-s", s, "emu", "avd", "name"); err == nil && consoleAVDName(name) == want {
+				if name, err := r.adbProbe(sdk.adb, "-s", s, "emu", "avd", "name"); err == nil && consoleAVDName(name) == want {
 					return s, nil
 				}
 			}
 		}
+	}
+	if !r.dryRun && (strings.HasPrefix(want, "emulator-") || devicekit.AndroidNetworkSerial(want)) {
+		return "", fmt.Errorf("requested adb device %q is not attached", want)
 	}
 	avd := want
 	if avd == "" {
@@ -587,7 +621,7 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 			time.Sleep(2 * time.Second)
 		}
 	}
-	listing, err = r.output("find the emulator's serial", "emulator-5554", sdk.adb, "devices")
+	listing, err = r.listAndroidDevices(sdk.adb, "find the emulator's serial", "emulator-5554", false)
 	if err != nil {
 		return "", err
 	}

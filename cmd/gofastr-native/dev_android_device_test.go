@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,7 +85,7 @@ func TestDevAndroidDevicePinErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sdk, _ := fakeAndroidSDK(t)
-			log := fakeADB(t, sdk, tc.listing, nil, "", 0)
+			log := fakeADB(t, sdk, tc.listing, map[string]string{devUSB: "\n\nqcom\n", "OTHER": "\n\nqcom\n"}, "", 0)
 			var out bytes.Buffer
 			s := devSession{platform: "android-emu", phone: true, device: tc.want, out: &out}
 			err := s.pinTarget(&runner{ctx: t.Context(), out: &out})
@@ -97,6 +99,86 @@ func TestDevAndroidDevicePinErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDevAndroidDeviceRejectsUnverifiedPhone(t *testing.T) {
+	for _, serial := range []string{devUSB, devIP, devMDNS} {
+		for _, tc := range []struct {
+			name  string
+			props map[string]string
+		}{
+			{"exit 1", nil},
+			{"empty", map[string]string{serial: ""}},
+			{"single line", map[string]string{serial: "ranchu\n"}},
+			{"truncated hardware", map[string]string{serial: "\n\nran"}},
+		} {
+			t.Run(serial+"/"+tc.name, func(t *testing.T) {
+				root, _ := fakeAndroidSDK(t)
+				log := fakeADB(t, root, "emulator-5554\tdevice\n"+serial+"\tdevice\n", tc.props, "Success\n", 0)
+				var out bytes.Buffer
+				r := &runner{ctx: t.Context(), out: &out}
+				s := devSession{ctx: r.ctx, out: r.out, platform: "android-emu", phone: true, device: serial, checkpoint: true}
+				check := func(stage string, err error) {
+					t.Helper()
+					if err == nil || !strings.Contains(err.Error(), "unverified") || errors.Is(err, errStopDev) {
+						t.Errorf("%s: expected recoverable verification error, got %v", stage, err)
+					}
+				}
+				err := s.pinTarget(r)
+				check("pin", err)
+				if s.serial != "" {
+					t.Errorf("pinned %q", s.serial)
+				}
+				advice := map[string]string{devUSB: "USB debugging", devIP: "adb connect " + devIP, devMDNS: "Wireless debugging"}
+				if err == nil || !strings.Contains(err.Error(), advice[serial]) || serial == devUSB && strings.Contains(err.Error(), "Wireless") {
+					t.Errorf("unexpected recovery advice for %s: %v", serial, err)
+				}
+				// Simulate a previously verified serial losing its connection.
+				s.sdk.adb, s.serial = filepath.Join(root, "platform-tools", "adb"), serial
+				check("initial install", s.installAndroid(r.ctx, r, "Notes.apk"))
+				s.launched = true
+				check("reload", s.installAndroid(r.ctx, r, "Notes.apk"))
+				calls := readLog(t, log)
+				if strings.Count(calls, "-s "+serial+" shell "+devicekit.EmulatorProbe) != 3 ||
+					strings.Contains(calls, "am start") || strings.Contains(calls, " install ") || strings.Contains(calls, "emu avd") {
+					t.Errorf("expected only verification before HOME, install and launch:\n%s", calls)
+				}
+			})
+		}
+	}
+}
+
+func TestDevAndroidDeviceStalledProbe(t *testing.T) {
+	root, _ := fakeAndroidSDK(t)
+	listing := devIP + "\tdevice\n" + devUSB + "\tdevice\n"
+	ready := map[string]string{devUSB: "\r\n\r\nqcom\r\n"}
+	var out bytes.Buffer
+	s := devSession{ctx: t.Context(), out: &out, platform: "android-emu", phone: true, device: devUSB, launched: true, checkpoint: true}
+	ctx, cancel := context.WithTimeout(s.ctx, 7*time.Second)
+	defer cancel()
+	r := &runner{ctx: ctx, out: &out, env: []string{"FAKE_ADB_STALL_SERIAL=" + devIP}}
+	log := fakeADB(t, root, listing, ready, "Success\n", 0)
+	if err := s.pinTarget(r); err != nil {
+		t.Fatalf("pin: %v\n%s", err, readLog(t, log))
+	}
+	if err := s.installAndroid(ctx, r, "Notes.apk"); err != nil {
+		t.Fatalf("reload: %v\n%s", err, readLog(t, log))
+	}
+	if calls := readLog(t, log); strings.Contains(calls, devIP) || !strings.Contains(calls, "-s "+devUSB+" install ") {
+		t.Fatalf("expected only pinned USB commands:\n%s", calls)
+	}
+
+	ctx, stop := context.WithTimeout(s.ctx, 7*time.Second)
+	defer stop()
+	r.ctx, r.env = ctx, []string{"FAKE_ADB_STALL_SERIAL=" + devUSB}
+	log = fakeADB(t, root, listing, ready, "Success\n", 0)
+	err := s.installAndroid(ctx, r, "Notes.apk")
+	if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "unverified") || errors.Is(err, errStopDev) {
+		t.Fatalf("expected probe timeout before caller deadline, got %v (caller %v)", err, ctx.Err())
+	}
+	if calls := readLog(t, log); !strings.Contains(calls, devicekit.EmulatorProbe) || strings.Contains(calls, "am start") || strings.Contains(calls, " install ") {
+		t.Fatalf("unexpected calls on timeout:\n%s", calls)
 	}
 }
 
@@ -146,7 +228,7 @@ func TestDevAndroidDeviceReload(t *testing.T) {
 					time.Sleep(10 * time.Millisecond)
 				}
 				s.stopLogs()
-				if png := readLog(t, s.screenshot); png != "\x89PNG\r\n\x1a\n" {
+				if png := readLog(t, s.screenshot); png != fakeScreenshot(t) {
 					t.Fatalf("screenshot %q", png)
 				}
 				calls := readLog(t, log)

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // Once pinned, a serial is never an AVD name, even if a phone selected
@@ -14,7 +16,7 @@ func (s *devSession) checkAndroid(r *runner) error {
 		_, err := androidDevice(r, s.sdk, s.serial, true)
 		return err
 	}
-	listing, err := r.output("check the pinned Android device", s.serial+"\tdevice", s.sdk.adb, "devices")
+	listing, err := r.listAndroidDevices(s.sdk.adb, "check the pinned Android device", s.serial+"\tdevice", false)
 	if err != nil {
 		return err
 	}
@@ -82,7 +84,10 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 
 func (s *devSession) reconnectAndroid() string {
 	if s.phone {
-		return "Reconnect the device and accept the debugging prompt. Check adb devices, then save a change to retry. If the wireless serial changed, restart dev with --device <serial>"
+		if devicekit.AndroidNetworkSerial(s.serial) {
+			return "Check Wireless debugging and adb devices, then save a change to retry. If the wireless serial changed, restart dev with --device <serial>"
+		}
+		return "Reconnect the device over USB and accept the debugging prompt. Check adb devices, then save a change to retry"
 	}
 	return "Reconnect the device, then save a change to retry"
 }
