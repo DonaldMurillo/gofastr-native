@@ -141,7 +141,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         MediaLibraryPolicy policy = policyFor(activity);
         MediaLibraryPolicy.OperationHandle handle = policy.beginOperation(parsed.operation, activity,
                 MediaLibraryPolicy.OP_PICK_MEDIA.equals(parsed.operation), host::post, host::execute,
-                permission -> hasPermission(activity, permission), sink);
+                permission -> hasPermission(activity, permission), () -> isActivityResumed(activity), sink);
         if (handle == null) {
             return;
         }
@@ -577,6 +577,9 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
 
     private static boolean isStoreItemVisible(
             ContentResolver resolver, MediaLibraryPolicy.StoreItemRef storeRef, CancellationSignal signal) {
+        if (Thread.currentThread().isInterrupted() || signal.isCanceled()) {
+            return false;
+        }
         Uri uri = storeItemUri(storeRef);
         String id = MediaStore.MediaColumns._ID;
         try (Cursor cursor = resolver.query(uri, new String[]{id}, null, null, null, signal)) {
@@ -593,6 +596,9 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         String id = MediaStore.MediaColumns._ID;
         Iterator<String> rows = rowKeys.iterator();
         while (rows.hasNext()) {
+            if (Thread.currentThread().isInterrupted() || signal.isCanceled()) {
+                return false;
+            }
             List<String> batch = new ArrayList<>();
             StringBuilder selection = new StringBuilder(id).append(" IN (");
             while (rows.hasNext() && batch.size() < MAX_VISIBILITY_QUERY_IDS) {

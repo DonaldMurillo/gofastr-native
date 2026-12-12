@@ -536,6 +536,8 @@ public final class Extensions {
 	for _, name := range []string{
 		"ExistingBehavior", "MinimumAPIThumbnail", "PermissionGroups", "NarrowingDuringReads",
 		"SelectedPermissionGroups", "QueuedSelectedAlbums", "QueuedSelectedItems", "QueuedSelectedThumbnail",
+		"FinalSelectedAlbums", "FinalSelectedItems", "FinalSelectedThumbnail", "FinalSelectedVerificationTimeout",
+		"FinishingQueuedAlbums", "FinishingQueuedItems", "FinishingQueuedThumbnail",
 		"PauseQueuedAlbums", "PauseQueuedItems", "PauseQueuedThumbnail", "PauseQueuedPicker",
 		"SelectedPermissionQueriesOnWorker", "SelectedPublicationQueriesOnWorker",
 		"SelectedItemRevalidation", "PickerFailures", "CursorBudget", "StagingQuota",
