@@ -53,6 +53,17 @@ This repository holds two Go modules, tagged separately:
   an at-least-once 32-entry FIFO inbound inbox (`next-message` and
   `acknowledge`), with an injectable transport seam for Wear OS Data Layer
   bridges. See [watch companion](docs/watch-companion.md).
+- Added the `extension/car` (`gofastr.car/v1`, adapter API 2) compiled service
+  extension for CarPlay and Android Auto distraction-optimized templates
+  (`list`, `grid`, `message`, `pane`), 5-deep stack management (`status`,
+  `set-root`, `push`, `pop`, `pop-to-root`, `update`), action-ID allowlist
+  enforcement, and a 32-entry FIFO session/action inbox (`next-event`,
+  `acknowledge`). Includes a zero-dependency native Android adapter
+  (`GofastrCar.java`, `CarTemplatePolicy.java`) compiling against standard
+  Android SDK API 24+ with an injectable `CarHostBridge` seam for Car App
+  Library integration. Android Auto DHU, CarPlay Simulator, physical head-unit
+  hardware, and voice/rotary accessibility checks are NOT RUN. See
+  [car templates](docs/car-templates.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
