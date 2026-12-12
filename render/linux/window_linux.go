@@ -643,7 +643,6 @@ func (w *window) activate() {
 	w.stack = gtkStackNew()
 	gtkWidgetSetHexpand(w.stack, true)
 	w.sidebar = gtkStackSidebarNew()
-	gtkStackSidebarSetStack(w.sidebar, w.stack)
 	gtkWidgetSetSizeRequest(w.sidebar, 200, -1)
 	w.rule = gtkSeparatorNew(orientationVertical)
 	gtkBoxAppend(body, w.sidebar)
@@ -662,9 +661,6 @@ func (w *window) activate() {
 	gtkWindowSetChild(w.win, outer)
 
 	w.main = &pane{index: paneMain, box: gObjectRefSink(gtkBoxNew(orientationVertical, 12))}
-	w.pages = map[string]uintptr{}
-	w.setTabs(nil, -1)
-
 	w.Changed()
 	gtkWindowPresent(w.win)
 	w.controller.Start(w.dir)
@@ -859,6 +855,10 @@ const noTab = "\x00screen"
 func (w *window) setTabs(tabs []tab, active int) {
 	w.switching = true
 	defer func() { w.switching = false }()
+	// GTK 4.14's sidebar borrows GtkStackPage pointers. Disconnect it
+	// while the pages are alive: gtk_stack_remove releases the page
+	// before notifying the sidebar that the model changed.
+	gtkStackSidebarSetStack(w.sidebar, 0)
 	w.detachContent()
 	for _, page := range w.pages {
 		gtkStackRemove(w.stack, page)
@@ -876,6 +876,9 @@ func (w *window) setTabs(tabs []tab, active int) {
 		add(t.ID, t.Label)
 	}
 	w.shownTabs = tabs
+	if len(tabs) > 0 {
+		gtkStackSidebarSetStack(w.sidebar, w.stack)
+	}
 	gtkWidgetSetVisible(w.sidebar, len(tabs) > 0)
 	gtkWidgetSetVisible(w.rule, len(tabs) > 0)
 	w.showTab(active)

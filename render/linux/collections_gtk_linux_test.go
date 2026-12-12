@@ -51,16 +51,22 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 	var iterate func(context uintptr, block bool) bool
 	var surface func(native uintptr) uintptr
 	var xid func(surface uintptr) uintptr
+	var sidebarStack func(sidebar uintptr) uintptr
 	purego.RegisterLibFunc(&register, lib, "g_application_register")
 	purego.RegisterLibFunc(&iterate, lib, "g_main_context_iteration")
 	purego.RegisterLibFunc(&surface, lib, "gtk_native_get_surface")
 	purego.RegisterLibFunc(&xid, lib, "gdk_x11_surface_get_xid")
+	purego.RegisterLibFunc(&sidebarStack, lib, "gtk_stack_sidebar_get_stack")
 
 	var reversed, emptyGrid bool
 	columns := 2
+	tabs := []nativeui.Tab{
+		{ID: "grid", Label: "Grid", Route: "/grid"},
+		{ID: "table", Label: "Table", Route: "/"},
+	}
 	ui, err := nativeui.New("/",
 		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-			return nativeui.Screen{Title: "Table", Actions: []nativeui.Action{{ID: "grid", Label: "Grid"}}, Table: &nativeui.Table{
+			return nativeui.Screen{Title: "Table", Tabs: tabs, ActiveTab: "table", Table: &nativeui.Table{
 				Columns: []nativeui.TableColumn{{ID: "name", Label: "Name", Sort: nativeui.TableSortText}},
 				Rows: []nativeui.TableRow{
 					{ID: "alpha", Cells: []string{"Alpha"}},
@@ -69,9 +75,7 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 				Order:     nativeui.TableOrder{Column: "name"},
 				Selection: &nativeui.Selection{Key: "selected"},
 			}}, nil
-		}, Actions: map[string]nativeui.Handle{"grid": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-			return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/grid"}}, nil
-		}}},
+		}},
 		nativeui.Route{Path: "/detail", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Detail", Text: "Beta detail."}, nil
 		}},
@@ -85,7 +89,7 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 			} else if reversed {
 				slices.Reverse(rows)
 			}
-			return nativeui.Screen{Title: "Grid", Actions: []nativeui.Action{{ID: "refresh", Label: "Refresh"}, {ID: "resize", Label: "Resize"}, {ID: "clear", Label: "Clear"}}, List: &nativeui.List{
+			return nativeui.Screen{Title: "Grid", Tabs: tabs, ActiveTab: "grid", Actions: []nativeui.Action{{ID: "refresh", Label: "Refresh"}, {ID: "resize", Label: "Resize"}, {ID: "clear", Label: "Clear"}}, List: &nativeui.List{
 				SearchKey: "q", Grid: &nativeui.GridLayout{Columns: columns}, Rows: rows,
 				Selection: &nativeui.Selection{Key: "chosen", Maximum: 1},
 			}}, nil
@@ -181,17 +185,26 @@ func TestGTKCollectionKeyboard(t *testing.T) {
 	for open := range table.openButtons {
 		checkFocus(open, "Sorting with Beta's Open button focused")
 	}
+	// Each round trip replaces the tab pages with a single detail page
+	// and restores the non-first tab with its selected row focused.
 	for _, enter := range []string{"Return", "KP_Enter"} {
 		focus(p.table.rowWidgets[1])
 		if !press(enter, func() bool { return p.shown.Route == "/detail" }) {
-			t.Errorf("%s on the selected table row did not open its detail", enter)
-			w.controller.SelectTableRow(p.shown.Level, p.shown.Key, "beta")
-		} else {
-			w.controller.Back()
+			t.Fatalf("%s on the selected table row did not open its detail", enter)
 		}
+		if gtkWidgetGetVisible(w.sidebar) || !inside(p.box, w.pages[noTab]) {
+			t.Fatal("detail did not replace the tabs with a single page")
+		}
+		w.controller.Back()
+		if p.table == nil || !gtkWidgetGetVisible(w.sidebar) || sidebarStack(w.sidebar) != w.stack ||
+			gtkStackGetVisibleChildName(w.stack) != "table" || !inside(p.box, w.pages["table"]) {
+			t.Fatal("Back did not restore the table tab and its sidebar")
+		}
+		checkFocus(p.table.rowWidgets[1], "Returning to Beta")
 	}
 
-	w.controller.Action(p.shown.Level, "grid")
+	// Follow the same visible-child notification as a sidebar selection.
+	gtkStackSetVisibleChildName(w.stack, "grid")
 	grid := p.grid
 	if grid == nil || grid.search == 0 {
 		t.Fatal("expected a searchable grid")
