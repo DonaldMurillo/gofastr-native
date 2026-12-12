@@ -575,6 +575,8 @@ heart-rate read dispatch across provider pages and its 16-page limit, and
 builder inputs for weight and heart rate. Android SDK checks compile the adapter
 and the app-owned activity and link the generated manifest.
 Swift policy tests exercise request bounds, sample projection and cancellation.
+Go decodes the Swift results for a heart-rate point at the window start
+and a sleep stage ending at the cutoff, both with fractional seconds.
 The macOS job includes a HealthKit compilation check against the iOS SDK
 and UIKit host. HealthKit authorization and reads on the iOS simulator and
 a physical iPhone are **NOT RUN**. Android emulator runs, Health Connect

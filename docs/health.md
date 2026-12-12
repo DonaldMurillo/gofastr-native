@@ -103,11 +103,12 @@ finished processing the request. Proceed to `read` without requiring a
 access. Query failures return a generic error without provider details.
 
 Reads return individual samples ordered by start time, end time and opaque
-ID within the returned batch. HealthKit limits the query to `MaxRecords`
-before the adapter drops invalid measurements. The adapter includes intervals
-contained in the requested window, excluding starts at `EndTime`. For heart
-rate only the sample start must fall in the window. Sleep reports minutes per asleep
-stage and excludes awake and in-bed samples. Steps are sample counts and
+ID within the returned batch. HealthKit filters samples before applying
+`MaxRecords`. Samples must start at or after `StartTime` and before `EndTime`.
+Intervals must finish at or before `EndTime`. For heart rate only the sample
+start must fall in the window. The adapter drops invalid measurements after
+applying the limit. Sleep reports minutes per asleep stage and excludes awake
+and in-bed samples. Steps are sample counts and
 can overlap across sources. No totals, source or device details, or sample
 metadata are included. Cancellation stops the query and ignores late
 callbacks, including callbacks from system authorization UI.

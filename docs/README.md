@@ -70,11 +70,11 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Extension tooling](extension-tooling.md): `extension init`, `extension check` and test helpers.
 - [Rendering extensions](rendering-extensions.md): how component extensions render and update.
 - [Compiled extensions](compiled-extensions.md): how file extensions acquire documents, with the photo library as the example.
+- [Health data](health.md) covers HealthKit on iOS and Health Connect on Android.
 
 ### Optional Android adapters
 
 - [Camera controls](camera-controls.md): preview, zoom, torch, focus and exposure.
-- [HealthKit and Health Connect](health.md) cover scoped health data access.
 - [USB and serial accessories](usb-accessories.md)
 - [Nearby peer discovery](nearby-peers.md): DNS-SD discovery and advertising.
 - [Watch companion](watch-companion.md): state and messages through an app-supplied transport.

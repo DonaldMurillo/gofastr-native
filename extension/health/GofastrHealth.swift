@@ -89,12 +89,28 @@ struct HealthRead {
     let end: HealthInstant
     let limit: Int
 
+    // Heart rate is a point at the sample start, even when its source interval ends later.
+    var sampleStarts: Range<HealthInstant> { start..<end }
+    var sampleEnds: PartialRangeThrough<HealthInstant>? { kind == .heartRate ? nil : ...end }
+
+    private func instant(_ date: Date) -> HealthInstant? {
+        // Date can round a fractional boundary. Restore the requested nanoseconds.
+        if date == end.date { return end }
+        if date == start.date { return start }
+        return HealthInstant(date)
+    }
+
+    func sampleTimes(startDate: Date, endDate: Date) -> (start: HealthInstant, end: HealthInstant)? {
+        guard endDate >= startDate, let first = instant(startDate), sampleStarts.contains(first) else { return nil }
+        guard let ends = sampleEnds else { return (first, first) }
+        guard let finish = instant(endDate), ends.contains(finish) else { return nil }
+        return (first, finish)
+    }
+
     func record(id: UUID, startDate: Date, endDate: Date, value: Double, format: DateFormatter) -> [String: Any]? {
-        guard let first = HealthInstant(startDate), endDate >= startDate,
-              let finish = HealthInstant(kind == .heartRate ? startDate : endDate),
-              first >= start, first < end, finish <= end, kind.accepts(value) else { return nil }
+        guard kind.accepts(value), let times = sampleTimes(startDate: startDate, endDate: endDate) else { return nil }
         return ["id": id.uuidString, "type": kind.rawValue, "unit": kind.unit, "value": value,
-                "startTime": first.string(format), "endTime": finish.string(format)]
+                "startTime": times.start.string(format), "endTime": times.end.string(format)]
     }
 }
 
@@ -198,13 +214,16 @@ private extension HealthKind {
 
 private extension HealthRead {
     var predicate: NSPredicate {
-        // Heart rate is a point at the sample start, even for a source
-        // interval that ends outside the window.
-        let options: HKQueryOptions = kind == .heartRate ? [.strictStartDate] : [.strictStartDate, .strictEndDate]
-        let window = HKQuery.predicateForSamples(withStart: start.date, end: end.date, options: options)
-        guard kind == .sleep else { return window }
-        let asleep = HKCategoryValueSleepAnalysis.predicateForSamples(equalTo: HKCategoryValueSleepAnalysis.allAsleepValues)
-        return NSCompoundPredicate(andPredicateWithSubpredicates: [window, asleep])
+        let starts = HKQuery.predicateForSamples(withStart: sampleStarts.lowerBound.date,
+                                                end: sampleStarts.upperBound.date, options: .strictStartDate)
+        guard let ends = sampleEnds else { return starts }
+        // HealthKit's strictEndDate excludes an interval finishing exactly at the cutoff.
+        let finishes = NSPredicate(format: "%K <= %@", HKPredicateKeyPathEndDate, ends.upperBound.date as NSDate)
+        var filters = [starts, finishes]
+        if kind == .sleep {
+            filters.append(HKCategoryValueSleepAnalysis.predicateForSamples(equalTo: HKCategoryValueSleepAnalysis.allAsleepValues))
+        }
+        return NSCompoundPredicate(andPredicateWithSubpredicates: filters)
     }
 
     func records(_ samples: [HKSample]) -> [[String: Any]] {

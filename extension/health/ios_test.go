@@ -90,10 +90,18 @@ func TestIOSHealthPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run HealthKit policy: %v\n%s", err, output)
 	}
-	req := health.Request{Operation: health.Read, Type: health.HeartRate, MaxRecords: 1,
-		StartTime: "2026-01-01T00:00:00.125Z", EndTime: "2026-01-01T00:00:01Z"}
-	result, err := health.DecodeResultFor(req, string(output))
-	if err != nil || len(result.Records) != 1 || result.Records[0].Value != 71.5 {
-		t.Fatalf("Swift sample: %+v, %v", result, err)
+	samples := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(samples) != 2 {
+		t.Fatalf("expected heart rate and sleep results, got %s", output)
 	}
+	check := func(raw string, kind health.RecordType, start, end string, value float64) {
+		t.Helper()
+		req := health.Request{Operation: health.Read, Type: kind, MaxRecords: 1, StartTime: start, EndTime: end}
+		result, err := health.DecodeResultFor(req, raw)
+		if err != nil || len(result.Records) != 1 || result.Records[0].Value != value {
+			t.Fatalf("Swift %s sample: %+v, %v", kind, result, err)
+		}
+	}
+	check(samples[0], health.HeartRate, "2026-01-01T00:00:00.100Z", "2026-01-01T00:00:01.100Z", 71.5)
+	check(samples[1], health.Sleep, "2026-01-01T07:45:00.100Z", "2026-01-01T08:00:00.100Z", 15)
 }
