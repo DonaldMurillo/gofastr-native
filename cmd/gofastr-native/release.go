@@ -814,7 +814,7 @@ func newReleaseReport(a app, platform string) *releaseReport {
 		on   bool
 		name string
 	}{{a.CameraUsage != "", "camera"}, {a.MicrophoneUsage != "", "microphone"}, {a.URLScheme != "", "url-scheme"},
-		{a.SpeechUsage != "", "speech-recognition"},
+		{a.PhotoLibraryUsage != "", "photo-library"}, {a.SpeechUsage != "", "speech-recognition"},
 		{len(a.AppLinkHosts) != 0, "app-links"},
 		{a.OAuthRedirect.URI != "", "oauth-web-login"},
 		{len(a.AndroidPasskeysRPIDs) != 0, "passkeys"},

@@ -96,6 +96,8 @@ type app struct {
 	Push             bool
 	AndroidGeofences bool
 	Contacts         bool
+	// PhotoLibraryUsage opts into the iOS library prompt for album browsing.
+	PhotoLibraryUsage string
 	// PushConfig is google-services.json and PushLibraries the directory
 	// push-libraries filled; both set enables FCM push on Android.
 	PushConfig             string

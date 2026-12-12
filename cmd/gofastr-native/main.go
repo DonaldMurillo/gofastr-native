@@ -74,6 +74,7 @@ Flags (build, run):
                 Android and the desktops)
   --camera-usage  camera purpose text (default: user-initiated photo capture;
                 empty disables native camera access)
+  --photo-library-usage  optional iOS purpose text for browsing albums and items
   --microphone-usage  optional microphone purpose text; empty disables recording
                 and Android speech recognition
   --speech-usage      optional native iOS dictation purpose text; requires --microphone-usage

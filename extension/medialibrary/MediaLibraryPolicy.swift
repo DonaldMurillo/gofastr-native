@@ -9,6 +9,75 @@ enum MediaLibraryFailure: Error {
     case invalid, denied
 }
 
+enum MediaLibraryAccess: String {
+    case full, partial, none, denied, unavailable
+
+    var readable: Bool { self == .full || self == .partial }
+}
+
+struct MediaLibraryHandles {
+    let capacity: Int
+    private(set) var values: [String: String] = [:]
+    private var order: [String] = []
+
+    init(capacity: Int) { self.capacity = capacity }
+
+    mutating func insert(_ additions: [String: String]) {
+        for (id, identifier) in additions {
+            if values[id] != nil { order.removeAll { $0 == id } }
+            if order.count == capacity { values.removeValue(forKey: order.removeFirst()) }
+            order.append(id)
+            values[id] = identifier
+        }
+    }
+
+    mutating func clear() {
+        values.removeAll()
+        order.removeAll()
+    }
+}
+
+// Main-queue library handles. A limited grant can outlive individual selections.
+final class MediaLibraryCatalog {
+    var albums = MediaLibraryHandles(capacity: 256)
+    var assets = MediaLibraryHandles(capacity: 512)
+    private let current: () -> MediaLibraryAccess
+    private let visibleCount: (Set<String>) -> Int?
+    private let discardInvisible: () -> Void
+
+    init(current: @escaping () -> MediaLibraryAccess, visibleCount: @escaping (Set<String>) -> Int?,
+         discardInvisible: @escaping () -> Void) {
+        self.current = current
+        self.visibleCount = visibleCount
+        self.discardInvisible = discardInvisible
+    }
+
+    func clear() {
+        albums.clear()
+        assets.clear()
+        discardInvisible()
+    }
+
+    func deliver(access: MediaLibraryAccess?, contributors: Set<String>, active: @escaping () -> Bool,
+                 denied: @escaping () -> Void, complete: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            guard active() else { return }
+            if let access, !self.canDeliver(access, contributors) {
+                self.clear()
+                denied()
+                return
+            }
+            complete()
+        }
+    }
+
+    private func canDeliver(_ access: MediaLibraryAccess, _ contributors: Set<String>) -> Bool {
+        guard access.readable, access == current() else { return false }
+        guard access == .partial, !contributors.isEmpty else { return true }
+        return visibleCount(contributors) == contributors.count && access == current()
+    }
+}
+
 // Serialize PhotoKit callbacks on main before claiming a terminal image.
 struct MediaLibraryImageDelivery {
     private var finished = false
@@ -117,6 +186,8 @@ struct MediaLibraryFormat {
 final class MediaLibrarySnapshots {
     let directory: URL
     private var initialized = false
+    private(set) var staged: [String: MediaLibrarySnapshot] = [:]
+    private var leftovers: [MediaLibrarySnapshot] = []
 
     init(root: URL) {
         directory = root.appendingPathComponent("gofastr-medialibrary", isDirectory: true)
@@ -130,6 +201,7 @@ final class MediaLibrarySnapshots {
                                       attributes: [.posixPermissions: 0o700])
             initialized = true
         }
+        retryLeftovers()
         let cached = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
         guard count > 0, cached.count + count <= 16 else { throw MediaLibraryFailure.invalid }
         var remaining = 256 << 20
@@ -141,9 +213,49 @@ final class MediaLibrarySnapshots {
         return min(total, remaining)
     }
 
+    func commit(_ batch: [MediaLibrarySnapshot]) {
+        for file in batch { staged[file.id] = file }
+    }
+
+    func release(_ id: String?) -> Int {
+        retryLeftovers()
+        var released = 0
+        for (key, file) in staged where id == nil || key == id {
+            if file.remove() {
+                staged.removeValue(forKey: key)
+                released += 1
+            }
+        }
+        return released
+    }
+
+    // Revoked snapshots lose their public handles immediately, even if the
+    // private file must wait for a later cleanup attempt.
+    func discardInvisible(_ visible: (String) -> Bool) {
+        let stale = staged.values.filter { file in
+            guard let source = file.sourceID else { return false }
+            return !visible(source)
+        }
+        for file in stale { staged.removeValue(forKey: file.id) }
+        rollback(stale)
+    }
+
+    func rollback(_ batch: [MediaLibrarySnapshot]) {
+        leftovers.append(contentsOf: batch)
+        retryLeftovers()
+    }
+
+    private func retryLeftovers() {
+        leftovers.removeAll { $0.remove() }
+    }
+
     func clear() {
-        try? FileManager.default.removeItem(at: directory)
-        initialized = false
+        _ = release(nil)
+        if (try? FileManager.default.removeItem(at: directory)) != nil {
+            staged.removeAll()
+            leftovers.removeAll()
+            initialized = false
+        }
     }
 }
 
@@ -151,13 +263,15 @@ final class MediaLibrarySnapshot {
     let id = "media-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     let url: URL
     let format: MediaLibraryFormat
+    let sourceID: String?
     private let limit: Int
     private let output: FileHandle
     private(set) var size = 0
 
-    init(in store: MediaLibrarySnapshots, format: MediaLibraryFormat, limit: Int) throws {
+    init(in store: MediaLibrarySnapshots, format: MediaLibraryFormat, limit: Int, sourceID: String? = nil) throws {
         self.format = format
         self.limit = limit
+        self.sourceID = sourceID
         url = store.directory.appendingPathComponent(id).appendingPathExtension(format.suffix)
         let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw MediaLibraryFailure.invalid }
@@ -190,8 +304,8 @@ final class MediaLibrarySnapshot {
         guard size > 0 else { throw MediaLibraryFailure.invalid }
     }
 
-    func remove() {
+    func remove() -> Bool {
         try? output.close()
-        try? FileManager.default.removeItem(at: url)
+        return unlink(url.path) == 0 || errno == ENOENT
     }
 }

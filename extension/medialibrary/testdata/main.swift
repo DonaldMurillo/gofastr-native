@@ -71,8 +71,104 @@ rejects { try cancelled.copy(input) { true } }
 rejects { try cancelled.finish() }
 let small = try MediaLibrarySnapshot(in: store, format: photo, limit: data.count - 1)
 rejects { try small.copy(input) { false } }
+store.commit([first, second])
+store.rollback([cancelled, small])
+precondition(store.release(first.id) == 1 && store.release(first.id) == 0)
+precondition(store.release(nil) == 1)
 for file in [first, second, cancelled, small] {
-    file.remove()
     precondition(!FileManager.default.fileExists(atPath: file.url.path))
 }
+
+func snapshot(source: String? = nil) throws -> MediaLibrarySnapshot {
+    let file = try MediaLibrarySnapshot(in: store, format: photo, limit: 3, sourceID: source)
+    try file.append(Data([1, 2, 3]))
+    try file.finish()
+    return file
+}
+
+// Queue the real delivery callback without draining main until the selection
+// changes. The authorization status stays limited throughout.
+func drainMain(until done: () -> Bool) {
+    let deadline = Date().addingTimeInterval(2)
+    while !done() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    precondition(done())
+}
+
+for operation in ["thumbnail", "browse-album", "list-albums", "pick-media"] {
+    var visible: Set<String> = ["kept", "removed"]
+    let contributors: Set<String> = operation == "thumbnail" ? ["removed"] : visible
+    let catalog = MediaLibraryCatalog(current: { .partial }, visibleCount: { ids in
+        precondition(Thread.isMainThread && ids == contributors)
+        return ids.intersection(visible).count
+    }, discardInvisible: {
+        store.discardInvisible { visible.contains($0) }
+    })
+    catalog.albums.insert(["album": "selected"])
+    catalog.assets.insert(["handle": "removed"])
+    let stale = try snapshot(source: "removed")
+    let kept = try snapshot(source: "kept")
+    let scoped = try snapshot()
+    store.commit([stale, kept, scoped])
+    let batch = operation == "pick-media" ? [try snapshot(source: "removed")] : []
+    var result: String?
+    catalog.deliver(access: .partial, contributors: contributors, active: { true }, denied: {
+        store.rollback(batch)
+        result = "denied"
+    }) {
+        store.commit(batch)
+        result = operation
+    }
+    precondition(result == nil)
+    visible.remove("removed")
+    drainMain { result != nil }
+    precondition(result == "denied")
+    precondition(catalog.albums.values.isEmpty && catalog.assets.values.isEmpty)
+    precondition(Set(store.staged.keys) == [kept.id, scoped.id])
+    for file in [stale] + batch { precondition(!FileManager.default.fileExists(atPath: file.url.path)) }
+    precondition(store.release(nil) == 2)
+}
+
+for count: Int? in [nil, 1] {
+    let catalog = MediaLibraryCatalog(current: { .partial }, visibleCount: { _ in count }, discardInvisible: {})
+    var delivered: Bool?
+    catalog.deliver(access: .partial, contributors: ["photo"], active: { true }, denied: { delivered = false }) {
+        delivered = true
+    }
+    drainMain { delivered != nil }
+    precondition(delivered == (count == 1))
+}
+let pickerOnly = MediaLibraryCatalog(current: { fatalError() }, visibleCount: { _ in fatalError() },
+                                     discardInvisible: { fatalError() })
+var picked = false
+pickerOnly.deliver(access: nil, contributors: [], active: { true }, denied: { fatalError() }) { picked = true }
+drainMain { picked }
+
+#if os(Linux)
+// Root bypasses directory write permissions. Exercise unlink failures as a
+// regular user so the budget reflects the actual files left on disk.
+if geteuid() != 0 {
+    let file = try snapshot()
+    let abandoned = try snapshot()
+    store.commit([file])
+    let files = FileManager.default
+    try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: store.directory.path)
+    defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.directory.path) }
+    precondition(store.release(file.id) == 0 && store.staged[file.id] === file)
+    precondition(files.fileExists(atPath: file.url.path))
+    let reduced = try store.prepare(count: 1, total: 256 << 20)
+    precondition(reduced == (256 << 20) - 6)
+    store.rollback([abandoned])
+    precondition(files.fileExists(atPath: abandoned.url.path))
+    precondition(store.release(nil) == 0 && store.staged[file.id] === file)
+    try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.directory.path)
+    store.rollback([])
+    precondition(!files.fileExists(atPath: abandoned.url.path))
+    let retryBudget = try store.prepare(count: 1, total: 256 << 20)
+    precondition(retryBudget == (256 << 20) - 3)
+    precondition(store.release(file.id) == 1 && store.staged.isEmpty)
+    precondition(!files.fileExists(atPath: file.url.path))
+    let restored = try store.prepare(count: 16, total: 256 << 20)
+    precondition(restored == 256 << 20)
+}
+#endif
 store.clear()

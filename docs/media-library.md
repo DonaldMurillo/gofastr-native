@@ -32,11 +32,15 @@ for subsequent selections.
 
 ### UIKit and PhotoKit
 
-For album browsing, add a nonempty `NSPhotoLibraryUsageDescription` to the
-app's Info.plist. The extension manifest has no usage-description field.
-Only `list-albums` requests authorization. Without a purpose string it skips
-the prompt and returns `unsupported`. PhotoKit calls the read grant
-`.readWrite`. The adapter performs no library writes.
+For album browsing, pass an app-specific purpose string when building for
+iOS with `gofastr-native build`, `run` or `dev`. For example, a journal app
+could use `--photo-library-usage "Browse albums to choose journal photos."`.
+This sets `NSPhotoLibraryUsageDescription` in the generated Info.plist.
+Omitting the flag or passing blank text leaves the key out, even when the
+extension is registered. Scoped `pick-media` needs no purpose string.
+Only `list-albums` requests authorization. If a prompt is needed but no
+purpose string is configured, it returns `unsupported`. PhotoKit calls the
+read grant `.readWrite`. The adapter performs no library writes.
 
 `access-status` never prompts. It maps undetermined to `none`, limited to
 `partial`, authorized to `full`, denied or restricted to `denied`, and unknown
@@ -47,8 +51,12 @@ Library collection with the remaining scan budget. Counts and pagination
 cover supported formats in the scanned rows. Browsing returns newest
 modifications first and uses zero for unknown byte counts.
 
-Library handles use a process-local HMAC key. The adapter checks the grant
-again at delivery and re-fetches contributing assets under limited access.
+Library handles use a process-local HMAC key. At delivery on the main queue,
+the adapter checks the grant and re-fetches contributing assets under limited
+access. If it cannot confirm visibility, it denies the result, clears library
+handles, rolls back the pending batch and discards snapshots of assets no
+longer visible to PhotoKit. Picker files copied directly from the system
+provider remain independent of library access.
 Refresh albums and items after a permission change. PhotoKit image and
 resource requests disable network access. Missing local data can fail the
 operation.
@@ -60,8 +68,12 @@ provider delivery. Private snapshots may contain original metadata. Only
 generated names, random handles, media types, sizes and redrawn JPEG
 thumbnails leave the staging layer. Paths, local identifiers, provider
 errors and location metadata stay off the wire. Release snapshots when
-finished. Cancellation discards the pending batch. Termination cleanup is
-best effort, with stale files cleared on the next staging initialization.
+finished. Release counts only confirmed removals. If deletion fails, retry
+with the same handle or release all snapshots. Failed rollback deletions
+still count against the budget and are retried on the next rollback, release
+or staging request. Cancellation discards the pending batch. Termination
+cleanup is best effort, with stale files cleared on the next staging
+initialization.
 
 ### Android adapter API 2 notes
 
@@ -131,9 +143,10 @@ best effort, with stale files cleared on the next staging initialization.
 
 - **Swift checks:** `TestIOSMediaLibraryPolicy` exercises request bounds,
   title and MIME filtering, bounded copying, staging budgets, cancellation,
-  cleanup and Go acceptance of Swift results. `TestIOSMediaLibraryCompile`
-  compiles the adapter with the UIKit renderer for arm64 when the iOS SDK
-  is available on macOS.
+  queued selection changes, cleanup and Go acceptance of Swift results.
+  On Linux, run as a non-root user to exercise read-only directory retries.
+  `TestIOSMediaLibraryCompile` compiles the adapter with the UIKit renderer
+  for arm64 when the iOS SDK is available on macOS.
 - **NOT RUN:** Physical iPhone PhotoKit access, limited selection changes,
   picker and cloud-provider behavior, and VoiceOver.
 
