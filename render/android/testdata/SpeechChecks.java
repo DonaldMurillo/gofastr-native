@@ -71,8 +71,13 @@ public final class SpeechChecks {
         check("recognize", "requireOnDevice", "unsupported");
         check("recognize", "preferOnDevice", "default");
         SpeechRecognizer.supportError = SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
+        caps = status("recognition-status");
+        assert caps.get("language").equals("available") && caps.get("onDevice").equals("unavailable");
         check("recognize", "requireOnDevice", "unsupported");
         check("recognize", "preferOnDevice", "default");
+        SpeechRecognizer.supportError = SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED;
+        caps = status("recognition-status");
+        assert caps.get("language").equals("unavailable") && caps.get("onDevice").equals("unavailable");
         SpeechRecognizer.supportError = 0;
         Build.VERSION.SDK_INT = 31;
         assert status("recognition-status").get("onDevice").equals("unknown");

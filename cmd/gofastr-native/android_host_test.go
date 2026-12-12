@@ -423,11 +423,11 @@ func TestNativeAndroidDryRunAndPermissionPackaging(t *testing.T) {
 func TestAndroidSpeechServiceVisibility(t *testing.T) {
 	for _, tc := range []struct {
 		name, renderer, mic string
-		speak, recognize    bool
 	}{
-		{"native with microphone", "native", "Transcribe speech.", true, true},
-		{"native without microphone", "native", "", true, false},
-		{"WebView with microphone", "webview", "Record audio.", false, false},
+		{"native with microphone", "native", "Transcribe speech."},
+		{"native without microphone", "native", ""},
+		{"WebView with microphone", "webview", "Record audio."},
+		{"WebView without microphone", "webview", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := nativeApp(t).forAndroid(36)
@@ -437,8 +437,9 @@ func TestAndroidSpeechServiceVisibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			for action, wanted := range map[string]bool{
-				"android.intent.action.TTS_SERVICE": tc.speak,
-				"android.speech.RecognitionService": tc.recognize,
+				"android.intent.action.TTS_SERVICE": tc.renderer == "native",
+				"android.speech.RecognitionService": tc.renderer == "native",
+				"android.permission.RECORD_AUDIO":   tc.mic != "",
 			} {
 				if bytes.Contains(manifest, []byte(action)) != wanted {
 					t.Errorf("expected %s visibility: %t", action, wanted)

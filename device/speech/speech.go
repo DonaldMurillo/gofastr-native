@@ -27,6 +27,8 @@ const (
 
 // Request speaks Text or recognizes one utterance. Language is an optional
 // BCP 47 language tag; an empty tag uses the platform provider's default.
+// Omit Policy for status checks. UIKit requires an explicit Policy to speak
+// or recognize. Default opts into a potentially networked provider.
 type Request struct {
 	Operation Operation `json:"operation"`
 	Text      string    `json:"text,omitempty"`

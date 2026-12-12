@@ -154,6 +154,29 @@ func speechHello(renderer string) Hello {
 	}
 }
 
+func checkSpeechAdmission(t *testing.T, runtime *Runtime, command Command, withhold bool) Reply {
+	t.Helper()
+	command.Kind, command.RequestID, command.Action = "action", "start", "start"
+	for range 2 {
+		reply := serviceCommand(t, t.Context(), runtime, command)
+		if reply.Error != nil || reply.ServiceID != "" || reply.Response == nil {
+			t.Fatalf("before admission: %+v", reply)
+		}
+		if withhold && reply.Response.Service != nil {
+			t.Fatal("speech request exposed before admission")
+		}
+	}
+	command.Kind = "complete"
+	return serviceCommand(t, t.Context(), runtime, command)
+}
+
+func checkSpeechRefusal(t *testing.T, reply Reply) {
+	t.Helper()
+	if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" || reply.Response == nil || reply.Response.Service != nil {
+		t.Fatalf("expected unsupported without a speech request: %+v", reply)
+	}
+}
+
 func TestSpeechPolicyAdmission(t *testing.T) {
 	for _, renderer := range []string{"android", "uikit"} {
 		for _, request := range []speech.Request{{Operation: speech.Speak, Text: "Hello"}, {Operation: speech.Recognize}} {
@@ -167,13 +190,22 @@ func TestSpeechPolicyAdmission(t *testing.T) {
 					if policy == speech.RequireOnDevice {
 						want = ServiceResult{Status: EffectUnsupported}
 					}
+					hello := speechHello(renderer)
+					if renderer == "android" {
+						hello.Operations = nil
+					}
 					var got ServiceResult
 					runtime, command := speechTestFixture(t, &ServiceRequest{ID: "device", Speech: &request}, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
 						got = result
 						return Result{}, nil
-					}, speechHello(renderer))
-					shown := admitService(t, runtime, command)
-					if shown.Error != nil || shown.ServiceID == "" || *shown.Response.Service.Speech != request {
+					}, hello)
+					shown := checkSpeechAdmission(t, runtime, command, policy == speech.RequireOnDevice || renderer == "uikit")
+					if renderer == "uikit" && policy == "" {
+						checkSpeechRefusal(t, shown)
+						return
+					}
+					if shown.Error != nil || shown.ServiceID == "" || shown.Response == nil || shown.Response.Service == nil ||
+						shown.Response.Service.Speech == nil || *shown.Response.Service.Speech != request {
 						t.Fatalf("admission: %+v", shown)
 					}
 					command.Kind, command.RequestID, command.ServiceID, command.ServiceResult = "service-result", "answer", shown.ServiceID, &want
@@ -183,6 +215,25 @@ func TestSpeechPolicyAdmission(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestRequiredSpeechNeedsAndroidCapability(t *testing.T) {
+	for _, request := range []speech.Request{
+		{Operation: speech.Speak, Text: "private", Policy: speech.RequireOnDevice},
+		{Operation: speech.Recognize, Policy: speech.RequireOnDevice},
+	} {
+		t.Run(string(request.Operation), func(t *testing.T) {
+			hello := speechHello("android")
+			hello.Operations = nil
+			definition := &ServiceRequest{ID: "device", Speech: &request}
+			hello.Capabilities[definition.capability()] = SupportUnavailable
+			runtime, command := speechTestFixture(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+				t.Fatal("unexpected continuation")
+				return Result{}, nil
+			}, hello)
+			checkSpeechRefusal(t, checkSpeechAdmission(t, runtime, command, true))
+		})
 	}
 }
 
@@ -202,14 +253,7 @@ func TestSpeechRefusesUnawareProviders(t *testing.T) {
 					t.Error("unexpected continuation")
 					return Result{}, nil
 				}, hello)
-				command.Kind, command.RequestID, command.Action = "action", "start", "start"
-				if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil {
-					t.Fatal(reply.Error)
-				}
-				command.Kind = "complete"
-				if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
-					t.Fatalf("speech reached an unaware adapter: %+v", reply)
-				}
+				checkSpeechRefusal(t, checkSpeechAdmission(t, runtime, command, request.Policy == speech.RequireOnDevice))
 			})
 		}
 	}

@@ -961,7 +961,9 @@ recognition returns the best final result as `ServiceResult.Transcript`.
 Synthesis completes after the provider reports playback finished; it returns
 no audio or transcript. Neither operation saves anything to app storage.
 
-Native Android and UIKit support these services. Screen requirements can use
+Native Android can discover recognizers without microphone configuration.
+UIKit requires an explicit processing policy for synthesis and dictation.
+Screen requirements can use
 `CapabilityTextToSpeech` or `CapabilitySpeechRecognition` to require provider
 availability. Availability is not a permission grant or a guarantee that a
 language is installed. Recognition asks for microphone permission when invoked

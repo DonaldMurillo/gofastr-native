@@ -145,14 +145,25 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if request := definition.Speech; request != nil {
 		contract := session.contract
 		mobile := contract.Renderer == "android" || contract.Renderer == "uikit"
+		// UIKit previously refused speech. Rebuilding the host must not opt
+		// existing callers into a potentially networked provider.
+		if contract.Renderer == "uikit" && !request.IsStatus() && request.Policy == "" {
+			reply.Error = commandFailure("unsupported", "UIKit speech requires an explicit processing policy.")
+			return
+		}
 		if (contract.Renderer == "uikit" || request.IsStatus() || request.Policy == speech.RequireOnDevice) &&
 			(!mobile || contract.Capabilities[CapabilitySpeechPolicy] != SupportAvailable) {
 			reply.Error = commandFailure("unsupported", "This window cannot enforce speech policy.")
 			return
 		}
 		windowsTTS := (contract.Renderer == "win32" || contract.Renderer == "gpu") && request.Operation == speech.Speak
-		needsOperation := !request.IsStatus() && contract.Renderer != "android"
-		if (!mobile && !windowsTTS) || (needsOperation && contract.OperationSupport(definition.capability(), string(request.Operation)) != SupportAvailable) {
+		available := request.IsStatus() || contract.OperationSupport(definition.capability(), string(request.Operation)) == SupportAvailable
+		if contract.Renderer == "android" {
+			// Android advertises capabilities without operation lists. Keep
+			// the legacy provider check for requests that allow fallback.
+			available = request.Policy != speech.RequireOnDevice || contract.Capabilities[definition.capability()] == SupportAvailable
+		}
+		if (!mobile && !windowsTTS) || !available {
 			reply.Error = commandFailure("unsupported", "This speech operation is unavailable in this window.")
 			return
 		}
