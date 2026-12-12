@@ -7,11 +7,17 @@ crash-recovery cleanup without changing `nativeui` or core renderer packages.
 
 ## Execution model and lifecycle
 
+- **UIKit** uses ephemeral `URLSession` tasks. A serial queue owns service
+  commands, delegate callbacks and checkpoint writes. Pausing or cancelling
+  invalidates the task's session. After process death, the first command
+  reconciles staging with the saved records and removes orphaned parts.
+  Use `status` and explicitly `resume` paused transfers. There is no
+  background session or automatic retry.
 - **In-process worker pool**: On native Android, transfers execute on two
   bounded daemon threads inside the app process while the process is alive. This
   extension does **not** run a foreground service, `WorkManager` job, or system
   background scheduler. Work stops if the OS kills the app process.
-- **Process-wide manager per storage root**: `GofastrTransfers` maintains a
+- **Android manager per storage root**: `GofastrTransfers` maintains a
   single process-wide `TransferPolicy` per canonical storage root
   (`<filesDir>/gofastr-transfers`). Non-finishing activity recreations (such as
   configuration changes) attach to the same live manager without pinning
@@ -96,11 +102,14 @@ return nativeui.Result{
   `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade`),
   case-insensitive duplicates, and CR/LF/control characters.
 - **Checkpoint persistence and credentials**: `Authorization` and
-  `Proxy-Authorization` headers are never written to `checkpoints.dat` or
+  `Proxy-Authorization` headers are never written to disk or
   returned in results; authenticated transfers therefore cannot be resumed after
   a process restart and must be re-enqueued. Non-`Authorization` custom headers
   and the full transfer URL (including any presigned query tokens) are stored in
-  plain text inside app-private `<filesDir>/gofastr-transfers/checkpoints.dat`.
+  plain text inside app-private `<filesDir>/gofastr-transfers/checkpoints.dat`
+  on Android. UIKit uses `Application Support/gofastr-transfers/checkpoints.json`
+  with the same credential exclusions. UIKit marks interrupted transfers
+  that lost credentials as failed so a retry cannot silently omit them.
 - **App-private relative paths and symlink confinement**: `LocalPath`
   (`<= 256` bytes) must be a clean relative path without leading/trailing `/`,
   `..`, `.`, `\`, `:`, or control characters. On Android, verified files live
@@ -108,7 +117,10 @@ return nativeui.Result{
   `<filesDir>/gofastr-transfers/staging/<id>.part`. Upload sources and download
   promotion targets reject symlinks escaping app-private storage, and active
   transfers on the same `LocalPath` do not overwrite a file being read by an
-  active upload. Raw OS paths never appear in results or errors.
+  active upload. UIKit uses the same `files` and `staging` subdirectories
+  under its Application Support root. A PUT uses a separate bounded staging
+  copy so it sends the exact bytes that passed the checksum check.
+  Raw OS paths never appear in results or errors.
 - **Bounded capacity and size**: At most `8` tracked transfers
   (`MaxActiveTransfers`) and at most `64 MiB` per transfer (`MaxBytes`).
   Header, `Content-Range`, and stream byte limits are enforced continuously;
@@ -138,14 +150,16 @@ return nativeui.Result{
   `NET_CAPABILITY_NOT_METERED`) on API 24+ when a transfer starts. Unmetered-only
   transfers started on a metered or offline network remain `paused` until the
   app issues an explicit `resume` on an eligible network; nothing auto-resumes
-  them.
+  them. On UIKit, `AllowMetered` controls both expensive and constrained
+  network access on each session. A network error pauses the transfer.
 
 ## Platform support and verification
 
 | Target | Status |
 |---|---|
 | Native Android (`GofastrTransfers`, `TransferPolicy`) | Go and JVM tests passed. Android SDK 36 compilation passed locally. The per-test SDK compilation result in CI is unverified. |
-| UIKit / WebView / Desktop | Not implemented in this package (settles as `unsupported`) |
+| UIKit (`GofastrTransfers`) | The macOS job compiles the embedded adapter with the UIKit host and runs Foundation checks using intercepted requests. |
+| WebView / Desktop | Not implemented in this package (settles as `unsupported`) |
 
 ### Checks run
 
@@ -181,6 +195,7 @@ return nativeui.Result{
 
 ### Checks NOT RUN
 
+- Live iOS Simulator and physical iPhone transfers: **NOT RUN**
 - Android emulator runtime execution: **NOT RUN**
 - Physical-device transfer execution: **NOT RUN**
 - Real HTTPS servers (live redirects, `If-Range`, `206`, and `PUT` behavior): **NOT RUN**

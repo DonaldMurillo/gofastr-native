@@ -330,8 +330,9 @@ and revocation model. Cancelling, failing, or closing the owning window or
 sheet revokes pending snapshots and preserves unsaved form drafts and focus.
 
 Persistent document grants are specific to native Android.
-[Resumable transfers](resumable-transfers.md) run in the
-app process; they do not provide background recovery after process death.
+[Resumable transfers](resumable-transfers.md) run in the app process on
+native Android and UIKit. After a restart, query `status` and explicitly
+`resume` paused work. No system background job continues the transfer.
 
 ## File cards in a screen
 
