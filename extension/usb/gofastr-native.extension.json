@@ -1,0 +1,10 @@
+{
+  "name": "gofastr.usb/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.usb/v1"],
+  "android": {
+    "factory": "GofastrUSB",
+    "sources": ["GofastrUSB.java", "USBPolicy.java"]
+  }
+}

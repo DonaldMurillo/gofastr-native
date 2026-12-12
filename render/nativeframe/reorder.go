@@ -16,8 +16,27 @@ type RowMoveTarget struct {
 	offset        int
 }
 
+// RowMoveTargets holds the available Move up and Move down targets for one row.
+type RowMoveTargets struct {
+	Up, Down *RowMoveTarget
+}
+
 // Key distinguishes available moves for different rows and neighbors.
 func (t RowMoveTarget) Key() string { return t.row + "/" + t.neighbor }
+
+// Row returns the stable ID of the row being moved.
+func (t RowMoveTarget) Row() string { return t.row }
+
+// Neighbor returns the stable ID of the adjacent row the move crosses.
+func (t RowMoveTarget) Neighbor() string { return t.neighbor }
+
+// MoveKey returns "moveBefore" for Move up and "moveAfter" for Move down.
+func (t RowMoveTarget) MoveKey() string {
+	if t.offset == 1 {
+		return "moveAfter"
+	}
+	return "moveBefore"
+}
 
 func (r Renderer) reorders(list *nativeui.List) bool {
 	return list != nil && list.ReorderAction != "" && r.Capabilities[nativeui.CapabilityListReorder] == nativeui.SupportAvailable
@@ -31,11 +50,15 @@ func rowIndex(list *nativeui.List, id string) int {
 }
 
 func (s *session) moveTarget(level, offset int) *RowMoveTarget {
-	neighbor := s.screen.List.MoveNeighbor(s.selectedID, offset)
+	return s.moveTargetFor(level, s.selectedID, offset)
+}
+
+func (s *session) moveTargetFor(level int, rowID string, offset int) *RowMoveTarget {
+	neighbor := s.screen.List.MoveNeighbor(rowID, offset)
 	if neighbor == "" {
 		return nil
 	}
-	return &RowMoveTarget{level: level, serial: s.serial, row: s.selectedID, neighbor: neighbor, offset: offset}
+	return &RowMoveTarget{level: level, serial: s.serial, row: rowID, neighbor: neighbor, offset: offset}
 }
 
 func (c *Controller) reorderList(level int) *session {
@@ -72,7 +95,8 @@ func (c *Controller) OpenReorderRow(level int, key, id string) {
 	}
 }
 
-// MoveRow runs a displayed move through the runtime's action path.
+// MoveRow runs a displayed move for the selected row through the runtime's
+// action path.
 func (c *Controller) MoveRow(target RowMoveTarget) bool {
 	s := c.reorderList(target.level)
 	if s == nil {
@@ -82,10 +106,22 @@ func (c *Controller) MoveRow(target RowMoveTarget) bool {
 	if current == nil || *current != target {
 		return false
 	}
-	key := "moveBefore"
-	if target.offset == 1 {
-		key = "moveAfter"
+	c.runAction(s, s.screen.List.ReorderAction, map[string]string{"row": target.row, target.MoveKey(): target.neighbor}, nil)
+	return true
+}
+
+// MoveAnyRow runs a displayed per-row move from ListView.RowMoves through
+// the runtime's action path and updates the selected row to the moved row.
+func (c *Controller) MoveAnyRow(target RowMoveTarget) bool {
+	s := c.reorderList(target.level)
+	if s == nil {
+		return false
 	}
-	c.runAction(s, s.screen.List.ReorderAction, map[string]string{"row": target.row, key: target.neighbor}, nil)
+	current := s.moveTargetFor(target.level, target.row, target.offset)
+	if current == nil || *current != target {
+		return false
+	}
+	s.selectedID = target.row
+	c.runAction(s, s.screen.List.ReorderAction, map[string]string{"row": target.row, target.MoveKey(): target.neighbor}, nil)
 	return true
 }

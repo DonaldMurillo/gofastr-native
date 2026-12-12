@@ -52,7 +52,7 @@ Attachment storage is separate from the Notes repository.
 
 ## Stream a file
 
-AppKit, Win32, Windows GPU and native Android advertise the `stream` operation under
+AppKit, Win32, Windows GPU, Linux GTK 4 and native Android advertise the `stream` operation under
 `files/v1`. Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
 for `nativeui.SupportAvailable` before offering a stream action.
@@ -99,12 +99,17 @@ the foreground slot with other pickers and presentations. The adapters move
 bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
 through the command JSON. The app never receives a selected path or provider URI.
 
-AppKit and Windows write to a temporary file beside the destination and
-replace it after a clean copy and close. In AppKit and Win32, the active
-window or sheet owns both the chooser and the copy dialog. Use Cancel in
-the copy dialog to stop the transfer. AppKit cancels if the owner closes or
-the owning sheet ends before the export starts its final rename. Open
-rechecks the selected file's extension and byte limit before streaming it.
+AppKit, Windows and Linux GTK 4 write to a temporary file beside the
+destination and replace it after a clean copy and close. In AppKit, Win32
+and Linux GTK 4, the active window or sheet owns both the chooser and the
+copy dialog. Use Cancel or Escape in the copy dialog to stop the transfer.
+AppKit and Linux GTK 4 cancel if the owner closes or the owning sheet ends
+before the export starts its final rename, and refuse symlinks and
+non-regular files on Open. Open rechecks the selected file's extension and
+byte limit before streaming it. The Linux renderer requires GTK 4.12 or
+later. It uses the portal-capable `GtkFileDialog` via `purego` and falls back
+to `GtkFileChooserNative` when the `GtkFileDialog` symbols are missing.
+Both choosers filter extensions in the dialog.
 Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy
@@ -551,3 +556,10 @@ add remote executable presentation or upload attachments to a server.
 - Native Android Gallery built and signed for ARM64 and x86-64 with the SDK
   and generated binary bindings. Android emulator, physical-device multi-file
   picker, provider, and TalkBack acceptance were NOT RUN.
+- Linux GTK 4 (`render/linux`) portable unit tests cover `files/v1` `stream`
+  advertisement, legacy `hello` downgrade, streamed Open and Save round-trips
+  without raw OS path leaks, extension filter construction, symlink/non-regular/oversize
+  rejection, sheet-close and window-close cancellation with worker teardown,
+  and late-result discard, and `GOOS=linux CGO_ENABLED=0` vet and test-binary
+  compilation pass. Live Linux GTK 4 desktop runs (Wayland/X11 portal dialogs)
+  and Orca screen-reader checks are **NOT RUN**.

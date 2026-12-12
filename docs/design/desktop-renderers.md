@@ -268,11 +268,14 @@ and its draft in place.
 Win32 uses standard buttons with accessible labels and the target row as
 their description. Windows GPU exposes the buttons with UI Automation's
 Invoke pattern and keeps the row's identity, selection and focus when its
-index changes. See the [Go contract](component-contracts.md#list-reordering).
+index changes. Linux GTK 4 places accessible Move up and Move down buttons
+(`Move <title> up` / `Move <title> down`) on each row, disables invalid
+boundary, disabled-row, busy, and modal moves, and returns focus to the moved
+row after refresh. See the [Go contract](component-contracts.md#list-reordering).
 
 ### Keyboard shortcuts for screen actions
 
-The Win32 and Windows GPU renderers run named screen actions from an
+The Win32, Windows GPU and Linux GTK 4 renderers run named screen actions from an
 optional `nativeui.Action.Shortcut`. Notes binds Ctrl+S to its Done action.
 
 ```go
@@ -295,7 +298,7 @@ Bindings live inside the app window.
 
 ### Opt-in collection grids
 
-Win32 and Windows GPU advertise `grid/v1`. Set
+Win32, Windows GPU and Linux GTK 4 advertise `grid/v1`. Set
 `List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
 Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
 columns in narrow panes. Each response can contain up to 128 tiles. Every tile
@@ -374,24 +377,64 @@ dynamically and is not redistributed.
 | Screen part | GTK 4 |
 |---|---|
 | Window and navigation | `GtkApplicationWindow` with a `GtkHeaderBar`; Back button and Alt+Left |
-| Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest |
+| Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest; focus-scoped `Action.Shortcut` chords via `GtkEventControllerKey` |
+| `AppMenu` | `GtkPopoverMenuBar` over GIO `GMenu` / `GSimpleAction` for the active pane, hidden when empty and disabled while a sheet, presentation, alert/leave dialog or pending command owns the window |
 | `Tabs` | `GtkStackSidebar` |
-| `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
+| `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, `GtkMultiSelection` with check buttons for multiple selection, non-activatable/non-selectable/non-focusable section headings with per-row action menus (`sectioned-list/v1`), and per-row Move up / Move down buttons (`list-reorder/v1`) |
+| `Table` | A `GtkGrid` header bar with focusable sortable `GtkButton`s (`↑`/`↓`) over a scrolled row list with single-row `GtkToggleButton` selection and Open buttons for navigable rows |
+| `Grid` | A responsive `GtkFlowBox` inside a scrolled viewport showing plain-text title, subtitle and badge tiles, with `GtkToggleButton` multi-select up to `SelectionMax` and Open buttons for navigable tiles |
+| `RichText` | A read-only selectable `GtkLabel` rendered with safely escaped Pango markup (`<b>` for bold spans, literal display for all special characters, no auto-linking) |
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
-| `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
+| `Form` fields | `GtkEntry` for plain text and numbers, `GtkPasswordEntry` with a Show/Hide toggle for secure text, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, `GtkScale` with snapped step readout for `slider`, a calendar popover for dates, an hour and minute popover for times |
+| `Progress` | `GtkProgressBar` with plain-text label above the screen content, clamped to `[0.0, 1.0]` for determinate progress, pulsing for indeterminate progress, and hidden when absent |
+| Desktop services | `clipboard/v1` write over `GdkClipboard` and read on Wayland, plus `open-url/v1` open through GTK 4 `GtkUriLauncher` or `xdg-open` |
+| File actions | Portal-capable `GtkFileDialog`, with `GtkFileChooserNative` when `GtkFileDialog` symbols are missing, plus a modal cancellable copy dialog attached to the owning window or sheet |
 
-The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
-`dlopen` at startup and binds the functions it calls. Signal handlers
-are `purego` callbacks, made once for each kind of handler because
+The renderer requires GTK 4.12 or later. It uses `purego` without cgo to open
+`libgtk-4.so.1` with `dlopen` at startup and bind the functions it calls. Signal
+handlers are `purego` callbacks, made once for each kind of handler because
 `purego` can make only a fixed number. `GtkStackSidebar` rather than
 `GtkStackSwitcher` holds the tabs: a switcher would take the header bar's
 title and fits only a few short labels.
 
+`render/linux` wires `nativeframe.DesktopServices` to advertise
+`clipboard/v1` (`write`, plus `read` on Wayland) and `open-url/v1` (`open`)
+on both the main window and modal sheets:
+
+- **Clipboard (`clipboard/v1`)**: `write` validates UTF-8 text without NUL
+  bytes up to 64 KiB before touching `GdkClipboard` (an empty write clears
+  the clipboard with `gdk_clipboard_set_content(clipboard, NULL)`).
+  On Wayland, an explicit screen action can read up to 64 KiB through an
+  asynchronous GDK text stream. The renderer reads at most one extra byte to detect
+  oversized transfers and cancels the stream at five seconds or when the
+  owning window or sheet closes.
+- **External URLs (`open-url/v1`)**: URLs are validated against
+  `device/links.Open.Validate()` (absolute `http://` and `https://` URLs
+  without credentials) before invoking any launcher. When GTK 4.10+
+  `GtkUriLauncher` symbols resolve via `dlsym`, the renderer uses
+  `gtk_uri_launcher_launch` with the active window or sheet as transient
+  parent, a `GCancellable`, and a 10 s deadline. Window and sheet close
+  cancel active reads and handoffs, settle any result already received, and
+  run the usual draft checks.
+  When `GtkUriLauncher` symbols are absent or
+  return `G_IO_ERROR_NOT_SUPPORTED`, it falls back to direct `xdg-open`
+  execution (one validated URL argument, no shell, and a 10 s timeout).
+  If neither launcher is available, the service
+  settles as `unsupported`.
+
 `build` makes the executable from a generated main package placed
 through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any
 operating system; GOARCH comes from the environment. `hello` names the
-renderer `gtk`. Packaging (a `.desktop` file, AppImage, Flatpak) comes
-later.
+renderer `gtk` and advertises `files/v1` with the `stream` operation when
+a GTK file chooser binding is available (downgrading cleanly without
+`operations` if an older Go runtime rejects them). Open (`Pick`,
+`StreamPick`) and Save (`Export`, `StreamExport`) dialogs attach to the
+active window or modal sheet, keep OS paths out of command JSON and
+errors, refuse symlinks and non-regular files, write exports atomically
+through a sibling temporary file, and cancel in-flight transfers when the
+owner closes, the sheet dismisses, or the person cancels the copy dialog.
+See [typed file services](../files-services.md#stream-a-file). Packaging
+(a `.desktop` file, AppImage, Flatpak) comes later.
 
 ## Linux: the GPU window
 
@@ -430,6 +473,26 @@ Platform pieces, against what macOS and Windows have:
   `wl-copy` and `wl-paste` in a Wayland session, else `xclip` or `xsel`.
   Ebitengine has no clipboard API. Without one of those tools copy and
   paste do nothing.
+- Typed device services for `clipboard/v1` (`read`, `write`) and
+  `open-url/v1` (`open`) run asynchronously through those same resolved
+  host tools (`wl-paste`/`wl-copy` when `WAYLAND_DISPLAY` is set, else
+  `xclip` or `xsel` when `DISPLAY` is set; `gio open <url>` when a
+  display session is present). URL handoff completes when GIO reports
+  successful dispatch to the default handler within five seconds. Each
+  operation is advertised only when its backing tool resolves without
+  prompting. Headless sessions or missing tools leave the capability
+  unavailable. Clipboard reads and URL opens require an explicit
+  screen action (never a continuation or file-drop reply; text writes
+  remain eligible from those sources), while all operations enforce a
+  foreground window at start (and again right before delivering clipboard
+  reads), an allowlisted environment (`PATH`, `HOME`, `DISPLAY`,
+  `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`, `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`,
+  `XDG_DATA_HOME`, `XDG_DATA_DIRS`, and `XDG_CURRENT_DESKTOP`), strict
+  64 KiB UTF-8 NUL-free clipboard bounds, validated HTTP(S) URLs up to
+  2048 bytes, bounded command timeouts, cancellation plus worker join on
+  window close (`runWindow`), and cancellation on standalone
+  `Controller.Shutdown`.
 - No occlusion watch. X11 sends an Expose event when a covered part of
   the window shows again, and that event wakes Ebitengine's wait for
   events, which presents a frame. macOS needs the watch because
@@ -438,6 +501,18 @@ Platform pieces, against what macOS and Windows have:
   for a dark one through the `_GTK_THEME_VARIANT` window property, but
   Ebitengine does not expose the X11 window to set it on, so the title
   bar keeps the window manager's default.
+- File Open, Save, single-file streaming, and multi-file import
+  (`files/v1`, operations `stream` and `multi-import`) over XDG Desktop
+  Portal (`org.freedesktop.portal.FileChooser`) using `godbus` with no
+  cgo. Startup queries the `FileChooser` version on the D-Bus session bus
+  without opening a dialog. A running or activatable
+  `org.freedesktop.portal.Desktop` frontend must return version 1 or higher
+  before the renderer advertises `files/v1`.
+  Portal requests run off the Ebitengine UI thread, subscribe to
+  `org.freedesktop.portal.Request.Response` before invoking `OpenFile`
+  or `SaveFile`, decode only local `file://` URIs while keeping host
+  paths out of Go app code, and call `org.freedesktop.portal.Request.Close`
+  on window teardown or transfer cancellation.
 - Screen reader access over AT-SPI2. The window publishes its
   accessibility tree (`accessibility.go`) on the accessibility bus with
   godbus, as Windows does through UI Automation; see

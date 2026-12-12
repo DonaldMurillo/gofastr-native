@@ -165,7 +165,9 @@ func TestAndroidOrientationActivityReleaseAndAdmission(t *testing.T) {
 	}
 	fixture := strings.NewReplacer("    // Production activity orientation\n", production,
 		"            // Production orientation dispatch\n", dispatch).Replace(androidOrientationActivityChecks)
-	runAndroidAppEventChecks(t, "OrientationActivityChecks", []string{"ScreenOrientation.java"}, map[string]string{
+	runAndroidAppEventChecks(t, "OrientationActivityChecks", []string{"ScreenOrientation.java", "Extensions.java"}, map[string]string{
+		"ExtensionHost.java": "package dev.gofastr.nativeui; interface ExtensionHost {}",
+		"View.java":          "package android.view; public class View {}",
 		"ActivityInfo.java": `package android.content.pm;
 public class ActivityInfo {
     public static final int SCREEN_ORIENTATION_UNSPECIFIED = -1;
@@ -225,6 +227,7 @@ public class OrientationActivityChecks extends Activity {
         final Brightness brightness = new Brightness();
         JSONObject finished;
         void pause() {}
+        void foregroundScreenLost() {}
         void finish(JSONObject outcome) { finished = outcome; }
         JSONObject outcome(String status, String message) { return JSON.object("status", status, "message", message); }
         void run(JSONObject request, long orientationLease) {
@@ -244,6 +247,7 @@ public class OrientationActivityChecks extends Activity {
     private final StatusBar statusBar = new StatusBar();
     private final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
     private final ScreenOrientation orientation = new ScreenOrientation(this);
+    private Extensions.ForegroundScope extensionScope;
 
     void stopWatch() {}
     void checkpoint(Frame frame, Object done) {}

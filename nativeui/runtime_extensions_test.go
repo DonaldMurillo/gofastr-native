@@ -242,3 +242,83 @@ func TestServicePayloadsAndReplacesAreStrict(t *testing.T) {
 		t.Error("array result accepted")
 	}
 }
+
+func TestServiceExtensionRequiresExplicitAction(t *testing.T) {
+	// Non-service extensions must not declare RequiresExplicitAction.
+	fileDef := testFileExtension()
+	fileDef.RequiresExplicitAction = func(extension.ServiceOperation) bool { return true }
+	if _, err := extension.New(fileDef); err == nil {
+		t.Fatal("file extension with RequiresExplicitAction was accepted")
+	}
+
+	def := testServiceExtension()
+	def.RequiresExplicitAction = func(op extension.ServiceOperation) bool {
+		return strings.Contains(op.Payload, `"days":7`)
+	}
+	app, err := NewWithExtensions("/", []extension.Definition{def}, Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Steps", Text: "Count steps.", Actions: []Action{{ID: "go", Label: "Go"}}}, nil
+		},
+		Actions: map[string]Handle{
+			"go": func(context.Context, Request) (Result, error) {
+				return Result{Service: &ServiceRequest{ID: "steps", Extension: &extension.ServiceOperation{Name: "example.steps/v1", Payload: `{"days":7}`}}}, nil
+			},
+		},
+		Services: map[string]ServiceRespond{
+			"steps": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			"example.steps/v1":   SupportAvailable,
+		},
+	}})
+	if conn.Error != nil {
+		t.Fatalf("hello failed: %+v", conn.Error)
+	}
+	opened := presentationCommand(t, rt, Command{Kind: "open", Connection: conn.Connection, Route: "/"})
+	if opened.Error != nil || opened.Instance == "" {
+		t.Fatalf("open failed: %+v", opened)
+	}
+	rt.mu.Lock()
+	session := rt.sessions[opened.Instance]
+	rt.mu.Unlock()
+
+	rev := uint64(1)
+	for name, record := range map[string]*runtimeAction{
+		"continuation": {
+			sourceAction: "go",
+			resolves:     "prev-service",
+			response:     Response{Version: 1, Service: &ServiceRequest{ID: "steps", Extension: &extension.ServiceOperation{Name: "example.steps/v1", Payload: `{"days":7}`}}},
+		},
+		"file-drop": {
+			sourceAction: "go",
+			dropRevision: &rev,
+			response:     Response{Version: 1, Service: &ServiceRequest{ID: "steps", Extension: &extension.ServiceOperation{Name: "example.steps/v1", Payload: `{"days":7}`}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reply := Reply{Response: &Response{Version: 1}}
+			session.mu.Lock()
+			rt.presentService(context.Background(), session, record, Command{Revision: 1}, &reply)
+			session.mu.Unlock()
+			if reply.Error == nil || reply.Error.Code != "invalid_request" {
+				t.Fatalf("%s: expected invalid_request, got %+v", name, reply)
+			}
+			if reply.ServiceID != "" {
+				t.Fatalf("%s: refused operation emitted ServiceID %q", name, reply.ServiceID)
+			}
+		})
+	}
+}
