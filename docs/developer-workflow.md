@@ -15,7 +15,7 @@ use `go tool gofastr-native` instead of `go run ./cmd/gofastr-native`.
 | Check Android prerequisites | `go run ./cmd/gofastr-native doctor --platform android` |
 | Create an app in a new directory | `go run ./cmd/gofastr-native init --out ../hello` |
 | Watch Go changes without a device | `go run ./cmd/gofastr-native dev --platform go --renderer native --pkg ./examples/starter/starter --test` |
-| Rebuild and restart on Android | [Getting started](getting-started.md#check-the-toolchain) |
+| Rebuild and restart on Android | [Emulator](getting-started.md#check-the-toolchain) or [physical phone](#develop-on-an-android-phone) |
 | Try controls in Chromium | `go run ./examples/gallery/cmd/gallery-sim --platform android` |
 | Inspect synthetic renderer support | `go run ./cmd/gofastr-native inspect --pkg ./examples/gallery/gallerynative --profile all` |
 | Enable native runtime traces | [Debugging](debugging.md#turning-it-on-in-an-app-build) |
@@ -29,7 +29,8 @@ dependency resolution fails.
 
 `doctor` reports missing prerequisites and prints fixes without installing
 them or changing the app's module manifests. Listing Android devices is
-opt-in through `--devices` because it starts the adb server.
+opt-in through `--devices` because it starts the adb server. The
+`android-device` target always checks for an attached phone.
 
 `dev` polls local packages and embedded assets, combines rapid saves into
 one rebuild, and leaves the installed app alone after a compile failure.
@@ -46,6 +47,48 @@ listener. It does not establish native UIKit or Android behavior.
 reports suppress app content and use opaque screen IDs. Registered route
 patterns require an opt-in `InspectApp` export. Tracing is disabled by default;
 apps must supply an observer hook for `--debug-trace` to produce events.
+
+## Develop on an Android phone
+
+[Connect the phone](running-on-devices.md#run-on-your-android-phone) with a
+USB data cable and accept the debugging prompt, or pair and connect over
+Wi-Fi with Wireless debugging. Check the connection and start the loop with
+
+```sh
+go run ./cmd/gofastr-native doctor --platform android-device
+go run ./cmd/gofastr-native dev --platform android-device --renderer native --pkg ./examples/starter/starter --logs
+```
+
+With several ready phones or connections, add `--device` and the exact serial
+from `adb devices`. This can be a USB serial, an address such as
+`192.168.1.20:37099`, or an mDNS name such as
+`adb-R58M456-AbCd._adb-tls-connect._tcp`. The loop pins that serial and
+checks only that device. If `getprop` fails, times out or returns an
+incomplete reply, the loop skips the install on USB and wireless connections.
+Add `--dry-run` to preview a rebuild without contacting the phone.
+
+After the first launch, save a Go change. Once the new APK builds, `dev`
+sends the phone to Home and waits 1.5 seconds for a best-effort editor
+checkpoint. It checks the connection again, installs the APK in place with
+`adb install -r` and launches the app at its root screen. Use
+`--no-checkpoint` to skip Home and the wait. Keep the same app ID and
+`--out` directory when switching between `run` and `dev` so both can use
+the same debug key. Both default to `dist/mobile/android-device`.
+
+- `--logs` streams logcat entries tagged `gofastr-native`, `GoLog` or
+  `chromium` from the pinned serial. Other apps can use these tags too.
+- `--screenshot phone.png --wait 2s` replaces the PNG after each launch
+  only if the new capture decodes completely.
+  The default delay is eight seconds. The image captures the whole screen.
+- If the phone disconnects, reconnect it and accept any debugging prompt.
+  Check `adb devices` and save another change. If the wireless port or serial
+  changed, restart `dev` with the new `--device`. Press Ctrl+C to stop.
+- For `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, restore the original signing key
+  or choose another `--id`. Uninstalling deletes app data. See
+  [Android install troubleshooting](running-on-devices.md#troubleshooting-android-installs).
+
+Physical phone acceptance over USB and Wireless debugging, draft recovery
+and measured save-to-relaunch times are **NOT RUN**.
 
 ## Validation record
 

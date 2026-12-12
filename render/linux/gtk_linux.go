@@ -87,6 +87,7 @@ var (
 	gSimpleActionNew           func(name string, parameterType uintptr) uintptr
 	gSimpleActionSetEnabled    func(action uintptr, enabled bool)
 	gActionMapAddAction        func(actionMap, action uintptr)
+	gActionMapRemoveAction     func(actionMap uintptr, name string)
 	gVariantTypeNew            func(typeString string) uintptr
 	gVariantTypeFree           func(variantType uintptr)
 	gVariantNewString          func(value string) uintptr
@@ -99,6 +100,8 @@ var (
 	gMenuAppendSubmenu         func(menu uintptr, label string, submenu uintptr)
 
 	gtkApplicationWindowNew func(app uintptr) uintptr
+	gtkWindowGroupNew       func() uintptr
+	gtkWindowGroupAddWindow func(group, win uintptr)
 	gtkWindowSetTitle       func(window uintptr, title string)
 	gtkWindowSetDefaultSize func(window uintptr, width, height int32)
 	gtkWindowSetTitlebar    func(window, titlebar uintptr)
@@ -480,6 +483,7 @@ func loadGTK() error {
 		{&gSimpleActionNew, "g_simple_action_new"},
 		{&gSimpleActionSetEnabled, "g_simple_action_set_enabled"},
 		{&gActionMapAddAction, "g_action_map_add_action"},
+		{&gActionMapRemoveAction, "g_action_map_remove_action"},
 		{&gVariantTypeNew, "g_variant_type_new"},
 		{&gVariantTypeFree, "g_variant_type_free"},
 		{&gVariantNewString, "g_variant_new_string"},
@@ -491,6 +495,8 @@ func loadGTK() error {
 		{&gMenuAppendItem, "g_menu_append_item"},
 		{&gMenuAppendSubmenu, "g_menu_append_submenu"},
 		{&gtkApplicationWindowNew, "gtk_application_window_new"},
+		{&gtkWindowGroupNew, "gtk_window_group_new"},
+		{&gtkWindowGroupAddWindow, "gtk_window_group_add_window"},
 		{&gtkWindowSetTitle, "gtk_window_set_title"},
 		{&gtkWindowSetDefaultSize, "gtk_window_set_default_size"},
 		{&gtkWindowSetTitlebar, "gtk_window_set_titlebar"},
@@ -984,10 +990,4 @@ func takeString(p unsafe.Pointer) string {
 // connect connects handler to signal on instance with data.
 func connect(instance uintptr, signal string, handler, data uintptr) {
 	gSignalConnectData(instance, signal, handler, data, 0, 0)
-}
-
-// connectID connects handler to signal on instance with data and returns
-// the GLib signal handler ID so callers can disconnect it on teardown.
-func connectID(instance uintptr, signal string, handler, data uintptr) uint64 {
-	return gSignalConnectData(instance, signal, handler, data, 0, 0)
 }
