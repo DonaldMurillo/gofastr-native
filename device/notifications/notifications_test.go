@@ -135,3 +135,69 @@ func TestRequestShapeAndDeviceLocalCalendar(t *testing.T) {
 		t.Fatal("Go must not apply its own timezone/past-time policy", err)
 	}
 }
+
+func TestNotificationReplyInputAndBadge(t *testing.T) {
+	input := &ReplyInput{Placeholder: strings.Repeat("\u00e9", 24), MaxBytes: MaxReplyBytes}
+	request := Request{Operation: Schedule, Identifier: "messages:42", Title: "Message", Date: "2030-03-01", Time: "15:30", Route: "/messages",
+		Actions: []Action{{ID: "reply", Label: "Reply", Route: "/messages/42", Reply: input}}}
+	for _, count := range []int{0, 1, MaxBadgeCount, -1, MaxBadgeCount + 1} {
+		request.BadgeCount = &count
+		if err := request.Validate(); (err == nil) != (count >= 0 && count <= MaxBadgeCount) {
+			t.Fatalf("count %d: %v", count, err)
+		}
+		if count == 0 {
+			data, err := json.Marshal(request)
+			var decoded Request
+			if err != nil || json.Unmarshal(data, &decoded) != nil || !reflect.DeepEqual(decoded, request) {
+				t.Fatalf("lost explicit zero or input: %s", data)
+			}
+		}
+	}
+	request.BadgeCount = nil
+	for _, operation := range []string{Status, Cancel} {
+		if (Request{Operation: operation, Identifier: request.Identifier, BadgeCount: new(int)}).Validate() == nil {
+			t.Fatalf("%s accepted badge", operation)
+		}
+	}
+	for _, invalid := range []ReplyInput{
+		{}, {Placeholder: "\u00a0"}, {Placeholder: "bad\n"}, {Placeholder: "\xff"},
+		{Placeholder: strings.Repeat("\u00e9", 25)}, {Placeholder: "Reply", MaxBytes: -1}, {Placeholder: "Reply", MaxBytes: MaxReplyBytes + 1},
+	} {
+		request.Actions[0].Reply = &invalid
+		if request.Validate() == nil {
+			t.Fatal("accepted invalid input")
+		}
+	}
+	request.Actions[0].Reply = &ReplyInput{Placeholder: "Reply"}
+	if err := request.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNotificationReplyBoundsAndRedaction(t *testing.T) {
+	valid := Reply{Identifier: "messages:1", ActionID: "reply", Route: "/messages/1", Text: strings.Repeat("\U0001f642", MaxReplyBytes/4)}
+	if err := valid.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*Reply){
+		func(r *Reply) { r.Identifier = "bad/id" },
+		func(r *Reply) { r.ActionID = " " },
+		func(r *Reply) { r.Route = "//outside" },
+		func(r *Reply) { r.Route = "/%2Foutside" },
+		func(r *Reply) { r.Route = "/%2e%2e/messages" },
+		func(r *Reply) { r.Route = "/messages?key=%00" },
+		func(r *Reply) { r.Route = "/a\n" },
+		func(r *Reply) { r.Route = "/\xff" },
+		func(r *Reply) { r.Text = "" },
+		func(r *Reply) { r.Text = "  " },
+		func(r *Reply) { r.Text = "private\x00" },
+		func(r *Reply) { r.Text = "private\xff" },
+		func(r *Reply) { r.Text += "x" },
+	} {
+		reply := valid
+		mutate(&reply)
+		if err := reply.Validate(); err == nil || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "\U0001f642") {
+			t.Fatal("accepted or disclosed invalid reply")
+		}
+	}
+}
