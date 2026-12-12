@@ -765,6 +765,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var revision = 0
     private var appeared = false
     private var busy = false
+    private var transientAction = false
+    private lazy var leaveButton = UIBarButtonItem(title: nil, style: .plain, target: self, action: #selector(close))
     private var inputs: [String: UIView] = [:]
     private var baseline: [String: String] = [:]
     private var secureStore = MobileSecureFieldStore()
@@ -893,6 +895,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if transientAction { navigationController?.navigationBar.isUserInteractionEnabled = false }
         liveVisible = true
         startWatch()
         if screen.list == nil && screen.progress != nil && readFailed { refreshProgress() }
@@ -934,15 +937,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        if transientAction { navigationController?.navigationBar.isUserInteractionEnabled = true }
         if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
             closeSession()
         }
     }
 
     private func applyChrome() {
-        title = screen.title
-        navigationItem.prompt = screen.prompt
-        navigationItem.largeTitleDisplayMode = screen.largeTitle == true ? .always : .never
+        if title != screen.title { title = screen.title }
+        if navigationItem.prompt != screen.prompt { navigationItem.prompt = screen.prompt }
+        let titleMode: UINavigationItem.LargeTitleDisplayMode = screen.largeTitle == true ? .always : .never
+        if navigationItem.largeTitleDisplayMode != titleMode { navigationItem.largeTitleDisplayMode = titleMode }
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
         let reorderState: Bool? = host.supports("list-reorder/v1") && listHasMovableRows ? reorderMode : nil
         if chromeApplied && renderedChromeActions == screen.actions && renderedChromeSelectionMode == selectionState
@@ -983,8 +988,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             more.accessibilityIdentifier = "native.action.more"
             trailing.append(more)
         }
-        navigationItem.leftItemsSupplementBackButton = reorderState != nil
-        navigationItem.leftBarButtonItems = plan.leading.map(item)
+        navigationItem.leftItemsSupplementBackButton = selectionState != nil || reorderState != nil
+        var leading = plan.leading.map(item)
         if screen.list?.selection != nil {
             let select = UIBarButtonItem(title: selectionMode ? "Done" : "Select", primaryAction: UIAction { [weak self] _ in
                 guard let self, !self.navigationBlocked else { return }
@@ -993,7 +998,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.showList()
             })
             select.accessibilityIdentifier = "native.selection-mode"
-            navigationItem.leftBarButtonItems = (navigationItem.leftBarButtonItems ?? []) + [select]
+            leading.append(select)
         }
         if reorderState != nil {
             let reorder = UIBarButtonItem(title: reorderMode ? "Done" : "Reorder", primaryAction: UIAction { [weak self] _ in
@@ -1002,8 +1007,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             })
             reorder.accessibilityIdentifier = "native.reorder-mode"
             reorder.isEnabled = !busy && !listLoading
-            navigationItem.leftBarButtonItems = (navigationItem.leftBarButtonItems ?? []) + [reorder]
+            leading.append(reorder)
         }
+        navigationItem.leftBarButtonItems = leading
         navigationItem.rightBarButtonItems = trailing
     }
 
@@ -2737,27 +2743,30 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func updateBack() {
-        let uncertain = editor?.unknown == true
-        let blocked = busy || operationUnconfirmed || host.foreground.isActive || editor?.pending == true || editor?.unknown == true
-        if protectionReturnRoute != nil && screen.form != nil {
-            navigationItem.hidesBackButton = dirty || blocked
-            navigationItem.leftBarButtonItem = dirty ? UIBarButtonItem(title: "Back", style: .plain, target: self, action: #selector(close)) : nil
-            navigationItem.leftBarButtonItem?.isEnabled = !blocked
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = !dirty && !blocked
-            navigationController?.isModalInPresentation = dirty || blocked
-            return
+        let blocked = hasUncertainEditor || host.foreground.isActive || (busy && !transientAction)
+        let protectedForm = protectionReturnRoute != nil && screen.form != nil
+        let draft = screen.form?.draft
+        let needsConfirmation = (protectedForm || draft != nil) && dirty
+        let hideBack = needsConfirmation || blocked
+        if navigationItem.hidesBackButton != hideBack { navigationItem.hidesBackButton = hideBack }
+        if needsConfirmation || (blocked && draft != nil && !protectedForm) {
+            let label = protectedForm ? "Back" : draft?.backLabel
+            if leaveButton.title != label { leaveButton.title = label }
+            let canLeave = !navigationBlocked
+            if leaveButton.isEnabled != canLeave { leaveButton.isEnabled = canLeave }
+            if navigationItem.leftBarButtonItem !== leaveButton { navigationItem.leftBarButtonItem = leaveButton }
+        } else if (protectedForm || draft != nil) && navigationItem.leftBarButtonItem === leaveButton {
+            navigationItem.leftBarButtonItem = nil
         }
-        guard let draft = screen.form?.draft else {
-            navigationItem.hidesBackButton = blocked
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = !blocked
-            navigationController?.isModalInPresentation = blocked
-            return
+        guard let navigation = navigationController, navigation.topViewController === self else { return }
+        let preventPop = hideBack || busy
+        navigation.interactivePopGestureRecognizer?.isEnabled = !preventPop
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macCatalyst 26.0, *) {
+            navigation.interactiveContentPopGestureRecognizer?.isEnabled = !preventPop
         }
-        navigationItem.hidesBackButton = dirty || blocked || uncertain
-        navigationItem.leftBarButtonItem = dirty || blocked || uncertain ? UIBarButtonItem(title: draft.backLabel, style: .plain, target: self, action: #selector(close)) : nil
-        navigationItem.leftBarButtonItem?.isEnabled = !blocked
-        navigationController?.interactivePopGestureRecognizer?.isEnabled = !dirty && !busy && !host.foreground.isActive && !uncertain && !operationUnconfirmed
-        navigationController?.isModalInPresentation = dirty || blocked || uncertain
+        #endif
+        navigation.isModalInPresentation = preventPop
     }
 
     @objc private func close() {
@@ -2793,8 +2802,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         present(alert, animated: true)
     }
 
-    private func setBusy(_ value: Bool) {
+    private func setBusy(_ value: Bool, transientAction: Bool = false) {
         busy = value
+        if self.transientAction != transientAction, let navigation = navigationController, navigation.topViewController === self {
+            navigation.navigationBar.isUserInteractionEnabled = !transientAction
+        }
+        self.transientAction = transientAction
         for button in (navigationItem.rightBarButtonItems ?? []) + (navigationItem.leftBarButtonItems ?? []) { button.isEnabled = !value }
         configureInputs()
         table?.isUserInteractionEnabled = !value
@@ -2817,9 +2830,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         actionValues = extraValues
         pendingSearch?.cancel()
         revision += 1
-        setBusy(true)
-        let (submitted, numbers) = formSubmission(locale: numberLocale)
         let commits = screen.actions?.first(where: { $0.id == action })?.commit == true
+        setBusy(true, transientAction: !commits)
+        let (submitted, numbers) = formSubmission(locale: numberLocale)
         let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
         let secureSnapshot = secureStore.snapshotForAction()
         let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)
@@ -2997,12 +3010,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func serviceResult(_ identifier: String, result: MobileServiceResult, clipboardGeneration: Int?, commits: Bool) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
+        let serviceRevision = result.status == "completed" ? bufferRevision : nil
         let fileGeneration = host.filePresentationGeneration
         setBusy(true)
         let (submitted, numbers) = formSubmission()
         send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted], numbers: numbers) { [weak self] _ in
             guard let self else { return }
             self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,
+                          serviceRevision: serviceRevision,
                           numbers: self.host.supportsDraftNumbers || commits ? numbers : [:], fileGeneration: fileGeneration)
         }
     }
@@ -3035,7 +3050,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func complete(_ request: String, clipboardGeneration: Int?, foregroundID: String? = nil, actionGeneration: Int? = nil,
-                          secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil,
+                          serviceRevision: Int? = nil, secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil,
                           numbers: NumberSubmission = [:], remainingReads: Int = 1,
                           fileRejection: MobileFailure? = nil, fileGeneration: Int, exportInstance: String? = nil) {
         guard instance != nil || exportInstance != nil else { return }
@@ -3074,7 +3089,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     return
                 }
                 self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: foregroundID, actionGeneration: actionGeneration,
-                              secureSnapshot: secureSnapshot,
+                              serviceRevision: serviceRevision, secureSnapshot: secureSnapshot,
                               numbers: numbers, remainingReads: remainingReads - 1,
                               fileRejection: fileRejection, fileGeneration: fileGeneration, exportInstance: exportInstance)
                 return
@@ -3101,7 +3116,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 if let editor = reply.editor {
                     self.baseline = self.secureStore.stripSecure(from: editor.baseline)
-                    if !editor.dirty && response.presentation == nil && response.files == nil && response.service == nil {
+                    if !chained && reply.revision == self.bufferRevision && !editor.pending && !editor.unknown
+                        && (!editor.dirty || serviceRevision == self.bufferRevision) {
                         for (key, value) in editor.values {
                             self.setFieldValue(value, key: key)
                         }

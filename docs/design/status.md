@@ -2083,9 +2083,12 @@ Go `RenderJSON` wire-key pinning, `nativeui.Runtime` admission for `"uikit"`,
 executable Swift Foundation state/layout/selection checks, and optimized iOS
 simulator dylib compilation. A Mac Catalyst check verifies that a refresh
 from a preselected grid to a flat list with no selection binding displays all
-129 rows and that tapping the last row pushes its destination. Interactive
-iOS Simulator runs, physical iOS device checks, VoiceOver, and Dynamic Type
-visual checks are **NOT RUN**.
+129 rows and that tapping the last row pushes its destination. A
+[mounted UIKit simulator test](../../render/ios/docs/presentation.md#validation)
+checks that Select supplements the system Back button on a pushed grid,
+interactive pop is enabled, and an ordinary action and refresh do not rewrite
+the Back visibility or title. Manual edge swipes, physical iOS device checks,
+VoiceOver, and Dynamic Type visual checks are **NOT RUN** for these changes.
 
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open

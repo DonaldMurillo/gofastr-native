@@ -272,10 +272,12 @@ write or OS operation to recover an uncertain result. Existing read-only
 completion recovery remains the only retry path. Per-screen observed service
 IDs prevent duplicate OS execution.
 
-Editor controls are not reconstructed on service return. Current values and
-revision accompany settlement; dirty buffers, marked text, caret and disabled
-field values retain the existing renderer policy. Device work is not a reason
-to clear editor dirty state or commit a cancelled attachment.
+Editor controls are not reconstructed on service return. A completed service
+can update a dirty draft through the final reply's `editor.values` without
+making those values the saved baseline. The submitted service revision and
+the completion revision must both match the local buffer. A read-only retry
+must not apply an older service edit to newer typing. Marked text, secure
+fields and disabled fields retain their existing protections.
 
 ## Reminders and notification taps
 
