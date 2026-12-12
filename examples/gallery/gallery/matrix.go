@@ -90,7 +90,7 @@ var matrixGroups = []struct {
 		{nativeui.CapabilityScreenOrientation, "Screen orientation", ""},
 		{nativeui.CapabilitySecureStorage, "Secure storage", ""},
 		{nativeui.CapabilitySignInWithApple, "Sign in with Apple", ""},
-		{nativeui.CapabilitySpeechPolicy, "Speech provider policy", ""},
+		{nativeui.CapabilitySpeechPolicy, "Speech policy", ""},
 		{nativeui.CapabilitySpeechRecognition, "Speech recognition", ""},
 		{nativeui.CapabilityStoreReview, "Store review", ""},
 		{nativeui.CapabilitySystemHandoff, "System handoff", ""},
