@@ -51,6 +51,35 @@ func TestContactsRuntimeOutcomes(t *testing.T) {
 	}
 }
 
+func TestContactDraftAppendRequiresCompletedPickAndWritableField(t *testing.T) {
+	picked := &ServiceResult{Status: EffectCompleted, Contacts: &contacts.Selection{Contacts: []contacts.Contact{{ID: "1", GivenName: "Ada"}}}}
+	for _, test := range []struct {
+		name    string
+		outcome *ServiceResult
+		result  Result
+	}{
+		{"cancelled", &ServiceResult{Status: EffectCancelled}, Result{DraftAppend: &DraftAppend{Field: "body", Text: "Ada"}}},
+		{"missing field", picked, Result{DraftAppend: &DraftAppend{Field: "other", Text: "Ada"}}},
+		{"invalid text", picked, Result{DraftAppend: &DraftAppend{Field: "body", Text: "Ada\x00"}}},
+		{"clear draft", picked, Result{DraftAppend: &DraftAppend{Field: "body", Text: "Ada"}, ClearDraft: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime, command := serviceFixture(t, &ServiceRequest{ID: "device", Contacts: &contacts.Request{}},
+				func(context.Context, Request, ServiceResult) (Result, error) { return test.result, nil }, nil)
+			shown := admitService(t, runtime, command)
+			command.Kind, command.RequestID = "service-result", "picked"
+			command.ServiceID, command.ServiceResult = shown.ServiceID, test.outcome
+			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error == nil {
+				t.Fatal("invalid draft append admitted")
+			}
+			command.Kind = "complete"
+			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error == nil || reply.Editor.Values["body"] != "draft" || !reply.Editor.Dirty {
+				t.Fatalf("invalid append changed the draft: %+v", reply)
+			}
+		})
+	}
+}
+
 func TestContactsMultiFieldAndExplicitActionAdmission(t *testing.T) {
 	t.Run("multi-field and multi-contact round-trip", func(t *testing.T) {
 		definition := &ServiceRequest{

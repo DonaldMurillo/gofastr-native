@@ -52,6 +52,11 @@ type Command struct {
 	// entries were normalized for submission. Hello replies advertise support.
 	DraftNumbers map[string]string `json:"draftNumbers,omitempty"`
 
+	// UnappliedRevision identifies the last complete reply whose draft append
+	// the renderer could not display. Send it with RequestID on checkpoints
+	// and complete retries until the append reaches the editor.
+	UnappliedRevision *uint64 `json:"unappliedRevision,omitempty"`
+
 	// FileDrop marks an action started by an incoming drop. The selected
 	// path stays with the renderer and the file uses the stream continuation.
 	FileDrop bool `json:"fileDrop,omitempty"`
@@ -98,6 +103,8 @@ type Reply struct {
 	ServiceID      string            `json:"serviceId,omitempty"`
 	DataVersion    string            `json:"dataVersion,omitempty"`
 	Changed        bool              `json:"changed"`
+	// DraftAppended marks a completion whose editor values include a new append.
+	DraftAppended bool `json:"draftAppended,omitempty"`
 	// DraftNumbers confirms that commands may supply the entered number text.
 	DraftNumbers bool          `json:"draftNumbers,omitempty"`
 	AppEvents    bool          `json:"appEvents,omitempty"`

@@ -274,6 +274,15 @@ type Result struct {
 	Announcement string          `json:"announcement,omitempty"`
 	ClearDraft   bool            `json:"clearDraft,omitempty"`
 	Saved        *SavedState     `json:"saved,omitempty"`
+	DraftAppend  *DraftAppend    `json:"-"`
+}
+
+// DraftAppend adds lines to a writable multiline field after a successful
+// contact pick. Runtime applies it to the latest buffer on completion. The
+// renderer receives the updated EditorState.Values with the original baseline.
+type DraftAppend struct {
+	Field string
+	Text  string
 }
 
 // SavedState identifies a committed entity and its canonical field baseline.

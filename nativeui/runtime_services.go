@@ -9,6 +9,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
@@ -19,6 +20,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
 type runtimeService struct {
@@ -509,6 +511,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	route, _, err := runtime.app.resolve(screen.Route, values)
 	var request Request
+	var draftAppend *DraftAppend
 	if err == nil {
 		_, request, err = runtime.app.actionRequest(ctx, screen.Route, pending.action, values, &screen, false)
 	}
@@ -536,6 +539,16 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			if err == nil && result.Saved != nil && !definition.Commit {
 				err = errors.New("nativeui: a read-only service cannot commit an editor")
 			}
+			if err == nil && result.DraftAppend != nil {
+				edit := *result.DraftAppend
+				result.DraftAppend = nil
+				if definition.Contacts == nil || outcome.Status != EffectCompleted || definition.Commit ||
+					result != (Result{Announcement: result.Announcement}) || !edit.valid(screen.Form) {
+					err = errors.New("nativeui: invalid contact draft append")
+				} else {
+					draftAppend = &edit
+				}
+			}
 			if err == nil {
 				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
 			}
@@ -545,6 +558,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		runtime.mutations.Unlock()
 	}
 	session.mu.Lock()
+	record.draftAppend = draftAppend
 	if definition.Passkey != nil && session.service == pending {
 		pending.definition.Passkey = nil
 	}
@@ -586,6 +600,18 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	result.Service = actionService(result.Service, session.contract.Renderer)
 	reply.Response, reply.Error, reply.Editor = &result, record.failure, runtime.editorState(session)
 	return reply
+}
+
+func (edit DraftAppend) valid(form *Form) bool {
+	if form == nil || edit.Text == "" || !uitext.Multiline(edit.Text, behavior.MaxDraftBytes) {
+		return false
+	}
+	for _, field := range form.Fields {
+		if field.Key == edit.Field {
+			return field.Kind == "multiline" && !field.Disabled && !field.ReadOnly
+		}
+	}
+	return false
 }
 
 func sameServiceTarget(screen Screen, original, current map[string]string) bool {
