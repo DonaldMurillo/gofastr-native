@@ -40,6 +40,14 @@ This repository holds two Go modules, tagged separately:
   literal spans with optional bold emphasis in a selectable `TextView` that
   updates in place on refresh. See the
   [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
+- Native Android renders the shared form and status controls:
+  `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and `progress/v1`.
+  Numeric fields select signed or decimal keyboard input from field bounds.
+  Secure text fields mask accessibility text even during visual reveal, re-mask
+  on pause or navigation, and keep values out of drafts and checkpoints.
+  Sliders move one bounded step per arrow key press. Screen progress displays
+  a horizontal determinate indicator.
+  See [form and status controls](docs/android.md#form-and-status-controls).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

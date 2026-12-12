@@ -43,6 +43,8 @@ independent one-shot or periodic Go handlers. Declare their names with
 - Native editors keep their controls while saves, presentations, and media
   updates complete. Text, IME, and focus stay local. Go owns validation, drafts,
   save outcomes, and departure policy. Background snapshots persist through Go.
+  Forms also render native [number fields, secure text fields, bounded sliders,
+  and screen progress indicators](#form-and-status-controls).
 - Read-only rich text (`rich-text/v1`) renders ordered literal UTF-8 spans with
   optional bold emphasis in a selectable Android `TextView`, without interpreting
   markup or auto-linking text. In-place refreshes preserve the mounted view and
@@ -219,6 +221,40 @@ modal presentations are active.
 
 In the Component Gallery, open **Controls → Sortable table** to sort **Item**
 or **Count**, select or open a stock row, and test **Refresh counts**.
+
+## Form and status controls
+
+Native Android advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` at connection time and omits any capability an
+older Go runtime rejects during handshake downgrade. Controls live in
+`render/android/FormControls.java` using standard Android SDK views (API 24+,
+no external libraries):
+
+- **Numeric fields (`number-field/v1`)**: single-line `EditText` using
+  `TYPE_CLASS_NUMBER` with `TYPE_NUMBER_FLAG_SIGNED` and
+  `TYPE_NUMBER_FLAG_DECIMAL` derived from `field.number` bounds (and optional
+  integer `decimals` or `step` metadata). Disabled and read-only states refuse
+  edits, validation errors appear inline and on the field, and exact user text
+  propagates to Go for validation and draft recovery.
+- **Secure text fields (`secure-text-field/v1`)**: single-line masked
+  `EditText` (`TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD |
+  TYPE_TEXT_FLAG_NO_SUGGESTIONS`), with view state saving disabled, autofill
+  disabled, and personalized IME learning disabled on API 26+. An adjacent
+  Show/Hide toggle exposes `"Show <label>"` and `"Hide <label>"` as accessible
+  labels. Accessibility nodes and text-change events keep the password masked
+  in both modes. The display re-masks when the screen suspends or the activity
+  pauses. Entered values stay in volatile memory and are omitted from drafts,
+  checkpoints, continuations, and accessibility labels. The field clears when
+  Go accepts the explicit action or the screen closes.
+- **Sliders (`slider/v1`)**: `SeekBar` mapped onto zero-based step increments
+  for API 24 compatibility (`min`, `max`, `step`), clamping and snapping values
+  to valid steps. Each arrow key press moves one step. The control displays the
+  current value alongside the label and exposes `"<label>: <value>"` for TalkBack.
+  It blocks edits while disabled, busy, or behind a modal.
+- **Progress indicators (`progress/v1`)**: horizontal `ProgressBar` rendered
+  above screen content for `Screen.Progress`, supporting determinate bounded
+  progress (`value / max` and percentage) and updating the accessible description
+  across refreshes.
 
 ## Document scanning
 

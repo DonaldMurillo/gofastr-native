@@ -108,7 +108,7 @@ func inspectProfiles() []inspectProfile {
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings", "rich-text", "grid", "table")
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings", "number-field", "secure-text-field", "slider", "progress", "rich-text", "grid", "table")
 	setSupport(android, "available", "screen-orientation")
 	android[string(nativeui.CapabilityStatusBar)] = "available"
 	android[string(nativeui.CapabilityVideo)] = "available"
