@@ -541,7 +541,6 @@ public final class GofastrNativeRenderer {
     private func lockProtectedScreens() {
         guard !privacyLockPending, retainedScreens.contains(where: { $0.protectionReturnRoute != nil }) else { return }
         privacyLockPending = true
-        host.foreground.cancel()
         if let tabs = window?.rootViewController as? MobileTabController {
             tabs.retireProtectedScreens()
         } else if let navigation = window?.rootViewController as? UINavigationController {
@@ -1425,6 +1424,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
+        host.foreground.cancel(ownedBy: self)
         suspendReads()
         pendingCheckpoint?.cancel()
         pendingCheckpoint = nil

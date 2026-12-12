@@ -21,7 +21,7 @@ func TestStreamedFilePickerLifecycle(t *testing.T) {
 	checks := controller + "\n" + coordinator + "\n" + filePickerLifecycleChecks
 	executable := compileRunChecks(t, directory, "file-lifecycle-checks", checks,
 		"file lifecycle checks do not compile", "", sources, nil)
-	for _, scenario := range []string{"suspend", "owner", "export"} {
+	for _, scenario := range []string{"suspend", "owner", "export", "published-export"} {
 		t.Run(scenario, func(t *testing.T) {
 			if output, err := exec.CommandContext(t.Context(), executable, scenario).CombinedOutput(); err != nil {
 				t.Fatalf("file picker command lifetime regression: %v\n%s", err, output)
@@ -157,6 +157,41 @@ enum FilePickerLifecycleChecks {
         task.finish(restoreFocus: false) {}
     }
 
+    static func publishedExport(to folder: URL, removeOwner: Bool) {
+        let ticket = FileTicket()
+        let foreground = MobileForegroundCoordinator()
+        var source: UIViewController? = UIViewController()
+        let export = MobileStreamExport(name: removeOwner ? "removed.txt" : "unprotected.txt", mediaType: "text/plain")
+        let saved = folder.appendingPathComponent(export.name)
+        var statuses: [MobileFileStatus] = []
+        let identifier = "publish-ticket"
+        precondition(foreground.show(MobileFiles(id: "export", streamExport: export),
+            identifier: identifier, from: source!, fileStreams: ticket.bridge) { [weak owner = source] result in
+            precondition(owner != nil, "Removed owner died before it could settle the published export")
+            statuses.append(result.status)
+            foreground.finish(identifier, restoreFocus: false) {}
+        })
+        let picker = source!.presentedViewController as! UIDocumentPickerViewController
+        let task = picker.delegate as! MobileFileTask
+        task.documentPicker(picker, didPickDocumentsAt: [folder])
+        let deadline = Date().addingTimeInterval(5)
+        // Hold main-queue delivery while waiting for the worker to publish.
+        while !FileManager.default.fileExists(atPath: saved.path) && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        precondition(FileManager.default.fileExists(atPath: saved.path) && statuses.isEmpty)
+        if removeOwner {
+            foreground.cancelFileStream(ownedBy: source!)
+            source = nil
+        } else {
+            foreground.suspendFileStreams()
+            foreground.cancel(ownedBy: UIViewController())
+        }
+        precondition(foreground.isActive && statuses.isEmpty && ticket.lifecycle.isEmpty)
+        waitFor { statuses == [.completed] }
+        precondition(!foreground.isActive && statuses.count == 1)
+    }
+
     static func importBatch(_ file: URL, loseOwner: Bool) {
         let source = UIViewController()
         let foreground = MobileForegroundCoordinator()
@@ -200,6 +235,9 @@ enum FilePickerLifecycleChecks {
         case "export":
             try export(to: directory, cancelled: true)
             try export(to: directory, cancelled: false)
+        case "published-export":
+            publishedExport(to: directory, removeOwner: false)
+            publishedExport(to: directory, removeOwner: true)
         default: preconditionFailure("unknown file lifecycle case")
         }
     }
