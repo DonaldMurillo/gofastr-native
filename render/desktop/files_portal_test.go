@@ -881,6 +881,10 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		folderCalls       int
 		fileResultTimeout string
 		timedOutTicket    string
+		handlerStarted    chan struct{}
+		releaseHandler    chan struct{}
+		handlerDone       chan error
+		retrySettlement   func()
 		gotContract       nativeui.Contract
 		importedDoc       *files.Document
 		streamedBody      string
@@ -888,6 +892,11 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		multiBodies       []string
 		commandPayloads   []string
 	)
+	defer func() {
+		if releaseHandler != nil {
+			close(releaseHandler)
+		}
+	}()
 	app, err := nativeui.New("/", nativeui.Route{
 		Path: "/",
 		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
@@ -972,6 +981,10 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 			},
 			"folder": func(_ context.Context, _ nativeui.Request, res nativeui.FileResult) (nativeui.Result, error) {
 				folderCalls++
+				if fileResultTimeout == "during dispatch" {
+					close(handlerStarted)
+					<-releaseHandler
+				}
 				for _, h := range res.Handles {
 					folderNames = append(folderNames, h.Info().Name)
 					h.Close()
@@ -1024,7 +1037,18 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 				}
 				timedOutTicket = cmd.FileID
 				checkFolderSnapshots(t, dataDir, 2)
-				if fileResultTimeout == "after dispatch" {
+				switch fileResultTimeout {
+				case "during dispatch":
+					go func() {
+						_, err := backend.CommandJSON(t.Context(), payload)
+						handlerDone <- err
+					}()
+					select {
+					case <-handlerStarted:
+					case <-time.After(5 * time.Second):
+						t.Fatal("folder handler did not start")
+					}
+				case "after dispatch":
 					if _, err := backend.CommandJSON(t.Context(), payload); err != nil {
 						t.Fatal(err)
 					}
@@ -1054,7 +1078,12 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 	}
 
 	inline := func(work func() func()) { work()() }
-	noTimer := func(time.Duration, func()) func() bool { return func() bool { return true } }
+	noTimer := func(_ time.Duration, fire func()) func() bool {
+		if fileResultTimeout == "during dispatch" {
+			retrySettlement = fire
+		}
+		return func() bool { return true }
+	}
 	h := &screensHarness{t: t}
 	h.w = newScreensWithFileDialogs(binding, dataDir, inline, noTimer, chooser.dialogs(3), nil)
 	t.Cleanup(func() {
@@ -1110,12 +1139,28 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		t.Fatalf("multi-import got names=%v bodies=%v", multiNames, multiBodies)
 	}
 
-	for _, timing := range []string{"before dispatch", "after dispatch"} {
+	for _, timing := range []string{"before dispatch", "during dispatch", "after dispatch"} {
 		folderCalls, folderNames = 0, nil
 		fileResultTimeout, timedOutTicket = timing, ""
+		if timing == "during dispatch" {
+			handlerStarted, releaseHandler, handlerDone = make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		}
 		runAction("folder", "file://LOCALHOST/virtual/folder")
+		if timing == "during dispatch" {
+			if !h.w.controller.Busy() || retrySettlement == nil {
+				t.Fatal("active folder result did not retain its completion")
+			}
+			close(releaseHandler)
+			err := <-handlerDone
+			releaseHandler = nil
+			if err != nil {
+				t.Fatal(err)
+			}
+			retrySettlement()
+			h.refresh()
+		}
 		want := 0
-		if timing == "after dispatch" {
+		if timing != "before dispatch" {
 			want = 1
 		}
 		if timedOutTicket == "" || filebridge.Check(timedOutTicket) == nil || folderCalls != want || len(folderNames) != 2*want {
