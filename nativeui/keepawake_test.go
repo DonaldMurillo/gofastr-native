@@ -33,6 +33,12 @@ func TestKeepAwakeAdmission(t *testing.T) {
 		admit          bool
 	}{
 		{"native Android", "android", SupportAvailable, keepawake.Set, true},
+		{"Win32", "win32", SupportAvailable, keepawake.Set, true},
+		{"GPU", "gpu", SupportAvailable, keepawake.Set, true},
+		{"Win32 missing operation", "win32", SupportAvailable, "", false},
+		{"GPU missing capability", "gpu", "", "", false},
+		{"GTK", "gtk", SupportAvailable, keepawake.Set, false},
+		{"AppKit", "appkit", SupportAvailable, keepawake.Set, false},
 		{"older Android", "android", "", "", false},
 		{"missing operation", "android", SupportAvailable, "", false},
 		{"wrong operation", "android", SupportAvailable, "other", false},

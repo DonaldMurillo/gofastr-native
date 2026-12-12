@@ -176,3 +176,14 @@ func TestNegotiateAcceptsAppKit(t *testing.T) {
 		t.Fatal("trace renderer names do not match negotiation")
 	}
 }
+
+func TestNegotiateAcceptsTUI(t *testing.T) {
+	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "tui", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+		CapabilityDrafts: SupportAvailable, CapabilityAnnouncement: SupportAvailable,
+		CapabilityPresentation: SupportAvailable, CapabilitySheets: SupportAvailable,
+	}})
+	if err != nil || contract.Renderer != "tui" || !traceRenderer("tui") {
+		t.Fatalf("contract %+v, err %v", contract, err)
+	}
+}
