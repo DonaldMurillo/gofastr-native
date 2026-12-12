@@ -177,12 +177,12 @@ func TestDoctorStartsNoADBServerWithoutDevices(t *testing.T) {
 }
 
 func TestAndroidFixMatchesTheHostShell(t *testing.T) {
-	windows := androidFixFor("windows")
+	windows := androidFixFor("windows", false)
 	if !strings.Contains(windows, "$env:ANDROID_HOME = ") || !strings.Contains(windows, "SetEnvironmentVariable") || strings.Contains(windows, "export ") {
 		t.Errorf("windows fix: %s", windows)
 	}
 	for _, goos := range []string{"darwin", "linux"} {
-		if fix := androidFixFor(goos); !strings.Contains(fix, "export ANDROID_HOME=") || strings.Contains(fix, "$env:") {
+		if fix := androidFixFor(goos, false); !strings.Contains(fix, "export ANDROID_HOME=") || strings.Contains(fix, "$env:") {
 			t.Errorf("%s fix: %s", goos, fix)
 		}
 	}

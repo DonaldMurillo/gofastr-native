@@ -139,11 +139,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	sdk, err := findAndroidSDK(r.dryRun)
 	if err != nil {
-		platform := "android-emu"
-		if o.phone {
-			platform = "android-device"
-		}
-		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, platform)
+		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, o.androidPlatform())
 	}
 	a = a.forAndroid(sdk.api)
 	if a.PlayBillingConfig != "" && !r.dryRun && sdk.api < playBillingCompileSDK {
@@ -460,7 +456,11 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 // android-device) it returns only a physical device and never boots one.
 func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, error) {
 	r.tolerate("start the adb server", sdk.adb, "start-server")
-	listing, err := r.output("list attached devices", "", sdk.adb, "devices")
+	step := "list attached devices"
+	if phone {
+		step = "select an attached phone for android-device"
+	}
+	listing, err := r.output(step, "", sdk.adb, "devices")
 	if err != nil {
 		return "", err
 	}
