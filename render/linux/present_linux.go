@@ -49,7 +49,7 @@ func (w *window) Present(v nativeframe.PresentView, answer func(choice string, s
 	header := gtkHeaderBarNew()
 	gtkHeaderBarSetShowTitleButtons(header, p.Cancellable)
 	gtkWindowSetTitlebar(win, header)
-	connect(win, "close-request", onDialogClose, closePresent)
+	w.connect(win, "close-request", onDialogClose, closePresent)
 	escape := gtkShortcutControllerNew()
 	addShortcut(escape, "Escape", shortcutPresentEscape)
 	gtkWidgetAddController(win, escape)
@@ -93,7 +93,7 @@ func (w *window) Present(v nativeframe.PresentView, answer func(choice string, s
 			gtkWidgetAddCSSClass(widget, "suggested-action")
 		}
 		gtkWidgetSetSensitive(widget, !b.Disabled)
-		connect(widget, "clicked", onClicked, clickPresent+uintptr(i))
+		w.connect(widget, "clicked", onClicked, clickPresent+uintptr(i))
 		gtkBoxAppend(row, widget)
 		buttons = append(buttons, widget)
 	}

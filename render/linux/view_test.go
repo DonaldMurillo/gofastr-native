@@ -370,6 +370,7 @@ func TestRendererAdvertises(t *testing.T) {
 		nativeui.CapabilitySlider,
 		nativeui.CapabilityProgress,
 		nativeui.CapabilitySheets,
+		nativeui.CapabilitySecondaryWindows,
 		nativeui.CapabilityPresentation,
 		nativeui.CapabilityLive,
 		nativeui.CapabilityTable,

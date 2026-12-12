@@ -101,9 +101,9 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 		deliverStream = func() { handleClipboardReadCallback(clipboard, source, id) }
 	}
 	gdkClipboardReadFinish = func(_, stream uintptr, _, _ *uintptr) uintptr { return stream }
-	current = &window{win: 1, clipboardReads: make(map[uintptr]*gtkClipboardReadOp),
+	current := &window{win: 1, clipboardReads: make(map[uintptr]*gtkClipboardReadOp),
 		timers: make(map[uintptr]uint32), afterRuns: make(map[uintptr]func())}
-	defer func() { current = nil }()
+	current.register(t)
 
 	for _, tc := range []struct {
 		name        string

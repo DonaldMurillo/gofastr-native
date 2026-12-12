@@ -96,15 +96,17 @@ func TestGTKMenuShortcuts(t *testing.T) {
 		t.Fatal("could not register GTK application")
 	}
 	handlersOnce.Do(makeHandlers)
+	connect(gapp, "activate", onActivate, 0)
 	w := &window{app: app, dir: t.TempDir(), gapp: gapp, wantTab: -1,
 		timers: map[uintptr]uint32{}, afterRuns: map[uintptr]func(){}, dialogs: map[uintptr]func(int){}}
 	w.controller = nativeframe.NewController(renderer, app, w, func(work func() func()) { work()() })
-	current = w
+	w.register(t)
 	defer func() {
 		if w.win != 0 && w.menuBar != 0 {
 			gtkWindowDestroy(w.win)
 		}
-		current = nil
+		delete(windows, w.id)
+		gApplicationRun(gapp, 0, 0)
 		if err := w.controller.Shutdown(); err != nil {
 			t.Error(err)
 		}

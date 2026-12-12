@@ -1851,6 +1851,30 @@ ran with Cairo, AT-SPI and fatal criticals.
 External file-manager drops on Wayland and X11 desktops and Orca checks
 are **NOT RUN**.
 
+### GTK secondary windows
+
+GTK negotiates `secondary-windows/v1`. A declared `Action.WindowRoute`
+opens a separate window or brings its existing window forward. The limit
+is eight secondary windows, including opens in progress. Each controller
+has its own runtime connection and navigation stack. Open connections
+retain their sessions across idle timeouts. Closing any window leaves the
+others running, including when the primary closes first.
+
+Portable tests cover the limit, route reuse, the negotiated capability,
+draft ownership and recovery, and repeated close requests with a pending
+or unconfirmed save. The full `render/linux` suite passed on linux/amd64
+under Xvfb and D-Bus with Cairo, AT-SPI and `G_DEBUG=fatal-criticals` on
+Ubuntu 24.04 (GTK 4.14.5) and Debian trixie (GTK 4.18.6). Neither run
+emitted GTK warnings or criticals. The multi-window test edited two forms,
+opened a third window and a sheet from a secondary window, and checked
+Keep Editing and Discard Changes on the owning window. Weak references
+confirmed release of the window, content box, four actions and both drop
+controllers across repeated closes. The last close left no runtime
+connections or sessions and stopped the app once.
+
+Multi-window interaction with a desktop window manager on Wayland or X11
+and Orca checks are **NOT RUN**.
+
 ### GTK attachment cards and previews
 
 GTK advertises `gofastr.media/v1` in `hello.components` independently of
