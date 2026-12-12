@@ -798,9 +798,11 @@ selection state while enforcing `Selection.Maximum`, disabled rows, busy
 states, and stable-ID reconciliation across reflows. Automated checks cover
 Go `RenderJSON` wire-key pinning, `nativeui.Runtime` admission for `"uikit"`,
 executable Swift Foundation state/layout/selection checks, and optimized iOS
-simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
-device checks, VoiceOver on hardware, and Dynamic Type visual checks are
-**NOT RUN**.
+simulator dylib compilation. A Mac Catalyst check verifies that a refresh
+from a preselected grid to a flat list with no selection binding displays all
+129 rows and that tapping the last row pushes its destination. Interactive
+iOS Simulator runs, physical iOS device checks, VoiceOver, and Dynamic Type
+visual checks are **NOT RUN**.
 
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open

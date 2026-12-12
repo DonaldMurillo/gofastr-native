@@ -534,11 +534,9 @@ private final class ReadBackend {
     private let lock = NSLock()
     private(set) var release = DispatchSemaphore(value: 0)
     private var started = false
-    private var openedRow = false
     private var closed: [String] = []
 
     var isReading: Bool { lock.withLock { started } }
-    var didOpenRow: Bool { lock.withLock { openedRow } }
     var retired: [String] { lock.withLock { closed } }
 
     func command(_ wire: String) throws -> String {
@@ -546,7 +544,6 @@ private final class ReadBackend {
         switch request["kind"] as? String {
         case "open":
             if request["route"] as? String == "/item/128" {
-                lock.withLock { openedRow = true }
                 return #"{"version":1,"instance":"row","screen":{"route":"/item/128","title":"Last row","text":"Details"}}"#
             }
             lock.withLock { started = true }
@@ -607,19 +604,27 @@ enum GridOwnershipChecks {
             render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
             command: listBackend.command))
         let listController = NativeScreenController(gridReply.screen!, host: listHost, reply: gridReply)
+        let navigation = UINavigationController(rootViewController: listController)
+        func selectionButton() -> UIBarButtonItem? {
+            listController.navigationItem.leftBarButtonItems?.first { $0.accessibilityIdentifier == "native.selection-mode" }
+        }
         listController.loadViewIfNeeded()
         precondition(listController.view.subviews.contains { $0 is MobileCollectionGridView })
+        precondition(selectionButton()?.title == "Done", "The preselected grid must start in selection mode")
         listController.applyRefreshedList(flatReply.screen!, list: flatReply.screen!.list!, values: [:])
         let table = listController.view.subviews.compactMap { $0 as? UITableView }.first!
         precondition(table.numberOfRows(inSection: 0) == 129, "Grid-to-list refresh must display all 129 rows")
-        listController.tableView(table, didSelectRowAt: IndexPath(row: 128, section: 0))
-        wait("A flat row tap must open its destination after grid selection disappears") {
-            listBackend.didOpenRow && !listController.navigationBlocked
+        precondition(selectionButton() == nil, "The refreshed list has no selection control")
+        table.delegate?.tableView?(table, didSelectRowAt: IndexPath(row: 128, section: 0))
+        wait("A flat row tap must push its destination after grid selection disappears") {
+            (navigation.topViewController as? NativeScreenController)?.route == "/item/128"
         }
+        navigation.popViewController(animated: false)
         precondition(!listController.view.subviews.contains { $0 is MobileCollectionGridView })
         listController.applyRefreshedList(gridReply.screen!, list: gridReply.screen!.list!, values: [:])
         precondition(table.superview == nil, "List-to-grid refresh must unmount the old table")
         precondition(listController.view.subviews.contains { $0 is MobileCollectionGridView })
+        precondition(selectionButton()?.title == "Done", "The restored grid must use its own initial selection")
         var listReplyDelivered = false
         precondition(listController.openReadOnlyRefresh(keeping: \.list) { _ in listReplyDelivered = true })
         wait("List refresh was not sent") { listBackend.isReading }
