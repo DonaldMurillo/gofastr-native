@@ -3,7 +3,11 @@ import Foundation
 // Minimal stand-ins for exercising the adapter without UIKit or a wallet.
 // The iOS SDK compilation test uses the actual frameworks and factory.
 enum MobileServiceFailure: Error { case invalid }
-protocol MobileServiceExtensionFactory {}
+struct MobileServiceResult {
+    let status: String
+    var message: String?
+    var extensionResult: String?
+}
 enum Bundle {
     static let main = BundleInfo()
     struct BundleInfo {

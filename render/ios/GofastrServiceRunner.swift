@@ -273,7 +273,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let operation = request.`extension` {
             let available = presenter.flatMap { $0.viewIfLoaded?.window != nil && $0.presentedViewController == nil ? $0 : nil }
             extensionActive = MobileServiceExtensions.factory(for: operation.name)
-            MobileServiceExtensions.perform(operation, presenter: available) { [weak self] result in
+            let context = MobileServiceExtensionContext(admittedAction: admittedAction, isForegroundActive: isForegroundActive)
+            MobileServiceExtensions.perform(operation, presenter: available, context: context) { [weak self] result in
                 guard let self, self.settlement.active == token else { return }
                 self.extensionActive = nil
                 self.finish(token, result)

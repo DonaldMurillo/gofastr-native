@@ -45,24 +45,27 @@ for bad in [request("1501", "KWD"), request("1", "XXX"), request("1", "usd"),
 }
 
 let owner = UIViewController()
+let current = MobileServiceExtensionContext(admittedAction: true, isForegroundActive: { true })
 var replies: [String] = []
 var outcomes: [MobileServiceExtensionResult] = []
 func run(_ payload: String) {
-    GofastrWallet.perform(payload: payload, presenter: owner) { outcomes.append($0) }
+    GofastrWallet.perform(payload: payload, presenter: owner, context: current) { outcomes.append($0) }
 }
 func take() -> MobileServiceExtensionResult {
     precondition(outcomes.count == 1)
     return outcomes.removeFirst()
 }
-@MainActor func authorize(_ sheet: Sheet, _ delegate: PKPaymentAuthorizationControllerDelegate, network: PKPaymentNetwork? = .visa,
-               token: String = #"{"data":"opaque"}"#, success: Bool) {
-    let payment = PKPayment(token: PKPaymentToken(paymentMethod: .init(network: network), paymentData: Data(token.utf8)))
-    var calls = 0
-    delegate.paymentAuthorizationController(sheet, didAuthorizePayment: payment) {
-        calls += 1
-        precondition($0.status == (success ? .success : .failure))
+
+let tokenJSON = #" {"data":"opaque\",}","nested":[true,null,{"x":",]"}]} "#
+final class Handler {
+    var calls: [PKPaymentAuthorizationResult.Status] = []
+    @MainActor init(_ sheet: Sheet, _ delegate: PKPaymentAuthorizationControllerDelegate,
+                    network: PKPaymentNetwork? = .visa, token: String = tokenJSON) {
+        let payment = PKPayment(token: PKPaymentToken(paymentMethod: .init(network: network), paymentData: Data(token.utf8)))
+        delegate.paymentAuthorizationController(sheet, didAuthorizePayment: payment) { result in
+            self.calls.append(result.status)
+        }
     }
-    precondition(calls == 1)
 }
 
 try MainActor.assumeIsolated {
@@ -77,31 +80,105 @@ try MainActor.assumeIsolated {
     run(pay)
     guard case .unsupported = take() else { fatalError() }
     Sheet.ready = true
-    run(canPay)
-    guard case .completed(let ready) = take() else { fatalError() }
-    replies.append(ready)
+    run(pay)
+    guard case .unsupported = take(), Sheet.last == nil else { fatalError("missing authorizer") }
+
+    var pending: (@Sendable (GofastrWallet.Decision) -> Void)?
+    GofastrWallet.installAuthorizer { request, reply in
+        precondition(pending == nil && request.paymentData == Data(tokenJSON.utf8))
+        precondition(request.network == "visa" && request.amountMinor == 1299 && request.currencyCode == "USD")
+        pending = reply
+    }
+
+    // Delay dispatch across suspension. An attached, active scene after
+    // resume cannot renew the original action or a stale runner's generation.
+    MobileServiceExtensions.install([GofastrWallet.self])
+    var generation = 1
+    let actionGeneration = generation
+    let delayed = MobileServiceExtensionContext(admittedAction: true) { generation == actionGeneration }
+    precondition(delayed.canPresent)
     owner.activationState = .background
     run(pay)
     guard case .cancelled = take(), Sheet.last == nil else { fatalError() }
+    generation += 1
     owner.activationState = .foregroundActive
-    run(pay)
-    let sheet = Sheet.last!
-    let delegate = sheet.delegate!
-    sheet.presentation!(true)
-    precondition(sheet.request.merchantIdentifier == merchant.identifier)
-    precondition(sheet.request.paymentSummaryItems.last?.label == merchant.name)
-    precondition(sheet.request.paymentSummaryItems.map { $0.amount.stringValue } == ["14.99", "-2", "12.99"])
-    run(pay)
-    guard case .failed = take() else { fatalError() }
-    authorize(sheet, delegate, success: true)
-    authorize(sheet, delegate, success: false)
-    delegate.paymentAuthorizationControllerDidFinish(sheet)
-    delegate.paymentAuthorizationControllerDidFinish(sheet)
-    precondition(outcomes.isEmpty)
-    sheet.dismissal!()
-    sheet.dismissal!()
-    guard case .completed(let result) = take() else { fatalError() }
-    replies.append(result)
+    var dispatched: [MobileServiceResult] = []
+    for payload in [pay, canPay] {
+        MobileServiceExtensions.perform(.init(name: GofastrWallet.name, payload: payload),
+                                        presenter: owner, context: delayed) { dispatched.append($0) }
+    }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    precondition(dispatched.map { $0.status } == ["cancelled", "completed"] && Sheet.last == nil)
+    replies.append(dispatched[1].extensionResult!)
+    MobileServiceExtensions.perform(.init(name: GofastrWallet.name, payload: pay),
+                                    presenter: owner, context: current) { dispatched.append($0) }
+    let fresh = Sheet.last!
+    fresh.presentation!(true)
+    let staleDelegate = fresh.delegate!
+    staleDelegate.paymentAuthorizationControllerDidFinish(fresh)
+    fresh.dismissal!()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    precondition(dispatched.map { $0.status } == ["cancelled", "completed", "cancelled"])
+    Sheet.last = nil
+    let refused = MobileServiceExtensionContext(admittedAction: false, isForegroundActive: { true })
+    GofastrWallet.perform(payload: pay, presenter: owner, context: refused) { outcomes.append($0) }
+    guard case .cancelled = take(), Sheet.last == nil else { fatalError() }
+    GofastrWallet.perform(payload: pay, presenter: owner) { outcomes.append($0) }
+    guard case .cancelled = take(), Sheet.last == nil else { fatalError() }
+
+    enum Event { case approval, decline, error, cancel, close, timeout }
+    for event in [Event.approval, .decline, .error, .cancel, .close, .timeout] {
+        run(event == .timeout ? request("1299", extra: #","timeoutMillis":50"#) : pay)
+        let sheet = Sheet.last!
+        let delegate = sheet.delegate!
+        sheet.presentation!(true)
+        precondition(sheet.request.merchantIdentifier == merchant.identifier)
+        precondition(sheet.request.paymentSummaryItems.last?.label == merchant.name)
+        if event == .approval {
+            precondition(sheet.request.paymentSummaryItems.map { $0.amount.stringValue } == ["14.99", "-2", "12.99"])
+            run(pay)
+            guard case .failed = take() else { fatalError() }
+        }
+        let handler = Handler(sheet, delegate)
+        precondition(handler.calls.isEmpty && outcomes.isEmpty && sheet.dismissal == nil)
+        if event == .approval {
+            precondition(Handler(sheet, delegate).calls == [.failure])
+            precondition(Handler(fresh, staleDelegate).calls == [.failure])
+            staleDelegate.paymentAuthorizationControllerDidFinish(fresh)
+            precondition(handler.calls.isEmpty && outcomes.isEmpty && sheet.dismissal == nil)
+        }
+        let reply = pending!
+        pending = nil
+        switch event {
+        case .approval:
+            reply(.approved)
+            precondition(handler.calls == [.success] && sheet.dismissal == nil)
+            delegate.paymentAuthorizationControllerDidFinish(sheet)
+            owner.attached = false
+            GofastrWallet.cancel()
+        case .decline: reply(.declined)
+        case .error: reply(.failed)
+        case .cancel: GofastrWallet.cancel()
+        case .close: delegate.paymentAuthorizationControllerDidFinish(sheet)
+        case .timeout: RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+        }
+        let expected: PKPaymentAuthorizationResult.Status = event == .approval ? .success : .failure
+        precondition(handler.calls == [expected] && outcomes.isEmpty)
+        reply(.approved)
+        reply(.declined)
+        delegate.paymentAuthorizationControllerDidFinish(sheet)
+        sheet.dismissal!()
+        sheet.dismissal!()
+        reply(.approved)
+        precondition(handler.calls == [expected] && pending == nil)
+        switch (event, take()) {
+        case (.approval, .completed(let result)): replies.append(result)
+        case (.decline, .denied), (.error, .failed), (.timeout, .failed),
+             (.cancel, .cancelled), (.close, .cancelled): break
+        default: fatalError("wrong checkout result")
+        }
+        owner.attached = true
+    }
 
     run(pay)
     let cancelled = Sheet.last!
@@ -114,31 +191,26 @@ try MainActor.assumeIsolated {
     Sheet.last!.presentation!(false)
     guard case .failed = take() else { fatalError() }
 
-    for (network, token) in [(PKPaymentNetwork.interac, "{}"), (.visa, "[]"), (.visa, "private-malformed-token"),
-                             (.visa, "{" + String(repeating: " ", count: 32_767) + "}")] {
+    var invalidTokens: [(PKPaymentNetwork, String)] = [(.interac, "{}"), (.visa, "[]"), (.visa, "private-malformed-token"),
+                                                       (.visa, "{" + String(repeating: " ", count: 32_767) + "}")]
+    invalidTokens += CommandLine.arguments.dropFirst(3).map { (.visa, $0) }
+    for (network, token) in invalidTokens {
         run(pay)
         let invalid = Sheet.last!
         invalid.presentation!(true)
-        authorize(invalid, invalid.delegate!, network: network, token: token, success: false)
+        let handler = Handler(invalid, invalid.delegate!, network: network, token: token)
         invalid.dismissal!()
+        precondition(handler.calls == [.failure] && pending == nil)
         guard case .failed(let message) = take(), message?.contains(token) == false else { fatalError() }
     }
-
-    run(pay)
-    let removed = Sheet.last!
-    removed.presentation!(true)
-    authorize(removed, removed.delegate!, success: true)
-    removed.delegate!.paymentAuthorizationControllerDidFinish(removed)
-    GofastrWallet.cancel()
-    removed.dismissal!()
-    guard case .cancelled = take() else { fatalError() }
 
     run(pay)
     let detached = Sheet.last!
     detached.presentation!(true)
     owner.attached = false
-    authorize(detached, detached.delegate!, success: false)
+    let detachedHandler = Handler(detached, detached.delegate!)
     detached.dismissal!()
+    precondition(detachedHandler.calls == [.failure] && pending == nil)
     guard case .cancelled = take() else { fatalError() }
     owner.attached = true
 
@@ -149,14 +221,5 @@ try MainActor.assumeIsolated {
     guard case .cancelled = take() else { fatalError() }
     interrupted.dismissal!()
     precondition(outcomes.isEmpty)
-
-    run(request("1", extra: #","timeoutMillis":1"#))
-    let timed = Sheet.last!
-    timed.presentation!(true)
-    authorize(sheet, delegate, success: false)
-    delegate.paymentAuthorizationControllerDidFinish(sheet)
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-    timed.dismissal!()
-    guard case .failed = take() else { fatalError() }
     print(String(decoding: try JSONEncoder().encode(replies), as: UTF8.self))
 }
