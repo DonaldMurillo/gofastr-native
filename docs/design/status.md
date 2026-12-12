@@ -25,6 +25,142 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android photo-library save
+
+Native Android 10+ (API 29+) advertises `save` under `photos/v1` for explicit,
+bounded JPEG and PNG writes into the device photo library through scoped
+`MediaStore` (`IS_PENDING = 1` -> stream -> `IS_PENDING = 0`) with no broad
+storage permission. When the compiled photo extension is installed, Android
+advertises `library` alongside `save` under `photos/v1`; without the extension,
+Go refuses photo-library selection (`FileRequest.Photo` or `extension/photos`)
+up front with `unsupported`. Android API 28 and earlier omits `save` and
+settles as `unsupported`. See
+[saving to the photo library](../photos-services.md#saving-to-the-photo-library)
+and [Android photo-library save](../android.md#saving-to-the-photo-library).
+
+Go tests cover `device/photos.SaveRequest` validation (JPEG/PNG decode, byte
+and dimension bounds, filename sanitization, MIME/extension matching) and
+`SaveResult` acceptance, plus `nativeui` capability/operation negotiation,
+operation-gated photo-pick refusal vs admission, non-committing action gating,
+continuation refusal (`invalid_request`), unsupported renderer refusal,
+settlement validation, settled-record byte clearing, and trace/error payload
+redaction. Controlled JVM fixture tests cover API 29+ vs API 28 discovery,
+atomic `IS_PENDING` write/publish, partial-write and publish-failure deletion
+of pending rows, pre-decode bounds rejection, `admittedAction && foreground`
+gating, corrupt image rejection, `Services.run` dispatch, activity `dispose()`
+cleanup, and `GofastrActivity.connect` legacy-hello compatibility. Synthetic inspect profiles match renderer declarations.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed on a local
+Windows host with an Android SDK and JDK installed (CI hosts do not install an
+Android SDK and skip that check). Android emulator runtime checks, physical
+Android gallery verification, and TalkBack checks are **NOT RUN**.
+
+## Android foreground video player
+
+`device/video` and `nativeui.Screen.Video` define a bounded foreground video
+player contract under `video/v1` with `play-local`, `play-stream`, and `seek`
+operations. Go validates single-source exclusivity (relative app-private
+`.mp4`/`.webm`/`.m4v` key or credential-free `https://` URL), label and seek
+bounds, and bounded `video.PlaybackEvent` values with safe error codes, and
+gates `open` and `render-media` on capability and operation support. Native
+Android implements `render/android/VideoPlayer.java` with `MediaPlayer`,
+`SurfaceView`, and `SeekBar` plus play/pause/mute controls and TalkBack
+descriptions. It validates app-private paths, owns transient audio focus
+during visible playback, and supports legacy `hello` downgrade.
+`GofastrActivity` drives playback controls locally and does not yet deliver
+`video.PlaybackEvent` transitions back to Go screens. See
+[foreground video playback](../video.md).
+
+Go tests cover contract validation, capability/operation gating, and redacted
+outlines. Controlled JVM fixture checks compile unmodified `VideoPlayer.java`
+and `GofastrActivity.java` mount/visibility wiring against stubbed Android
+media/view classes and round-trip Go-marshaled JSON across sandbox/symlink
+rejection, stream URL validation, foreground-only playback, mute preservation
+on unchanged `render-media` replies, cleanup on failed updates, bounded seeks,
+focus-free preparation and audio focus release on pause, late completion after
+suspension, surface recreation, and legacy `hello` downgrade.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed locally with
+an Android SDK and JDK 17; CI has no Android SDK job, so SDK compilation is
+**NOT RUN** in CI. Android emulator playback, physical-device
+codec/stream/audio-focus acceptance, and TalkBack checks: **NOT RUN**.
+
+## Android form and status controls
+
+Native Android advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` and omits them when downgrading for older Go
+bindings. `render/android/FormControls.java` renders numeric `EditText` fields,
+password fields with a show/hide toggle and masked accessibility text, and
+`SeekBar` sliders that move one step per arrow key press and block changes
+while busy or behind a modal. Password values stay out of drafts and checkpoints.
+`Screen.Progress` renders as a horizontal determinate `ProgressBar`. See
+[form and status controls](../android.md#form-and-status-controls).
+
+Go tests verify capability profile alignment and Gallery inspection under the
+`android` profile. Controlled JVM fixture checks compile unmodified
+`render/android/FormControls.java` and round-trip real Go-marshaled Gallery and
+custom `nativeui.Screen` JSON payloads, covering numeric input-type selection,
+disabled/read-only states, secure masking, toggle reveal and suspend re-masking,
+masked accessibility nodes and text-change events in both visibility modes,
+slider snapping, keyboard steps and busy/modal gating, determinate progress
+updates, and legacy-hello downgrade in `GofastrActivity.connect`. The native
+Android renderer compiles against the Android SDK and generated Go bindings.
+Android emulator runtime checks, physical-device keyboard/IME/slider
+interaction, and TalkBack accessibility acceptance: **NOT RUN**.
+
+## Android persistent document bookmarks
+
+Native Android advertises `bookmarks` alongside `stream` under `files/v1` for
+opaque persistent Storage Access Framework document bookmarks (`device/files`,
+`nativeui`, and `render/android/DocumentBookmarks.java`). Explicit
+non-committing screen actions can pick a document with a read-only persistable
+URI grant, list stored bookmarks with live grant status without reading file
+bytes, reopen a bookmarked document after an app restart as a bounded streamed
+snapshot (`FileResult.Handle`), and forget a bookmark. Forgetting or pruning
+the last bookmark for a URI releases its OS read grant. Host storage caps
+bookmarks at 32 entries and 256 KiB, and keeps raw `content://` URIs inside the
+Android adapter. Revoked grants and deleted documents report `revoked` or
+`expired` without opening a partial stream. See
+[persistent document bookmarks](../files-services.md#persistent-document-bookmarks)
+and [Android document bookmarks](../android.md#document-bookmarks).
+
+Go tests cover contract bounds, protocol negotiation, renderer and operation
+gating, non-committing action enforcement, continuation refusal, `filebridge`
+reopen streaming, revocation and expiry reporting, forget, and restart
+persistence. Controlled JVM fixture tests compile unmodified
+`DocumentBookmarks.java` against stubbed SAF/ContentResolver APIs and verify
+pick-restart-reopen byte equality, grant revocation, deleted documents,
+oversized rejection, preservation of bookmarks after failed store updates,
+shared grant cleanup, picker owner loss before and after the provider result,
+pause/dispose teardown, `admittedAction && foreground` gating, and legacy
+`hello` downgrade. The native Android renderer compiles against the
+Android SDK and generated Go bindings. The Android services smoke test was
+**NOT RUN** because the installed emulator rejected a launch option.
+Physical-device restart, SAF grant revocation on hardware, and TalkBack checks
+are **NOT RUN**.
+
+## Android multi-file streamed import
+
+Native Android advertises `multi-import` alongside `stream` under `files/v1`
+when `ACTION_OPEN_DOCUMENT` resolves, downgrading `multi-import` cleanly when
+connecting to older Go bindings. `FileRequest.MultiPick` launches SAF
+multi-selection with `EXTRA_ALLOW_MULTIPLE`, derives advisory `EXTRA_MIME_TYPES`
+from `Extensions`, preserves `ClipData` picker order (with single-URI fallback),
+revalidates leaf display names, extension suffixes, count, per-file byte limits,
+and combined total byte budgets before and during sequential chunked streaming.
+Copying starts when the activity resumes with the originating screen still
+current. If the descriptor has no declared length, the importer checks the
+bytes read against the provider's file size when available. An invalid or
+truncated file cancels and releases the whole batch before `FinishMultiImport`.
+The progress dialog supports cancellation during copy. Pausing during copy,
+losing screen ownership, or disposing the activity also releases the batch. See
+[import multiple files](../files-services.md#import-multiple-files).
+
+Go tests cover `streambind.FinishMultiImport`, `nativeui` Android admission,
+manifest queries, and synthetic inspect profile alignment. Controlled JDK 17
+JVM checks exercise `MultiImport.java` and `StreamFiles.java`, the picker
+result and resume through `Services`, and `GofastrActivity.connect` legacy
+downgrade against stubbed Android APIs. The native Android renderer compiles
+against the Android SDK and generated Go bindings. Android emulator runtime,
+physical-device multi-file picker, and TalkBack checks are **NOT RUN**.
 ## Reusable camera controls component (Android)
 
 `extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
@@ -1325,7 +1461,7 @@ NOT RUN for Linux GTK 4 form and status controls:
 
 ### Sectioned lists
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
 non-selectable `NSTableView` group headers, omits empty sections, and preserves
 selection and keyboard focus by stable row ID across section reorders and
 cross-section moves. Win32 uses native
@@ -1335,7 +1471,12 @@ the keyed row controls with their headers. Linux GTK 4 uses
 only rows in the selection model. It omits empty sections and exposes
 per-row action menus (`Actions for <title>`). These desktop renderers keep selection and
 focus aligned with row identity when sections reorder. AppKit and Win32 offer row actions in a
-context menu; Windows GPU and Linux GTK 4 offer them next to the row. See the
+context menu; Windows GPU and Linux GTK 4 offer them next to the row.
+Native Android renders declared non-empty sections in
+order, marks section headers as accessibility headings on API 28+ (safe no-op on
+API 24–27), keeps selection by stable row ID, prunes removed or disabled
+selections, and restores keyboard and accessibility focus by row ID and control
+across section reorders and moves. It offers swipe rails and a row actions menu. See the
 [sectioned list contract](component-contracts.md#sectioned-lists) and the
 Gallery's **Sectioned list**.
 
@@ -1347,23 +1488,30 @@ provider test checks that the status clears when the row is deselected.
 Portable Linux GTK 4 tests cover section grouping, empty-section omission,
 flat-list fallback, multi-select and Load More index mapping across sections,
 row-action dispatch and modal/busy gating against Gallery `/lists/sections`,
-and `CGO_ENABLED=0` Linux `amd64`
-and `arm64` cross-compilation (`go vet` and `go test -c`). Controller tests
-cover pending opens, duplicate destinations, modal guards, legacy `hello`
-downgrade, and an unsaved detail that stays open when a row action moves its
-row.
+and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation (`go vet` and
+`go test -c`). Controller tests cover pending opens, duplicate destinations,
+modal guards, legacy `hello` downgrade, and an unsaved detail that stays open
+when a row action moves its row. Controlled JVM tests compile unmodified
+`render/android/SectionedLists.java` against stubbed Android views and
+round-trip Go-marshaled Gallery and synthetic screens to check section order,
+empty-section omission, all-empty fallback, API 28+ headings and API 24–27
+fallback, selection and independent keyboard and accessibility focus across
+cross-section moves and section reversal, failed keyboard focus requests,
+removed/disabled ID pruning, and legacy-hello downgrade. The native Android
+renderer compiled against the Android SDK and generated Go bindings.
 Compiled AppKit checks decode Go-marshaled Gallery sectioned lists and verify
 section header ordering, empty-section omission, empty-list display,
 non-selectable headers, selection and focus preservation across section
 reorders and cross-section moves, and pruning of removed or disabled IDs.
-The all-profile inspection opens the Gallery demo under AppKit, Win32, Windows
-GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
-Xvfb, the native selection model selected only the two rows in a range
-that crossed a section header.
+The all-profile inspection opened the Gallery demo under native Android, AppKit,
+Win32, Windows GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
+Xvfb, the native selection model selected only the two rows in a range that
+crossed a section header.
 
 Interactive Gallery runs, end-to-end UI Automation, live Linux GTK 4 desktop
-runs on Wayland or X11, Orca, VoiceOver, Intel Mac runtime checks, and other screen readers are **NOT RUN** for
-sectioned lists.
+runs on Wayland or X11, Orca, Android emulator runs, physical-device layout and
+interaction, TalkBack, VoiceOver, Intel Mac runtime checks, and other screen readers are **NOT RUN** for sectioned
+lists.
 
 ### Application menus and keyboard shortcuts
 
@@ -1461,7 +1609,7 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
@@ -1475,7 +1623,9 @@ CLI builds passed.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
 queries against a running GPU window and screen reader checks are NOT RUN.
 
-Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView support opt-in collection grids
+([desktop](desktop-renderers.md#opt-in-collection-grids),
+[Android](../android.md#collection-grids))
 with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
 Windows fixtures checked tile activation and kept focus and selection on the
 same tile through data reorder and layout changes. The Win32 fixture queried
@@ -1948,7 +2098,7 @@ fail without the fix:
 
 ### Sortable tables
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `table/v1` for the shared screen
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `table/v1` for the shared screen
 contract. AppKit uses a native `NSScrollView` and `NSTableView` with
 `NSTableHeaderView`, horizontal and vertical scrolling, `↑` / `↓` header
 indicators with accessible direction labels and help text, single-row
@@ -1960,9 +2110,31 @@ Automation provider. Linux GTK 4 uses purego GTK 4 header
 buttons and a scrolled row list (live Linux desktop and Orca checks are
 **NOT RUN**). The active header shows an arrow and its accessible name
 spells out the direction. Tab reaches the sortable headers and the row list on
-Windows. Enter on a selected row opens its detail when declared. See the
-[table contract](component-contracts.md#sortable-tables) and the Gallery's
-**Sortable table**.
+Windows. Enter on a selected row opens its detail when declared.
+
+Native Android renders tables with a `TableLayout` inside a
+`HorizontalScrollView` so wide tables scroll horizontally while keeping
+column headers and row cells aligned. Sortable column headers are buttons
+with `↑` / `↓` direction indicators and TalkBack content descriptions
+(`"Sort by <Column>"`, `"Sort by <Column>, ascending"`,
+`"Sort by <Column>, descending"`). Sorting runs locally with case-sensitive
+UTF-8/code-point text order, signed 64-bit integer order, and stable
+source-order tie-breaking in both directions. Single-row selection updates
+the screen's selection value map for declared screen actions, tapping a row
+with a destination selects and opens it, disabled rows refuse selection and
+activation, and empty tables show the header row with the table's empty
+message. Refreshes keep the local sort while its column stays sortable, keep
+the selected row ID while that row remains enabled, prune removed or disabled
+selections, and preserve horizontal scroll position. The renderer restores
+keyboard focus by stable tag when the table owned focus at the start of a
+same-route update. Switching routes resets the table's scroll and focus state.
+Refresh passes screen values to Go with only the table selection key omitted.
+Table interactions are gated while commands, navigation, or modal presentations
+are active. Legacy-hello fallback omits `table/v1` when an older Go binding
+rejects it.
+See the [table contract](component-contracts.md#sortable-tables),
+[Android sortable tables](../android.md#sortable-tables), and the
+Gallery's **Sortable table**.
 
 Screen readers get a list, not a table, from Windows GPU. Its UI
 Automation provider publishes the table as a list with one list item per
@@ -1987,6 +2159,22 @@ callbacks; they run only on Windows, and CI has no Windows job. Both Windows
 Gallery CLI builds succeeded. Interactive Gallery runs, external UI
 Automation clients and screen-reader checks are **NOT RUN**.
 
+For native Android, controlled JDK 17 JVM fixture tests compile the unmodified
+`render/android/Tables.java` against stubbed Android views and round-trip
+Go-marshaled `nativeui.Screen` JSON (including the Gallery's `/gallery/table`
+screen opened through `nativeui.NewRuntime`), verifying column/row parsing,
+text and signed 64-bit integer sort cycling with stable ties, TalkBack content
+descriptions, single-row selection, destination navigation, disabled rows,
+empty states, busy/modal gating, and legacy-hello fallback when an older Go
+binding rejects `table/v1`. The fixture checks that a refresh preserves focus
+on a control outside the table and that a route change discards the previous
+horizontal scroll and focus. A Go runtime test reopens the screen using the
+Android refresh request and verifies that the screen handler receives the
+warehouse value without the stale row selection. On Windows,
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled the renderer
+against the Android SDK and generated Go bindings. Android emulator runtime and service smoke checks, physical-device
+keyboard focus, layout and scroll checks, and TalkBack are **NOT RUN**.
+
 On macOS, executable AppKit tests in `render/macos` decode real Go-marshaled
 `nativeui.Screen{Table: ...}` replies (including Gallery's `/gallery/table`),
 verify case-sensitive UTF-8 text and signed 64-bit integer sorting with
@@ -1998,14 +2186,14 @@ same-route refreshes, sort/selection/scroll preservation across Back in the
 detail column and app sheets, route-change and fresh-open resets, busy and modal
 sheet gating, and keeping an open detail editor's draft intact when a root table
 sorts or refreshes. `gofastr-native inspect` profiles match renderer declarations
-and open `/gallery/table` under `appkit`, `win32`, `windows-gpu`, `gtk`, `webview`,
+and open `/gallery/table` under `android`, `appkit`, `win32`, `windows-gpu`, `gtk`, `webview`,
 and `android-webview` while refusing it on other profiles. Interactive macOS AppKit Gallery runs,
 double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks are
 **NOT RUN**.
 
 ### Numeric form fields
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
 Both Windows renderers use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. Win32 associates the error
@@ -2029,7 +2217,7 @@ under them.
 
 ### Read-only rich text
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1` and wrap literal text
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1` and wrap literal text
 with optional bold spans (live Linux GTK 4 desktop and Orca checks are **NOT RUN**). In the Gallery, **Controls → Rich text → Switch
 hours** reloads the notice in place. See the
 [rich text contract](component-contracts.md#read-only-rich-text) and
@@ -2051,9 +2239,22 @@ pattern, so screen-reader navigation by word or line can differ from Win32.
 Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
 **NOT RUN**.
 
+On Android, `render/android/RichText.java` formats literal spans into a
+read-only, selectable `TextView` (`SpannableStringBuilder` and `StyleSpan`) with
+auto-linking disabled, retains the mounted view and clamps active selection
+across in-place refreshes, clears retained text when a protected screen locks,
+and downgrades in `GofastrActivity.connect` against older Go runtimes that
+reject `rich-text/v1`. JVM fixture checks compile unmodified `RichText.java`
+against Go-marshaled `nativeui.Screen` JSON (including the Gallery notice before
+and after **Switch hours**, literal HTML/RTF/URL text, supplementary Unicode
+offsets, adjacent bold coalescing, the 64-span bound, and malformed inputs), and
+SDK compilation checks compile the renderer against Android SDK APIs and
+generated Go bindings. Android emulator runs, physical-device typography and
+text selection, and TalkBack checks are **NOT RUN**.
+
 ### Secure text fields
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`.
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`.
 Both Windows renderers mask the input
 and block copy, cut and reveal. The field starts empty on each open, and a
 successful action clears the submitted value. Drafts recover ordinary
@@ -2076,7 +2277,7 @@ checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
 
 ### Sliders
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. Win32 uses a native
 trackbar with a UI Automation provider that reports the range in app units.
 Windows GPU uses its existing slider and exposes the same value and step
@@ -2087,7 +2288,7 @@ keyboard messages and used a UI Automation client to read the label, bounds,
 step, and value and to set the gain. The GPU fixture exercised keyboard input
 and the RangeValue provider without opening a window. Both restored a draft
 and saved the current value through the Gallery action. Shared tests checked
-validation and refusal of fallback support. The AppKit, Win32, Windows GPU, Linux GTK 4, and WebView
+validation and refusal of fallback support. The native Android, AppKit, Win32, Windows GPU, Linux GTK 4, WebView, and Android WebView
 synthetic profiles open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
@@ -2135,41 +2336,58 @@ are **NOT RUN**.
 
 ### List reordering
 
-AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
 ordinary list sends adjacent moves (`moveBefore` / `moveAfter`) through a
 registered Go action. It keeps the moved row selected by ID and restores
 focus to that row without stealing focus from search or filter inputs. An
-open detail keeps its draft. While an action or presentation runs, a leave
+open detail keeps its draft. Linux GTK 4
+renders per-row accessible Move up and Move down buttons (`Move <title> up` /
+`Move <title> down`), disables invalid boundary and disabled-row moves, and
+cleanly downgrades `hello` when connecting to an older Go runtime that does not
+recognize `list-reorder/v1`. Native Android renders accessible **Move up** and
+**Move down** buttons on reorderable rows, disables boundary moves and moves
+across disabled neighbors, gates moves while commands, navigation, modal
+presentations, or device services are active, and restores accessibility focus
+to the same Move button after refresh when it is still enabled. The moved row
+takes focus when that direction is no longer available. The renderer leaves
+focus on outside controls. While an action or presentation runs, a leave
 question is open, a sheet covers the list or the screen is blocked, the list
-offers no moves and refuses them. Linux GTK 4 renders per-row accessible Move
-up and Move down buttons (`Move <title> up` / `Move <title> down`), disables
-invalid boundary and disabled-row moves, and cleanly downgrades `hello` when
-connecting to an older Go runtime that does not recognize `list-reorder/v1`.
-See the Gallery's **Lists → Reorder a list**.
+offers no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
 disabled, stale and unavailable moves, moves while other work is pending
 and the move announcement, legacy `hello` downgrade, and verified that the
 original detail session kept its edits. Win32 tests checked button text,
-disabled state, Enter activation and row focus. Portable GPU window tests
-drove keyboard and accessibility actions, checked the button and row
-semantics, and verified stable row identity and focus return after a move.
-Portable Linux GTK 4 tests verified per-row `moveBefore`/`moveAfter` targets,
-boundary and disabled-row gating, busy/modal gating, dispatch through
+disabled state, Enter activation and row focus. Portable GPU window tests drove
+keyboard and accessibility actions, checked the button and row semantics, and
+verified stable row identity and focus return after a move. Portable Linux GTK 4
+tests verified per-row `moveBefore`/`moveAfter` targets, boundary and
+disabled-row gating, busy/modal gating, dispatch through
 `nativeframe.Controller` against Gallery `/lists/reorder`, focus target
-tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation.
-With GTK 4.18 under Xvfb, a regression test checked that focus restoration
-does not use the borrowed widget after a model splice and that the
-deferred scroll resolves the moved row's position after a second refresh.
+tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation. With
+GTK 4.18 under Xvfb, a regression test checked that focus restoration does not
+use the borrowed widget after a model splice and that the deferred scroll
+resolves the moved row's position after a second refresh. Controlled JVM tests
+compile unmodified `render/android/SectionedLists.java`, round-trip Gallery's
+reorderable list from Go, verify boundary and disabled-neighbor disabling,
+TalkBack content descriptions, busy/navigation/modal gating, Move button
+activation and accessibility focus after a reorder, keyboard focus on the moved
+row, outside focus preservation, and legacy-hello downgrade. The tests dispatch
+Java-emitted reorder payloads back into a fresh Gallery `nativeui.Runtime`. The
+native Android renderer compiled against the Android SDK and generated Go
+bindings.
 Compiled AppKit checks decode Go-marshaled
 Gallery reorder lists, verify Move Up / Move Down button states and VoiceOver
 labels, boundary and disabled-neighbor disabling, Option+Up / Option+Down
 shortcuts, busy and modal gating, focus return to the moved row after refresh,
 and dispatch the emitted `row`/`moveBefore`/`moveAfter` payloads back into the
-Go Gallery reorder handler. Manual keyboard and pointer checks, interactive
-macOS AppKit Gallery runs, VoiceOver checks, Intel Mac runtime checks, external UI Automation clients, live
-Linux GTK 4 desktop runs on Wayland or X11, Orca, and screen-reader speech
-are **NOT RUN**.
+Go Gallery reorder handler. The all-profile inspection opened the Gallery
+demo under native Android, AppKit, Win32, Windows GPU, Linux GTK 4, WebView,
+and Android WebView. Manual keyboard and pointer checks, interactive macOS
+AppKit Gallery runs, VoiceOver, Intel Mac runtime checks, external UI Automation
+clients, live Linux GTK 4 desktop runs on Wayland or X11, Orca, screen-reader
+speech, Android emulator runs, physical-device layout and interaction, and
+TalkBack checks are **NOT RUN**.
 
 ### Live updates
 
@@ -4103,15 +4321,24 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 
-Native Android advertises clipboard text reads and writes separately. Gallery's
+Native Android advertises clipboard text and PNG image operations (`read`,
+`write`, `read-image` and `write-image`) under `clipboard/v1`. Gallery's
 **Device → Clipboard** offers **Read clipboard** on supported renderers.
-The Android host accepts one bounded plain-text item after an explicit action
-on the current, resumed and focused screen. Controlled JVM tests cover
-discovery, focus loss, unsupported content, UTF-8 bounds and write/clear
-compatibility. Go tests cover admission and settlement with an edited draft.
-The renderer compiled against the Android SDK and generated Go bindings. The
-Android 14 emulator exited before boot on two attempts. Android service smoke,
-physical-device clipboard behavior, TalkBack and hardware IME are NOT RUN.
+The Android host accepts one bounded plain-text item or one bounded `content://`
+image item (PNG directly or static JPEG/WebP transcoded to PNG, up to 1 MiB and
+2048 pixels per side) after an explicit action on the current, resumed and
+focused screen. Image writes validate PNG bytes and stage a single read-only
+`TransferProvider` `content://` URI, deleting and revoking the prior file on
+overwrite, text write/clear or disposal. Controlled JVM tests verify that a queued
+read makes zero provider calls after focus loss, skips opening the stream if
+focus ends during type lookup, and cancels delivery if focus ends after reading.
+They also cover discovery, `TransferProvider` staging and cleanup,
+PNG/JPEG/WebP handling, animated/corrupt/oversized rejection,
+UTF-8 bounds and write/clear compatibility. Go tests cover `android` admission,
+unadvertised rejection, trace/replay stripping and settlement with an edited
+draft. The renderer compiled against the Android SDK and generated Go bindings.
+Android emulator runs, service smoke, cross-app paste on physical Android
+hardware, TalkBack and hardware IME are **NOT RUN**.
 See [Android clipboard access](../android.md#clipboard).
 
 Notes opens the system calendar event editor on Android and in iOS builds
@@ -4729,6 +4956,35 @@ the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
 because the Android 14 emulator exited before coming online. Installed
 provider, physical-device, and accessibility acceptance are NOT RUN.
 
+## Android collection grids
+
+Native Android advertises `grid/v1` and renders `List.Grid` collections with up
+to 128 tiles in row-major order using standard Android SDK views. Responsive
+column calculation caps `List.Grid.Columns` (1–6) to the available width and
+reflows when container width or configuration changes. Queued reflows use the
+grid's width when they run. Single and multi selection sync to screen values,
+prune removed or disabled IDs on refresh, and preserve focus and selection by
+stable tile ID across refreshes and reflows.
+Tile activation, selection, the grid `Select` toggle, and grid paging refuse
+disabled tiles and are gated while commands, navigation, or modal presentations
+are active. `GofastrActivity.connect` downgrades cleanly when an older Go
+runtime rejects `grid/v1`. Tiles do not expose `CollectionInfo` or
+`CollectionItemInfo`, so TalkBack does not announce row/column counts or tile
+positions.
+
+Controlled JDK fixture tests compile unmodified `render/android/Grids.java`
+against stubbed Android views and round-trip real Go-marshaled `nativeui.Screen`
+JSON including Gallery's `/lists/grid` screen, covering responsive columns,
+row-major ordering, TalkBack descriptions, empty state, selection toggling
+(including default unset maximum) and pruning, focus preservation, queued reflow
+after rapid width changes and grid replacement, tile activation,
+busy/modal/uncertain/settling gating via extracted `GofastrActivity` guards, and
+legacy `hello` downgrade. Android SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`) runs outside CI
+where an Android SDK is installed. Android emulator runs, physical-device
+layout and rotation checks, keyboard/D-pad traversal, and TalkBack acceptance
+are **NOT RUN**.
+
 ## Android WebView reminders
 
 The trusted Android WebView advertises `status`, `schedule` and `cancel`
@@ -4745,6 +5001,48 @@ the WebView services. Manifest and SDK compilation checks
 cover the Android WebView shell with generated Go bindings. Emulator acceptance,
 notification delivery, restart and tap behavior on Android, physical device
 and accessibility acceptance are **NOT RUN**.
+
+## Android PDF attachment previews and system PDF printing
+
+Native Android advertises `pdf-preview/v1` (`available`) and `print/v1`
+(`available` with operation `pdf` when `PrintManager` is available; otherwise
+`unavailable`), with legacy `connect()` handshake downgrade when an older Go
+runtime rejects `pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`.
+
+- Bounded PDF attachment previews (`PdfPreview.java`) require explicit user
+  activation via **Preview PDF** (no automatic decode or `PdfRenderer` open on
+  screen render or view attach) and coordinate at most one active preview per
+  activity. Opening a second preview closes the first viewer. One worker per
+  activity serializes rendering and releases a retired renderer before
+  starting the next one. Bounds match the shared Go policy (1 MiB source
+  limit, `%PDF-` header, `/Encrypt` refusal, 1–1,000 pages, 16,384 pt max source
+  edge, 2,048 px max rendered edge, and a 10-second UI deadline per page). A
+  native render can run past that deadline. **Previous page**, **Next page**,
+  and **Close preview** provide bounded page navigation and TalkBack
+  descriptions. Close, navigation, detach, activity pause/stop, protected-screen
+  lock, and disposal discard queued work and recycle the displayed bitmap.
+  In-flight rendering releases the native PDF and private cache file on return.
+- System PDF printing (`PdfPrint.java`) requires an explicit, non-committing
+  foreground screen action (`admittedAction && foreground` on Android, and Go
+  `runtime_services.go` rejects `print/v1` from continuations and file drops
+  while stripping raw PDF bytes from `session.actions` on admission). Before
+  opening `PrintManager`, `PdfPrint` validates the 1 MiB limit, `%PDF-` header,
+  `/Encrypt` refusal, and 1–64 page limit (matching Go's `PrintPageLimit`) via
+  `PdfRenderer` under a 10-second staging timeout. The adapter writes from a
+  private cache file on a worker and closes the destination before reporting
+  each pass. The job state and latest pass determine the single service
+  settlement. Startup sweeps preserve PDF cache files with live owners.
+
+CI-runnable Go and JDK tests cover Go negotiation/admission/continuation/file-drop
+rejection and byte stripping (`nativeui`), shared Go/Java constant parity
+(`render/android`), `inspect` profile matching, host wiring, legacy hello
+downgrade, print retries and destination failures, overlapping activities,
+and a renderer that ignores interruption. Local compilation against the
+Android SDK and generated Go bindings passed
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`). Android emulator
+runs, physical-device `PdfRenderer`, system print spooler UI, and TalkBack checks
+are **NOT RUN**. See [Android PDF previews and printing](../android.md#pdf-previews-and-printing)
+and [file previews and printing](../files-services.md#pdf-previews-on-android).
 
 ## Android WebView native services
 

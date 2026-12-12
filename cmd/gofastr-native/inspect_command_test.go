@@ -931,7 +931,7 @@ func TestInspectAppKitListCapabilities(t *testing.T) {
 }
 
 func inspectSupportsSharedControls(profile string) bool {
-	return profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
+	return profile == "android" || profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
 }
 
 func TestInspectOCRProfiles(t *testing.T) {
@@ -977,7 +977,7 @@ func TestInspectAppKitClipboardProfile(t *testing.T) {
 func TestPrintInspectProfiles(t *testing.T) {
 	seenAppKit := false
 	for _, profile := range inspectProfiles() {
-		want := profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		want := profile.Name == "android" || profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
 		if profile.Name == "appkit" {
 			seenAppKit = true
 		}

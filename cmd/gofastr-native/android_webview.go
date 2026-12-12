@@ -26,7 +26,7 @@ func prepareAndroidWebViewSources(r *runner, dir string) ([]string, error) {
 		"WebViewServices.java",
 		"AppSettings.java",
 		"Browser.java",
-		"ClipboardAccess.java",
+		"ClipboardText.java",
 		"Contacts.java",
 		"DeviceInfo.java",
 		"DeviceLocale.java",
