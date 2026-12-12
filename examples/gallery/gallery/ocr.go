@@ -24,7 +24,7 @@ func ocrRoute(called func(string)) (nativeui.Route, error) {
 			called(path + " screen")
 			screen := nativeui.Screen{Title: "Text recognition", Text: "Sample image", Images: []nativeui.Image{preview}}
 			contract, _ := nativeui.RendererContract(ctx)
-			if contract.Renderer == "gpu" && contract.OperationSupport(nativeui.CapabilityOCR, ocr.Recognize) == nativeui.SupportAvailable {
+			if (contract.Renderer == "gpu" || contract.Renderer == "win32") && contract.OperationSupport(nativeui.CapabilityOCR, ocr.Recognize) == nativeui.SupportAvailable {
 				screen.Actions = []nativeui.Action{{ID: ocr.Recognize, Label: "Recognize text", Primary: true}}
 			} else {
 				screen.Text = "Local text recognition is unavailable in this window."

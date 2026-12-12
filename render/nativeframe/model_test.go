@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -719,6 +720,62 @@ func TestShutdownWaitsForScheduledCalls(t *testing.T) {
 	(<-work)()
 	if err := <-done; err != nil || len(f.Saved) != 1 || !f.Stopped {
 		t.Fatalf("shutdown: %v, saved %d, stopped %v", err, len(f.Saved), f.Stopped)
+	}
+}
+
+func TestShutdownDrainsCommandsAfterPanic(t *testing.T) {
+	var commands []string
+	app := App{
+		Command: func(payload string) (string, error) {
+			var cmd nativeui.Command
+			if err := json.Unmarshal([]byte(payload), &cmd); err != nil {
+				return "", err
+			}
+			commands = append(commands, cmd.Kind)
+			if cmd.Kind == "first" {
+				panic("backend failure")
+			}
+			return `{"version":1}`, nil
+		},
+		Stop: func() error {
+			commands = append(commands, "stop")
+			return nil
+		},
+	}
+	var queued []func() func()
+	c := NewController(testRenderer, app, &recorder{}, func(work func() func()) { queued = append(queued, work) })
+	c.appStarted = true
+	for _, kind := range []string{"first", "second", "third"} {
+		c.command(nativeui.Command{Kind: kind}, func(nativeui.Reply, error) {})
+	}
+	panics := make(chan any, len(queued))
+	for _, work := range slices.Backward(queued) {
+		go func() {
+			defer func() {
+				if value := recover(); value != nil {
+					panics <- value
+				}
+			}()
+			work()
+		}()
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Shutdown() }()
+	select {
+	case err := <-done:
+		if err != nil || !slices.Equal(commands, []string{"first", "second", "third", "stop"}) {
+			t.Fatalf("shutdown = %v, command order = %v", err, commands)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown did not drain commands queued after a panic")
+	}
+	select {
+	case value := <-panics:
+		if value != "backend failure" {
+			t.Fatalf("panic = %v", value)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("first command did not panic")
 	}
 }
 

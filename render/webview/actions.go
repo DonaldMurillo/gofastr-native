@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
+	"github.com/DonaldMurillo/gofastr/core/render"
 	"github.com/DonaldMurillo/gofastr/framework/uihost"
 )
 
@@ -17,6 +19,11 @@ type actionRequest struct {
 	Route  string            `json:"route"`
 	Action string            `json:"action"`
 	Values map[string]string `json:"values"`
+}
+
+type collectionActions struct {
+	HTML          render.HTML `json:"html"`
+	DefaultAction string      `json:"defaultAction,omitempty"`
 }
 
 func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.Request) {
@@ -42,13 +49,29 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 			writeFailure(writer, http.StatusRequestEntityTooLarge, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid or oversized mobile command."})
 			return
 		}
-		response, err := renderer.runtime.CommandJSON(request.Context(), string(encoded))
+		reply, err := renderer.runtime.HandleJSON(request.Context(), string(encoded))
+		if err != nil {
+			writeFailure(writer, http.StatusBadRequest, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid mobile command."})
+			return
+		}
+		response := struct {
+			nativeui.Reply
+			CollectionActions *collectionActions `json:"collectionActions,omitempty"`
+		}{Reply: reply}
+		if screen := reply.Screen; screen != nil && screen.List != nil {
+			page, overflow, defaultAction := renderer.pageActions(*screen)
+			response.CollectionActions = &collectionActions{
+				HTML:          mobileui.NavigationBar(page, headerOverflow(*screen, overflow)) + mobileui.FloatingAction(page),
+				DefaultAction: defaultAction,
+			}
+		}
+		body, err := json.Marshal(response)
 		if err != nil {
 			writeFailure(writer, http.StatusBadRequest, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid mobile command."})
 			return
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(writer, response)
+		_, _ = writer.Write(body)
 		return
 	}
 	input, err := readAction(request)
@@ -61,16 +84,8 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 		writeFailure(writer, status, &nativeui.ActionError{Code: "invalid_request", Message: "Invalid or oversized action request."})
 		return
 	}
-	if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
-		message := unavailableLegacyScreen(definition)
-		if list := definition.List; list != nil && list.ReorderAction != "" && input.Action == list.ReorderAction {
-			message = listReorderUnavailable
-		}
-		if message != "" {
-			writeFailure(writer, http.StatusNotImplemented, &nativeui.ActionError{Code: "unsupported", Message: message})
-			return
-		}
-		if strings.HasPrefix(request.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+	if strings.HasPrefix(request.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		if definition, renderErr := renderer.screens.Render(request.Context(), input.Route, nil); renderErr == nil {
 			normalizeFormValues(definition, input.Values)
 		}
 	}
@@ -121,6 +136,10 @@ func retainFields(screen *nativeui.Screen, values map[string]string) {
 	form := *screen.Form
 	form.Fields = append([]nativeui.Field(nil), form.Fields...)
 	for index := range form.Fields {
+		if form.Fields[index].Kind == nativeui.FieldSecureText {
+			form.Fields[index].Value = ""
+			continue
+		}
 		if value, present := values[form.Fields[index].Key]; present && !form.Fields[index].Disabled {
 			form.Fields[index].Value = value
 		}
@@ -157,6 +176,12 @@ func readAction(request *http.Request) (actionRequest, error) {
 		if len(query["row"]) == 1 {
 			input.Values["row"] = query.Get("row")
 		}
+		if len(query["moveBefore"]) == 1 {
+			input.Values["moveBefore"] = query.Get("moveBefore")
+		}
+		if len(query["moveAfter"]) == 1 {
+			input.Values["moveAfter"] = query.Get("moveAfter")
+		}
 		for key, values := range request.PostForm {
 			if key == "_gfw_selection" {
 				input.Values[key] = selectionJSON(values)
@@ -192,6 +217,13 @@ func normalizeFormValues(screen nativeui.Screen, values map[string]string) {
 			}
 			values[screen.List.Selection.Key] = selected
 		}
+	}
+	if screen.Table != nil && screen.Table.Selection != nil {
+		selected := values["_gfw_selection"]
+		if selected == "" {
+			selected = "[]"
+		}
+		values[screen.Table.Selection.Key] = selected
 	}
 	delete(values, "_gfw_selection")
 	for _, field := range fields {

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -43,4 +44,11 @@ func (w *screens) platformPDFPrinter(ctx context.Context) func(nativeui.PrintReq
 		})
 		return submit, status
 	})
+}
+
+func (w *screens) platformSpeaker(ctx context.Context) func(context.Context, speech.Request, func(nativeui.ServiceResult)) {
+	if !winhost.SpeechAvailable() {
+		return nil
+	}
+	return winhost.SpeechSpeaker(ctx, &w.speechWorkers, w.post)
 }

@@ -12,16 +12,17 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
-  strict `number-field/v1` requirement. UIKit, Win32 and Windows GPU advertise it.
-  Negotiated renderers without that capability refuse these screens.
+  strict `number-field/v1` requirement. UIKit, Win32, Windows GPU, and WebView
+  advertise it. Negotiated renderers without that capability refuse these
+  screens.
   Slider fields require `Slider *nativeui.SliderRange`. On the wire,
   `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
-  `slider/v1` requirement. UIKit, Win32 and Windows GPU advertise it.
+  `slider/v1` requirement. UIKit, Win32, Windows GPU, and WebView advertise it.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
   stable row IDs and optional single-row selection binding. Go adds a strict
-  `table/v1` requirement. Win32, Windows GPU, and UIKit advertise it
+  `table/v1` requirement. UIKit, Win32, Windows GPU, and WebView advertise it
   independently of form and navigation capabilities.
 - `nativeui.List.Sections []ListSection` groups rows in slice order. Each
   section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
@@ -47,7 +48,7 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   in order for an opt-in Windows notification-area icon. Each entry names a
   distinct action declared by the same screen and uses a plain-text label.
 - `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
-  bold emphasis. Win32, Windows GPU, and UIKit advertise `rich-text/v1`.
+  bold emphasis. UIKit, Win32, Windows GPU, and WebView advertise `rich-text/v1`.
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,
@@ -138,11 +139,11 @@ message appears when there are no rows in any section.
 
 Selection, destinations, row actions, search, filters, and paging keep
 their existing contracts. Selection IDs and the `row` action value always
-identify rows. Win32 and Windows GPU display headers in reading order and
-skip them when moving through rows with the keyboard.
+identify rows. UIKit, Win32, Windows GPU, and WebView display headers in reading order;
+Win32 and Windows GPU skip them when moving through rows with the keyboard.
 
 Go adds a strict `sectioned-list/v1` requirement when the list declares
-sections. UIKit, Win32, and Windows GPU advertise it. Other negotiated
+sections. UIKit, Win32, Windows GPU, and WebView advertise it. Other negotiated
 renderers refuse the screen. An application that can offer a flat view can
 return an ordinary list for those renderers.
 
@@ -171,9 +172,11 @@ entered separator in the draft. For example, Preview submits `1.5` to the
 handler and reopening the draft restores `1,5` in a comma-decimal locale.
 
 Number fields are available in forms. Collection filters use the existing
-field kinds. The legacy WebView page and POST path report numeric forms as
-unavailable. `RenderJSON` exposes the field and its requirement to definition
-consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
+field kinds. WebView renders them with `<input type="text">` and `inputmode`
+(`decimal`, or `numeric` for a non-negative single-integer range) so partial
+and trailing-zero edits round-trip unchanged to Go validation. `RenderJSON`
+exposes the field and its requirement to definition consumers. `DispatchJSON`
+applies the same Go value validation as Dispatch.
 
 ### Read-only rich text
 
@@ -199,7 +202,9 @@ Go adds a strict `rich-text/v1` requirement. Renderers without that capability
 refuse the screen. Keep using `Screen.Text` for a plain-text screen. A screen
 can contain one of `Text`, `RichText`, `Form`, `List` or `FilePreview`.
 Both Windows renderers allow selection and copying and expose the text to
-UI Automation. In the Gallery, open **Controls → Rich text** and choose
+UI Automation. WebView renders coalesced literal text nodes and `<strong>`
+elements without `innerHTML`, preserving selection when a refresh produces the
+same runs. In the Gallery, open **Controls → Rich text** and choose
 **Switch hours** to refresh the notice.
 
 ### Secure text fields
@@ -210,14 +215,19 @@ text. `Required` rejects empty or whitespace-only input. Submission preserves
 the exact text, including leading and trailing spaces. A disabled field is
 unavailable, and a read-only field can take focus. Both refuse edits.
 
-Go adds the strict `secure-text-field/v1` requirement. UIKit, Win32 and Windows GPU
+Go adds the strict `secure-text-field/v1` requirement. UIKit, Win32, Windows GPU, and WebView
 advertise it. Win32 and Windows GPU mask committed text, allow keyboard paste
 and block copy, cut and reveal; UIKit masks input by default with an optional
 Show/Hide toggle that re-masks on resign-active, background, or screen leave,
 disables autocorrection and smart punctuation, blocks copy and cut, and omits
 the value from accessibility properties.
 Windows GPU takes direct keyboard characters without opening an input-method
-composition session. Other renderers refuse the form. The accessibility
+composition session. WebView renders `<input type="password" autocomplete="off"
+spellcheck="false">` with an accessible Show/Hide toggle (`aria-pressed`),
+re-masks on `visibilitychange`, `pagehide`, and navigation, keeps values out of
+`sessionStorage` drafts, checkpoints, continuations, and HTML validation
+responses, and clears the input when an action succeeds or ends with an unknown
+outcome. Other renderers refuse the form. The accessibility
 element identifies the input as a password field and omits its value.
 
 Enter the value again when reopening the form. An explicit action receives
@@ -255,9 +265,10 @@ UI Automation exposes the slider's name, bounds, value, and small change in
 the same units as the form. Disabled sliders expose their current value as
 read-only. UIKit uses a stepped `UISlider` with a live value readout and
 VoiceOver `accessibilityIncrement`/`accessibilityDecrement` stepping by `step`.
-UIKit, Win32 and Windows GPU advertise `slider/v1`. The legacy
-WebView page and action endpoint return an unavailable response for a slider
-screen.
+UIKit, Win32, Windows GPU, and WebView advertise `slider/v1`. WebView
+renders `<input type="range">` with matching `min`, `max`, and `step`, clamps
+and snaps values, updates a live `<output>` readout and `aria-valuetext`, and
+disables the slider while an action is in flight.
 
 ## Collection values and pure behavior
 
@@ -293,8 +304,8 @@ mutations that attempt to bypass that transition with a stale query/selection.
 An ordinary list can set `List.ReorderAction` to the ID of a registered Go
 handler reserved for moves. Each row needs a unique, stable ID. Use this
 option on a list without search, filters, paging or multiple selection.
-UIKit, Win32, and Windows GPU advertise `list-reorder/v1`. A screen can require
-that capability when reordering is essential to the task.
+UIKit, Win32, Windows GPU, and WebView advertise `list-reorder/v1`. A screen can
+require that capability when reordering is essential to the task.
 
 Move up submits `row` and `moveBefore`. Move down submits `row` and
 `moveAfter`. Both values are row IDs. The second identifies the adjacent
