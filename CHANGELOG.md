@@ -45,6 +45,14 @@ This repository holds two Go modules, tagged separately:
   `adv-...` registration ID with OS-deduplicated name), and `stop-advertise`,
   with automatic teardown on pause, stop, owner loss, or disposal. See
   [nearby peer discovery](docs/nearby-peers.md).
+- Added the `extension/watch` (`gofastr.watch/v1`) compiled service extension
+  with a zero-dependency native Android adapter (`GofastrWatch.java` and
+  `WatchCompanionPolicy.java`). Apps opt in through
+  `nativeui.NewWithExtensions` for no-prompt companion `status`, monotonic
+  app-owned `update-state` persistence, bounded foreground `send-message`, and
+  an at-least-once 32-entry FIFO inbound inbox (`next-message` and
+  `acknowledge`), with an injectable transport seam for Wear OS Data Layer
+  bridges. See [watch companion](docs/watch-companion.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

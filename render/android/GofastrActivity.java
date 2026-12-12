@@ -291,6 +291,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         foregroundGeneration++;
         statusBar.clearOverride();
         endExtensionScope();
+        if (services != null) services.foregroundScreenLost();
     }
 
     private void endExtensionScope() {

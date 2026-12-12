@@ -140,6 +140,36 @@ compile against the Android SDK (`android.jar`) and renderer via `javac --releas
 emulator runtime checks, physical-device Wi-Fi/LAN mDNS discovery and
 advertising between two devices, and TalkBack and VoiceOver checks are **NOT RUN**.
 
+## Android watch companion extension (`gofastr.watch/v1`)
+
+`extension/watch` provides an opt-in, zero-dependency compiled service
+extension (`gofastr.watch/v1`, adapter API 2) for bounded watch companion
+status, monotonic state-snapshot persistence, foreground messaging, and an
+at-least-once 32-entry FIFO inbound inbox (`status`, `update-state`,
+`send-message`, `next-message`, `acknowledge`). On Android, `GofastrWatch.java`
+uses API 26+ `CompanionDeviceManager` for capability discovery without
+prompting and persists state and inbox entries in app-private
+`SharedPreferences`. An app transport must identify a watch before the adapter
+reports pairing. Each send requires a live foreground screen action, and loss
+of that authority cancels the send once. See
+[watch companion](../watch-companion.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, all five
+operations, encoded request boundaries, payload/state/token/ID bounds, cross-operation field rejection, and
+end-to-end `nativeui.NewWithExtensions` admission through `nativeuitest`.
+Controlled JVM tests compile and run unmodified `WatchCompanionPolicy.java`
+for status, monotonic state persistence and restart reload, stale-revision
+rejection, reachable vs unreachable sends, timeout and single-settlement
+guards, inbox peek/acknowledge/32-entry FIFO eviction, fixed transport failure
+messages, and pause/owner-loss/dispose cancellation. A JVM test runs the adapter
+with controlled Android classes to verify foreground action loss and unconfirmed
+pairing for non-watch associations. Unmodified `GofastrWatch.java` and
+`WatchCompanionPolicy.java` compile with `javac --release 11` against the real
+Android SDK and bundled renderer, and `gofastr-native extension check --pkg ./extension/watch --java`
+passes. Android emulator watch service runs, physical Wear OS and watchOS,
+watchOS simulator, Wear Data Layer transport delivery, TalkBack, and VoiceOver
+checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
