@@ -311,8 +311,30 @@ with 0600 files; case-insensitive duplicate names are uniquified. Completion,
 failure, explicit cancellation, and late cancelled preparation all clean up
 temporary files. `UIActivityViewController` completion distinguishes completed,
 cancelled, and failed; presenting a sheet is not evidence of sharing. iPad
-popover anchoring uses the presenter. Clipboard is write-only and is executed
-only for an explicitly admitted clipboard request, including intentional clear.
+popover anchoring uses the presenter. For `clipboard/v1`, native UIKit
+advertises `write`, `read-image`, and `write-image` (with selective legacy
+`hello` downgrade of `read-image` and `write-image` for older Go runtimes).
+Plain-text `read` remains unadvertised on UIKit, and iOS WKWebView hosts remain
+text-write-only. Text writes execute only for an explicitly admitted clipboard
+request, including intentional clear. `read-image` and `write-image` are
+strictly PNG-only (`public.png`, up to 1 MiB and 2048 pixels per side, checked
+for PNG signature, chunk CRCs, and IHDR bounds before ImageIO decode) and
+require an admitted action on a foreground active scene; non-PNG pasteboards
+return `unsupported` without decoding, and settled write results omit image bytes.
+A background transition invalidates pending clipboard image replies and cancels
+installed image tasks, including tasks that are still queued for runner startup.
+Resuming leaves the old request cancelled. If validation was already in progress,
+its callback cannot write to the pasteboard or return image bytes.
+
+Run `GOWORK=off go test ./render/ios -run '^TestClipboardImageUIKitRendererLifecycle$'`
+on macOS with Xcode. The Mac Catalyst check drives the UIKit action, `complete`,
+and `service-result` path for reads and writes, using a controlled backend and
+pasteboard. It checks a delayed reply, cancellation before runner startup,
+and cancellation during PNG validation after a suspend and resume. Keep the
+result reply pending until queued callbacks drain so premature task teardown
+cannot hide a late pasteboard write. Interactive iOS Simulator pasteboard,
+physical iOS device pasteboard permission prompts ("Allow Paste"), and VoiceOver
+for clipboard images are **NOT RUN**.
 
 ## Recording and saved playback
 
@@ -432,3 +454,20 @@ selection with requested fields only, through `contacts/v1`. The native and
 WebView hosts reuse the service runner. No Contacts authorization or
 `NSContactsUsageDescription` is needed for the system picker. Android does
 not advertise this capability. Native picker GUI acceptance: NOT RUN.
+
+## Store review handoff
+
+UIKit advertises [store review handoff](../../../docs/store-review.md)
+(`store-review/v1`, operation `request`) in `GofastrServiceRunner.nativeCapabilities()`
+and `MobileHost.connect`, with selective legacy `hello` downgrade when an older
+Go runtime rejects `store-review/v1`. WebView hosts (`nativeServices: false`)
+omit the capability and refuse requests as `unsupported`.
+
+`GofastrStoreReview.swift` invokes `SKStoreReviewController.requestReview(in: windowScene)`
+on the main thread only when an explicit admitted screen action is still in the
+same active foreground generation and the presenter has a `foregroundActive`
+`UIWindowScene`; otherwise it settles `cancelled` with zero StoreKit calls.
+A completed result carries `{ "handedOff": true }`, confirming only that iOS
+accepted the handoff — never that StoreKit displayed a prompt or that a review
+was submitted. Interactive iOS Simulator runs, physical iOS device / TestFlight /
+App Store review prompt presentation, and VoiceOver acceptance are **NOT RUN**.

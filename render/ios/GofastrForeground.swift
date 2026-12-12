@@ -8,8 +8,22 @@ protocol MobileForegroundTask: AnyObject {
 
 final class MobileForegroundCoordinator {
     private var active: MobileForegroundTask?
+    private weak var owner: UIViewController?
     private var focus: MobileForegroundFocus?
-    private let fileQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated)
+    private(set) var clipboardGeneration = 0
+    private let fileExtensionQueue = DispatchQueue(label: "gofastr.native.file-extensions", qos: .userInitiated)
+
+    private static let defaultServiceWireQueue = DispatchQueue(label: "gofastr.native.service-wire", qos: .userInitiated)
+    private let serviceWireQueue: DispatchQueue
+    private let serviceRunnerQueue: DispatchQueue?
+    private let clipboardAdapter: MobileClipboardAdapter?
+
+    init(serviceWireQueue: DispatchQueue? = nil, serviceRunnerQueue: DispatchQueue? = nil,
+         clipboardAdapter: MobileClipboardAdapter? = nil) {
+        self.serviceWireQueue = serviceWireQueue ?? Self.defaultServiceWireQueue
+        self.serviceRunnerQueue = serviceRunnerQueue
+        self.clipboardAdapter = clipboardAdapter
+    }
 
     var isActive: Bool { active != nil }
 
@@ -18,8 +32,55 @@ final class MobileForegroundCoordinator {
         finish(active.identifier, restoreFocus: false) {}
     }
 
+    func cancel(ownedBy source: UIViewController) {
+        guard owner === source else { return }
+        if let task = active as? MobileFileTask, task.retireOwnerDuringPublication() {
+            // The worker retains its status callback through publication.
+            active = nil
+            owner = nil
+            focus = nil
+            return
+        }
+        cancel()
+    }
+
     func suspendAR(preservePermissionPrompt: Bool) {
         (active as? MobileServiceTask)?.suspendAR(preservePermissionPrompt: preservePermissionPrompt)
+    }
+
+    func suspendPrint() {
+        (active as? MobileServiceTask)?.suspendPrint()
+    }
+
+    func cancelPrint(for source: UIViewController) {
+        (active as? MobileServiceTask)?.cancelPrint(for: source)
+    }
+
+    func backgroundClipboard() {
+        clipboardGeneration += 1
+        cancelClipboardImage()
+    }
+
+    @discardableResult
+    func cancelClipboardImage(from source: UIViewController? = nil) -> Bool {
+        guard let task = active as? MobileServiceTask, task.cancelClipboardImage(from: source) else { return false }
+        if source != nil { finish(task.identifier, restoreFocus: false) {} }
+        return true
+    }
+
+    func suspendFileStreams() {
+        (active as? MobileFileTask)?.suspendForBackground()
+    }
+
+    func cancelFileStream(ownedBy source: UIViewController) {
+        guard let task = active as? MobileFileTask, task.isStreamOwned(by: source) else { return }
+        task.cancelStream()
+    }
+
+    private func fileScratchDirectory() -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-file-streams", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return directory.path
     }
 
     /// Prepares presentation of a foreground task: refuses while another task
@@ -31,8 +92,9 @@ final class MobileForegroundCoordinator {
     }
 
     @discardableResult
-    private func present(_ task: MobileForegroundTask, focus: MobileForegroundFocus) -> Bool {
+    private func present(_ task: MobileForegroundTask, from source: UIViewController, focus: MobileForegroundFocus) -> Bool {
         self.focus = focus
+        owner = source
         active = task
         task.show()
         return true
@@ -43,21 +105,23 @@ final class MobileForegroundCoordinator {
               respond: @escaping (String, [String]) -> Void) -> Bool {
         guard ["alert", "confirmation", "menu", "dialog", "sheet"].contains(model.kind),
               let focus = begin(identifier, source: source) else { return false }
-        return present(MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, respond: respond), focus: focus)
+        return present(MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, respond: respond), from: source, focus: focus)
     }
 
     @discardableResult
     func show(_ model: MobileFiles, identifier: String, from source: UIViewController,
+              fileStreams: GofastrIOSFileStreams? = nil,
               respond: @escaping (MobileFileResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         if let operation = model.operation {
-            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileQueue, respond: respond) else {
+            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileExtensionQueue, respond: respond) else {
                 respond(MobileFileResult(status: .unsupported))
                 return true
             }
-            return present(adapter, focus: focus)
+            return present(adapter, from: source, focus: focus)
         }
-        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus, queue: fileQueue, respond: respond), focus: focus)
+        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus,
+                                      fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(), respond: respond), from: source, focus: focus)
     }
 
     func reject(_ identifier: String, message: String) {
@@ -67,15 +131,24 @@ final class MobileForegroundCoordinator {
 
     @discardableResult
     func show(_ model: MobileServiceRequest, identifier: String, from source: UIViewController,
+              admittedAction: Bool = false,
+              isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
-        return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus, openRoute: openRoute, respond: respond), focus: focus)
+        let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true,
+                                          admittedAction: admittedAction, isForegroundActive: isForegroundActive,
+                                          queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
+        return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,
+                                         queue: serviceWireQueue, runner: runner, respond: respond), from: source, focus: focus)
     }
 
     func finish(_ identifier: String, restoreFocus: Bool = true, preserveFocus: Bool = false, completion: @escaping () -> Void) {
         guard let task = active, task.identifier == identifier else { completion(); return }
         task.finish(restoreFocus: restoreFocus) { [weak self] in
-            if self?.active === task { self?.active = nil }
+            if self?.active === task {
+                self?.active = nil
+                self?.owner = nil
+            }
             if !preserveFocus { self?.focus = nil }
             completion()
         }
@@ -83,7 +156,7 @@ final class MobileForegroundCoordinator {
 }
 
 final class MobileServiceTask: MobileForegroundTask {
-    private static let queue = DispatchQueue(label: "gofastr.native.service-wire", qos: .userInitiated)
+    private let queue: DispatchQueue
     let identifier: String
     private let model: MobileServiceRequest
     private weak var source: UIViewController?
@@ -94,17 +167,18 @@ final class MobileServiceTask: MobileForegroundTask {
     private var reported = false
 
     init(_ model: MobileServiceRequest, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
-         openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) {
+         queue: DispatchQueue, runner: GofastrServiceRunner, respond: @escaping (MobileServiceResult) -> Void) {
         self.model = model
         self.identifier = identifier
         self.source = source
         self.focus = focus
         self.respond = respond
-        runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true)
+        self.queue = queue
+        self.runner = runner
     }
 
     func show() {
-        Self.queue.async {
+        queue.async {
             let encoded = Result { String(decoding: try JSONEncoder().encode(self.model), as: UTF8.self) }
             DispatchQueue.main.async {
                 guard !self.reported else { return }
@@ -114,8 +188,9 @@ final class MobileServiceTask: MobileForegroundTask {
                     self.respond(MobileServiceResult(status: "failed", message: error.localizedDescription))
                 case .success(let json):
                     self.started = true
-                    self.runner.perform(requestJSON: json) { [weak self] json in
-                        Self.queue.async {
+                    self.runner.perform(requestJSON: json) { [weak self, queue = self.queue] json in
+                        guard self?.reported == false else { return }
+                        queue.async {
                             let result = (try? JSONDecoder().decode(MobileServiceResult.self, from: Data(json.utf8))) ?? MobileServiceResult(status: "failed", message: "The device returned an invalid service result.")
                             DispatchQueue.main.async {
                                 guard let self, !self.reported else { return }
@@ -137,6 +212,31 @@ final class MobileServiceTask: MobileForegroundTask {
             reported = true
             respond(MobileServiceResult(status: "cancelled"))
         }
+    }
+
+    func suspendPrint() {
+        guard model.print != nil, !reported else { return }
+        if started {
+            runner.cancel()
+        } else {
+            reported = true
+            respond(MobileServiceResult(status: "cancelled", message: "Printing cancelled."))
+        }
+    }
+
+    func cancelPrint(for controller: UIViewController) {
+        guard model.print != nil, source === controller, !reported else { return }
+        suspendPrint()
+    }
+
+    func cancelClipboardImage(from source: UIViewController?) -> Bool {
+        guard !reported, source == nil || self.source === source,
+              model.clipboard?.isImageOperation == true else { return false }
+        reported = true
+        runner.cancel()
+        // A removed screen releases its Go service when the session closes.
+        if source == nil { respond(MobileServiceResult(status: "cancelled")) }
+        return true
     }
 
     func finish(restoreFocus: Bool, completion: @escaping () -> Void) {

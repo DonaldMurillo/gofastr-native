@@ -1,5 +1,58 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit Gallery table readiness
+- Scope: `checkTableRendererWiring` in `render/macos/table_test.go`.
+- Trigger: the backend logs `open` before AppKit mounts the list. Selecting a row at that point can fail before the detail screen opens.
+- Approach: wait for the visible table to contain its row and for the renderer to be idle. Select the row in that same table.
+- Evidence: `TestRendererCompilesAndDecides` passed with `GOWORK=off go test -count=1 ./render/macos/...` on Apple silicon.
+- Next time: wait for the control being exercised, not just the request log.
+
+## 2026-12-11 - UIKit reorder toolbar identity
+- Scope: [UIKit list controls](../../render/ios/docs/components.md).
+- Trigger: caching only declared actions and selection mode left the Reorder button unchanged in edit mode.
+- Approach: include reorder availability and mode in the toolbar cache key. Preserve unchanged buttons during progress refreshes.
+- Evidence: `TestUIKitReorderKeepsBackOnPushedList` checks Reorder, Done and Reorder again with the system Back button present.
+- Next time: include each renderer-provided button in the cache key, not just declared actions.
+- Status: active.
+
+## 2026-12-11 - UIKit negotiation and protected exports
+- Scope: [UIKit route preflight](../../render/ios/docs/components.md) and [streamed exports](../../render/ios/docs/files.md).
+- Trigger: older runtimes can reject several capabilities in sequence. A protected editor can also lock while an export is being published.
+- Approach: retry from the last offer, preserving unrelated operations. Check both the pending and freshly rendered route against the accepted contract. Keep normalized values and raw numeric drafts out of revoked export receipts.
+- Evidence: `TestFileStreamsSwiftContracts` checks mixed capability rejection, `TestSectionedListAndReorderSwiftContracts` checks strict and optional fallback on cold links, and `TestRevokedExportRejectsNumericDrafts` checks that a rejected draft does not consume the receipt.
+- Next time: exercise selective rejection and the old command format separately; only the latter drops the operations map.
+- Status: active.
+
+## 2026-12-11 - UIKit numeric drafts and progress recovery
+- Scope: UIKit form settlement and live progress.
+- Trigger: localized numeric submissions share a wire command with draft snapshots, and a failed progress reopen leaves the old live version in place.
+- Approach: send entered number text separately from normalized submission values. Pause progress watches when a reopen fails and keep the last rendered values.
+- Replay rule: compare entered number text in foreground result identities before updating the editor revision or snapshot.
+- Evidence: `TestUIKitForegroundReplayPreservesRawNumericDraft` covers all three result commands. `TestUIKitFormAndProgressRuntime` checks file-backed draft restoration after a service replay and watch recovery with a full session table.
+- Next time: settle a replay without resending form values so completion exposes any draft changes. Test immediate change notifications against a runtime that repeatedly rejects opens.
+- Status: active.
+
+## 2026-12-11 - UIKit form settlement and route preflight
+- Scope: UIKit secure fields, progress, and local URLs.
+- Trigger: Swift string equality can hide byte-distinct edits, and a runtime can accept a commit with an unknown outcome or downgrade capabilities during `hello`.
+- Approach: compare secure values by UTF-8 bytes and clear only the submitted revision when a reply confirms admission and reports success or an unknown outcome. Use the accepted capability contract for route preflight and keep progress determinate.
+- Evidence: `TestFormAndProgressControlsSwiftContracts` uses real Go replies for settlement and route admission. `TestUIKitSecureSettlementAndNegotiatedPreflight` exercises the UIKit controller and host on Mac Catalyst.
+- Next time: test both `action` and `complete` replies and compare URL preflight with runtime `open`. Invoke the registered UIKit editing target directly when testing without `UIApplicationMain`.
+## 2026-12-11 - UIKit PDF preview ownership
+- Scope: UIKit PDF attachment controls, foreground reads, and route admission.
+- Trigger: a draw can outlive its preview, legacy runtimes can check the editor revision before rejecting `render-media`, and Go can change capability support during `hello`.
+- Approach: keep the viewer and worker on the window. Refresh on the screen instance with the current buffer revision and compare PDF snapshots before resuming. Use a route render on an explicit unknown-command reply and read link capabilities from the returned contract.
+- Evidence: [mounted UIKit PDF checks](../../render/ios/docs/files.md#pdf-previews-and-system-printing) cover ownership, retained snapshots, a legacy attachment refresh after checkpoints, and a Go contract with drafts disabled.
+- Next time: checkpoint edited text before exercising legacy media fallback in a mounted controller.
+- Status: active.
+## 2026-12-11 - UIKit streamed file ownership
+Backgrounding or screen removal can race a queued result or its read-only
+completion. Preserve submitted tickets across suspension and retire a removed
+owner after command settlement. A revoked queued success settles as cancellation.
+Deliver picker callbacks before admitting the Go result, then verify another
+screen can acquire the foreground slot. Count source reads before the export
+folder picker returns. See [UIKit file verification](../../render/ios/docs/files.md#verification-and-next-time).
+
 ## 2026-12-11 - Android service and UI fixtures
 - Scope: Android renderer lifecycle and hello negotiation.
 - Trigger: JVM fixtures compile selected activity and service methods. A new collaborator can break a fixture even when the full activity compiles against the SDK.

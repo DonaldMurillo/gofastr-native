@@ -133,13 +133,16 @@ final class MobileTypedControl: UIStackView {
 
 final class MobileRowActionsController: UITableViewController {
     let row: MobileRow
+    let moves: [MobileListReorderMove]
     var invoke: ((String) -> Void)?
+    var invokeMove: ((MobileListReorderMove) -> Void)?
 
-    init(row: MobileRow) {
+    init(row: MobileRow, moves: [MobileListReorderMove] = []) {
         self.row = row
+        self.moves = moves
         super.init(style: .insetGrouped)
         title = "Actions for \(row.title)"
-        preferredContentSize = CGSize(width: 340, height: min(500, CGFloat(row.actions.count * 60 + 60)))
+        preferredContentSize = CGSize(width: 340, height: min(500, CGFloat((row.actions.count + moves.count) * 60 + 60)))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -149,24 +152,39 @@ final class MobileRowActionsController: UITableViewController {
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { row.actions.count }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        row.actions.count + moves.count
+    }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let action = row.actions[indexPath.row]
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         var content = cell.defaultContentConfiguration()
-        content.text = action.label
         content.textProperties.font = .preferredFont(forTextStyle: .body)
         content.textProperties.numberOfLines = 0
-        content.textProperties.color = action.role == "destructive" ? .systemRed : .label
+        if indexPath.row < row.actions.count {
+            let action = row.actions[indexPath.row]
+            content.text = action.label
+            content.textProperties.color = action.role == "destructive" ? .systemRed : .label
+            cell.accessibilityIdentifier = "native.row-action.\(row.id).\(action.id)"
+        } else {
+            let move = moves[indexPath.row - row.actions.count]
+            content.text = move.label
+            content.image = UIImage(systemName: move.direction == .up ? "arrow.up" : "arrow.down")
+            content.textProperties.color = .label
+            cell.accessibilityIdentifier = "native.reorder.\(move.direction.rawValue).\(row.id)"
+        }
         cell.contentConfiguration = content
-        cell.accessibilityIdentifier = "native.row-action.\(row.id).\(action.id)"
         cell.accessibilityTraits.insert(.button)
         return cell
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        let action = row.actions[indexPath.row]
-        dismiss(animated: true) { self.invoke?(action.id) }
+        if indexPath.row < row.actions.count {
+            let action = row.actions[indexPath.row]
+            dismiss(animated: true) { self.invoke?(action.id) }
+            return
+        }
+        let move = moves[indexPath.row - row.actions.count]
+        dismiss(animated: true) { self.invokeMove?(move) }
     }
 }

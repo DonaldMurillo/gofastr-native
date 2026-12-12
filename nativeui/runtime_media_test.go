@@ -138,7 +138,15 @@ func TestRuntimeMediaRefresh(t *testing.T) {
 			if opened.Error != nil || opened.Instance == "" {
 				t.Fatalf("open editor: %+v", opened)
 			}
+			media := Command{Kind: "render-media", Connection: hello.Connection, Instance: opened.Instance}
+			checkpoint := Command{Kind: "checkpoint", Connection: hello.Connection, Instance: opened.Instance, Revision: 1}
 			switch test.name {
+			case "current screen":
+				checkpoint.Values = map[string]string{"title": "Edited"}
+				if reply := call(checkpoint); reply.Error != nil || reply.Editor == nil || !reply.Editor.DraftStored {
+					t.Fatalf("checkpoint editor: %+v", reply)
+				}
+				media.Revision = 2
 			case "unsupported requirement":
 				requires = []Requirement{{Capability: CapabilityShare}}
 			case "closed screen":
@@ -166,7 +174,7 @@ func TestRuntimeMediaRefresh(t *testing.T) {
 					}
 				}
 			}
-			reply := call(Command{Kind: "render-media", Connection: hello.Connection, Instance: opened.Instance})
+			reply := call(media)
 			if test.wantError != "" {
 				if reply.Error == nil || reply.Error.Code != test.wantError || reply.Screen != nil {
 					t.Fatalf("media refresh = %+v, want %s with no screen", reply, test.wantError)
@@ -176,6 +184,11 @@ func TestRuntimeMediaRefresh(t *testing.T) {
 			if reply.Error != nil || reply.Screen == nil || reply.Screen.Route != "/new" || reply.Screen.Form != nil || reply.Editor != nil ||
 				len(reply.Screen.Attachments) != 1 || reply.Screen.Attachments[0] != file {
 				t.Fatalf("valid refresh must return only media: %+v", reply)
+			}
+			checkpoint.Values = nil
+			if reply := call(checkpoint); reply.Error != nil || reply.Editor == nil ||
+				reply.Editor.Values["title"] != "Edited" || !reply.Editor.DraftStored {
+				t.Fatalf("media refresh changed the checkpoint revision or draft: %+v", reply)
 			}
 		})
 	}

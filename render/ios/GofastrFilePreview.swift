@@ -46,3 +46,23 @@ final class MobileFilePreviewHeader: UIStackView {
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 }
+
+final class MobileFilePreviewText: UIStackView {
+    init(_ preview: MobileFilePreview) {
+        super.init(frame: .zero)
+        axis = .vertical
+        spacing = 12
+        let divider = UIView()
+        divider.backgroundColor = .separator
+        divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        addArrangedSubview(divider)
+        let heading = MobileAppearance.label(preview.previewTitle ?? "Text preview", style: .footnote, color: .secondaryLabel)
+        heading.accessibilityTraits.insert(.header)
+        addArrangedSubview(heading)
+        let body = MobileAppearance.label(preview.text ?? "", style: .body)
+        body.accessibilityIdentifier = "native.file.preview"
+        addArrangedSubview(body)
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+}

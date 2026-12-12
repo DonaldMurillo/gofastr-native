@@ -25,6 +25,113 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## UIKit bounded PDF attachment previews and system printing
+
+UIKit advertises `pdf-preview/v1` and `print/v1` (with operation `pdf` when
+`UIPrintInteractionController.isPrintingAvailable` is true, or `unavailable`
+otherwise), downgrading cleanly in `hello` when an older Go runtime rejects
+`pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`. Local
+link admission uses the returned contract or the successful request when a
+legacy reply omits the contract. **Preview PDF** on either
+attachment surface opens the window's single viewer. It renders one bounded
+CoreGraphics page at a time, and a cancelled draw holds its worker slot until
+it returns. A retained direct viewer refreshes the PDF on the existing screen
+instance before resuming and preserves its page only for the same document.
+UIKit sends the current buffer revision so older runtimes can reach the
+explicit unknown-command reply after a checkpoint and trigger the legacy
+route render.
+`GofastrPrint.swift` validates PDF snapshots in memory before presenting
+`UIPrintInteractionController` through an injectable `MobilePrintPresenter`
+seam, enforces a single active print task and single settlement, and cancels
+cleanly on screen departure, sheet close, or backgrounding. See
+[PDF previews and printing on UIKit](../files-services.md#pdf-previews-and-printing-on-uikit)
+and [UIKit typed files adapter](../../render/ios/docs/files.md#pdf-previews-and-system-printing).
+
+Executable macOS Swift/CoreGraphics checks cover multi-page parsing and pixel
+output, the 2,048 px cap, page navigation boundaries, encrypted/corrupt/oversized/
+>1,000-page/>16,384-point refusal, worker cancellation and timeout, print
+presenter outcomes/concurrency/cancellation/single settlement, and legacy
+`hello` downgrade; iOS Simulator SDK compilation links the full UIKit library
+and `gofastr.media/v1`; Go tests cover `nativeui` UIKit admission and `inspect`
+profiles. Mounted simulator tests cover direct and media controls, controller
+suspension and return with changed and removed snapshots, ordinary attachment
+updates after editor checkpoints on a downgraded runtime, and link preflight
+when Go disables draft support.
+Interactive iOS Simulator PDF preview and system print
+sheet, physical iOS device PDF preview and AirPrint, and VoiceOver checks are
+**NOT RUN**.
+
+## UIKit multi-file streamed import
+
+Native iOS UIKit advertises `multi-import` alongside `stream` under `files/v1`
+when the generated host binds `render/ios/iosfilebind`, with selective legacy
+`hello` downgrade back to `["stream"]` against older Go runtimes. `MultiPick`
+presents `UIDocumentPickerViewController` with `allowsMultipleSelection = true`
+and `UTType` allowlists from `Extensions`, preserves picker selection order,
+pairs `startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()` for every selected URL, revalidates
+leaf filenames, lowercase extensions, regular files (`O_NOFOLLOW`, `S_IFREG`),
+file count (`1..MaxFiles`), per-file `MaxBytes`, and combined `MaxTotalBytes`
+before and during 32 KiB chunked streaming, and rejects invalid batches whole
+by cleaning up all scratch files without calling `FinishMultiImport`. User
+cancellation and scene backgrounding stop transfers before submission.
+A submitted result keeps its ticket through admission or settles as cancellation
+if revocation wins. On owner loss, UIKit retires the Go instance after command
+settlement. Streamed export starts reading only after folder selection.
+When a protected exporter locks during publication, its editor and ticket
+are revoked immediately, and its worker can still settle the move outcome.
+The retired export releases the screen slot and a new Files task can run
+while the old provider finishes. The lock screen can open at `MaxSessions=1`,
+and the separate receipt reserve reclaims settled entries before pending ones.
+Selected paths stay in UIKit. See
+[typed file services](../files-services.md#import-multiple-files-on-uikit) and
+[UIKit typed files adapter](../../render/ios/docs/files.md).
+
+Go checks cover `render/ios/iosfilebind` single-file and `FinishMultiImport`
+lifecycles, unfinished-file rejection (`FinishMultiImport` fails while a file
+is open, settlement rejects with `validation` and zero continuation calls, and
+scratch cleanup removes temporary files), per-file/total byte and count limits,
+`nativeui` `"uikit"` admission and forged/unfinished result rejection, CLI
+ObjC binding header checks, and `inspect` profile parity. Executable Swift
+checks cover `hello` advertisement and selective legacy downgrade of
+`multi-import`, ordered chunked multi-file streaming, extension filtering,
+per-file and total byte caps, empty/over-count rejection, symlink/non-regular
+refusal, security-scoped start/stop pairing on success/failure/cancel,
+mid-stream cancellation cleanup, zero OS paths on the wire, delegate ordering
+for cancellation, owner loss, and a second picker importing while the locked
+owner's export move is blocked, and optimized UIKit simulator object
+compilation. Interactive Files picker checks on an iOS Simulator or physical
+device, iCloud and third-party file providers, and VoiceOver are **NOT RUN**.
+
+## UIKit store review handoff
+
+Native iOS UIKit screens can request an explicit, foreground
+[store review handoff](../store-review.md) through `device/storereview` and
+`store-review/v1` (`request`). UIKit advertises `store-review/v1` as
+`available` with `["request"]` (with selective legacy `hello` downgrade for
+older Go runtimes), while iOS WebView hosts omit it and refuse requests as
+`unsupported`. Admission requires a direct, non-committing screen action
+(`Commit: false`) and refuses continuations and file drops. On the main
+thread, `GofastrStoreReview.swift` calls
+`SKStoreReviewController.requestReview(in: windowScene)` only when the action
+is admitted, the app is active in the foreground, and a `foregroundActive`
+`UIWindowScene` is attached; otherwise it settles as `cancelled` without
+calling StoreKit. A completed outcome reports `{ "handedOff": true }`, which
+confirms only that iOS accepted the handoff and never proves prompt display
+or review submission.
+
+Go checks cover `device/storereview` validation and acceptance, `nativeui`
+capability discovery, non-committing action, continuation and file-drop
+refusal, UIKit admission and unsupported/fallback gating, extra-field
+rejection, and settlement/replay. Executable Swift checks cover `hello`
+advertisement and selective legacy downgrade, admitted foreground handoff
+round-tripping through Go's validator, unadmitted/background/missing-scene
+cancellation with zero StoreKit calls, unknown-operation refusal, and WebView
+refusal. Optimized iOS Simulator library compilation and linking (including
+`StoreKit`) passed, and inspect profiles match renderer declarations.
+Interactive iOS Simulator runs, physical iOS device / TestFlight / App Store
+review prompt presentation, and VoiceOver checks are **NOT RUN**.
+
 ## Android NFC NDEF tag reading
 
 Native Android builds can opt into foreground read-only
@@ -942,6 +1049,40 @@ An API 30 VirtualScene emulator verified Place → Cancel and intermittent
 camera tracking. Successful emulator plane detection and anchor placement:
 **NOT RUN**. Physical-device acceptance: **NOT RUN**.
 
+## UIKit PNG clipboard
+
+Native UIKit advertises `write`, `read-image`, and `write-image` under
+`clipboard/v1`, with selective legacy `hello` downgrade of `read-image` and
+`write-image` for older Go runtimes. Plain-text `read` remains unadvertised on
+UIKit, and iOS WKWebView hosts remain text-write-only. Both image operations
+are strictly PNG-only (`public.png`), bounded to 1 MiB and 2048 pixels per
+side, validating PNG signature, chunk CRCs, and IHDR dimensions before any
+ImageIO decode. `read-image` returns `unsupported` without decoding for empty,
+text-only, JPEG, TIFF, HEIC, file-URL, or custom-UTI pasteboards, and `denied`
+if `UIPasteboard` withholds data for a present `public.png` item. Both
+operations require an admitted foreground active scene action (with Go
+refusing `read-image` from continuations and file drops); background or
+unadmitted requests settle as `cancelled` without touching `UIPasteboard`.
+Backgrounding invalidates pending admission replies and cancels an installed
+image task. UIKit can materialize the full pasteboard representation before
+the adapter applies the 1 MiB limit ahead of PNG decoding and transfer.
+Raw image bytes are omitted from pre-admission replies, traces, settled action
+records, and write outcomes. See
+[clipboard images](device-services.md#reading-and-copying-clipboard-images) and
+[UIKit services](../../render/ios/docs/services.md#sharing-and-clipboard).
+
+Go runtime tests cover UIKit admission, unadvertised refusal, continuation and
+file-drop refusal for `read-image`, and binary image-byte stripping across
+pre-admission replies, unsupported writes, settled replays, and traces.
+Executable Swift fixtures cover `hello` downgrade, PNG round trips, 2048-pixel
+boundaries, trailing-byte trimming, zero-decode `unsupported` non-PNG
+pasteboards, pre-decode rejection of oversized/oversized-IHDR/corrupt headers,
+corrupt `IDAT` failures, non-mutating invalid `write-image` rejections, and
+background/unadmitted/mid-flight cancellation against a mock pasteboard seam.
+Optimized iOS Simulator library compilation/linking also passed. Interactive
+iOS Simulator runs, physical iOS device pasteboard permission prompts
+("Allow Paste"), and VoiceOver: **NOT RUN**.
+
 ## UIKit augmented reality service
 
 The [UIKit AR service](../ios-ar.md) offers a camera-free ARKit availability
@@ -1687,10 +1828,18 @@ NOT RUN for Linux GTK 4 form and status controls:
 
 ### Sectioned lists
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
 non-selectable `NSTableView` group headers, omits empty sections, and preserves
 selection and keyboard focus by stable row ID across section reorders and
-cross-section moves. Win32 uses native
+cross-section moves.
+UIKit renders
+non-empty sections in its inset-grouped table with plain-text Dynamic Type
+headers (`.header` VoiceOver trait, omitting empty section headers), preserves
+flat lists when no sections are declared, and keeps selection, row actions,
+and scroll anchors across sections and refreshes. UIKit `hello` selectively
+downgrades `sectioned-list/v1` when an older Go runtime rejects it. A pending
+cold link opens only when the negotiated capabilities satisfy its requirements.
+Win32 uses native
 list-view groups. Windows GPU exposes read-only heading nodes and scrolls
 the keyed row controls with their headers. Linux GTK 4 uses
 `GtkListView` section headers with the heading accessible role and keeps
@@ -1703,7 +1852,8 @@ order, marks section headers as accessibility headings on API 28+ (safe no-op on
 API 24–27), keeps selection by stable row ID, prunes removed or disabled
 selections, and restores keyboard and accessibility focus by row ID and control
 across section reorders and moves. It offers swipe rails and a row actions menu. See the
-[sectioned list contract](component-contracts.md#sectioned-lists) and the
+[sectioned list contract](component-contracts.md#sectioned-lists),
+[UIKit components](../../render/ios/docs/components.md), and the
 Gallery's **Sectioned list**.
 
 The hidden Win32 fixture read the native group names and tested keyboard
@@ -1711,6 +1861,12 @@ navigation and row menus. Portable GPU tests check heading roles, row actions,
 keyboard boundaries, and selection and focus after a reorder. Windows GPU
 reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
+Executable Swift fixtures cover UIKit wire decoding (including `"rows": null`
+for sectioned lists and empty sections), omitted and null section headers,
+empty-section omission, cross-section selection and scroll-anchor lookup, and
+selective legacy `hello` downgrade. A 10,000-section fixture exercises indexed
+row counts, section lookups, and row lookups. The optimized UIKit library
+compiled and linked against the iOS simulator SDK.
 Portable Linux GTK 4 tests cover section grouping, empty-section omission,
 flat-list fallback, multi-select and Load More index mapping across sections,
 row-action dispatch and modal/busy gating against Gallery `/lists/sections`,
@@ -1729,12 +1885,13 @@ Compiled AppKit checks decode Go-marshaled Gallery sectioned lists and verify
 section header ordering, empty-section omission, empty-list display,
 non-selectable headers, selection and focus preservation across section
 reorders and cross-section moves, and pruning of removed or disabled IDs.
-The all-profile inspection opened the Gallery demo under native Android, AppKit,
+The all-profile inspection opened the Gallery demo under native Android, AppKit, UIKit,
 Win32, Windows GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
 Xvfb, the native selection model selected only the two rows in a range that
 crossed a section header.
 
-Interactive Gallery runs, end-to-end UI Automation, live Linux GTK 4 desktop
+Interactive Gallery runs, interactive iOS Simulator runs, physical iOS
+devices, Dynamic Type, end-to-end UI Automation, live Linux GTK 4 desktop
 runs on Wayland or X11, Orca, Android emulator runs, physical-device layout and
 interaction, TalkBack, VoiceOver, Intel Mac runtime checks, and other screen readers are **NOT RUN** for sectioned
 lists.
@@ -1835,19 +1992,28 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
+UIKit renders determinate progress with `UIProgressView` (clamped `0.0...1.0`)
+and updates the bar in place across action refreshes while retaining unchanged
+toolbar buttons. A failed reopen keeps the displayed progress and pauses live
+reads until the screen becomes active again or an action refresh succeeds.
 The Win32 private-desktop fixture checked keyboard focus and read the bar's
 name, control type, current value, range and read-only state through Windows
 UI Automation at zero, after an action and at completion. The Win32 bar skips
 Tab traversal. Its native UI Automation proxy reports it as focusable.
 The GPU fixture checked focus, element identity and the read-only range
 through the provider callbacks without opening a GPU window. Both Gallery
-CLI builds passed.
+CLI builds passed. UIKit Foundation checks decoded real Go-marshaled Gallery
+progress screens before and after Advance, and the UIKit controls compiled
+against the iOS Simulator SDK. A Mac Catalyst test exercises repeated busy
+reopens at the Go runtime's session limit.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
-queries against a running GPU window and screen reader checks are NOT RUN.
+queries against a running GPU window, screen reader checks, interactive iOS
+Simulator UI runs, physical iOS device runs, and VoiceOver acceptance are
+**NOT RUN**.
 
 Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView support opt-in collection grids
 ([desktop](desktop-renderers.md#opt-in-collection-grids),
@@ -1872,6 +2038,21 @@ separate button, or a check box when the list has a selection. Neither
 renderer gives the container a Grid pattern or a tile a GridItem row and
 column, so a screen reader cannot announce a tile's position, the grid's
 size or which way an arrow key moved.
+
+UIKit (`render/ios`) also advertises `grid/v1` (downgrading cleanly on older
+Go runtimes that reject the capability in `hello`) and renders up to 128 tiles
+in a `UICollectionView` compositional layout whose column count adapts to the
+container width, contract bounds (1–6), and accessibility Dynamic Type
+categories. Tiles display icons, metadata badges, titles, subtitles, and
+selection state while enforcing `Selection.Maximum`, disabled rows, busy
+states, and stable-ID reconciliation across reflows. Automated checks cover
+Go `RenderJSON` wire-key pinning, `nativeui.Runtime` admission for `"uikit"`,
+executable Swift Foundation state/layout/selection checks, and optimized iOS
+simulator dylib compilation. A Mac Catalyst check verifies that a refresh
+from a preselected grid to a flat list with no selection binding displays all
+129 rows and that tapping the last row pushes its destination. Interactive
+iOS Simulator runs, physical iOS device checks, VoiceOver, and Dynamic Type
+visual checks are **NOT RUN**.
 
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
 operation for one file. The active window or sheet owns the system Open
@@ -2385,6 +2566,18 @@ callbacks; they run only on Windows, and CI has no Windows job. Both Windows
 Gallery CLI builds succeeded. Interactive Gallery runs, external UI
 Automation clients and screen-reader checks are **NOT RUN**.
 
+UIKit (`render/ios`) also advertises `table/v1` (downgrading cleanly on older
+Go runtimes) with pinned column headers, tap-to-sort cycling matching Go's
+case-sensitive UTF-8 text and signed `int64` stable tie order, single-row
+selection and row activation, disabled/busy gating, VoiceOver header/row
+labels and traits, and sort/selection/scroll preservation across refreshes and
+Back navigation. Automated checks cover Go `RenderJSON` wire-key pinning,
+`nativeui.Runtime` admission for `"uikit"`, executable Swift Foundation sort,
+selection, reconciliation and accessibility checks, and optimized iOS
+simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
+device checks, VoiceOver on hardware, and Dynamic Type visual checks are
+**NOT RUN**.
+
 For native Android, controlled JDK 17 JVM fixture tests compile the unmodified
 `render/android/Tables.java` against stubbed Android views and round-trip
 Go-marshaled `nativeui.Screen` JSON (including the Gallery's `/gallery/table`
@@ -2412,17 +2605,21 @@ same-route refreshes, sort/selection/scroll preservation across Back in the
 detail column and app sheets, route-change and fresh-open resets, busy and modal
 sheet gating, and keeping an open detail editor's draft intact when a root table
 sorts or refreshes. `gofastr-native inspect` profiles match renderer declarations
-and open `/gallery/table` under `android`, `appkit`, `win32`, `windows-gpu`, `gtk`, `webview`,
+and open `/gallery/table` under `android`, `appkit`, `uikit`, `win32`, `windows-gpu`, `gtk`, `webview`,
 and `android-webview` while refusing it on other profiles. Interactive macOS AppKit Gallery runs,
 double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks are
 **NOT RUN**.
 
 ### Numeric form fields
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
-Both Windows renderers use a single-line
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
+UIKit and both Windows renderers use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
-the person types, including partial decimals. Win32 associates the error
+the person types, including partial decimals. UIKit selects `numbersAndPunctuation`
+when negative bounds are permitted, `numberPad` for non-negative integers, and
+`decimalPad` when non-negative decimals are allowed. UIKit normalizes the
+decimal separator for handlers and keeps the entered text in drafts after
+non-committing actions. Win32 associates the error
 with the edit's accessible description. Windows GPU exposes it through the
 edit's UI Automation HelpText. See the [numeric field contract](component-contracts.md#numeric-form-fields)
 and the Gallery's **Number field**.
@@ -2434,8 +2631,15 @@ it from a draft, and saved a negative decimal, zero, and an empty value.
 On an isolated Windows desktop, a UI Automation client read the Win32
 labels, disabled zero, and validation description. It set values and
 invoked Save for the negative decimal, zero, and empty value.
-Windows GPU end-to-end UI Automation, screen-reader speech and interactive
-checks on other renderers are **NOT RUN**.
+UIKit Foundation checks decoded the real Go-marshaled Gallery number screen
+and verified range keyboard selection. A Mac Catalyst test checks checkpoint,
+preview, completion, draft restoration after a service result replay,
+validation, and save with Go-backed file drafts. Go checks that replaying a
+presentation, file, or service result preserves the entered draft and invokes
+the continuation once. UIKit sources compiled and linked against the iOS
+Simulator SDK. Windows GPU end-to-end UI Automation, screen-reader speech,
+interactive iOS Simulator and physical device UI, hardware keyboard and IME,
+VoiceOver, and interactive checks on other renderers are **NOT RUN**.
 
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
@@ -2465,6 +2669,18 @@ pattern, so screen-reader navigation by word or line can differ from Win32.
 Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
 **NOT RUN**.
 
+UIKit (`render/ios`) also advertises `rich-text/v1` (downgrading cleanly on
+older Go runtimes) and renders literal text spans with optional bold emphasis
+using read-only selectable `UITextView`, `NSAttributedString` with exact
+UTF-16 ranges, Dynamic Type font scaling, disabled auto-detection
+(`dataDetectorTypes = []`), and strict `http`/`https`-only link validation
+via `MobileRichTextLinkGuard`. Automated checks cover Go `RenderJSON`
+wire-key pinning, `nativeui.Runtime` admission for `"uikit"`, executable Swift
+Foundation span/UTF-16 range and safe-link guard checks, and optimized iOS
+simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
+device checks, VoiceOver on hardware, and Dynamic Type visual checks are
+**NOT RUN**.
+
 On Android, `render/android/RichText.java` formats literal spans into a
 read-only, selectable `TextView` (`SpannableStringBuilder` and `StyleSpan`) with
 auto-linking disabled, retains the mounted view and clamps active selection
@@ -2480,11 +2696,17 @@ text selection, and TalkBack checks are **NOT RUN**.
 
 ### Secure text fields
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`.
-Both Windows renderers mask the input
-and block copy, cut and reveal. The field starts empty on each open, and a
-successful action clears the submitted value. Drafts recover ordinary
-fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`. Win32 and Windows
+GPU mask the input and block copy, cut and reveal. UIKit masks the input by
+default with an optional Show/Hide toggle that re-masks on resign-active,
+background, or screen leave, blocks copy and cut, disables autocorrection and
+smart punctuation, and keeps `accessibilityValue` and `accessibilityHint` nil.
+The field starts empty on each open, and a successful action clears the
+submitted value. UIKit preserves the entered UTF-8 bytes and also clears the
+submitted revision after an admitted commit reports an unknown outcome. Rejected
+input and later edits stay available. Drafts recover ordinary fields on the same
+form. See the
+[field contract](component-contracts.md#secure-text-fields)
 and the Gallery's **Secure text field**.
 
 Both regular Windows Gallery builds passed. The private-desktop Win32 test
@@ -2498,15 +2720,23 @@ reach a focused secure field without a composer update, both on a fresh
 window and after an ordinary field left its composer behind. A Windows-only
 provider test checks UI Automation password properties. Portable controller and runtime tests cover action admission,
 clearing, draft recovery, checkpoints, file drops, and file and service
-continuations. Manual clipboard, keyboard, input-method and screen-reader
-checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
+continuations. UIKit Foundation checks verified Go-marshaled Gallery and
+read-only/disabled secure screens, volatile-only storage, draft/checkpoint
+exclusion, re-masking, exact UTF-8 submission, and clearing on leave or after
+an accepted or admitted-unknown action. The UIKit sources compiled and linked
+against the iOS Simulator SDK. Manual clipboard, keyboard,
+input-method and screen-reader checks, an end-to-end GPU UI Automation client
+check, interactive iOS Simulator UI runs, physical iOS device runs, and
+VoiceOver acceptance are **NOT RUN**.
 
 ### Sliders
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
-The Gallery has a gain slider and a disabled reference. Win32 uses a native
-trackbar with a UI Automation provider that reports the range in app units.
-Windows GPU uses its existing slider and exposes the same value and step
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+The Gallery has a gain slider and a disabled reference. UIKit uses a stepped
+`UISlider` with exact integer snapping, a live value readout, VoiceOver
+increment/decrement by `step`, and disabled/busy/modal gating. Win32 uses a
+native trackbar with a UI Automation provider that reports the range in app
+units. Windows GPU uses its existing slider and exposes the same value and step
 through RangeValue.
 
 The two Windows CLI builds succeeded. The hidden Win32 Gallery fixture sent
@@ -2514,10 +2744,15 @@ keyboard messages and used a UI Automation client to read the label, bounds,
 step, and value and to set the gain. The GPU fixture exercised keyboard input
 and the RangeValue provider without opening a window. Both restored a draft
 and saved the current value through the Gallery action. Shared tests checked
-validation and refusal of fallback support. The native Android, AppKit, Win32, Windows GPU, Linux GTK 4, WebView, and Android WebView
-synthetic profiles open the slider; other profiles refuse it.
+validation and refusal of fallback support. UIKit Foundation checks decoded the
+Go-marshaled Gallery slider screen and exercised exact step snapping and
+VoiceOver stepping; UIKit sources compiled and linked against the iOS Simulator
+SDK. The native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, WebView and
+Android WebView synthetic profiles
+open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
-and screen-reader speech are **NOT RUN**.
+screen-reader speech, interactive iOS Simulator UI runs, physical iOS device
+runs, and VoiceOver acceptance are **NOT RUN**.
 
 ### WebView form controls, progress, and rich text
 
@@ -2562,11 +2797,18 @@ are **NOT RUN**.
 
 ### List reordering
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
 ordinary list sends adjacent moves (`moveBefore` / `moveAfter`) through a
 registered Go action. It keeps the moved row selected by ID and restores
 focus to that row without stealing focus from search or filter inputs. An
-open detail keeps its draft. Linux GTK 4
+open detail keeps its draft.
+UIKit provides edit-mode drag reordering (`Reorder` /
+`Done` with adjacent-step clamping), VoiceOver `Move up` / `Move down` custom
+actions, and labelled non-drag `Move up` / `Move down` entries in the row
+actions menu, while keeping row order authoritative with Go on refresh or
+rollback after failure and selectively downgrading `list-reorder/v1` for older
+Go runtimes. See [UIKit components](../../render/ios/docs/components.md).
+Linux GTK 4
 renders per-row accessible Move up and Move down buttons (`Move <title> up` /
 `Move <title> down`), disables invalid boundary and disabled-row moves, and
 cleanly downgrades `hello` when connecting to an older Go runtime that does not
@@ -2607,9 +2849,15 @@ Gallery reorder lists, verify Move Up / Move Down button states and VoiceOver
 labels, boundary and disabled-neighbor disabling, Option+Up / Option+Down
 shortcuts, busy and modal gating, focus return to the moved row after refresh,
 and dispatch the emitted `row`/`moveBefore`/`moveAfter` payloads back into the
-Go Gallery reorder handler. The all-profile inspection opened the Gallery
-demo under native Android, AppKit, Win32, Windows GPU, Linux GTK 4, WebView,
-and Android WebView. Manual keyboard and pointer checks, interactive macOS
+Go Gallery reorder handler.
+Executable Swift fixtures covered UIKit wire
+decoding, Move up / Move down payload generation, drag clamping, boundary and
+disabled-row guards, busy/loading/modal/unnegotiated gating, selective legacy
+`hello` downgrade, and authoritative rollback/reconcile; the optimized UIKit
+library compiled and linked against the iOS Simulator SDK. The all-profile inspection opened the Gallery
+demo under native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, WebView,
+and Android WebView. Manual keyboard and pointer checks, interactive iOS Simulator runs, physical
+iOS-device VoiceOver and Dynamic Type checks, interactive macOS
 AppKit Gallery runs, VoiceOver, Intel Mac runtime checks, external UI Automation
 clients, live Linux GTK 4 desktop runs on Wayland or X11, Orca, screen-reader
 speech, Android emulator runs, physical-device layout and interaction, and

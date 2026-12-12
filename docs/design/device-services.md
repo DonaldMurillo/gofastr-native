@@ -159,25 +159,32 @@ when the renderer advertises it.
 
 ### Reading and copying clipboard images
 
-AppKit, Win32, Windows GPU, and native Android advertise `read-image` and `write-image`
+AppKit, Win32, Windows GPU, native Android, and UIKit advertise `read-image` and `write-image`
 for `clipboard/v1` when clipboard support is available (on Windows, when the
 host can register the `PNG` format; on Android, when `ClipboardManager` is
-available). Check each operation with `contract.OperationSupport` from
+available). UIKit advertises image operations alongside text `write` and can
+remove the image operations during a legacy `hello` retry. UIKit leaves text
+`read` unavailable. Check each operation with `contract.OperationSupport` from
 `nativeui.RendererContract(ctx)`. The runtime refuses either image operation
-before admission if the renderer has not advertised it, and omits raw image
-bytes from pre-admission action replies and settled replay state.
+before admission if the renderer has not advertised it, refuses image reads
+from continuations and file drops, and omits raw image bytes from pre-admission
+action replies and settled replay state.
 
 Use `sharing.Clipboard{Operation: sharing.ClipboardReadImage}` in a service
 request returned from a user-chosen action. A successful read delivers
 `outcome.Clipboard.Image` to the registered Go continuation. To copy an image,
 use `sharing.ClipboardWriteImage` and pass a
 `sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: pngBytes}`
-in the request's `Image` field. The completed write returns a status and
-message. Writing an image replaces the clipboard contents.
+in the request's `Image` field. The completed write returns a status without
+echoing image bytes. Writing an image replaces the clipboard contents. Raw
+image bytes are omitted from pre-admission action and `service-result` replies,
+traces, and retained action records.
 
 On AppKit, a successful explicit image read can return a write of the same
 PNG bytes from its service continuation. This does not authorize a different
 image, a text operation, a file-drop action, or another read.
+UIKit can admit a PNG write from a successful service continuation while the
+originating screen still owns the foreground task.
 
 On Windows, both operations use the registered Windows format `PNG`, also used by
 [Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
@@ -212,6 +219,14 @@ Reads accept one `content://` image item: valid bounded static PNGs pass
 through, bounded static JPEG and WebP images transcode to a bounded PNG, empty
 or non-image or animated clipboards return `unsupported`, corrupt or oversized
 images return `failed`, and OS security refusals return `denied`.
+
+On UIKit, both image operations require an admitted action and an active
+foreground scene. Background, inactive, or unadmitted operations return
+`cancelled` without touching the pasteboard. Reads look only for `public.png`
+and return `unsupported` when absent or `denied` when data is withheld. Writes
+validate strict base64 and PNG bounds before replacing the pasteboard with a
+single PNG item. UIKit may materialize the whole item before checking the
+1 MiB limit, which applies before decoding and sending bytes to Go.
 
 Recovery uses the observed outcome and current draft without
 reopening the clipboard. The runtime keeps binary image bytes out of raw action

@@ -52,7 +52,7 @@ Attachment storage is separate from the Notes repository.
 
 ## Stream a file
 
-AppKit, Win32, Windows GPU, Linux GTK 4 and native Android advertise the `stream` operation under
+UIKit, AppKit, Win32, Windows GPU, Linux GTK 4 and native Android advertise the `stream` operation under
 `files/v1`. AppKit, Win32 and Windows GPU also advertise the `drop` operation
 alongside `stream` for single-file pane drops (`Screen.FileDropAction`). Check
 `nativeui.RendererContract(ctx)` and
@@ -101,6 +101,11 @@ The factory must honor cancellation. The renderer closes the source, and its
 the foreground slot with other pickers and presentations. The adapters move
 bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
 through the command JSON. The app never receives a selected path or provider URI.
+
+UIKit uses a Files folder picker for streamed exports. Dismissing it leaves
+the source unopened. After selection, UIKit stages the copy in the chosen
+folder and publishes it under `Name` after a clean copy and close. An existing
+file with the same name is preserved and the export fails.
 
 AppKit, Windows and Linux GTK 4 write to a temporary file beside the
 destination and replace it after a clean copy and close. In AppKit, Win32
@@ -231,6 +236,26 @@ originating screen still current. If the descriptor has no declared length,
 the importer checks the bytes read against the provider's file size when
 available. User cancellation, activity pause during copy, owner loss, or
 activity teardown cancels and releases the transfer immediately.
+
+### Import multiple files on UIKit
+
+Native iOS UIKit advertises `multi-import` alongside `stream` under `files/v1`
+when the generated host binds `render/ios/iosfilebind`, and selectively
+downgrades back to `stream` if an older Go runtime rejects `multi-import`.
+`MultiPick` opens `UIDocumentPickerViewController` with
+`allowsMultipleSelection = true` and `UTType` allowlists derived from
+`Extensions`. The adapter preserves picker selection order, pairs
+`startAccessingSecurityScopedResource()` and
+`stopAccessingSecurityScopedResource()` for every selected URL, revalidates
+leaf names, lowercase extensions, regular-file status (`O_NOFOLLOW`,
+`S_IFREG`), file count (`1..MaxFiles`), per-file `MaxBytes`, and combined
+`MaxTotalBytes` before and during chunked streaming, and rejects invalid,
+oversized, symlink, non-regular, or unreadable batches whole by releasing
+the transfer and cleaning up all scratch files without calling
+`FinishMultiImport`. Backgrounding stops in-progress transfers. A completed
+batch awaiting admission can settle successfully if the ticket remains live,
+or as cancelled if revocation wins. Selected paths stay in UIKit.
+See [UIKit typed files adapter](../render/ios/docs/files.md).
 
 ## Import a folder on Windows
 
@@ -398,6 +423,51 @@ That confirms job submission to Windows. Final printer delivery is unverified.
 In Notes, open a PDF attachment and choose **More → Print PDF**. On a Win32
 attachment sheet, use the **Print PDF** button. The attachment, control focus
 and note draft stay in place when the print result is shown.
+
+### PDF previews and printing on UIKit
+
+UIKit advertises `pdf-preview/v1` as available and advertises `print/v1` with
+the `pdf` operation (`nativeui.PrintPDFOperation`) when
+`UIPrintInteractionController.isPrintingAvailable` is true (or `unavailable`
+otherwise). During `hello`, UIKit strips `pdf-preview/v1`, `print/v1`,
+`lifecycle/v1`, or `operations` if connected to an older Go runtime that does
+not recognize them. Local link preflight reads capability support from the
+returned contract and allows a fallback only when the route opts in. If a
+legacy reply omits the contract, preflight uses the successful request.
+Cold links wait for negotiation. Both the original requirements and those of
+the freshly rendered route must pass preflight before the link opens.
+
+Direct `Screen.FilePreview` attachments and `gofastr.media/v1` attachments
+such as those in Notes show a **Preview PDF** button. Opening the preview
+uses the window's one viewer and serial worker. UIKit validates
+`application/pdf`, a plain leaf filename, matching metadata and byte count,
+the 1 MiB ceiling, and the `%PDF-` signature before opening the in-memory
+document through CoreGraphics. Each page has a 10-second deadline and renders
+onto an opaque white background capped at 2,048 pixels per edge. Encrypted,
+corrupt, empty, over-1,000-page, and over-16,384-point-page PDFs show an
+accessible unavailable notice. **Previous page** and **Next page** update
+the `Page N of M` status.
+
+Closing, switching, or suspending the preview clears its bitmap and cancels
+delivery of pending results. A draw already running releases the worker when
+it returns. A retained screen refreshes its media on the current instance
+before resuming. An explicit unknown-command reply from an older runtime
+uses the legacy route render. A direct preview keeps its page for the same
+document, starts at page one for changed bytes, and closes if the attachment
+disappears.
+
+For `PrintRequest` (`print/v1`, operation `pdf`), UIKit accepts an explicit
+non-committing foreground screen action while the owning view controller is
+visible and active. Before presenting `UIPrintInteractionController`, it
+validates the 1 MiB PDF snapshot in memory via `CoreGraphics` (refusing
+encrypted, corrupt, zero-page, >1,000-page, and >16,384-point inputs without
+opening a print sheet), sanitizes the job name to at most 128 UTF-8 bytes
+without control characters, and enforces a single active print task and single
+settlement. Outcomes map to `completed` (handoff to the iOS print system, not
+physical paper delivery), `cancelled`, `unsupported`, or `failed`. Departing
+the owning screen, closing its sheet, or backgrounding the app cancels and
+dismisses the print sheet cleanly. Interactive iOS Simulator UI runs, physical
+iOS device AirPrint / print-sheet runs, and VoiceOver checks are **NOT RUN**.
 
 ### PDF previews on Android
 

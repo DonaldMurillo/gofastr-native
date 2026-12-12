@@ -49,13 +49,13 @@ func usePublicRendererLifecycle(_ renderer: GofastrNativeRenderer, completion: @
 func TestComponentsUIKitContracts(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
-			`public func openURL(_ url: URL) -> Bool`, `public func checkpoint()`, `MobileLocalRoute.normalize(url)`, `host.queue.sync`, `self.host.backend.render(route, "{}")`,
-			`host.open(screen.route, values: queryValues)`, `host.render(screen.route, values: queryValues)`, `refreshedValues(queryValues, authoritative: model.values)`, `selection.wire`, `selection.reset()`, `selection.reconcile(model.list?.rows ?? [])`,
+			`public func openURL(_ url: URL) -> Bool`, `public func checkpoint()`, `MobileLocalRoute.normalize(url)`, `return queue.sync`, `backend.render(route, "{}")`,
+			`openReadOnlyRefresh(keeping: \.list, values: queryValues`, `host.render(screen.route, values: queryValues)`, `refreshedValues(values, authoritative: model.values)`, `selection.wire`, `selection.reset()`, `selection.reconcile(list.orderedRows)`,
 			`listQuery[paging.key] = next`, `listQuery[paging.key] = ""`, `"native.load-more"`, `"native.select.\(row.id)"`,
 			`extraValues: ["row": identifier]`, `leadingSwipeActionsConfigurationForRowAt`, `trailingSwipeActionsConfigurationForRowAt`,
 			`configuration.performsFirstActionWithFullSwipe = declared.first?.allowsFullSwipe == true`, `showFieldErrors(editor?.fields ?? error.fields ?? [:])`,
 			`if field.disabled == true { result[field.key] = field.value }`, `text.markedTextRange == nil`, `current == self.bufferRevision`, `navigationStillSafe`,
-			`"native.list-empty"`, `max(1, $0.rows.count)`, `rows.indices.contains(indexPath.row)`, `sizeListFooter()`, `table?.backgroundView = nil`,
+			`"native.list-empty"`, `screen.list?.displaySectionCount ?? 0`, `screen.list?.numberOfRows(inSection: section) ?? 0`, `screen.list?.row(section: indexPath.section, row: indexPath.row)`, `sizeListFooter()`, `table?.backgroundView = nil`,
 		},
 		"GofastrFieldControl.swift": {
 			`UISwitch()`, `UIDatePicker()`, `select.menu = UIMenu(children: options)`, `option.disabled == true ? [.disabled] : []`,

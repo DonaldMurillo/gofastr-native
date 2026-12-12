@@ -7,9 +7,9 @@ struct MobileScanRequest: Codable {
 
     enum Mode: String, Codable { case live, image, photo }
 
-    static func operations(cameraPurpose: String?, cameraPresent: Bool, liveFixture: Bool = false) -> [Mode] {
+    static func operations(cameraPurpose: String?, cameraPresent: @autoclosure () -> Bool, liveFixture: Bool = false) -> [Mode] {
         let cameraConfigured = cameraPurpose?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        return liveFixture || cameraConfigured && cameraPresent ? [.live, .image] : [.image]
+        return liveFixture || cameraConfigured && cameraPresent() ? [.live, .image] : [.image]
     }
 
     func selectedMode(in operations: [Mode]) -> Mode? {

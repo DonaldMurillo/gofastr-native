@@ -194,6 +194,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 func (a app) iosBindPackages() []string {
 	packages := []string{a.PkgPath}
 	if a.Renderer == "native" && a.HostTemplate == "" {
+		packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/ios/iosfilebind")
 		for _, definition := range a.Extensions {
 			for _, bind := range definition.manifest.IOS.Bind {
 				packages = append(packages, definition.importPath+"/"+bind)

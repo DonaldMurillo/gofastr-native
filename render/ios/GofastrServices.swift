@@ -82,6 +82,7 @@ struct MobileServiceRequest: Codable {
     let id: String
     let notification: MobileNotificationRequest?
     let share: MobileShareRequest?
+    var print: MobilePrintRequest? = nil
     var browser: MobileBrowserRequest? = nil
     var openURL: MobileOpenURLRequest? = nil
     let clipboard: MobileClipboardRequest?
@@ -102,20 +103,25 @@ struct MobileServiceRequest: Codable {
     let commit: Bool?
     var scan: MobileScanRequest? = nil
     var ar: MobileARRequest? = nil
+    var storeReview: MobileStoreReviewRequest? = nil
     /// A service extension operation. The key is "extension" on the wire.
     var `extension`: MobileServiceExtensionOperation? = nil
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
         try notification?.validate()
         try share?.validate()
+        if let print {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try print.validate()
+        }
         try browser?.validate()
         try openURL?.validate()
-        if let clipboard, clipboard.text.utf8.count > MobileServiceBounds.maximumText || clipboard.text.contains("\0") { throw MobileServiceFailure.tooLarge }
+        try clipboard?.validate()
         try audio?.validate()
         try incomingShare?.validate()
         try secureStorage?.validate()
@@ -130,6 +136,7 @@ struct MobileServiceRequest: Codable {
         try refresh?.validate()
         try push?.validate()
         try iap?.validate()
+        try storeReview?.validate()
         try `extension`?.validate()
     }
 }
@@ -354,8 +361,6 @@ struct MobileShareRequest: Codable {
     }
 }
 
-struct MobileClipboardRequest: Codable { let text: String }
-
 struct MobileAudioRequest: Codable {
     let title: String?
     let maxSeconds: Int?
@@ -499,9 +504,11 @@ struct MobileServiceResult: Codable {
     var iap: MobileIAPResult?
     var network: MobileNetworkResult?
     var deviceInfo: MobileDeviceInfoResult?
+    var storeReview: MobileStoreReviewResult?
     var transcript: String?
     /// A completed service extension's JSON result, sent as "extension".
     var extensionResult: String?
+    var clipboard: MobileClipboardResult? = nil
 
     var wire: [String: Any] {
         var value: [String: Any] = ["status": status]
@@ -529,6 +536,8 @@ struct MobileServiceResult: Codable {
             if let refresh { value["refresh"] = ["scheduled": refresh.scheduled] }
             if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
+            if let clipboard, let encoded = clipboard.wire { value["clipboard"] = encoded }
+            if let storeReview { value["storeReview"] = ["handedOff": storeReview.handedOff] }
         }
         return value
     }
