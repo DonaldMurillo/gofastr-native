@@ -84,7 +84,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		appGroup:               fs.String("app-group", "", "iOS app-group identifier"),
 		pushConfig:             fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
 		pushLibraries:          fs.String("push-libraries", "", "directory filled by gofastr-native push-libraries"),
-		playBillingConfig:      fs.String("play-billing-config", "", "Play Billing public key and non-consumable catalog JSON"),
+		playBillingConfig:      fs.String("play-billing-config", "", "Play Billing public key and product catalog JSON"),
 		playBillingLibs:        fs.String("play-billing-libraries", "", "directory filled by gofastr-native play-billing-libraries"),
 		arcoreAAR:              fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
 		androidMapConfig:       fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),

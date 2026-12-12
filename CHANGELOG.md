@@ -69,6 +69,14 @@ This repository holds two Go modules, tagged separately:
   `nativeui.AppEvents.SubscribeMediaControls()` across background playback
   while keeping `audio/v1` unchanged. See
   [background audio and media controls](docs/android.md#background-audio-and-media-controls).
+- Native Android Google Play Billing (`iap/v1`) now supports auto-renewable
+  subscriptions (`BillingClient.ProductType.SUBS`) alongside non-consumable
+  one-time products, including catalog lookup (`autoRenewable`), checkout with
+  validated base-plan `offerToken`, merged `INAPP` + `SUBS` `entitlements`,
+  client-local `subscriptionStatus` (`subscribed` with `autoRenews`),
+  idempotent `finish` acknowledgment across `INAPP` and `SUBS`, and optional
+  `subscriptions` entries in `--play-billing-config`. See
+  [in-app purchases](docs/iap.md#android-google-play-billing).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

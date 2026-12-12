@@ -892,6 +892,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject extras=JSON.object("action",action);
         mutate(f,"action",extras,extra,null,null);
     }
+    BooleanSupplier foregroundAction(Object owner, long generation) {
+        Frame frame = current;
+        if (frame == null || owner != frame) return () -> false;
+        String instance = frame.instance;
+        return () -> foreground && !destroyed && !isFinishing() && !navigationPending
+                && frame == current && !frame.retired && instance.equals(frame.instance) && generation == foregroundGeneration;
+    }
     private boolean clipboardWindowFocused(Frame f) {
         return foreground && !destroyed && !isFinishing() && f == current && !f.retired
             && !navigationPending && presentation == null && f.scroll.isAttachedToWindow() && f.scroll.hasWindowFocus();
@@ -903,6 +910,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return () -> focused && generation == clipboardGeneration && instance.equals(f.instance)
             && clipboardWindowFocused(f);
     }
+
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected) {
         mutate(f,kind,extras,extra,accepted,rejected,null);
     }
@@ -986,6 +994,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // This reply was deferred across a pause, which ended its keep-awake scope.
         apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE,false,null,null,ScreenOrientation.INELIGIBLE,false);
     }
+
     private void apply(Frame f,JSONObject response,JSONObject reply,long actionGeneration,long generation,boolean brightnessResult,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,boolean orientationReceipt) {
         if(f.retired)return;
         if (orientationReceipt && (!orientationForeground(f) || !orientation.owns(orientationLease))) {
@@ -1040,7 +1049,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Long lease = service.has("orientation")
                     ? (orientationForeground(f) ? orientationLease : ScreenOrientation.INELIGIBLE)
                     : null;
-                services.run(service,admittedAction,f==current?f:null,scope,clipboardOwner,lease == null ? ScreenOrientation.INELIGIBLE : lease,result ->
+                services.run(service,admittedAction,f==current?f:null,scope,clipboardOwner,lease == null ? ScreenOrientation.INELIGIBLE : lease,actionGeneration,result ->
                     settleService(f,reply.optString("serviceId"),result,lease));
             } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
