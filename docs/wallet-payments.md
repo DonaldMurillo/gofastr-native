@@ -10,10 +10,10 @@ as `unsupported`. On Android, the host application calls
 Services Wallet (`PaymentsClient`) integration (request building, launching
 the Google Pay sheet, and returning the resulting token).
 
-Completing a wallet payment sheet returns an opaque payment token
-(`PaymentResult.TokenJSON`) for the application's own backend or payment
-service provider (PSP) to authorize and capture. **Completing the wallet sheet
-is not server-side payment settlement.**
+**Apple Pay completes after processor approval.** The Go continuation receives
+`PaymentResult.ProcessorAuthorized == true` and no token. Do not authorize
+that order again. Google Pay returns `PaymentResult.TokenJSON` for the backend
+to authorize. Check capture and settlement with the processor in either case.
 
 ## Registration-time configuration
 
@@ -50,7 +50,7 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
 | Operation | Purpose | Admission gate | Required request fields | Completed result |
 | --- | --- | --- | --- | --- |
 | `wallet.CanPay` (`can-pay`) | Readiness check without prompts or a sheet | Standard service admission | `Networks` (1–6 unique) | `Ready` (`bool`), `Provider` (`apple-pay` on iOS, `google-pay` or `none` on Android) |
-| `wallet.Pay` (`pay`) | Foreground payment sheet | Explicit foreground screen action only (refused from continuations, file-drop replies, deferred responses, and non-foreground contexts) | `Networks`, `CountryCode`, `CurrencyCode`, `AmountMinor` (+ optional `LineItems`, `TimeoutMillis`) | `Payment` (`Provider`, `TokenJSON`, `Network`, optional `Last4`) |
+| `wallet.Pay` (`pay`) | Foreground payment sheet | Explicit foreground screen action only (refused from continuations, file-drop replies, deferred responses, and non-foreground contexts) | `Networks`, `CountryCode`, `CurrencyCode`, `AmountMinor` (+ optional `LineItems`, `TimeoutMillis`) | `Payment` with `Provider`, `Network` and either Apple Pay approval or a Google Pay token and optional `Last4` |
 
 ### Explicit foreground user-action gate
 
@@ -59,8 +59,11 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
   and refuses `pay` requests originating from service/file/presentation
   continuations (`record.resolves != ""`) or file-drop replies
   (`record.dropRevision != nil`) with `invalid_request`.
-- UIKit also requires an attached presenter in an active foreground scene
-  with no other presentation in progress. Otherwise `pay` returns `cancelled`.
+- UIKit checks the original action and its foreground generation immediately
+  before presentation. Suspension invalidates a delayed `pay` even after
+  resume. Checkout also requires an attached presenter in an active scene
+  with no other presentation in progress. A stale action returns `cancelled`.
+  The `can-pay` query needs no action or presenter.
 - **Android renderer**: `Services.run` passes `admittedAction && foreground`
   and the initiating screen `owner` to `Extensions.ServiceFactory.perform`.
   `GofastrWallet` settles `pay` as `cancelled` without invoking the provider
@@ -101,7 +104,7 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
 - **Bounded networks & timeouts**: `Networks` accepts 1–6 unique values from
   `visa`, `mastercard`, `amex`, `discover`, `jcb`, `interac`. `TimeoutMillis`
   defaults to `60000` on `pay` and is bounded to `1..120000`.
-- **Sensitive-result protection**: `PaymentResult.TokenJSON` must be a valid
+- **Sensitive-result protection**: Google Pay's `PaymentResult.TokenJSON` must be a valid
   JSON object of 1–32,768 UTF-8 bytes, `PaymentResult.Network` must belong to
   the request's `Networks`, and optional `Last4` must match `^[0-9]{4}$`.
   **`Last4` is card data and applications should not persist it.** All
@@ -129,26 +132,47 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
 3. Configure the device and processor for [Apple Pay sandbox testing](https://developer.apple.com/apple-pay/sandbox-testing/).
    Go registration does not transmit gateway settings to PassKit.
    `EnvironmentTest` alone cannot put a device in the Apple Pay sandbox.
+4. In the same Swift module as the adapter, install the authorizer on the
+   main actor during startup. Bind the request to the host's current order.
+   The following example assumes an asynchronous checkout client that maps
+   processor responses to `GofastrWallet.Decision`.
+
+```swift
+GofastrWallet.installAuthorizer { request, reply in
+    checkout.authorize(paymentData: request.paymentData,
+                       network: request.network,
+                       amountMinor: request.amountMinor,
+                       currencyCode: request.currencyCode,
+                       completion: reply)
+}
+```
+
+Start work without blocking the main thread. Reply once from any queue with
+`.approved` only after the processor confirms authorization, `.declined` for
+a refusal, or `.failed` for an error. Use a stable order idempotency key
+on the backend. A timeout or cancellation can race an authorization already
+in flight. Reconcile that order with the processor before retrying.
 
 Missing or invalid merchant settings or a device that cannot make payments
 produce an `unavailable` capability and `unsupported` service outcome.
 `can-pay` checks the requested networks without presenting UI. It returns
 `completed` with `ready: false` when no card matches. Readiness does not
-verify signing or processor setup. A `pay` with no matching card returns
-`unsupported`.
+verify signing or processor setup. A `pay` with no matching card or no
+installed authorizer returns `unsupported` without presenting a sheet.
 
 PassKit receives the allowed networks, 3-D Secure capability, exact decimal
-line items (including discounts) and a positive merchant total. Dismissing
-without authorization returns `cancelled`. Host cancellation discards any
-pending token. A presentation failure, timeout before authorization or
-invalid token returns `failed`.
+line items (including discounts) and a positive merchant total. The adapter
+checks the network and validates the original `PKPaymentToken.paymentData`
+as a UTF-8 JSON object of at most 32 KiB before handing it to the authorizer.
+Only approval reports success to PassKit. After dismissal, `completed`
+carries `apple-pay`, the network and `processorAuthorized: true`. Cancellation
+during dismissal preserves that decision. The adapter requests no contacts
+and returns no token or card digits to Go.
 
-On authorization the adapter acknowledges receipt of a valid token to
-PassKit. After dismissal, `completed` carries only `apple-pay`, the selected
-network and the original UTF-8 JSON from `PKPaymentToken.paymentData`.
-The sheet can show success before the backend has processed the token.
-Send it securely to the processor and wait for that result before fulfilling
-an order. The adapter requests no contacts and omits card digits.
+A decline returns `denied`. Closing the sheet or cancelling before approval
+returns `cancelled`. Presentation failure, malformed data, processor errors
+and timeout before approval return `failed`. Each of these paths answers
+any pending PassKit handler with failure and ignores late processor replies.
 
 ## Native Android Google Pay provider seam
 
@@ -204,8 +228,10 @@ API 24+ (`WalletPolicy.java` and `GofastrWallet.java`):
   this test ran or skipped.
 - Android emulator runtime checks: **NOT RUN**.
 - Live Google Pay test-environment payment sheet runs: **NOT RUN**.
-- `TestIOSWalletSwiftPolicyAndCallbacks` exercises the Swift adapter with
-  test doubles and verifies completed replies in Go. `TestIOSWalletSDKCompilation`
+- `TestIOSWalletSwiftPolicyAndCallbacks` uses test doubles for suspension,
+  processor decisions, cancellation, timeout and late replies. It checks
+  malformed tokens against the same fixtures as Go and verifies completed
+  replies in Go. `TestIOSWalletSDKCompilation`
   compiles the adapter with the UIKit renderer on macOS with the iOS simulator SDK.
 - Live Apple Pay sandbox, simulator and device checkout, and VoiceOver checks are **NOT RUN**.
 - Physical-device and TalkBack accessibility checks: **NOT RUN**.

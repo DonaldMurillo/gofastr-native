@@ -64,13 +64,62 @@ func TestIOSWalletAssetsAndCodes(t *testing.T) {
 	}
 }
 
+// Exercise the same original token bytes in the Swift processor gate and
+// in Go's token-bearing (Google Pay) result. Apple Pay never returns a token.
+var invalidWalletTokens = []string{
+	`{"data":"opaque",}`, `{"data":[{"a":1}, ]}`,
+	`{"x":/*comment*/1}`, `//comment` + "\n{}", "junk{}", "{}junk", "{}{}",
+	"\uFEFF{}", "{}\u00a0", `{"x":01}`, `{"x":1.}`, `{"x":NaN}`,
+}
+
+func TestIOSWalletResultContract(t *testing.T) {
+	for _, token := range invalidWalletTokens {
+		raw, err := json.Marshal(wallet.Result{Operation: wallet.Pay, Payment: &wallet.PaymentResult{
+			Provider: wallet.ProviderGooglePay, Network: wallet.NetworkVisa, TokenJSON: token,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wallet.ParseResult(string(raw)); err == nil {
+			t.Errorf("accepted malformed token %q", token)
+		}
+	}
+	approved := wallet.PaymentResult{Provider: wallet.ProviderApplePay, Network: wallet.NetworkVisa, ProcessorAuthorized: true}
+	if err := validPay().Accept(wallet.Result{Operation: wallet.Pay, Payment: &approved}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []wallet.PaymentResult{
+		{Provider: wallet.ProviderApplePay, Network: wallet.NetworkVisa},
+		{Provider: wallet.ProviderApplePay, Network: wallet.NetworkVisa, TokenJSON: "{}"},
+		{Provider: wallet.ProviderApplePay, Network: wallet.NetworkVisa, ProcessorAuthorized: true, TokenJSON: "{}"},
+		{Provider: wallet.ProviderApplePay, Network: wallet.NetworkVisa, ProcessorAuthorized: true, Last4: "1234"},
+		{Provider: wallet.ProviderGooglePay, Network: wallet.NetworkVisa, ProcessorAuthorized: true, TokenJSON: "{}"},
+	} {
+		if err := validPay().Accept(wallet.Result{Operation: wallet.Pay, Payment: &p}); err == nil {
+			t.Errorf("accepted ambiguous payment %v", p)
+		}
+	}
+}
+
 func TestIOSWalletSwiftPolicyAndCallbacks(t *testing.T) {
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil {
 		t.Skip("Swift compiler unavailable")
 	}
-	binary := filepath.Join(t.TempDir(), "wallet")
-	if output, err := exec.Command(swiftc, "GofastrWallet.swift", "../../render/ios/GofastrServiceExtensions.swift",
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "wallet")
+	// Compile the real factory dispatch with the fixture's UIKit stand-ins.
+	registry, err := os.ReadFile("../../render/ios/GofastrServiceExtensions.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := strings.ReplaceAll(string(registry), "\r\n", "\n")
+	source = strings.Replace(source, "#if canImport(UIKit)\nimport UIKit", "#if true", 1)
+	factory := filepath.Join(dir, "ServiceExtensions.swift")
+	if err := os.WriteFile(factory, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(swiftc, "GofastrWallet.swift", factory,
 		"testdata/WalletFixtures.swift", "testdata/main.swift", "-o", binary).CombinedOutput(); err != nil {
 		t.Fatalf("compile Swift wallet checks: %v\n%s", err, output)
 	}
@@ -84,6 +133,7 @@ func TestIOSWalletSwiftPolicyAndCallbacks(t *testing.T) {
 		}
 		cmd.Args = append(cmd.Args, op.Payload)
 	}
+	cmd.Args = append(cmd.Args, invalidWalletTokens...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Swift wallet checks: %v\n%s", err, output)
@@ -101,7 +151,8 @@ func TestIOSWalletSwiftPolicyAndCallbacks(t *testing.T) {
 			t.Fatal("expected Apple Pay readiness")
 		}
 		if req.Operation == wallet.Pay && (res.Payment.Provider != wallet.ProviderApplePay ||
-			res.Payment.Network != wallet.NetworkVisa || res.Payment.TokenJSON != `{"data":"opaque"}` || res.Payment.Last4 != "") {
+			res.Payment.Network != wallet.NetworkVisa || !res.Payment.ProcessorAuthorized ||
+			res.Payment.TokenJSON != "" || res.Payment.Last4 != "" || strings.Contains(replies[i], "tokenJSON")) {
 			t.Fatal("unexpected payment projection")
 		}
 	}
