@@ -91,6 +91,7 @@ Flags (build, run):
   --location-usage   When-in-use purpose text; required with --location on iOS
   --android-map-config  HTTPS raster tile provider JSON for the native Android map adapter
   --android-document-scan  enable multi-page camera scans on native Android
+  --android-background-audio  enable background audio playback and lock-screen media controls on native Android
   --widgets     package a home-screen widget; requires --url-scheme
   --background-refresh  let Go schedule periodic work while the app is closed
                 (iOS BGTaskScheduler, Android JobScheduler);

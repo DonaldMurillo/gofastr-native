@@ -145,6 +145,37 @@ checks, physical-device GPS/geofence transition tests, reboot/package-replace
 runtime checks, Android 10+ background delivery tests, and TalkBack checks are
 **NOT RUN**.
 
+## Android background audio and OS media controls
+
+Native Android builds can opt into bounded background audio and lock-screen
+[media controls](../android.md#background-audio-and-media-controls) with
+`--android-background-audio`. Without the flag, `media-controls/v1` is
+`unavailable` and the manifest omits `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and
+`MediaPlaybackService`. When enabled, Go screens publish or clear bounded Now
+Playing metadata and playback state through `device/mediacontrols` and receive
+filtered remote lock-screen, notification, and headset transport commands
+through `nativeui.AppEvents.SubscribeMediaControls()`. A completed background
+publication returns a session handle that can update or clear Now Playing
+and settle the Android outcome while the activity is hidden. The adapter uses
+standard Android SDK `MediaSession`, `Notification.MediaStyle`, and a
+non-exported `mediaPlayback` foreground service without external dependencies,
+preserving `audio/v1` voice-note recording and playback unchanged.
+
+Go checks cover `device/mediacontrols` request/event validation and acceptance,
+`nativeui` capability/operation negotiation, explicit non-committing screen
+action admission, continuation refusal, draft preservation, `AppEvents` demand
+and background control delivery, CLI/manifest flag gating, and permission
+deduplication. Controlled JVM fixtures compile unmodified `MediaControls.java`,
+`MediaPlaybackService.java`, and `GofastrActivity.connect` against stubbed
+Android APIs covering publish, updates, `AllowedActions` filtering, remote
+callbacks, negative seek rejection, paused notification removal, owner and
+session replacement, launch and promotion refusal, and hidden Pause and Stop
+settlement. They also cover legacy `hello` downgrade. The native Android
+renderer compiles against the Android SDK and generated Go bindings. Android
+emulator runs, physical-device lock-screen media controls, Bluetooth headset
+media-button handling, hardware background audio persistence, and TalkBack
+checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

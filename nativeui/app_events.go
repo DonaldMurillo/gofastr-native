@@ -7,6 +7,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
 
@@ -34,6 +35,7 @@ type AppEvents struct {
 	audioInterruption audioInterruptionStream
 	motion            motionEvents
 	geofences         geofenceEvents
+	mediaControls     mediaControlEvents
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -155,6 +157,7 @@ func (events *AppEvents) Close() {
 		events.audioInterruption.cancel(ch)
 	}
 	events.geofences.close()
+	events.mediaControls.close()
 	events.motion.close()
 	for _, source := range events.sources {
 		source.close()
@@ -294,6 +297,9 @@ type appEventSource struct {
 	audioInterruption *appEventWatch
 	motion            *motionSource
 	geofences         *appEventWatch
+	mediaControls     *appEventWatch
+	publication       string
+	mediaUpdate       *mediaControlsPending
 }
 
 type appEventWatch struct {
@@ -327,6 +333,12 @@ func (source *appEventSource) close() {
 	}
 	if source.geofences != nil {
 		close(source.geofences.changed)
+	}
+	if source.mediaControls != nil {
+		close(source.mediaControls.changed)
+	}
+	if source.mediaUpdate != nil {
+		source.mediaUpdate.result <- ServiceResult{Status: EffectCancelled, Message: "The media controls source is closed."}
 	}
 }
 
@@ -365,6 +377,12 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		}
 		if contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable {
 			source.geofences = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
+			source.mediaControls = newAppEventWatch()
+			if len(events.mediaControls.subscribers) > 0 {
+				source.mediaControls.watch = NetworkWatch{Generation: 2, Active: true}
+			}
 		}
 	}
 	events.sources[id] = source

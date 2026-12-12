@@ -23,6 +23,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
@@ -64,6 +65,7 @@ type ServiceRequest struct {
 	AppSettings    *settings.Request       `json:"appSettings,omitempty"`
 	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
+	MediaControls  *mediacontrols.Request  `json:"mediaControls,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
 	StatusBar      *statusbar.Request      `json:"statusBar,omitempty"`
 	StoreReview    *storereview.Request    `json:"storeReview,omitempty"`
@@ -124,6 +126,11 @@ type ServiceResult struct {
 
 	// Clipboard is present only after a completed read.
 	Clipboard *sharing.ClipboardResult `json:"clipboard,omitempty"`
+
+	// MediaControls is available after a supported background publication completes.
+	MediaControls *MediaControlsPublication `json:"-"`
+	// MediaControlsID is the renderer's opaque session identifier.
+	MediaControlsID string `json:"mediaControlsId,omitempty"`
 }
 
 // ServiceRespond receives every validated outcome, including cancellation.
@@ -134,7 +141,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.MediaControls != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -232,6 +239,11 @@ func (request ServiceRequest) Validate() error {
 			return errors.New("nativeui: status-bar appearance cannot commit editor state")
 		}
 		return request.StatusBar.Validate()
+	case request.MediaControls != nil:
+		if request.Commit {
+			return errors.New("nativeui: media controls cannot commit editor state")
+		}
+		return request.MediaControls.Validate()
 	case request.StoreReview != nil:
 		if request.Commit {
 			return errors.New("nativeui: store review cannot commit editor state")
@@ -333,6 +345,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilitySpeechRecognition
 	case request.StatusBar != nil:
 		return CapabilityStatusBar
+	case request.MediaControls != nil:
+		return CapabilityMediaControls
 	case request.StoreReview != nil:
 		return CapabilityStoreReview
 	case request.Extension != nil:
@@ -351,6 +365,15 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if request.Passkey != nil && outcome.Permission != "" {
 		return errors.New("nativeui: passkey outcomes cannot report permission")
+	}
+	if request.MediaControls != nil && outcome.Permission != "" {
+		return errors.New("nativeui: media controls cannot report permission")
+	}
+	if outcome.MediaControlsID != "" && (request.MediaControls == nil ||
+		request.MediaControls.Operation != mediacontrols.Publish || !request.MediaControls.BackgroundAudio ||
+		request.MediaControls.State == mediacontrols.StateStopped || outcome.Status != EffectCompleted ||
+		!uitext.Plain(outcome.MediaControlsID, 64)) {
+		return errors.New("nativeui: unexpected media controls publication")
 	}
 	if request.StoreReview != nil && outcome.Permission != "" {
 		return errors.New("nativeui: store review outcomes cannot report permission")

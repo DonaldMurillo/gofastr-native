@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -280,6 +281,16 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					contract.Operations[CapabilityLocation] = operations
 				}
 			}
+			if operations := contract.Operations[CapabilityMediaControls]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == mediacontrols.ObserveControls || !android
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityMediaControls)
+				} else {
+					contract.Operations[CapabilityMediaControls] = operations
+				}
+			}
 		}
 		reply.ThermalEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
@@ -288,6 +299,11 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable)
 		reply.GeofenceEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable
+		reply.MediaControlEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
+		reply.MediaControlsUpdates = reply.MediaControlEvents &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Publish)) == SupportAvailable &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Clear)) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
@@ -316,6 +332,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)
+	case "media-controls-interest", "media-controls-event", "media-controls-result":
+		return runtime.options.Events.handleMediaControls(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)
 	scratch := traceFrom(runtime, ctx)

@@ -60,6 +60,12 @@ independent one-shot or periodic Go handlers. Declare their names with
   (requires enabled camera access). It captures up to 8 pages through the
   installed camera app and streams one bounded PDF back to Go through the
   stream bridge.
+- [Background audio and media controls](#background-audio-and-media-controls)
+  (`media-controls/v1`) are opt-in via `--android-background-audio`. Go screens
+  publish bounded Now Playing metadata and playback state, receive remote
+  lock-screen/notification/headset commands through `AppEvents`, and clear the
+  session explicitly. Existing `audio/v1` voice-note recording and foreground
+  playback stay unchanged.
 - The [barcode scanner](scanner.md) (`scanner/v1`) is the opt-in
   `extension/barcode` adapter. It reads one code offline from a system camera
   photo or a selected image.
@@ -254,6 +260,80 @@ In native Android Gallery built with `--android-document-scan`, open
 **Device → Scan document** and choose **Scan first page**. Capture one or more
 pages, choose **Use PDF**, and verify the reported byte count. Emulator
 runtime, physical camera capture, and TalkBack checks are **NOT RUN**.
+
+## Background audio and media controls
+
+Build with `--renderer native --android-background-audio` to opt into
+`media-controls/v1`. Without this flag, the generated manifest declares neither
+`FOREGROUND_SERVICE_MEDIA_PLAYBACK` nor `MediaPlaybackService`, and the
+renderer reports `media-controls/v1` as `unavailable`. When enabled, the
+manifest declares `FOREGROUND_SERVICE` (deduplicated if another compiled
+extension already declares it), `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, and a
+non-exported `dev.gofastr.nativeui.MediaPlaybackService` with
+`android:foregroundServiceType="mediaPlayback"`.
+
+Check `contract.OperationSupport(nativeui.CapabilityMediaControls, op)` for
+`nativeui.SupportAvailable` with `string(mediacontrols.Publish)`,
+`string(mediacontrols.Clear)`, and `mediacontrols.ObserveControls`. Discovery
+never instantiates a `MediaSession`, starts a foreground service, or requests a
+permission.
+
+Return a `nativeui.ServiceRequest` with `MediaControls` from an explicit
+non-committing screen action that preserves the screen and editor:
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "media",
+    MediaControls: &mediacontrols.Request{
+        Operation:       mediacontrols.Publish,
+        Title:           "Chapter 1",
+        Artist:          "Narrator",
+        State:           mediacontrols.StatePlaying,
+        PositionMillis:  0,
+        DurationMillis:  180000,
+        PlaybackRate:    1.0,
+        AllowedActions:  []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop, mediacontrols.ActionSeek},
+        BackgroundAudio: true,
+    },
+}}, nil
+```
+
+Subscribe to remote lock-screen, notification, and headset transport commands
+through `AppEvents.SubscribeMediaControls()`. Keep the non-nil
+`ServiceResult.MediaControls` handle from the completed background publish
+with the player. After Pause changes playback, call `handle.Update(ctx, request)`
+with the new position, `StatePaused`, `BackgroundAudio: true`, and the actions
+that now apply. After Stop, pass a `mediacontrols.Clear` request. The same
+handle accepts updates after playback ends or an interruption changes its state.
+`Update` waits for the Android outcome and works while the activity is hidden.
+Android can refuse to promote the playback service, including on a hidden
+resume. A refusal returns `failed` with a fixed message. A handle for a
+cleared, replaced, or disposed session cannot start a new publication.
+
+The Android adapter uses the
+standard SDK `android.media.session.MediaSession` and `Notification.MediaStyle`
+(API 24+ / API 34+, zero external dependencies), exposes only actions declared
+in `AllowedActions`, rejects negative seek positions, clamps seeks to positive
+durations, and delivers control events only while Go holds an active
+subscription.
+
+Sessions published with `BackgroundAudio: true` in `playing` or `buffering`
+state keep their `MediaSession`, foreground `mediaPlayback` service, and remote
+control relay alive across `onPause()` and `onStop()`. Publishing `paused` keeps
+the session and moves an existing media notification out of the foreground.
+Foreground-only sessions release on pause. A clear, a stopped publication,
+or activity disposal releases the session, stops its service, and removes
+its notification.
+
+The application or its player owns audio playback and audio focus. Request
+focus before starting or resuming the player, react to focus loss and other
+interruptions, and release focus when playback ends. Publish the resulting
+state through the same handle. The adapter publishes state and forwards
+transport commands. See [Manage audio focus](https://developer.android.com/media/optimize/audio-focus).
+
+Android emulator runs, physical-device lock-screen and Bluetooth headset media
+controls, background audio persistence on hardware, and TalkBack checks are
+**NOT RUN**.
 
 ## App settings
 

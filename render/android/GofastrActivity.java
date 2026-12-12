@@ -48,6 +48,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected List<String> appLinkHosts() { return Collections.emptyList(); }
     protected boolean cameraEnabled() { return false; }
     protected boolean documentScanEnabled() { return false; }
+    protected boolean backgroundAudioEnabled() { return false; }
     protected boolean microphoneEnabled() { return false; }
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
@@ -74,6 +75,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ExecutorService audioWaits = Executors.newFixedThreadPool(2);
     private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     private final ExecutorService geofenceWaits = Executors.newSingleThreadExecutor();
+    private final ExecutorService mediaControlsWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable geofenceMaintenance = this::maintainGeofences;
     private Backend backend;
@@ -81,6 +83,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean eventSource;
     private boolean appVisible;
     private AppEventRelay events;
+    private MediaControls.EventRelay mediaControlsEvents;
     private final DeviceLocale deviceLocale = new DeviceLocale(this);
     private String connection = "", activeTab = "", pendingRoute = "";
     private final Map<String,ArrayList<Frame>> stacks = new LinkedHashMap<>();
@@ -129,6 +132,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
                 List<String> audioOps = AudioObserver.operations(this, microphoneEnabled());
                 caps.put("audio/v1", audioOps.isEmpty() ? "unavailable" : "available");
+                caps.put("media-controls/v1", backgroundAudioEnabled() ? "available" : "unavailable");
                 caps.put("open-url/v1", "available");
                 boolean appSettings = AppSettings.available(this);
                 caps.put("app-settings/v1", appSettings ? "available" : "unavailable");
@@ -171,6 +175,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put(NfcReader.CAPABILITY, nfc ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
+                if (backgroundAudioEnabled()) operations.put("media-controls/v1", MediaControls.operations());
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
@@ -226,6 +231,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean canObserveAudioInterruptions = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_INTERRUPTIONS);
                 JSONArray locationOps = acceptedOperations == null ? null : acceptedOperations.optJSONArray("location/v1");
                 boolean canObserveGeofences = eventSource && reply.optBoolean("geofenceEvents") && geofences && hasOperation(locationOps, Geofences.OBSERVE);
+                JSONArray mediaControlsOps = acceptedOperations == null ? null : acceptedOperations.optJSONArray("media-controls/v1");
+                boolean canObserveMediaControls = eventSource && backgroundAudioEnabled()
+                        && reply.optBoolean("mediaControlEvents")
+                        && hasOperation(mediaControlsOps, MediaControls.OBSERVE_CONTROLS);
                 JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
                 boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
@@ -258,6 +267,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         events.audioVisibility(foreground);
                         events.motionVisibility(foreground && hasWindowFocus());
                         events.visibility(appVisible);
+                        if (canObserveMediaControls) {
+                            mediaControlsEvents = new MediaControls.EventRelay(connection, this::command, main::post, snapshots, mediaControlsWaits,
+                                    services.mediaControls, reply.optBoolean("mediaControlsUpdates"));
+                            mediaControlsEvents.start();
+                        }
                     }
                     started = true;
                     String route = pendingRoute;
@@ -463,13 +477,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         destroyed=true; stopWatch();
         statusBar.clearOverride();
         releaseOrientation();
+        if (mediaControlsEvents != null) mediaControlsEvents.close();
         if (events != null) events.close();
         if(presentation!=null) presentation.dismiss(); services.dispose();
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
         snapshots.shutdown(); workers.shutdown(); watches.shutdown();
-        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown(); geofenceWaits.shutdown();
+        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown(); geofenceWaits.shutdown(); mediaControlsWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
@@ -545,6 +560,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                             new JSONArray(Collections.singletonList(BluetoothLE.SCAN)));
                     continue;
                 }
+                if (omitUnknownCapability(hello, "media-controls/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -557,6 +573,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitPasskeys(hello);
                     omitStoreReview(hello);
                     advertised.remove("widget-actions/v1");
+                    advertised.remove("media-controls/v1");
+                    hello.getJSONObject("operations").remove("media-controls/v1");
                     advertised.remove("lifecycle/v1");
                     downgradeAudio(hello, operations);
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
@@ -573,6 +591,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("widget-actions/v1");
             advertised.remove(BluetoothLE.CAPABILITY);
             advertised.remove(BluetoothLE.GATT_CAPABILITY);
+            advertised.remove("media-controls/v1");
             advertised.remove("background-jobs/v1");
             advertised.remove("notification-actions/v1");
             downgradeAudio(hello, operations);

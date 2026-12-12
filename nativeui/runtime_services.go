@@ -61,6 +61,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if controls := definition.MediaControls; controls != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityMediaControls, string(controls.Operation)) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Media controls are unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to update media controls.")
+			return
+		}
+	}
 	if review := definition.StoreReview; review != nil {
 		if record.resolves != "" || record.dropRevision != nil {
 			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
@@ -396,6 +407,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
 	definition, screen := pending.definition, session.screen
 	session.mu.Unlock()
+	if definition.MediaControls != nil && outcome.Status == EffectCompleted {
+		outcome.MediaControls = runtime.options.Events.mediaControlsPublication(command.Connection, outcome.MediaControlsID)
+	}
 	if definition.Commit {
 		runtime.mutations.Lock()
 	}
