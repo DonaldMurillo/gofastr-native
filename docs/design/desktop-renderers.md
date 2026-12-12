@@ -94,16 +94,21 @@ selected item beside the list rather than pushed over it.
 | `Text` | Read-only `NSTextView` |
 | Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
-| File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
+| File actions | A screen action can request one file or multiple files through `NSOpenPanel`, or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
 
 The generated AppKit host advertises `files/v1` for bounded picks and
-exports up to 1 MiB and `stream` for single-file imports and exports.
+exports up to 1 MiB, `stream` for single-file imports and exports, and
+`multi-import` for multi-file imports of up to 32 files.
 The user opens the panel through a Go-defined action. The renderer uses
 the opaque admission from `complete`, performs coordinated file I/O on
 a worker, submits one accepted `file-result`, and observes settlement
 with `complete`. A small pick carries a filename, media type and bytes.
-A streamed pick yields an owned Go handle, and Save As reports its
-outcome. Export leaves the editor and draft open. See
+A streamed pick yields an owned Go handle, a multi-file pick yields
+ordered handles in `FileResult.Handles` after every selected file copies
+cleanly, and Save As reports its outcome. Multi-file import rejects
+over-limit or invalid selections whole, revokes the transfer on owner
+loss before settlement, and keeps unsaved drafts and focus in place on
+outcome-only results. Export leaves the editor and draft open. See
 [typed file services](../files-services.md#stream-a-file).
 
 Use `nativeui.ServiceRequest.Clipboard` and `.OpenURL` from a registered

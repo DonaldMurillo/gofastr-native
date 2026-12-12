@@ -118,11 +118,14 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
-## Import multiple files on Windows
+## Import multiple files
 
-Win32 and Windows GPU support multi-file import. Check the renderer contract
-for `FileMultiImportOperation` (`multi-import`) under `files/v1` before
-offering the action. Return a `MultiPick` and register its ID in `Route.Files`.
+The generated AppKit host, Win32, and Windows GPU advertise `multi-import`
+alongside `stream` under `files/v1`. A custom AppKit stream host enables
+`multi-import` by passing a `finishMultiImport` callback to
+`GofastrMacFileStreams.init`. Check the renderer contract for
+`FileMultiImportOperation` (`multi-import`) under `files/v1` before offering
+the action. Return a `MultiPick` and register its ID in `Route.Files`.
 
 ```go
 return nativeui.Result{Files: &nativeui.FileRequest{
@@ -135,18 +138,19 @@ return nativeui.Result{Files: &nativeui.FileRequest{
 ```
 
 `MaxFiles` must be 1 through `files.MaxPickedFiles` (32). Both byte limits
-must be positive. The active Win32 window or sheet owns the Open and copy
-dialogs. Windows GPU opens the system picker from its window and shows the
-cancellable copy dialog in that window. The host keeps selected paths and
-rejects the whole selection if any file cannot be copied or the selection
-exceeds a limit. Cancel in either dialog discards all snapshots and keeps the
-editor's draft and focus.
+must be positive. The active AppKit or Win32 window or sheet owns the Open
+panel or dialog and its cancellable copy sheet or dialog. Windows GPU opens
+the system picker from its window and shows the cancellable copy dialog in
+that window. The host keeps selected paths and rejects the whole selection if
+any file cannot be copied or the selection exceeds a limit. Cancelling the
+picker or copy UI discards all snapshots and keeps the editor's draft and
+focus.
 
 The continuation receives `FileResult.Handles` in the order returned by
-Windows. Each handle is a private snapshot for the current process. The
-application owns every handle after successful settlement and must close
-each one. The runtime revokes the whole set if the continuation or its
-result fails, or if the owner disappears before settlement.
+the platform picker. Each handle is a private snapshot for the current
+process. The application owns every handle after successful settlement and
+must close each one. The runtime revokes the whole set if the continuation
+or its result fails, or if the owner disappears before settlement.
 
 Folder selection, multi-file selection on other renderers, restart-persistent
 grants and their expiration or revocation, outgoing shares, byte progress
