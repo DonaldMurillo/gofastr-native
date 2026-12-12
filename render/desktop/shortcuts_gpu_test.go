@@ -31,12 +31,13 @@ func TestGPUScreenShortcuts(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.scene.layout(image.Pt(1100, 760))
+	dispatch := func() bool { return w.handleScreenShortcuts(shortcutChord(shortcutKey)) }
 	w.scene.request("tabs")
-	if w.handleScreenShortcuts() {
+	if dispatch() {
 		t.Fatal("a shortcut ran with focus on the tabs outside both panes")
 	}
 	w.scene.request("pane0-rows")
-	if !w.handleScreenShortcuts() || len(h.f.Saved) != 0 {
+	if !dispatch() || len(h.f.Saved) != 0 {
 		t.Fatalf("the master pane did not own the chord, saved %v", h.f.Saved)
 	}
 	w.scene.request("pane1-field-body")
@@ -44,22 +45,22 @@ func TestGPUScreenShortcuts(t *testing.T) {
 	body.state.edit.selectAll()
 	w.commitInput(body.node.key, "latest draft", false, "", "")
 	w.text.preedit = "preedit"
-	if w.handleScreenShortcuts() {
+	if dispatch() {
 		t.Fatal("a shortcut ran during IME composition")
 	}
 	w.text.preedit = ""
 	w.openMenu = "pane0-more"
-	if w.handleScreenShortcuts() {
+	if dispatch() {
 		t.Fatal("a shortcut ran with a menu open")
 	}
 	w.openMenu = ""
 	w.openChoice = "choice"
-	if w.handleScreenShortcuts() {
+	if dispatch() {
 		t.Fatal("a shortcut ran with a choice open")
 	}
 	w.openChoice = ""
 	gpuKeyboard.focused = func() bool { return false }
-	if w.handleScreenShortcuts() {
+	if dispatch() {
 		t.Fatal("a shortcut ran in a background window")
 	}
 	gpuKeyboard.focused = func() bool { return true }
@@ -72,13 +73,13 @@ func TestGPUScreenShortcuts(t *testing.T) {
 	w.refresh()
 	w.scene.request("pane0-search")
 	shift = true
-	if !w.handleScreenShortcuts() || h.w.controller.Frame(true).Sheet == nil {
+	if !dispatch() || h.w.controller.Frame(true).Sheet == nil {
 		t.Fatal("the shifted shortcut did not open the sheet")
 	}
 	shift = false
 	h.w.Alert("An alert above the sheet")
 	w.refresh()
-	if w.handleScreenShortcuts() {
+	if dispatch() {
 		t.Fatal("a shortcut ran behind an alert")
 	}
 	w.handleKeys(keyEvents{escape: true})
@@ -87,8 +88,96 @@ func TestGPUScreenShortcuts(t *testing.T) {
 		t.Fatal("no name field in the sheet")
 	}
 	w.commitInput(name.node.key, "Errands", false, "", "")
-	if !w.handleScreenShortcuts() || h.f.Applied["name"] != "Errands" || h.f.Counted != "" {
+	if !dispatch() || h.f.Applied["name"] != "Errands" || h.f.Counted != "" {
 		t.Fatalf("sheet applied %v, owner counted %q", h.f.Applied, h.f.Counted)
+	}
+}
+
+func TestGPUFocusedFieldShortcuts(t *testing.T) {
+	type result struct {
+		actions, draft, clipboard string
+		start, end                int
+	}
+	unchanged := result{"", "draft", "!", 1, 4}
+	qAction := unchanged
+	if shortcutKey != ebiten.KeyMeta { // macOS reserves Command+Q.
+		qAction.actions = "Q"
+	}
+	selectAll := result{"", "draft", "!", 0, 5}
+	copyText := result{"", "draft", "raf", 1, 4}
+	cut := result{"", "dt", "raf", 1, 1}
+	paste := result{"", "d!t", "!", 2, 2}
+	for _, tc := range []struct {
+		layout string
+		key    ebiten.Key
+		label  string
+		want   result
+	}{
+		{"Dvorak", ebiten.KeyV, "k", result{"K", "draft", "!", 1, 4}},
+		{"AZERTY", ebiten.KeyA, "q", qAction},
+		{"Dvorak", ebiten.KeyA, "a", selectAll},
+		{"Dvorak", ebiten.KeyI, "c", copyText},
+		{"Dvorak", ebiten.KeyB, "x", cut},
+		{"Dvorak", ebiten.KeyPeriod, "v", paste},
+		{"AZERTY", ebiten.KeyQ, "a", selectAll},
+		{"AZERTY", ebiten.KeyC, "c", copyText},
+		{"AZERTY", ebiten.KeyX, "x", cut},
+		{"AZERTY", ebiten.KeyV, "v", paste},
+		{"US", ebiten.KeyA, "a", selectAll},
+		{"US", ebiten.KeyC, "c", copyText},
+		{"US", ebiten.KeyX, "x", cut},
+		{"US", ebiten.KeyV, "v", paste},
+	} {
+		t.Run(tc.layout+"/"+tc.label, func(t *testing.T) {
+			k := useTestKeyboard(t)
+			k.key, k.pressed = tc.key, true
+			gpuKeyboard.pressed = func(key ebiten.Key) bool { return key == shortcutKey }
+			gpuKeyboard.appendJustPressed = func(keys []ebiten.Key) []ebiten.Key { return append(keys, k.key) }
+			gpuKeyboard.keyName = func(key ebiten.Key) string {
+				if key != k.key {
+					t.Fatalf("looked up %v, pressed %v", key, k.key)
+				}
+				return tc.label
+			}
+			clipboard := "!"
+			gpuKeyboard.readClipboard = func() (string, bool) { return clipboard, true }
+			gpuKeyboard.writeClipboard = func(s string) bool { clipboard = s; return true }
+
+			draft, actions := "draft", ""
+			shortcut := func(focus, dialog string, letter byte, shift bool) bool {
+				if focus != "body" || dialog != "" || shift {
+					t.Fatalf("unexpected shortcut target %q, dialog %q, shift=%t", focus, dialog, shift)
+				}
+				actions += string(letter)
+				return letter == 'K' || letter == 'Q'
+			}
+			w, err := newGPUWindow(t.Context(), func() View {
+				field := TextInput("body", Field{Value: draft, Change: func(s string) { draft = s }})
+				return View{Content: field, shortcut: shortcut}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.scene.layout(image.Pt(640, 480))
+			w.scene.request("body")
+			w.startInput("body")
+			b := focusedBuffer(t, w, "body")
+			b.move(1, false)
+			b.move(4, true) // select "raf"
+			press := func(preedit string, want result) {
+				t.Helper()
+				w.text.preedit = preedit
+				w.keyboard()
+				b := focusedBuffer(t, w, "body")
+				start, end := b.selection()
+				got := result{actions, draft, clipboard, start, end}
+				if got != want || b.value != want.draft || w.text.preedit != preedit {
+					t.Fatalf("preedit %q: got %+v, buffer %q, preedit %q, want %+v", preedit, got, b.value, w.text.preedit, want)
+				}
+			}
+			press("composing", unchanged)
+			press("", tc.want)
+		})
 	}
 }
 
@@ -134,7 +223,7 @@ func TestScreenShortcutHostChords(t *testing.T) {
 				}
 				return tc.label
 			}
-			if letter, shifted := screenShortcut(tc.primary); letter != tc.want || shifted != tc.shift {
+			if letter, shifted := shortcutChord(tc.primary); letter != tc.want || shifted != tc.shift {
 				t.Fatalf("got %q shift=%t, want %q shift=%t", letter, shifted, tc.want, tc.shift)
 			}
 		})

@@ -722,19 +722,20 @@ type keyEvents struct {
 }
 
 func (w *gpuWindow) keyboard() {
-	if w.inputKeys() || w.handleScreenShortcuts() {
+	letter, shift := shortcutChord(shortcutKey)
+	if w.inputKeys(letter) || w.handleScreenShortcuts(letter, shift) {
 		return
 	}
-	just := inpututil.IsKeyJustPressed
+	just := gpuKeyboard.justPressed
 	w.handleKeys(keyEvents{
-		tab: just(ebiten.KeyTab), shift: ebiten.IsKeyPressed(ebiten.KeyShift),
+		tab: just(ebiten.KeyTab), shift: gpuKeyboard.pressed(ebiten.KeyShift),
 		escape: just(ebiten.KeyEscape),
 		up:     just(ebiten.KeyArrowUp), down: just(ebiten.KeyArrowDown),
 		left: just(ebiten.KeyArrowLeft), right: just(ebiten.KeyArrowRight),
 		home: just(ebiten.KeyHome), end: just(ebiten.KeyEnd),
 		pageUp: just(ebiten.KeyPageUp), pageDown: just(ebiten.KeyPageDown),
 		enter: just(ebiten.KeyEnter), space: just(ebiten.KeySpace),
-		controlC: just(ebiten.KeyC) && ebiten.IsKeyPressed(shortcutKey),
+		controlC: letter == 'C',
 	})
 }
 
@@ -1025,7 +1026,7 @@ func (w *gpuWindow) copyMessage(value string) {
 }
 
 func (w *gpuWindow) copyText(value string) bool {
-	if writeClipboardText(value) {
+	if gpuKeyboard.writeClipboard(value) {
 		w.status = "Message copied"
 		return true
 	} else {
