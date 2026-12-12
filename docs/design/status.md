@@ -1828,7 +1828,9 @@ existing sheet. A media refresh leaves the editor widgets in place.
 Text previews are selectable plain text. GTK loads one bounded JPEG
 per idle callback and copies decoded pixels into a `GdkMemoryTexture`.
 Thumbnails fit within 128 pixels per edge and the first image of a
-detail preview fits within 640. Removing a panel disconnects its buttons
+detail preview fits within 640. If decoding fails, the visible text and
+the linked button's accessible name both include the alternative text
+and “preview unavailable”. Removing a panel disconnects its buttons
 and cancels pending image work. PDF rendering and audio playback remain
 unavailable.
 
@@ -1836,8 +1838,10 @@ The full `render/linux` suite passed on linux/amd64 under Xvfb with
 an isolated D-Bus session, AT-SPI and `G_DEBUG=fatal-criticals` on Ubuntu
 24.04 (GTK 4.14.5) and Debian trixie (GTK 4.18.6). Neither run emitted
 GTK warnings or criticals. The attachment test checked texture dimensions,
-alternative text, literal selectable text, navigation inside a sheet,
-editor preservation and teardown with an image still queued.
+alternative text, the accessible name after a truncated JPEG, literal
+selectable text, navigation inside a sheet, editor preservation and
+teardown with an image still queued. Weak notifications confirmed that
+all 30 actions finalized across ten sheet open and close cycles.
 
 Live Wayland and X11 desktop sessions and Orca checks are **NOT RUN**.
 

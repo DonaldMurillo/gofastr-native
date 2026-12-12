@@ -14,9 +14,9 @@ type mediaWidgets struct {
 }
 
 type mediaPicture struct {
-	box, picture uintptr
-	image        nativeui.Image
-	detail       bool
+	box, picture, button uintptr
+	image                nativeui.Image
+	detail               bool
 }
 
 // The controller reuses immutable media snapshots across edits and busy
@@ -47,9 +47,10 @@ func (p *pane) updateMedia(previous content) {
 	gtkAccessibleUpdateProperty(m.scroller, accessibleLabel, "Attachments and previews", -1)
 	gtkBoxAppend(p.box, m.scroller)
 
-	appendItem := func(child uintptr, key, name string, linked bool) {
+	appendItem := func(child uintptr, key, name string, linked bool) uintptr {
+		var button uintptr
 		if linked {
-			button := gtkButtonNew()
+			button = gtkButtonNew()
 			gtkButtonSetChild(button, child)
 			gtkAccessibleUpdateProperty(button, accessibleLabel, name, -1)
 			gtkWidgetSetSensitive(button, !p.shown.Busy)
@@ -59,6 +60,7 @@ func (p *pane) updateMedia(previous content) {
 			child = button
 		}
 		gtkBoxAppend(box, child)
+		return button
 	}
 	file := func(f nativeframe.MediaFileView) {
 		row := gtkBoxNew(orientationHorizontal, 12)
@@ -86,8 +88,11 @@ func (p *pane) updateMedia(previous content) {
 			gtkPictureSetAlternativeText(picture, img.Picture.Alt)
 			gtkWidgetSetHalign(picture, alignCenter)
 			gtkBoxAppend(holder, picture)
-			m.pending = append(m.pending, mediaPicture{holder, picture, img.Picture, preview != nil && i == 0})
-			appendItem(holder, img.Key, img.Picture.Alt, img.Linked)
+			button := appendItem(holder, img.Key, img.Picture.Alt, img.Linked)
+			m.pending = append(m.pending, mediaPicture{
+				box: holder, picture: picture, button: button,
+				image: img.Picture, detail: preview != nil && i == 0,
+			})
 		}
 		for _, f := range group.Files {
 			file(f)
@@ -141,8 +146,12 @@ func loadMediaImage(index uintptr) uintptr {
 		gtkPictureSetPaintable(item.picture, texture)
 		gObjectUnref(texture)
 	} else {
+		fallback := item.image.Alt + " (preview unavailable)"
 		gtkWidgetSetVisible(item.picture, false)
-		gtkBoxAppend(item.box, mediaLabel(item.image.Alt+" (preview unavailable)"))
+		gtkBoxAppend(item.box, mediaLabel(fallback))
+		if item.button != 0 {
+			gtkAccessibleUpdateProperty(item.button, accessibleLabel, fallback, -1)
+		}
 	}
 	if len(m.pending) > 0 {
 		return sourceContinue

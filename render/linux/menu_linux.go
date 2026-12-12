@@ -242,6 +242,7 @@ func (w *window) handleDestroy(widget, kind uintptr) {
 		w.painted = nil
 	case destroySheet:
 		if w.sheet != nil && w.sheet.win == widget {
+			w.sheet.backAction = 0
 			w.sheet.pane.retireMedia()
 			w.sheet = nil
 		}
