@@ -228,6 +228,7 @@ func (w *window) handleDestroy(widget, kind uintptr) {
 		// GtkWindow has already released its child tree. GTK owns the menu
 		// model and window key controller and releases both during disposal.
 		w.win, w.menuBar = 0, 0
+		w.main.retireMedia()
 		if w.menuAction != 0 && w.menuActionHandler != 0 {
 			gSignalHandlerDisconnect(w.menuAction, w.menuActionHandler)
 			w.menuActionHandler = 0
@@ -241,6 +242,7 @@ func (w *window) handleDestroy(widget, kind uintptr) {
 		w.painted = nil
 	case destroySheet:
 		if w.sheet != nil && w.sheet.win == widget {
+			w.sheet.pane.retireMedia()
 			w.sheet = nil
 		}
 	}

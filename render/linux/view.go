@@ -113,6 +113,8 @@ type content struct {
 	Table *tableView
 	// RichText is the screen's read-only rich text, or nil.
 	RichText *richTextView
+	// Media is an immutable snapshot, refreshed independently of the editor.
+	Media []nativeframe.MediaView
 	// Busy is set while a request runs or a modal sheet covers this pane.
 	Busy bool
 	Text string
@@ -235,6 +237,7 @@ func mapActions(pane nativeframe.PaneView) (buttons, menu []button) {
 // while a request is in flight or a modal sheet covers the pane.
 func mapContent(pane nativeframe.PaneView, busy bool) content {
 	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Busy: busy, Progress: mapProgress(pane.Progress), Text: pane.Text}
+	c.Media = pane.Media
 	if list := pane.List; list != nil {
 		c.List, c.ListKey, c.Header, c.Footer, c.Empty, c.Reorder = true, list.Key, list.Header, list.Footer, list.Empty, list.Reorder
 		for _, r := range list.Rows {
@@ -308,6 +311,7 @@ func mapForm(f nativeframe.FormView) *form {
 // The window rebuilds the content only when the shape changes, and
 // updates it in place otherwise.
 func (c content) shape() content {
+	c.Media = nil
 	c.Key, c.ListKey = "", ""
 	c.Header, c.Footer, c.Empty, c.Rows, c.Sections, c.Items, c.Chosen = "", "", "", nil, nil, nil, nil
 	c.More, c.Loading, c.Busy = "", false, false

@@ -625,7 +625,13 @@ func TestControllerCloseSettlesFileBeforeLeaving(t *testing.T) {
 					t.Fatal("late chooser result started a copy")
 				}
 			}
-			wantSteps := []string{"file-result", "complete", "leave"}
+			// Each visible editor refreshes its media after settlement and
+			// before the deferred close can ask about its draft.
+			wantSteps := []string{"file-result", "complete", "render-media"}
+			if tc.sheet {
+				wantSteps = append(wantSteps, "render-media")
+			}
+			wantSteps = append(wantSteps, "leave")
 			if !tc.keepEditing {
 				wantSteps = append(wantSteps, "leave")
 			}

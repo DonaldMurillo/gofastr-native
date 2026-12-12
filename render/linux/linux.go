@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -37,7 +38,7 @@ const RendererName = "gtk"
 // and presentations modal dialogs. Screens can show progress bars, and
 // the controller watches a live list's data and reads it again when it
 // changes.
-var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabilities: map[nativeui.Capability]nativeui.Support{
+var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", MediaComponent: media.Name, Capabilities: map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:          nativeui.SupportAvailable,
 	nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
