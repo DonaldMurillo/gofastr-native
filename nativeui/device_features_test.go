@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -114,6 +115,39 @@ func TestBackgroundJobOutcomeMatchesNamedRequest(t *testing.T) {
 	request.Refresh = refreshRequest.Refresh
 	if request.Validate() == nil {
 		t.Fatal("accepted a service with two operations")
+	}
+}
+
+func TestBackgroundJobRestoredStatusStaysWithRequestedName(t *testing.T) {
+	states := []jobs.State{
+		{Name: "sync", Scheduled: true, Persisted: true, Phase: jobs.PhaseScheduled, AttemptCount: 2,
+			LastRunAtMillis: 1700000001234, Progress: &jobs.Progress{Completed: 2, Total: 5, Label: "Syncing"}},
+		{Name: "upload", Phase: jobs.PhaseCancelled, AttemptCount: 1, LastRunAtMillis: 1700000002345},
+	}
+	for i, want := range states {
+		t.Run(string(want.Name), func(t *testing.T) {
+			request := &ServiceRequest{ID: "device", BackgroundJob: &jobs.Request{Operation: jobs.Status, Name: want.Name}}
+			var observed []*jobs.State
+			rt, cmd := serviceFixtureForRenderer(t, request, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
+				observed = append(observed, result.BackgroundJob)
+				return Result{}, nil
+			}, nil, "android")
+			shown := admitService(t, rt, cmd)
+			cmd.Kind, cmd.ServiceID, cmd.RequestID = "service-result", shown.ServiceID, "restored"
+			cmd.ServiceResult = &ServiceResult{Status: EffectCompleted, BackgroundJob: &states[1-i]}
+			if reply := serviceCommand(t, t.Context(), rt, cmd); reply.Error == nil || reply.Error.Code != "validation" || len(observed) != 0 {
+				t.Fatalf("sibling result was not rejected before settlement: %+v", reply)
+			}
+			cmd.ServiceResult.BackgroundJob = &want
+			for range 2 {
+				if reply := serviceCommand(t, t.Context(), rt, cmd); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+			}
+			if len(observed) != 1 || !reflect.DeepEqual(observed[0], &want) {
+				t.Fatalf("expected one matching restored status, got %+v", observed)
+			}
+		})
 	}
 }
 
