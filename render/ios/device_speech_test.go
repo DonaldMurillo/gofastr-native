@@ -19,8 +19,8 @@ func TestDeviceSnapshotsAndSpeechSwiftContract(t *testing.T) {
 		{ID: "path", Network: &network.Request{Operation: network.Status}},
 		{ID: "info", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}},
 		{ID: "battery", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadBattery}},
-		{ID: "dictate", Speech: &speech.Request{Operation: speech.Recognize, Language: "en-US"}},
-		{ID: "speak", Speech: &speech.Request{Operation: speech.Speak, Text: "Hello"}},
+		{ID: "dictate", Speech: &speech.Request{Operation: speech.Recognize, Language: "en-US", Policy: speech.Default}},
+		{ID: "speak", Speech: &speech.Request{Operation: speech.Speak, Text: "Hello", Policy: speech.Default}},
 	}
 	input, output := filepath.Join(dir, "requests.json"), filepath.Join(dir, "results.json")
 	data, err := json.Marshal(requests)
@@ -229,6 +229,18 @@ final class Operation {
                     request.policy = policy
                     let operation = Operation(try decoder.decode(MobileSpeechRequest.self, from: JSONEncoder().encode(request)))
                     operation.provider.localAvailable = local
+                    if policy == nil {
+                        do {
+                            try operation.request.validate()
+                            preconditionFailure("UIKit speech requires an explicit policy")
+                        } catch MobileServiceFailure.unsupported {}
+                        operation.session.begin()
+                        operation.expect("unsupported")
+                        precondition(operation.provider.requests.isEmpty && operation.provider.routes.isEmpty)
+                        precondition(operation.provider.probes == 0)
+                        continue
+                    }
+                    try operation.request.validate()
                     operation.provider.mic = .granted
                     operation.provider.speech = .granted
                     operation.session.begin()

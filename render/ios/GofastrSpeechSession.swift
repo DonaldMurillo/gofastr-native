@@ -28,7 +28,9 @@ struct MobileSpeechRequest: Codable {
             guard (text ?? "").isEmpty else { throw MobileServiceFailure.invalid }
         case .recognitionStatus, .synthesisStatus:
             guard (text ?? "").isEmpty, policy == nil else { throw MobileServiceFailure.invalid }
+            return
         }
+        guard policy != nil else { throw MobileServiceFailure.unsupported }
     }
 
     static func validText(_ text: String) -> Bool {
@@ -123,6 +125,10 @@ final class MobileSpeechSession {
 
     func begin() {
         guard phase == .idle else { return }
+        guard request.policy != nil else {
+            finish(MobileServiceResult(status: "unsupported", message: "Choose a speech processing policy."))
+            return
+        }
         guard isActive() else { cancel(); return }
         if request.operation == .speak { start(); return }
         transition(.authorizing)

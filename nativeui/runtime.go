@@ -20,6 +20,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -31,10 +32,13 @@ const (
 // RuntimeOptions supplies installation-owned storage and deterministic time.
 // Nil Drafts means memory-only editor sessions, not durable recovery.
 type RuntimeOptions struct {
-	Drafts      behavior.DraftStore
-	Now         func() time.Time
-	MaxSessions int
-	IdleTimeout time.Duration
+	// RequiredRenderer binds a transport to one renderer name. Leave empty
+	// for runtimes shared by multiple trusted renderers.
+	RequiredRenderer string
+	Drafts           behavior.DraftStore
+	Now              func() time.Time
+	MaxSessions      int
+	IdleTimeout      time.Duration
 	// Events owns the optional app lifecycle, network, battery and thermal subscriptions.
 	Events *AppEvents
 	// OnLock revokes application-owned foreground grants. OnClose releases an
@@ -238,6 +242,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 		hello := *command.Hello
+		if required := runtime.options.RequiredRenderer; required != "" && hello.Renderer != required {
+			reply.Error = commandFailure("unsupported", "This renderer is unavailable on this connection.")
+			return reply
+		}
 		if len(hello.Components) > maxHelloCapabilities {
 			reply.Error = commandFailure("protocol", "Too many renderer component adapters.")
 			return reply
@@ -807,10 +815,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	return reply
 }
 
-// Give the host the print document, photo save payload, orientation request,
-// passkey request, clipboard image or AppKit share only after complete admits it.
+// Withhold sensitive payloads from initial and replayed action replies until
+// complete checks the renderer contract and issues a service ID.
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil || request.Passkey != nil ||
+		request.Speech != nil && (request.Speech.Policy == speech.RequireOnDevice || renderer == "uikit") ||
 		request.Clipboard != nil && request.Clipboard.Image != nil ||
 		renderer == "appkit" && request.Share != nil) {
 		return nil

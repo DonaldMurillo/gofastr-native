@@ -292,8 +292,10 @@ final class Speech {
                         finish("denied", "Microphone access was denied.");
                         break;
                     case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED:
-                    case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE:
                         finish("unsupported", "The recognizer does not support this language.");
+                        break;
+                    case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE:
+                        finish("unsupported", "Speech recognition data for this language is unavailable.");
                         break;
                     case SpeechRecognizer.ERROR_NO_MATCH:
                     case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
@@ -366,6 +368,7 @@ final class Speech {
 
     private static final class Languages {
         final Set<String> supported = new TreeSet<>(), installed = new TreeSet<>();
+        boolean missingModel;
 
         void add(Collection<String> tags) {
             for (String tag : tags) addLanguage(supported, tag);
@@ -380,7 +383,7 @@ final class Speech {
         boolean installedFor(String language) { return contains(installed, language); }
 
         void report(Session session, String language, boolean local) {
-            session.status(true, true, availability(contains(supported, language), true),
+            session.status(true, true, availability(missingModel || contains(supported, language), true),
                 availability(local && installedFor(language), true), supported, local ? installed : Collections.emptySet());
         }
     }
@@ -399,7 +402,11 @@ final class Speech {
                 }
                 @Override public void onError(int error) {
                     if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
-                        done.accept(new Languages());
+                        // A missing model confirms support for the requested language
+                        // without supplying an inventory of installed languages.
+                        Languages languages = new Languages();
+                        languages.missingModel = error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
+                        done.accept(languages);
                     } else done.accept(null);
                 }
             });

@@ -5127,7 +5127,9 @@ argument. Physical-device and accessibility acceptance are **NOT RUN**.
 [Speech services](../speech.md) provide foreground text-to-speech and
 single-utterance dictation on native Android and UIKit. `speech-policy/v1`
 adds no-prompt provider snapshots and per-request preferred or required
-local processing. [Offline limits](../speech.md#processing-policy) depend
+local processing. UIKit requires an explicit policy for playback and
+dictation. Android can discover recognizers without recording permission.
+[Offline limits](../speech.md#processing-policy) depend
 on the recognizer, language assets and voice. Executable Java and Swift
 checks cover dispatch without remote retry; UIKit checks also read real
 provider metadata under Mac Catalyst. Mobile UI, physical-device microphone,

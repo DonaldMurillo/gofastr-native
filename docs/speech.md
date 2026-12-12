@@ -8,7 +8,7 @@
 
 ```go
 nativeui.ServiceRequest{ID: "speech", Speech: &speech.Request{
-    Operation: speech.Speak, Text: "Welcome", Language: "en-US",
+    Operation: speech.Speak, Text: "Welcome", Language: "en-US", Policy: speech.Default,
 }}
 ```
 
@@ -28,7 +28,9 @@ nativeui.ServiceRequest{ID: "dictation", Speech: &speech.Request{
 }}
 ```
 
-- Omitted or `speech.Default` (`default`): use the existing platform path.
+- Omitting `Policy` preserves the previous behavior. UIKit returns
+  `unsupported`. Android and Windows keep their existing provider paths.
+- `speech.Default` (`default`) explicitly selects the platform provider.
   The default recognizer may transmit audio and a synthesis engine may send
   text to its service. A successful result does not prove offline processing.
 - `speech.PreferOnDevice` (`preferOnDevice`): try to select a local provider
@@ -39,7 +41,8 @@ nativeui.ServiceRequest{ID: "dictation", Speech: &speech.Request{
   route. A missing provider or unavailable local language or voice returns
   `nativeui.EffectUnsupported`, not a retry. Renderers that cannot enforce
   policy, including older mobile hosts and Windows, refuse admission with
-  `unsupported` before dispatch. Permission denial is still `denied`.
+  `unsupported` before dispatch. Only an admitted `complete` reply carries
+  the required-local speech request. Permission denial is still `denied`.
 
 ### Check availability without speaking or recording
 
@@ -72,8 +75,10 @@ not that any local provider is installed. On completion, read
 
 ## UIKit
 
-The Go runtime admits UIKit speech only with a `speech-policy/v1` host;
-older UIKit hosts remain unsupported even if they advertise `speak`.
+UIKit requires a `speech-policy/v1` host and an explicit policy to speak
+or recognize. Omitted policy returns `unsupported` before any permission
+prompt. Status checks always omit the policy. Older UIKit hosts remain
+unsupported even if they advertise `speak`.
 UIKit advertises `speak` and adds `recognize` when both microphone and speech
 recognition purpose strings are configured (`--microphone-usage` and
 `--speech-usage` with `--renderer native`). Dictation needs both permissions.
@@ -92,7 +97,11 @@ never requests microphone or speech recognition access.
 
 ## Android
 
-Build with `--microphone-usage` for recognition. The normal Android
+Build with `--microphone-usage` for recognition. Native builds can discover
+recognizers and query status without microphone permission. A supported
+language with a missing local model reports `Language=available` and
+`OnDevice=unavailable`. An unsupported language reports both as
+`unavailable`. The normal Android
 SpeechRecognizer may use a remote service. `EXTRA_PREFER_OFFLINE` alone
 is only a hint. The local path uses the dedicated on-device recognizer on
 API 31+ and sets the hint. API 33+ can query that recognizer's language
