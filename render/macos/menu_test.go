@@ -728,7 +728,7 @@ func checkMenuWiring(in dir: URL) throws {
     expect(recordedActions().last!["action"] as? String == "export", "Cmd+E in detail pane ran detail action")
 
     // Check shortcut dispatch and explicit menu selection with sidebar focus.
-    let sidebarTable = mediaViews(NSTableView.self, in: host.contentView!).first { !($0 is MacTableView) }!
+    let sidebarTable = mediaViews(NSTableView.self, in: host.contentView!).first { $0.delegate is MacSidebarController }!
     expect(host.makeFirstResponder(sidebarTable), "focus sidebar")
     let actionsBeforeSidebar = recordedActions().count
     expect(editorSaveItem.isEnabled && editorSaveItem.keyEquivalent == "s",

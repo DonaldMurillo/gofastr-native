@@ -74,6 +74,16 @@ This repository holds two Go modules, tagged separately:
   windows block admission, and stopping the renderer releases outstanding
   transfer tickets. See [typed file services](docs/files-services.md#stream-a-file)
   and [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit (`render/macos`) now advertises `secondary-windows/v1` (downgrading
+  cleanly against older Go runtimes that reject it) and supports opening
+  declared literal `Action.WindowRoute` targets in independent secondary
+  `NSWindow` sessions (up to 8 open secondary windows, focusing and reusing an
+  existing window for the same route). Each secondary window owns its own
+  `nativeui` connection, navigation stack, draft editing state, sheets, file
+  panels, busy state, and unsaved-edit leave prompts. Closing the primary
+  window or quitting checks all windows before closing any. A cancellation
+  leaves every window and connection open. See
+  [secondary windows on AppKit](docs/design/desktop-renderers.md#secondary-windows-on-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

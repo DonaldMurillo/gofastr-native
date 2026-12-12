@@ -89,6 +89,10 @@ type Reply struct {
 	ThermalEvents bool          `json:"thermalEvents,omitempty"`
 	ThermalWatch  *ThermalWatch `json:"thermalWatch,omitempty"`
 	MotionWatch   *MotionWatch  `json:"motionWatch,omitempty"`
+
+	// RecoverableCloseDiscard confirms that leave(discard-on-close) retains
+	// the restored editor baseline for a recovery checkpoint.
+	RecoverableCloseDiscard bool `json:"recoverableCloseDiscard,omitempty"`
 }
 
 // NetworkWatch tells the renderer whether Go wants a foreground observation.

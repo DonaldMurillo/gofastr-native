@@ -165,6 +165,10 @@ use `sharing.ClipboardWriteImage` and pass a
 in the request's `Image` field. The completed write returns a status and
 message. Writing an image replaces the clipboard contents.
 
+On AppKit, a successful explicit image read can return a write of the same
+PNG bytes from its service continuation. This does not authorize a different
+image, a text operation, a file-drop action, or another read.
+
 On Windows, both operations use the registered Windows format `PNG`, also used by
 [Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
 On macOS AppKit, both operations are PNG-only (`public.png`): writes validate

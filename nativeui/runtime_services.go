@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -144,7 +145,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if clipboard := definition.Clipboard; clipboard != nil {
-		if record.resolves != "" || record.dropRevision != nil {
+		if record.dropRevision != nil || record.resolves != "" && !record.appKitImageCopy {
+			record.response.Service = nil
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to use the clipboard.")
 			return
 		}
@@ -360,6 +362,14 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	session.mu.Lock()
 	session.active, record.finished, record.response = false, true, response
+	if err == nil && session.contract.Renderer == "appkit" && outcome.Status == EffectCompleted &&
+		definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardReadImage &&
+		response.Service != nil && response.Service.Clipboard != nil {
+		copyRequest := response.Service.Clipboard
+		read := command.ServiceResult.Clipboard
+		record.appKitImageCopy = copyRequest.Operation == sharing.ClipboardWriteImage && copyRequest.Image != nil &&
+			read != nil && read.Image != nil && bytes.Equal(read.Image.Data, copyRequest.Image.Data)
+	}
 	if err == nil && response.Saved != nil && session.editor != nil {
 		begin := session.editor.Begin(editorValues(screen, pending.values))
 		if !begin.Admitted {

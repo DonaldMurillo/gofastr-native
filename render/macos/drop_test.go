@@ -535,7 +535,7 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
     )
     let rootScreen = #"{"route":"/","title":"Legacy","fileDropAction":"import","actions":[{"id":"import","label":"Import"}],"text":"Legacy host."}"#
 
-    for mode in ["protocol-error", "invalid-command", "stream-only", "contract-omitted"] {
+    for mode in ["protocol-error", "invalid-command", "stream-only", "contract-omitted", "windows-first", "drop-first"] {
         let log = FileWireLog()
         let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
             let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
@@ -543,7 +543,12 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
             switch input["kind"] as? String {
             case "hello":
                 let ops = ((input["hello"] as? [String: Any])?["operations"] as? [String: [String]])?["files/v1"]
-                if mode == "protocol-error", ops?.contains("drop") == true {
+                let caps = (input["hello"] as? [String: Any])?["capabilities"] as? [String: String]
+                let both = mode == "windows-first" || mode == "drop-first"
+                if both, caps?["secondary-windows/v1"] != nil, mode == "windows-first" || ops == ["stream"] {
+                    return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid capability \"secondary-windows/v1\""}}"#
+                }
+                if mode == "protocol-error" || both, ops?.contains("drop") == true {
                     return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid operation for capability \"files/v1\""}}"#
                 }
                 if mode == "invalid-command", ops?.contains("drop") == true {
@@ -572,7 +577,9 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
         let split = host.contentViewController as! NSSplitViewController
         let contentPane = split.splitViewItems[1].viewController as! MacPaneController
         awaitUI("legacy root opened for " + mode) { contentPane.screen?.route == "/" }
-        let expectedHellos = ["stream-only", "contract-omitted"].contains(mode) ? 1 : 2
+        let both = mode == "windows-first" || mode == "drop-first"
+        let expectedHellos = both ? 3 : (["stream-only", "contract-omitted"].contains(mode) ? 1 : 2)
+        if both { expect(!renderer.secondaryWindowsEnabled, "secondary downgrade survives file fallback") }
         expect(log.matching("hello").count == expectedHellos, "hello count for " + mode)
         let pb = dropPasteboard(urls: [validFile])
         defer { pb.releaseGlobally() }

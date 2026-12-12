@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit window ownership and shutdown
+- Scope: AppKit menus, draft capture and transfer tickets.
+- Trigger: windows share a backend and application menu but have independent command queues and form controls.
+- Approach: route menu ownership on main-window changes. Keep secure input outside draft values. Drain all window queues and release unclaimed admissions without cancelling a copy that never started.
+- Evidence: `TestRendererCompilesAndDecides` checks background menu refresh and secure status-item Close; `TestFileDropRoundTripWithRuntime` distinguishes stop during admission from stop during copy.
+- Next time: check both legacy hello rejection orders and block the main thread during worker shutdown.
+
 ## 2026-12-11 - AppKit menu key equivalents
 - Scope: AppKit application menus and pane focus.
 - Trigger: after the window declines a chord, AppKit can try the same chord against the installed main menu.
@@ -77,6 +84,22 @@ that the waiting payload's deallocator fires before opening the gate.
 - Approach: require both negotiated operations, keep hover on pasteboard shape, validate on the worker, and track tickets on receipt before dispatching the reply to AppKit.
 - Evidence: `GOWORK=off go test ./render/macos/...` checks an omitted contract, a stalled lookup, application-modal admission, and ticket release before backend shutdown. See [AppKit verification](status.md#macos-native-renderer-appkit).
 - Next time: block the backend reply and the copy worker independently. Assert a single release per issued ticket and check that no result command reaches the stopped backend.
+
+## 2026-12-11 - AppKit discard with older runtimes
+- Scope: AppKit close and quit protocol compatibility.
+- Trigger: a dirty primary window stays open when an older runtime treats `discard-on-close` as a plain leave check.
+- Approach: use the runtime's explicit `recoverableCloseDiscard` hello reply flag to choose between `discard-on-close` and `discard`.
+- Evidence: `TestRendererCompilesAndDecides` checks primary close and quit with both legacy hello variants.
+- Next time: test older runtimes that accept the renderer capabilities as well as runtimes that require a downgrade.
+- Status: active.
+
+## 2026-12-11 - AppKit draft recovery after a quit error
+- Scope: AppKit multi-window close and local drafts.
+- Trigger: an earlier discard succeeds and a later draft clear fails during quit.
+- Approach: re-checkpoint all attempted discards before replying to AppKit. A clear can unlink the draft before directory sync reports an error.
+- Evidence: `TestAppKitSecondaryWindowsWithNativeUIRuntime` injects a second-clear error after unlink and checks both dirty editors, both stored drafts, the cancelled quit, and a successful retry.
+- Next time: inject the failure through the draft store so the fixture exercises the runtime's real discard and checkpoint paths.
+- Status: active.
 
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
