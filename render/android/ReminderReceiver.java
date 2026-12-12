@@ -5,6 +5,7 @@ import android.content.*;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 import org.json.JSONArray;
@@ -20,6 +21,8 @@ public final class ReminderReceiver extends BroadcastReceiver {
     private static final String DELIVER = "gofastr.reminder";
     private static final String ACTION_ID = "gofastr.reminder.action";
     private static final String TAP_TOKEN = "gofastr.reminder.tap-token";
+    static final String REPLY = "gofastr.reminder.reply";
+    private static final int MAX_REPLY_BYTES = 1024;
     private static final int NOTIFICATION_ID = 1;
     private static final int MAX_ACTIONS = 3;
     private static final long DAY = 24 * 60 * 60 * 1000L;
@@ -28,6 +31,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
     static long firstTime(JSONObject request, long now) throws Exception {
         interval(request);
         validateActions(request);
+        badgeCount(request);
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT);
         format.setLenient(false);
         String local = request.getString("date") + " " + request.getString("time");
@@ -46,6 +50,35 @@ public final class ReminderReceiver extends BroadcastReceiver {
         throw new IllegalArgumentException("Unsupported reminder repeat interval");
     }
 
+    private static int boundedInt(JSONObject object, String key, int maximum, int fallback) {
+        if (!object.has(key)) return fallback;
+        Object value = object.opt(key);
+        if (!(value instanceof Integer) || (int) value < 0 || (int) value > maximum) {
+            throw new IllegalArgumentException("Invalid reminder " + key);
+        }
+        return (int) value;
+    }
+
+    private static int badgeCount(JSONObject request) {
+        return boundedInt(request, "badgeCount", 9999, -1);
+    }
+
+    private static JSONObject replyInput(JSONObject action) {
+        if (!action.has("reply")) return null;
+        Object raw = action.opt("reply");
+        if (!(raw instanceof JSONObject)) throw new IllegalArgumentException("Invalid reminder reply");
+        JSONObject input = (JSONObject) raw;
+        if (!(input.opt("placeholder") instanceof String) || !validPlainText(input.optString("placeholder"), 48)) {
+            throw new IllegalArgumentException("Invalid reminder reply placeholder");
+        }
+        return input;
+    }
+
+    private static int replyLimit(JSONObject input) {
+        int max = boundedInt(input, "maxBytes", MAX_REPLY_BYTES, 0);
+        return max == 0 ? MAX_REPLY_BYTES : max;
+    }
+
     private static void validateActions(JSONObject request) {
         if (!request.has("actions")) return;
         Object raw = request.opt("actions");
@@ -58,13 +91,15 @@ public final class ReminderReceiver extends BroadcastReceiver {
             JSONObject action = actions.optJSONObject(i);
             if (action == null) throw new IllegalArgumentException("Invalid reminder action");
             String actionId = action.optString("id");
-            if (!validActionId(actionId) || !seen.add(actionId)) {
+            if (!(action.opt("id") instanceof String) || !validActionId(actionId) || !seen.add(actionId)) {
                 throw new IllegalArgumentException("Invalid reminder action identifier");
             }
-            if (!validActionLabel(action.optString("label"))) {
+            if (!(action.opt("label") instanceof String) || !validPlainText(action.optString("label"), 48)) {
                 throw new IllegalArgumentException("Invalid reminder action label");
             }
-            if (validLocalRoute(action.optString("route")) == null) {
+            JSONObject input = replyInput(action);
+            if (input != null) replyLimit(input);
+            if (!(action.opt("route") instanceof String) || validLocalRoute(action.optString("route")) == null) {
                 throw new IllegalArgumentException("Invalid reminder action route");
             }
         }
@@ -81,15 +116,16 @@ public final class ReminderReceiver extends BroadcastReceiver {
         return true;
     }
 
-    private static boolean validActionLabel(String label) {
-        if (label == null || label.trim().isEmpty()) return false;
-        if (label.getBytes(StandardCharsets.UTF_8).length > 48) return false;
-        for (int i = 0; i < label.length(); ) {
-            int cp = label.codePointAt(i);
-            if (Character.isISOControl(cp)) return false;
+    private static boolean validPlainText(String value, int maxBytes) {
+        if (value == null || value.length() > maxBytes) return false;
+        boolean visible = false;
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            if (Character.isISOControl(cp) || Character.getType(cp) == Character.SURROGATE) return false;
+            if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) visible = true;
             i += Character.charCount(cp);
         }
-        return true;
+        return visible && value.getBytes(StandardCharsets.UTF_8).length <= maxBytes;
     }
 
     private static boolean validActionIndex(String segment) {
@@ -99,12 +135,12 @@ public final class ReminderReceiver extends BroadcastReceiver {
     }
 
     private static String validLocalRoute(String route) {
-        if (route == null || route.length() > 4096 || !route.startsWith("/") || route.startsWith("//")
+        if (!validPlainText(route, 4096) || !route.startsWith("/") || route.startsWith("//")
                 || route.contains("\\") || route.contains("#")) return null;
         try {
             URI parsed = URI.create(route);
             if (parsed.isAbsolute() || parsed.getRawAuthority() != null || parsed.getRawFragment() != null) return null;
-            return parsed.toASCIIString();
+            return route;
         } catch (IllegalArgumentException invalid) { return null; }
     }
 
@@ -302,23 +338,56 @@ public final class ReminderReceiver extends BroadcastReceiver {
         return intent.getStringExtra(ACTION_ID);
     }
 
-    /** Dismisses only the displayed delivery that issued the tap. */
-    static void dismissNotification(Context context, Intent intent) {
-        if (tapRoute(context, intent) == null) return;
+    private static Notification displayed(Context context, Intent intent) {
+        if (tapRoute(context, intent) == null) return null;
         Uri data = intent.getData();
         String token = data.getFragment();
-        if (token == null || token.isEmpty()) return;
+        if (token == null || token.isEmpty()) return null;
         String id = data.getPathSegments().get(0);
         NotificationManager manager = notifications(context);
-        if (manager == null) return;
+        if (manager == null) return null;
         // The launched activity is exported. Trust the token on the active
         // notification, which survives process death and changes on replacement.
         for (StatusBarNotification active : manager.getActiveNotifications()) {
             if (active.getId() == NOTIFICATION_ID && id.equals(active.getTag())
                     && token.equals(active.getNotification().extras.getString(TAP_TOKEN))) {
-                manager.cancel(id, NOTIFICATION_ID);
-                return;
+                return active.getNotification();
             }
+        }
+        return null;
+    }
+
+    /** Dismisses only the displayed delivery that issued the tap. */
+    static void dismissNotification(Context context, Intent intent) {
+        if (displayed(context, intent) != null) {
+            notifications(context).cancel(intent.getData().getPathSegments().get(0), NOTIFICATION_ID);
+        }
+    }
+
+    // The exported activity can receive arbitrary intents. Bind the action, route
+    // and limit to the displayed delivery before reading any RemoteInput text.
+    static JSONObject takeReply(Context context, Intent intent) {
+        try {
+            Notification active = displayed(context, intent);
+            if (active == null) return null;
+            List<String> path = intent.getData().getPathSegments();
+            if (path.size() != 3) return null;
+            String key = REPLY + "." + path.get(2);
+            String action = intent.getStringExtra(ACTION_ID);
+            String route = intent.getStringExtra("route");
+            if (!action.equals(active.extras.getString(key)) ||
+                    !route.equals(active.extras.getString(key + ".route"))) return null;
+            int limit = active.extras.getInt(key + ".limit", 0);
+            if (limit <= 0 || limit > MAX_REPLY_BYTES) return null;
+            Bundle results = RemoteInput.getResultsFromIntent(intent);
+            CharSequence raw = results == null ? null : results.getCharSequence(REPLY);
+            if (raw == null || raw.length() > limit) return null;
+            String text = raw.toString();
+            if (!validPlainText(text, limit)) return null;
+            notifications(context).cancel(path.get(0), NOTIFICATION_ID);
+            return JSON.object("identifier", path.get(0), "actionId", action, "route", route, "text", text);
+        } catch (RuntimeException malformed) {
+            return null;
         }
     }
 
@@ -336,7 +405,13 @@ public final class ReminderReceiver extends BroadcastReceiver {
     private static void post(Context context, String id, JSONObject request) {
         if (!notificationsEnabled(context)) return;
         NotificationManager manager = notifications(context);
-        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_DEFAULT));
+        validateActions(request);
+        int badge = badgeCount(request);
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setShowBadge(true);
+            manager.createNotificationChannel(channel);
+        }
         String token = UUID.randomUUID().toString();
         Intent launch = launchIntent(context, id, request.optString("route"), token, null, -1);
         if (launch == null) return;
@@ -345,21 +420,37 @@ public final class ReminderReceiver extends BroadcastReceiver {
         builder.setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle(request.optString("title"))
                 .setContentText(request.optString("body")).setStyle(new Notification.BigTextStyle().bigText(request.optString("body")))
                 .setAutoCancel(true).setContentIntent(tap);
+        if (badge >= 0) builder.setNumber(badge);
         builder.getExtras().putString(TAP_TOKEN, token);
         JSONArray actions = JSON.array(request, "actions");
-        int count = Math.min(actions.length(), MAX_ACTIONS);
-        for (int i = 0; i < count; i++) {
+        for (int i = 0; i < actions.length(); i++) {
             JSONObject action = actions.optJSONObject(i);
-            if (action == null) continue;
             String actionId = action.optString("id");
             String label = action.optString("label");
-            String route = validLocalRoute(action.optString("route"));
-            if (!validActionId(actionId) || !validActionLabel(label) || route == null) continue;
+            String route = action.optString("route");
             Intent actionLaunch = launchIntent(context, id, route, token, actionId, i);
             if (actionLaunch == null) continue;
-            PendingIntent actionTap = PendingIntent.getActivity(context, actionRequestCode(id, i), actionLaunch,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            builder.addAction(new Notification.Action.Builder((Icon) null, label, actionTap).build());
+            JSONObject input = replyInput(action);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (input == null) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            } else {
+                // Only an explicit launcher in this package may accept system fill-in data.
+                String pkg = context.getPackageName();
+                if (actionLaunch.getComponent() == null || !pkg.equals(actionLaunch.getComponent().getPackageName())) continue;
+                actionLaunch.setPackage(pkg).putExtra(REPLY, true);
+                if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+                String key = REPLY + "." + i;
+                builder.getExtras().putString(key, actionId);
+                builder.getExtras().putString(key + ".route", route);
+                builder.getExtras().putInt(key + ".limit", replyLimit(input));
+            }
+            PendingIntent actionTap = PendingIntent.getActivity(context, actionRequestCode(id, i), actionLaunch, flags);
+            Notification.Action.Builder button = new Notification.Action.Builder((Icon) null, label, actionTap);
+            if (input != null) {
+                button.addRemoteInput(new RemoteInput.Builder(REPLY).setLabel(input.optString("placeholder")).build());
+            }
+            builder.addAction(button.build());
         }
         manager.notify(id, NOTIFICATION_ID, builder.build());
     }

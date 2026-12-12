@@ -187,7 +187,8 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   as recording and returns text, not audio.
 - [Local reminders](#local-reminders) use the app's notification channel and
   inexact alarms. Android supports one-shot, opt-in repeating schedules, and
-  up to three notification action buttons.
+  up to three notification action buttons, including inline replies. A reminder
+  can also supply a custom badge count.
 - Foreground location uses the shared `device/location` contract and
   `location/v1` (see [location](location.md)). Enable it with `--location` on
   the native Android renderer; `--location-usage` is optional and unused on
@@ -875,7 +876,7 @@ Native Android advertises `repeating-notifications/v1` and
 reminder and `nativeui.CapabilityNotificationActions` before attaching action
 buttons. The runtime rejects a repeat or action-button request with
 `unsupported` if the renderer did not advertise available support for it. Plain
-reminders without `Repeat` or `Actions` continue to require only
+reminders without `Repeat`, `Actions` or `BadgeCount` continue to require only
 `notifications/v1`. A Go action can return the following request after
 registering its service ID and every destination route. Use a future date and
 time on the device.
@@ -908,10 +909,11 @@ font scale. Each action requires a non-empty unique token `ID` (at most 64
 bytes), a non-empty plain-text `Label` (at most 48 UTF-8 bytes without control
 characters), and a local `Route` registered on the Go `nativeui.App`.
 
-The notification body and each action have an immutable `PendingIntent` with a
-distinct data URI. The app dismisses a tapped reminder only when its delivery
-token matches the displayed notification. The tap opens the validated local route
-through the same guarded navigation path on cold launch and warm resume.
+The notification body and each action have a distinct `PendingIntent` data URI.
+Body taps and ordinary actions are immutable. The app dismisses a reminder
+only when its delivery token matches the displayed notification. The tap
+opens the validated local route through the same guarded navigation path on
+cold launch and warm resume.
 Persisted reminder records keep their actions across repeating deliveries and
 boot or app-update restores. `Cancel` removes the stored record and any displayed
 notification.
@@ -941,6 +943,59 @@ Cancel removes the pending schedule and its displayed notification. Status
 reads stored schedule state and app notification access without requesting
 permission. It cannot confirm delivery. A notification tap still opens the
 registered Go route through the navigation guard.
+
+### Inline replies and badge counts
+
+Native Android advertises `inline-reply` and `badge-count` as optional operations
+under `notifications/v1`. Check each with
+`contract.OperationSupport(nativeui.CapabilityNotifications, notifications.InlineReply)`
+or `notifications.BadgeCount`. A schedule using an unavailable feature returns
+`unsupported`. The Android WebView shell supports neither feature.
+
+For replies, pass an `AppEvents` owner in `nativeui.RuntimeOptions.Events` and
+subscribe at app startup, before the renderer connects. A reply button counts
+toward the three-action limit and also requires `notification-actions/v1`.
+
+```go
+replies, cancel := events.SubscribeNotificationReplies()
+// Keep reading replies for the app lifetime. Call cancel when done.
+request.Actions = append(request.Actions, notifications.Action{
+    ID: "reply", Label: "Reply", Route: "/notes/42",
+    Reply: &notifications.ReplyInput{Placeholder: "Write a reply", MaxBytes: 512},
+})
+count := 3
+request.BadgeCount = &count
+```
+
+Android 7.0 (API 24) and later can offer a [direct reply](https://developer.android.com/develop/ui/views/notifications/build-notification#reply-action)
+text field. The system decides when to show it. Its placeholder follows the
+48-byte button label rules. Only a reply action allows Android to fill in text.
+It targets an explicit launcher component in the app package and uses
+`FLAG_MUTABLE` on API 31 and later. The activity checks the current delivery
+token, action ID, route and byte limit against the displayed notification.
+The activity rejects blank, malformed or oversized replies and any text with
+control characters.
+A zero or omitted `MaxBytes` selects the 1,024 UTF-8 byte maximum.
+
+A reply launches or resumes the activity and requests the action route through
+normal navigation. The event arrives independently of navigation. The runtime
+resolves the registered destination before delivering a `notifications.Reply`
+with `Identifier`, `ActionID`, `Route` and `Text`. The app must authorize any
+write separately. Reply text stays out of routes and saved state. Delivery is
+best effort. Startup and each subscriber keep at most the latest 64 replies in
+memory. There is no replay after disconnect or retry after uncertain delivery.
+
+`BadgeCount` accepts 0 through 9,999. Leaving it nil uses the system default.
+On delivery, zero clears the custom count on that notification. It cannot
+clear an app-wide badge or force a launcher dot to disappear. Android 8.0
+(API 26) and later supports [channel badges](https://developer.android.com/develop/ui/views/notifications/badges).
+User settings and launcher support determine whether a count appears in the
+touch-and-hold menu, a dot appears on the icon, or nothing appears. The
+number can be ignored. Cancelling the reminder removes its notification.
+
+Controlled JVM fixtures cover warm and cold reply handling. Live Android
+reply delivery, cold launches, launcher badge display, physical-device
+checks and TalkBack are **NOT RUN**.
 
 ## Speech
 

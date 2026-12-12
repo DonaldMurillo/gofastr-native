@@ -20,6 +20,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
@@ -287,6 +288,17 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		android := contract.Renderer == "android"
 		androidOrWebView := android || contract.Renderer == "webview"
 		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
+		if ops := contract.Operations[CapabilityNotifications]; len(ops) > 0 {
+			ops = slices.DeleteFunc(ops, func(op string) bool {
+				return op == notifications.InlineReply && (!android || !reply.AppEvents || contract.Capabilities[CapabilityNotificationActions] != SupportAvailable) ||
+					op == notifications.BadgeCount && !android
+			})
+			if len(ops) == 0 {
+				delete(contract.Operations, CapabilityNotifications)
+			} else {
+				contract.Operations[CapabilityNotifications] = ops
+			}
+		}
 		if !reply.AppEvents || !android {
 			if operations := contract.Operations[CapabilityDeviceInfo]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
@@ -371,6 +383,21 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	switch command.Kind {
+	case "notification-reply":
+		if connection.contract.OperationSupport(CapabilityNotifications, notifications.InlineReply) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Inline replies are unavailable.")
+			return reply
+		}
+		event := command.NotificationReply
+		if event == nil || event.Validate() != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid notification reply.")
+			return reply
+		}
+		if _, err := runtime.app.Resolve(event.Route); err != nil {
+			reply.Error = commandFailure("invalid_request", "Unknown notification reply destination.")
+			return reply
+		}
+		return runtime.options.Events.handle(ctx, command, reply)
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
 		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
 		"audio-visibility", "audio-route-interest", "audio-route-change",
