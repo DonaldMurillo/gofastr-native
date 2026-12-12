@@ -34,6 +34,7 @@ Usage:
                        [--id <id>] [--name <name>] [--native <checkout|version>] [--dry-run]
   gofastr-native dev    --platform android-emu|android-device|ios-sim|go --pkg <bind package> [app flags]
                        [--test] [--no-checkpoint] [--poll 500ms] [--settle 400ms] [--dry-run]
+                       [--device <serial>] [--logs] [--screenshot <png> [--wait 8s]] (see dev --help)
   gofastr-native extension check --pkg <Go package> [--java] [--dry-run]
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
                                 [--package <go-package>] [--dry-run]
@@ -135,7 +136,7 @@ Flags (ios-device signing):
   --share-provisioning-profile   profile for <id>.Share (with --receive-shares)
   --widget-provisioning-profile  profile for <id>.Widget (with --widgets)
 
-Flags (run only):
+Flags (run, also dev with android-device):
   --device      ios-sim: simulator name or UDID
                 android-emu: adb serial (emulator or attached device) or AVD name
                 android-device: adb serial of a phone

@@ -296,6 +296,8 @@ func TestDevRejectsBadFlags(t *testing.T) {
 		{[]string{"--platform", "ios-device", "--pkg", starterPkg}, "dev --platform"},
 		{[]string{"--platform", "android-emu", "--pkg", starterPkg, "--screenshot", "x.png"}, "--screenshot"},
 		{[]string{"--platform", "android-emu", "--pkg", starterPkg, "--wait", "1s"}, "--wait"},
+		{[]string{"--platform", "android-device", "--pkg", starterPkg, "--wait", "1s"}, "--screenshot"},
+		{[]string{"--platform", "go", "--pkg", starterPkg, "--logs"}, "--logs"},
 		{[]string{"--platform", "android-emu", "--pkg", starterPkg, "--devices"}, "--devices"},
 		{[]string{"--platform", "android-emu", "--pkg", starterPkg, "--poll", "1ms"}, "--poll"},
 		{[]string{"--platform", "android-emu", "--pkg", starterPkg, "--settle", "1m"}, "--settle"},

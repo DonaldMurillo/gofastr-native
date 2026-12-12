@@ -417,38 +417,66 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 	if err != nil {
 		return &deviceLookupError{err}
 	}
-	out := r.out
-	marker := &markerWriter{w: out, needles: androidInstallFailures}
-	r.out = marker
-	err = r.run("install the app", sdk.adb, "-s", serial, "install", "-r", "--no-incremental", apk)
-	r.out = out
-	if err != nil {
-		if hint := androidInstallHint(marker.found, a.ID, serial, sdk.adb); hint != "" {
-			return fmt.Errorf("%w\n    %s", err, hint)
-		}
+	if _, err := installAndroidAPK(r, sdk, serial, a.ID, apk); err != nil {
 		return err
 	}
-	if err := r.run("launch the app", sdk.adb, "-s", serial, "shell", "am", "start", "-W", "-n", a.ID+"/.MainActivity"); err != nil {
+	if err := launchAndroid(r, sdk, serial, a.ID); err != nil {
 		return err
 	}
 	if opts.screenshot != "" {
-		r.sleep(opts.wait, "for the first page")
-		png, err := r.outputBytes("take a screenshot", nil, sdk.adb, "-s", serial, "exec-out", "screencap", "-p")
-		if err != nil {
-			return err
-		}
-		if err := r.do("write "+opts.screenshot, func() error { return writeOwnerOnly(opts.screenshot, png) }); err != nil {
+		if err := screenshotAndroid(r, sdk, serial, opts.screenshot, opts.wait); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintf(r.out, "\nRunning on %s.\n  Logs:     %s -s %s logcat -s gofastr-native GoLog chromium\n", serial, sdk.adb, serial)
-	if opts.phone {
+	androidRunning(r, sdk, serial, a, opts.phone)
+	return nil
+}
+
+// Return the package manager's failure codes so dev can distinguish a
+// rejected update from a lost connection with an unknown install outcome.
+func installAndroidAPK(r *runner, sdk androidSDK, serial, id, apk string) (map[string]bool, error) {
+	out := r.out
+	marker := &markerWriter{w: out, needles: slices.Concat(androidInstallFailures, []string{"INSTALL_FAILED", "INSTALL_PARSE_FAILED"})}
+	r.out = marker
+	err := r.run("install the app", sdk.adb, "-s", serial, "install", "-r", "--no-incremental", apk)
+	r.out = out
+	if err != nil {
+		if hint := androidInstallHint(marker.found, id, serial, sdk.adb); hint != "" {
+			err = fmt.Errorf("%w\n    %s", err, hint)
+		}
+	}
+	return marker.found, err
+}
+
+func launchAndroid(r *runner, sdk androidSDK, serial, id string) error {
+	return r.run("launch the app", sdk.adb, "-s", serial, "shell", "am", "start", "-W", "-n", id+"/.MainActivity")
+}
+
+func screenshotAndroid(r *runner, sdk androidSDK, serial, path string, wait time.Duration) error {
+	r.sleep(wait, "for the first page")
+	png, err := r.outputBytes("take a screenshot", nil, sdk.adb, "-s", serial, "exec-out", "screencap", "-p")
+	if err != nil {
+		return err
+	}
+	if !r.dryRun && len(png) == 0 {
+		return fmt.Errorf("adb returned an empty screenshot from %s. Check the connection with adb devices", serial)
+	}
+	return r.do("write "+path, func() error { return writeOwnerOnly(path, png) })
+}
+
+func androidLogArgs(serial string, options ...string) []string {
+	args := append([]string{"-s", serial, "logcat"}, options...)
+	return append(args, "-s", "gofastr-native", "GoLog", "chromium")
+}
+
+func androidRunning(r *runner, sdk androidSDK, serial string, a app, phone bool) {
+	fmt.Fprintf(r.out, "\nRunning on %s.\n  Logs:     %s\n", serial, shellJoin(sdk.adb, androidLogArgs(serial)))
+	if phone {
 		fmt.Fprintln(r.out, "  The app stays installed when the phone is disconnected.")
 	}
 	if a.HostTemplate == "" && a.Renderer != "native" {
 		fmt.Fprintln(r.out, "  DevTools: chrome://inspect in desktop Chrome")
 	}
-	return nil
 }
 
 // androidDevice returns the serial of a running device or emulator,
@@ -480,6 +508,14 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 		}
 	}
 	serials := parseADBDevices(listing)
+	if !r.dryRun && want != "" {
+		if slices.Contains(serials, want) {
+			return want, nil
+		}
+		if strings.HasPrefix(want, "emulator-") || strings.Contains(want, ":") || strings.Contains(want, "._adb-tls-connect.") {
+			return "", fmt.Errorf("requested adb device %q is not attached", want)
+		}
+	}
 	if want == "" && len(serials) == 0 && !r.dryRun {
 		// A phone adb cannot use is skipped for an emulator: say why.
 		for _, d := range parseADBDeviceStates(listing) {
@@ -496,18 +532,12 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 			return serials[0], nil
 		}
 		for _, s := range serials {
-			if s == want {
-				return s, nil
-			}
 			if strings.HasPrefix(s, "emulator-") {
 				if name, err := r.quietOutput(sdk.adb, "-s", s, "emu", "avd", "name"); err == nil && consoleAVDName(name) == want {
 					return s, nil
 				}
 			}
 		}
-	}
-	if !r.dryRun && (strings.HasPrefix(want, "emulator-") || strings.Contains(want, ":")) {
-		return "", fmt.Errorf("requested adb device %q is not attached", want)
 	}
 	avd := want
 	if avd == "" {

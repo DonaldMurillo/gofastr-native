@@ -232,28 +232,32 @@ func Bridge() {}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	key := filepath.Join(module, "dist", "mobile", "android-emu", "work", "debug.keystore")
-	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(key, []byte("original"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, sub := range []string{"build", "run", "dev"} {
-		t.Run(sub, func(t *testing.T) {
-			code, out, stderr := runCLI(t, sub, "--platform", "android-device", "--pkg", "./fixture", "--dry-run")
-			if code != 0 {
-				t.Fatalf("exit %d: %s\n%s", code, stderr, out)
-			}
-			plan := planText(out)
-			if !strings.Contains(plan, "--ks "+key+" ") || strings.Contains(plan, "-genkeypair") ||
-				!strings.Contains(plan, filepath.Join("dist", "mobile", "android-device", "Fixture.apk")) {
-				t.Errorf("expected the phone APK signed with the original key:\n%s", plan)
-			}
-			if data, err := os.ReadFile(key); err != nil || string(data) != "original" {
-				t.Fatalf("original key changed: %v", err)
-			}
-		})
+	// First exercise the legacy fallback. Once the phone directory has
+	// its own key, run and dev must both prefer it over the older key.
+	for _, platform := range []string{"android-emu", "android-device"} {
+		key := filepath.Join(module, "dist", "mobile", platform, "work", "debug.keystore")
+		if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(key, []byte("original"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, sub := range []string{"build", "run", "dev"} {
+			t.Run(platform+"/"+sub, func(t *testing.T) {
+				code, out, stderr := runCLI(t, sub, "--platform", "android-device", "--pkg", "./fixture", "--dry-run")
+				if code != 0 {
+					t.Fatalf("exit %d: %s\n%s", code, stderr, out)
+				}
+				plan := planText(out)
+				if !strings.Contains(plan, "--ks "+key+" ") || strings.Contains(plan, "-genkeypair") ||
+					!strings.Contains(plan, filepath.Join("dist", "mobile", "android-device", "Fixture.apk")) {
+					t.Errorf("expected the phone APK signed with the original key:\n%s", plan)
+				}
+				if data, err := os.ReadFile(key); err != nil || string(data) != "original" {
+					t.Fatalf("original key changed: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -422,6 +426,9 @@ func fakeADB(t *testing.T, sdk, devices string, getprop map[string]string, insta
 		script += "  '" + serial + "') cat '" + write("getprop"+string(rune('0'+i)), out) + "'; exit 0;;\n"
 	}
 	script += "  esac\n  exit 1\nfi\n" +
+		"if [ \"$4\" = getprop ] && [ \"$5\" = ro.product.model ]; then echo 'Example Phone'; exit 0; fi\n" +
+		"if [ \"$3\" = exec-out ]; then printf '\\211PNG\\r\\n\\032\\n'; exit 0; fi\n" +
+		"if [ \"$3\" = logcat ]; then echo 'GoLog: started'; exit 0; fi\n" +
 		"if [ \"$3\" = install ]; then cat '" + write("install", install) + "'; exit " + string(rune('0'+installExit)) + "; fi\n" +
 		"exit 0\n"
 	adb := filepath.Join(sdk, "platform-tools", "adb")
@@ -575,7 +582,11 @@ func TestRunAndroidWithAFakeADB(t *testing.T) {
 // dev reports what happened to the installed app after a failed install.
 func TestDevInstallAndroidFailures(t *testing.T) {
 	session := func(out *bytes.Buffer) *devSession {
-		return &devSession{ctx: context.Background(), out: out, a: app{ID: "dev.example.notes", Renderer: "native"}, platform: "android-emu", phone: true, serial: "R58M", sdk: androidSDK{adb: "/opt/android sdk/adb"}}
+		sdk, err := findAndroidSDK(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &devSession{ctx: context.Background(), out: out, a: app{ID: "dev.example.notes", Renderer: "native"}, platform: "android-emu", phone: true, serial: "R58M", sdk: sdk}
 	}
 	apk := filepath.Join(t.TempDir(), "Notes.apk")
 
@@ -591,11 +602,21 @@ func TestDevInstallAndroidFailures(t *testing.T) {
 
 	t.Run("signing mismatch", func(t *testing.T) {
 		sdk, _ := fakeAndroidSDK(t)
-		fakeADB(t, sdk, "R58M\tdevice\n", map[string]string{"R58M": "\n\nqcom\n"}, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n", 1)
+		log := fakeADB(t, sdk, "R58M\tdevice\n", map[string]string{"R58M": "\n\nqcom\n"}, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n", 1)
 		var out bytes.Buffer
-		err := session(&out).installAndroid(context.Background(), &runner{ctx: context.Background(), out: &out}, apk)
-		if !errors.Is(err, errStopDev) || !strings.Contains(err.Error(), "'/opt/android sdk/adb' -s R58M uninstall dev.example.notes") {
+		s := session(&out)
+		s.launched = true
+		err := s.installAndroid(context.Background(), &runner{ctx: context.Background(), out: &out}, apk)
+		if !errors.Is(err, errStopDev) {
 			t.Fatalf("err %v\n%s", err, out.String())
+		}
+		for _, want := range []string{signingMismatch, "original signing key", "different --id", "deletes its data", "-s R58M uninstall dev.example.notes"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("missing %q in %v", want, err)
+			}
+		}
+		if calls := readLog(t, log); strings.Contains(calls, "uninstall") || strings.Contains(calls, "am start") || strings.Count(calls, " install ") != 1 {
+			t.Errorf("unexpected calls:\n%s", calls)
 		}
 	})
 }

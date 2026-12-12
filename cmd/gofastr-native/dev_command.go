@@ -31,10 +31,16 @@ reload: navigation starts again at the root screen.
   --settle         quiet time after a change before building (0-10s,
                    default 400ms; at most 3s of continuous changes)
   --dry-run        print one iteration's steps and exit
+  --device         pin a device for the whole session. For android-device,
+                   use the exact USB or wireless serial from adb devices.
 
-App and feature flags match build and run, except --screenshot and --wait.
+With --platform android-device:
+  --logs           stream filtered logcat output from the pinned phone
+  --screenshot     overwrite this PNG with the phone screen after each launch
+  --wait           wait before each screenshot (default 8s)
+
+App and feature flags match build and run.
 dev always uses debug builds; release profile and signing flags do not apply.
---device pins one device for the whole session.
 
 What persists across a restart: the app data directory, so saved data and
 checkpointed drafts. Before reinstalling, dev sends the app to the
@@ -67,6 +73,7 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	settle := fs.Duration("settle", 400*time.Millisecond, "quiet time before a build")
 	test := fs.Bool("test", false, "run go test ./... before each build")
 	noCheckpoint := fs.Bool("no-checkpoint", false, "do not background the app before reinstalling")
+	logs := fs.Bool("logs", false, "stream Android phone logs")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -88,13 +95,17 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "--settle must be between 0 and 10s")
 		return 2
 	}
+	if *logs {
+		stdout = &devLogWriter{out: stdout}
+	}
 	r := &runner{ctx: ctx, out: stdout, dryRun: *f.dry}
 	a, code := f.resolveApp(r, stderr)
 	if code != 0 {
 		return code
 	}
 	s := &devSession{ctx: ctx, out: stdout, a: a, platform: *f.platform, phone: f.phone, pkg: *f.pkg, device: *f.device,
-		dry: *f.dry, test: *test, checkpoint: !*noCheckpoint}
+		dry: *f.dry, test: *test, checkpoint: !*noCheckpoint, logs: *logs, screenshot: *f.shot, wait: *f.wait}
+	defer s.stopLogs()
 	gomod, err := readOnlyOutput(r, "find the main module", "go", "env", "GOMOD")
 	if gomod = strings.TrimSpace(gomod); err != nil || gomod == "" || gomod == os.DevNull || strings.EqualFold(gomod, "NUL") {
 		fmt.Fprintln(stderr, "dev must run inside the Go module that holds --pkg")
@@ -132,7 +143,16 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if s.test {
 		queries = append(queries, watchQuery{dir: s.moduleRoot, pattern: "./...", test: true})
 	}
-	set, err := computeWatchSet(r, queries, []string{s.outDir})
+	exclude := []string{s.outDir}
+	if s.screenshot != "" {
+		path, err := filepath.Abs(s.screenshot)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		exclude = append(exclude, path)
+	}
+	set, err := computeWatchSet(r, queries, exclude)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -145,7 +165,7 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		scan:  func() map[string]stamp { return set.fingerprint() },
 		build: s.iterate,
 		refresh: func(base map[string]stamp) map[string]stamp {
-			next, err := computeWatchSet(r, queries, []string{s.outDir})
+			next, err := computeWatchSet(r, queries, exclude)
 			if err != nil {
 				if message := err.Error(); message != lastWatchError {
 					fmt.Fprintf(stdout, "\nkeeping the previous watch set: %v\n", err)
@@ -179,6 +199,10 @@ type devSession struct {
 	dry        bool
 	test       bool
 	checkpoint bool
+	logs       bool
+	stopLogcat func()
+	screenshot string
+	wait       time.Duration
 	moduleRoot string
 	outDir     string
 
@@ -213,7 +237,7 @@ func (s *devSession) banner() {
 }
 
 // pinTarget resolves the device once. Every iteration then names it
-// exactly, so a second emulator or simulator is never picked or booted.
+// exactly, even if the set of attached devices changes.
 func (s *devSession) pinTarget(r *runner) error {
 	switch s.platform {
 	case "android-emu":
@@ -226,7 +250,13 @@ func (s *devSession) pinTarget(r *runner) error {
 			return err
 		}
 		s.sdk, s.serial = sdk, serial
-		fmt.Fprintf(s.out, "\ndevice pinned for this session: %s\n", serial)
+		label := serial
+		if s.phone && !r.dryRun {
+			if model, err := r.quietOutput(sdk.adb, "-s", serial, "shell", "getprop", "ro.product.model"); err == nil && strings.TrimSpace(model) != "" {
+				label += " (" + strings.TrimSpace(model) + ")"
+			}
+		}
+		fmt.Fprintf(s.out, "\ndevice pinned for this session: %s\n", label)
 	case "ios-sim":
 		listing, err := r.outputBytes("list the available simulators", []byte(`{"devices":{}}`), "xcrun", "simctl", "list", "devices", "available", "--json")
 		if err != nil {
@@ -273,11 +303,11 @@ func (s *devSession) iterate(ctx context.Context) error {
 		}
 		return fmt.Errorf("build failed; the installed app was left as it is: %w", err)
 	}
-	if s.launched && s.checkpoint {
-		s.checkpointApp(r)
-	}
 	if s.platform == "android-emu" {
 		return s.installAndroid(ctx, r, artifact)
+	}
+	if s.launched && s.checkpoint {
+		s.checkpointApp(r)
 	}
 	return s.installIOS(ctx, r, artifact)
 }
@@ -333,34 +363,6 @@ func (s *devSession) checkpointApp(r *runner) {
 		return
 	}
 	r.sleep(devCheckpointWait, "for the checkpoint (not confirmed; newer edits can be lost)")
-}
-
-func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) error {
-	before, _ := s.androidPackage(ctx)
-	marker := &markerWriter{w: r.out, needles: []string{signingMismatch, "INSTALL_FAILED", "INSTALL_PARSE_FAILED"}}
-	r.out = marker
-	err := runAndroid(r, s.a, apk, runOpts{device: s.serial, phone: s.phone})
-	s.launched = true
-	if err == nil {
-		fmt.Fprintf(s.out, "\nrestarted %s on %s\n", s.a.ID, s.serial)
-		return nil
-	}
-	if ctx.Err() != nil {
-		s.reportInterruptedAndroid(before)
-		return ctx.Err()
-	}
-	var lookup *deviceLookupError
-	if errors.As(err, &lookup) {
-		return fmt.Errorf("nothing was installed: %w. Reconnect the device; the next change tries again", err)
-	}
-	if marker.found[signingMismatch] {
-		return fmt.Errorf("%w: %s on %s is signed with a different key. Only a manual uninstall fixes that, and it deletes the app's data, so dev does not do it. To keep the data, build with the key that signed the installed app; otherwise run: %s",
-			errStopDev, s.a.ID, s.serial, shellJoin(s.sdk.adb, []string{"-s", s.serial, "uninstall", s.a.ID}))
-	}
-	if marker.found["INSTALL_FAILED"] || marker.found["INSTALL_PARSE_FAILED"] {
-		return fmt.Errorf("the package manager rejected the install, so the previously installed build is still in place. dev does not retry; save a change to try a new build: %w", err)
-	}
-	return fmt.Errorf("install or launch did not complete and its outcome is unknown. dev does not retry it. Check with: %s -s %s shell dumpsys package %s (%w)", s.sdk.adb, s.serial, s.a.ID, err)
 }
 
 // androidPackageState is what dumpsys reports about the app's package.
