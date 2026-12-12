@@ -23,6 +23,21 @@ import PDFKit
 import ImageIO
 import UniformTypeIdentifiers
 
+switch CommandLine.arguments.dropFirst().first {
+case "sectioned-refresh":
+    _ = NSApplication.shared
+    try checkSectionedRefreshSelection()
+    print("ok")
+    exit(0)
+case "stale-move-menu":
+    _ = NSApplication.shared
+    try checkStaleMoveMenu()
+    print("ok")
+    exit(0)
+default:
+    break
+}
+
 func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
 }
@@ -227,7 +242,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + gridRichTextChecks + formControlChecks + tableChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -243,6 +258,10 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+let sectionedFixtureDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["GOFASTR_SECTIONED_FIXTURE_DIR"]!, isDirectory: true)
+try checkSectionedLists(in: sectionedFixtureDir)
+try checkListReordering(in: sectionedFixtureDir)
+try checkSectionedAndReorderRendererWiring(in: filesTemp)
 try checkGridAndRichText(fixturesPath: CommandLine.arguments[2], in: filesTemp)
 let collectionFixtures = try JSONDecoder().decode(GalleryGridRichTextFixtures.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))).collection
 checkOrdinarySheetSelection(collectionFixtures, in: filesTemp)
@@ -294,11 +313,16 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
+	fixtureDir := filepath.Join(dir, "sectioned-fixtures")
+	if err := os.MkdirAll(fixtureDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rt, conn, reorderInstance := prepareSectionedListFixtures(t, fixtureDir)
 	fixturesPath := writeFormControlFixtures(t, dir)
 	run := func(t *testing.T, args ...string) []byte {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, exe, args...)
-		cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath)
+		cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath, "GOFASTR_SECTIONED_FIXTURE_DIR="+fixtureDir)
 		out, err := cmd.Output()
 		if err != nil {
 			if failure, ok := err.(*exec.ExitError); ok {
@@ -315,7 +339,18 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 			t.Fatalf("check: %v\n%s", err, out)
 		}
 	})
-	stdout := run(t, helloFile)
+	t.Run("sectioned-refresh", func(t *testing.T) {
+		if out := run(t, "sectioned-refresh"); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	t.Run("stale-move-menu", func(t *testing.T) {
+		if out := run(t, "stale-move-menu"); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	stdout := run(t, helloFile, writeGalleryGridRichTextFixtures(t, dir))
+	verifyEmittedReorders(t, fixtureDir, rt, conn, reorderInstance)
 	var commands []nativeui.Command
 	if err := json.Unmarshal(stdout, &commands); err != nil {
 		t.Fatalf("decode print result commands: %v\nstdout:\n%s", err, stdout)

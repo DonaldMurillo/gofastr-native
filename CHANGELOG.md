@@ -41,6 +41,17 @@ This repository holds two Go modules, tagged separately:
   and clamped selection preserved across in-place refreshes. See
   [desktop renderers](docs/design/desktop-renderers.md#macos-appkit) and
   [component contracts](docs/design/component-contracts.md#read-only-rich-text).
+- macOS AppKit (`render/macos`) advertises `sectioned-list/v1` and
+  `list-reorder/v1`. Sectioned lists group rows under non-selectable
+  `NSTableView` group headers in declared order, omit empty section headers,
+  show the list's empty message when all sections are empty, and preserve
+  selection and keyboard focus by stable row ID across section reorders and
+  cross-section moves, even with a different row's detail open. Reorderable
+  lists provide accessible **Move Up** and **Move Down** controls,
+  context-menu items, and Option+Up / Option+Down shortcuts that submit `row`
+  with `moveBefore` or `moveAfter` and return focus to the moved row.
+  A context-menu move expires if the list instance or the
+  displayed move changes. See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

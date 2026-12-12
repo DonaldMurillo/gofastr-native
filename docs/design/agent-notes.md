@@ -54,6 +54,15 @@ that the waiting payload's deallocator fires before opening the gate.
 - Evidence: `GOWORK=off go test ./render/macos -run TestRendererCompilesAndDecides` checks the outgoing selection after Back and on the first detail and sheet actions.
 - Next time: use overlapping row IDs across queries and assert the submitted action payload alongside the visible selection.
 
+## 2026-12-11 - AppKit list refresh and move menus
+
+- **Scope** — Mounted list selection and context-menu moves.
+- **Trigger** — Refresh can leave a detail open for another row or change a move item's neighbor.
+- **Approach** — Keep the pane's reconciled selection. At dispatch, match the move item's displayed instance and full payload against the mounted list.
+- **Evidence** — `GOWORK=off go test ./render/macos -run TestRendererCompilesAndDecides` covers both cases. See [AppKit verification](status.md#macos-native-renderer-appkit).
+- **Next time** — Refresh through the mounted renderer with a different detail open, and activate the original menu item after refreshing.
+- **Status** — Active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.
