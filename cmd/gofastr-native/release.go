@@ -135,8 +135,7 @@ type releaseOptions struct {
 	bundletool  string
 	android     androidSigning
 	ios         iosSigning
-	// phone is --platform android-device. The build is the same; it only
-	// changes which doctor run an error points to.
+	// phone preserves --platform android-device for diagnostics and reports.
 	phone bool
 }
 
@@ -152,8 +151,7 @@ func debugOptions() releaseOptions {
 }
 
 // normalizePlatform maps the android and android-device names onto the
-// canonical android-emu. All three build the same APK; android-device only
-// changes which device run, dev and doctor look for.
+// canonical android-emu. All three build the same APK.
 func normalizePlatform(p string) string {
 	if p == "android" || p == "android-device" {
 		return "android-emu"
@@ -173,7 +171,8 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 	default:
 		return o, "", errors.New("--profile must be debug or release")
 	}
-	android := c.platform == "android-emu"
+	o.phone = c.platform == "android-device"
+	android := normalizePlatform(c.platform) == "android-emu"
 	if c.platform == "ios-sim" && o.release() {
 		return o, "", errors.New("--profile release needs a signed device build: use --platform ios-device; a simulator build is never a release artifact")
 	}
@@ -808,7 +807,7 @@ func newReleaseReport(a app, platform string) *releaseReport {
 	rep := &releaseReport{Schema: 1, Platform: platform, Profile: a.Profile, ID: a.ID, Name: a.Name,
 		Version: a.Version, BuildNumber: a.VersionCode, Renderer: a.Renderer, HostTemplate: a.HostTemplate != "",
 		Features: []string{}}
-	if platform == "android-emu" {
+	if normalizePlatform(platform) == "android-emu" {
 		rep.ABIs = a.ABIs
 	}
 	for _, f := range []struct {

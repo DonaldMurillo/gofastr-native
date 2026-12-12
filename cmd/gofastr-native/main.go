@@ -257,12 +257,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if code != 0 {
 		return code
 	}
-	release, dir, err := rel.resolve(releaseContext{sub: sub, platform: *f.platform, out: *f.out, device: *f.device, screenshot: *f.shot, dryRun: r.dryRun}, &a)
+	release, dir, err := rel.resolve(releaseContext{sub: sub, platform: f.targetPlatform(), out: *f.out, device: *f.device, screenshot: *f.shot, dryRun: r.dryRun}, &a)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	release.phone = f.phone
 	if _, err := debugTraceBindFlags(a.DebugTrace, release.release(), a.Renderer); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -314,11 +313,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if r.dryRun {
 		fmt.Fprintln(stdout, "\n(dry run: nothing was executed)")
 	} else {
-		platform := *f.platform
-		if f.phone {
-			platform = "android-device"
-		}
-		recordBuild(sub, platform, a, artifact, *f.device, stderr)
+		recordBuild(sub, f.targetPlatform(), a, artifact, *f.device, stderr)
 		fmt.Fprintf(stdout, "\nBuilt %s\n", artifact)
 	}
 	return 0

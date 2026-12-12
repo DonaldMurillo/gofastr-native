@@ -399,12 +399,21 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	return a, 0
 }
 
+// targetPlatform keeps phone output and history distinct from the shared
+// Android build implementation. The android alias still uses android-emu.
+func (f *buildFlags) targetPlatform() string {
+	if f.phone {
+		return "android-device"
+	}
+	return *f.platform
+}
+
 // outputDir is --out made absolute, defaulting to dist/mobile/<platform>.
 // dev uses it; build and run take the directory from releaseFlags.resolve.
 func (f *buildFlags) outputDir() (string, error) {
 	dir := *f.out
 	if dir == "" {
-		dir = filepath.Join("dist", "mobile", *f.platform)
+		dir = filepath.Join("dist", "mobile", f.targetPlatform())
 	}
 	return filepath.Abs(dir)
 }

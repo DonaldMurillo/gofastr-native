@@ -230,10 +230,17 @@ func aapt2LinkArgs(sdk androidSDK, a app, manifest, output string, resourceArgs 
 	return append(args, resourceArgs...)
 }
 
+func (o releaseOptions) androidPlatform() string {
+	if o.phone {
+		return "android-device"
+	}
+	return "android-emu"
+}
+
 // releaseAndroid assembles, signs and verifies the requested release
 // artifacts, then writes the report. It returns the primary artifact.
 func releaseAndroid(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, cert keystoreCert) (string, error) {
-	rep := newReleaseReport(a, "android-emu")
+	rep := newReleaseReport(a, o.androidPlatform())
 	rep.Android = &reportAndroid{SignerCertificateSHA256: cert.sha256, MinSDK: a.MinSDK, TargetSDK: a.TargetSDK}
 	rep.check("release key is not the debug key and has not expired", nil, "expires "+cert.expires.UTC().Format("2006-01-02"))
 	var primary string
