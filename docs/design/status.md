@@ -861,7 +861,18 @@ test outcomes. Android emulator runtime, physical-device
 offline map pack downloads over real tile servers, hardware metered/unmetered
 transitions, and TalkBack checks are **NOT RUN**.
 
-## Android media library extension (`gofastr.medialibrary/v1`)
+## Media library extension (`gofastr.medialibrary/v1`)
+
+The UIKit adapter supports all six read-only [media library](../media-library.md)
+operations. PhotoKit reports limited access as `partial` and exposes selected
+items through a synthetic album. Apps supply `NSPhotoLibraryUsageDescription`
+for the first album prompt. Scoped multi-select uses the system picker
+without requiring a library grant. Private snapshots are bounded across
+batches, and thumbnails are redrawn as JPEGs up to 512 pixels and 36 KiB.
+Swift policy checks cover request bounds and private copying. The macOS
+job compiles the adapter with the UIKit host when the iOS SDK is available.
+Physical iPhone PhotoKit and limited-access testing, picker interaction and
+VoiceOver are **NOT RUN**.
 
 Native Android apps can compile in `extension/medialibrary`
 ([media library](../media-library.md)), an adapter API 2 service extension with
@@ -877,7 +888,7 @@ and I/O errors settle with fixed path-free messages. Operations require a
 resumed hosting activity tracked through
 `Application.ActivityLifecycleCallbacks` (adapter API 2 `ServiceFactory.perform`
 does not receive Go's explicit-action flag, and `ExtensionHost.choose` delivers
-a single `Uri` per picker launch). iOS and WebView omit the adapter and settle
+a single `Uri` per picker launch). WebView omits the adapter and settles
 as `unsupported`.
 
 Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and

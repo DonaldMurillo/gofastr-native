@@ -42,8 +42,18 @@ func TestExtensionContract(t *testing.T) {
 	if def.Manifest.Kind != extension.ServiceKind {
 		t.Fatalf("manifest kind = %q, want %q", def.Manifest.Kind, extension.ServiceKind)
 	}
-	if def.Manifest.HasIOS() || def.Manifest.HasWebView() {
-		t.Fatal("extension must be Android-only so iOS and WebView settle as unsupported")
+	if def.Manifest.HasWebView() {
+		t.Fatal("WebView has no media library adapter")
+	}
+	ios := def.Manifest.IOS
+	if !def.Manifest.HasIOS() || ios.Factory != "GofastrMediaLibrary" ||
+		!slices.Equal(ios.Sources, []string{"GofastrMediaLibrary.swift", "MediaLibraryPolicy.swift"}) {
+		t.Fatalf("unexpected iOS adapter: %+v", ios)
+	}
+	for _, source := range ios.Sources {
+		if data, err := def.Assets.ReadFile(source); err != nil || len(data) == 0 {
+			t.Errorf("embedded iOS source %q: %d bytes, %v", source, len(data), err)
+		}
 	}
 	if def.Manifest.Android == nil {
 		t.Fatal("missing android manifest block")
