@@ -223,6 +223,7 @@ public class OrientationActivityChecks extends Activity {
         final Brightness brightness = new Brightness();
         JSONObject finished;
         void pause() {}
+        void foregroundScreenLost() {}
         void finish(JSONObject outcome) { finished = outcome; }
         JSONObject outcome(String status, String message) { return JSON.object("status", status, "message", message); }
         void run(JSONObject request, long orientationLease) {

@@ -110,6 +110,41 @@ public final class Extensions {
             }
         }
     }
+
+    /** A named service that can cancel its request when the initiating action loses authority. */
+    public interface ActionServiceFactory extends ServiceFactory {
+        void perform(ExtensionHost host, JSONObject request, ForegroundAction action,
+                     Consumer<JSONObject> result) throws Exception;
+    }
+
+    /** Main-thread authority for one service request from a foreground screen action. */
+    public static final class ForegroundAction {
+        final Object owner;
+        private boolean current = true;
+        private Runnable onLost;
+
+        ForegroundAction(Object owner) { this.owner = owner; }
+
+        public boolean isCurrent() { return current; }
+
+        /** Registers the task's cancellation callback. Called once, or immediately if authority has ended. */
+        public void onLost(Runnable callback) {
+            if (onLost != null) throw new IllegalStateException("A foreground loss callback is already registered");
+            if (current) onLost = callback;
+            else callback.run();
+        }
+
+        void lose() {
+            Runnable callback = onLost;
+            close();
+            if (callback != null) callback.run();
+        }
+
+        void close() {
+            current = false;
+            onLost = null;
+        }
+    }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
     public static synchronized void install(String name, Factory factory) { factories.put(name, factory); }
     public static synchronized Factory get(String name) { return factories.get(name); }

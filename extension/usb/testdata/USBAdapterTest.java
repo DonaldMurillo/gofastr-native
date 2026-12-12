@@ -250,6 +250,8 @@ public final class USBAdapterTest {
         boolean foreground = true;
         boolean disposed;
         final Frame owner = current;
+        Extensions.ForegroundAction extensionAction;
+        boolean isFinishing() { throw new AssertionError("USB must not request watch authority"); }
         Extensions.ForegroundScope foregroundExtensionScope(Object owner) {
             throw new AssertionError("USB must use foreground admission, not a screen scope");
         }
