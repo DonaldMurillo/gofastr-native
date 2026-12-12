@@ -47,6 +47,18 @@ This repository holds two Go modules, tagged separately:
   batches whole, and delivers sorted private `files.Handle` snapshots without
   exposing OS folder paths. See
   [import a folder on Windows](docs/files-services.md#import-a-folder-on-windows).
+- Trusted Android WebView screens now advertise and execute additional native
+  Android services through the origin- and document-scoped `WebViewServices`
+  channel: `deviceinfo/v1` (`locale`, plus API 29+ `thermal`), `clipboard/v1`
+  (`read` gated on the focused foreground window, and bounded UTF-8 `write` up
+  to 64 KiB), `sharing/v1` (`text` via `ACTION_SEND` `text/plain` chooser),
+  `open-url/v1` (`open` for validated `http://`/`https://` links), `browser/v1`
+  (`open` via Custom Tabs with lifecycle teardown), and `app-settings/v1`
+  (`open-app` when an exported system settings handler resolves). `iap/v1`,
+  `ar/v1`, `speech-recognition/v1`, `bluetooth-le/v1`, `secure-storage/v1`,
+  clipboard image operations, file sharing, and unknown operations remain
+  explicitly refused. See
+  [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

@@ -13,9 +13,11 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -404,6 +406,156 @@ func TestIOSWebViewNegotiatedServicesThroughHTTPBoundary(t *testing.T) {
 		t.Fatalf("screen did not receive negotiated iOS WebView operations: %+v", opened)
 	}
 	for _, id := range []string{"open-browser", "cal-status", "loc-status", "net-status", "dev-info"} {
+		act := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "act-" + id, Action: id, Revision: 1}
+		if reply := send(act); reply.Error != nil {
+			t.Fatalf("action %s: %+v", id, reply.Error)
+		}
+		act.Kind = "complete"
+		admitted := send(act)
+		if admitted.Error != nil || admitted.ServiceID == "" {
+			t.Fatalf("admit %s: %+v", id, admitted)
+		}
+		settle := nativeui.Command{
+			Kind:          "service-result",
+			Connection:    hello.Connection,
+			Instance:      opened.Instance,
+			RequestID:     "res-" + id,
+			ServiceID:     admitted.ServiceID,
+			Revision:      1,
+			ServiceResult: results[id],
+		}
+		if reply := send(settle); reply.Error != nil {
+			t.Fatalf("settle %s: %+v", id, reply.Error)
+		}
+		settle.Kind = "complete"
+		done := send(settle)
+		if done.Error != nil || done.Response == nil || done.Response.Announcement != "ok:"+id {
+			t.Fatalf("complete %s: %+v", id, done)
+		}
+	}
+	if len(settled) != len(services) {
+		t.Fatalf("settled %d services, want %d: %v", len(settled), len(services), settled)
+	}
+}
+
+func TestAndroidWebViewNegotiatedServicesThroughHTTPBoundary(t *testing.T) {
+	var queried bool
+	var settled []string
+	services := map[string]*nativeui.ServiceRequest{
+		"dev-locale":   {ID: "dev-locale", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadLocale}},
+		"dev-thermal":  {ID: "dev-thermal", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadThermal}},
+		"clip-read":    {ID: "clip-read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
+		"clip-write":   {ID: "clip-write", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite, Text: "copied"}},
+		"share-text":   {ID: "share-text", Share: &sharing.Request{Title: "Note", Text: "body"}},
+		"open-url":     {ID: "open-url", OpenURL: &links.Open{URL: "https://example.com/docs"}},
+		"open-browser": {ID: "open-browser", Browser: &browser.Request{URL: "https://example.com/read", DismissLabel: "done"}},
+		"app-settings": {ID: "app-settings", AppSettings: &settings.Request{Operation: settings.OpenApp}},
+	}
+	results := map[string]*nativeui.ServiceResult{
+		"dev-locale":   {Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Locale: &deviceinfo.Locale{LanguageTag: "en-US", TimeZone: "America/New_York"}}},
+		"dev-thermal":  {Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Thermal: &deviceinfo.Thermal{Pressure: deviceinfo.ThermalNone}}},
+		"clip-read":    {Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "from clipboard"}},
+		"clip-write":   {Status: nativeui.EffectCompleted},
+		"share-text":   {Status: nativeui.EffectCompleted},
+		"open-url":     {Status: nativeui.EffectCompleted},
+		"open-browser": {Status: nativeui.EffectCompleted},
+		"app-settings": {Status: nativeui.EffectCompleted, AppSettings: &settings.Result{HandedOff: true}},
+	}
+	actions := make(map[string]nativeui.Handle, len(services))
+	continuations := make(map[string]nativeui.ServiceRespond, len(services))
+	screenActions := make([]nativeui.Action, 0, len(services))
+	for id, req := range services {
+		id, req := id, req
+		screenActions = append(screenActions, nativeui.Action{ID: id, Label: id})
+		actions[id] = func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Service: req}, nil
+		}
+		continuations[id] = func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+			if result.Status != nativeui.EffectCompleted {
+				t.Fatalf("%s settled with unexpected status %s", id, result.Status)
+			}
+			settled = append(settled, id)
+			return nativeui.Result{Announcement: "ok:" + id}, nil
+		}
+	}
+	app, err := nativeui.New("/", nativeui.Route{
+		Path: "/",
+		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			if contract, ok := nativeui.RendererContract(ctx); ok {
+				queried = true
+				for cap, op := range map[nativeui.Capability]string{
+					nativeui.CapabilityDeviceInfo:  string(deviceinfo.ReadLocale),
+					nativeui.CapabilityClipboard:   sharing.ClipboardRead,
+					nativeui.CapabilitySharing:     sharing.ShareText,
+					nativeui.CapabilityOpenURL:     links.OpenOperation,
+					nativeui.CapabilityBrowser:     "open",
+					nativeui.CapabilityAppSettings: settings.OpenApp,
+				} {
+					if got := contract.OperationSupport(cap, op); got != nativeui.SupportAvailable {
+						t.Fatalf("%s/%s support = %s, want available", cap, op, got)
+					}
+				}
+				if got := contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadThermal)); got != nativeui.SupportAvailable {
+					t.Fatalf("deviceinfo thermal support = %s, want available", got)
+				}
+				if got := contract.OperationSupport(nativeui.CapabilityDeviceInfo, deviceinfo.ObserveThermal); got != nativeui.SupportUnavailable {
+					t.Fatalf("deviceinfo observe-thermal support = %s, want unavailable", got)
+				}
+				if got := contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareFiles); got != nativeui.SupportUnavailable {
+					t.Fatalf("sharing files support = %s, want unavailable", got)
+				}
+				if got := contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardReadImage); got != nativeui.SupportUnavailable {
+					t.Fatalf("clipboard read-image support = %s, want unavailable", got)
+				}
+				if got := contract.Capabilities[nativeui.CapabilityIAP]; got != nativeui.SupportUnavailable {
+					t.Fatalf("iap capability = %s, want unavailable", got)
+				}
+			}
+			return nativeui.Screen{Title: "Android WebView Services", Text: "Test Android WebView services.", Actions: screenActions}, nil
+		},
+		Actions:  actions,
+		Services: continuations,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.Android)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(command nativeui.Command) nativeui.Reply {
+		return rendererCommand(t, renderer, context.Background(), command)
+	}
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "webview",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation:  nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:      nativeui.SupportAvailable,
+			nativeui.CapabilityDeviceInfo:  nativeui.SupportAvailable,
+			nativeui.CapabilityClipboard:   nativeui.SupportAvailable,
+			nativeui.CapabilitySharing:     nativeui.SupportAvailable,
+			nativeui.CapabilityOpenURL:     nativeui.SupportAvailable,
+			nativeui.CapabilityBrowser:     nativeui.SupportAvailable,
+			nativeui.CapabilityAppSettings: nativeui.SupportAvailable,
+			nativeui.CapabilityIAP:         nativeui.SupportUnavailable,
+		},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityDeviceInfo:  {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), string(deviceinfo.ReadThermal)},
+			nativeui.CapabilityClipboard:   {sharing.ClipboardRead, sharing.ClipboardWrite},
+			nativeui.CapabilitySharing:     {sharing.ShareText},
+			nativeui.CapabilityOpenURL:     {links.OpenOperation},
+			nativeui.CapabilityBrowser:     {"open"},
+			nativeui.CapabilityAppSettings: {settings.OpenApp},
+		},
+	}})
+	if hello.Error != nil {
+		t.Fatal(hello.Error)
+	}
+	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+	if opened.Error != nil || !queried {
+		t.Fatalf("screen did not receive negotiated Android WebView operations: %+v", opened)
+	}
+	for _, id := range []string{"dev-locale", "dev-thermal", "clip-read", "clip-write", "share-text", "open-url", "open-browser", "app-settings"} {
 		act := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "act-" + id, Action: id, Revision: 1}
 		if reply := send(act); reply.Error != nil {
 			t.Fatalf("action %s: %+v", id, reply.Error)
