@@ -63,9 +63,9 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")
 		return
 	}
+	// Hello strips locale reads from renderers that cannot provide a snapshot.
 	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
-		(session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu" ||
-			session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
+		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable {
 		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
 		return
 	}
@@ -129,7 +129,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 	}
 	if definition.AppSettings != nil {
-		if session.contract.Renderer != "android" ||
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "webview") ||
 			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "App settings are unavailable in this window.")
 			return

@@ -111,6 +111,7 @@ func TestAppEventsLocaleDiscovery(t *testing.T) {
 		{"GPU", "gpu", nil, false, []string{string(deviceinfo.ReadLocale)}, SupportAvailable, SupportUnavailable},
 		{"GPU without locale", "gpu", nil, false, nil, SupportUnavailable, SupportUnavailable},
 		{"UIKit", "uikit", events, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportUnavailable, SupportUnavailable},
+		{"WebView", "webview", events, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportAvailable, SupportUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime := eventRuntime(t, tc.owner, nil)
