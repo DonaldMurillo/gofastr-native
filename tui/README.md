@@ -1,7 +1,7 @@
 # tui
 
 A terminal UI renderer written from scratch in Go. It depends on the standard
-library and `golang.org/x/sys` only. It is its own module and does not import
+library, `golang.org/x/sys` and `golang.org/x/image`. It is its own module and does not import
 `nativeui`; the `nativeui` terminal renderer adapter sits on top of it in
 [`render/tui`](../render/tui/) (see [Terminal renderer](../docs/tui-renderer.md)).
 
