@@ -142,9 +142,9 @@ identify rows. Win32 and Windows GPU display headers in reading order and
 skip them when moving through rows with the keyboard.
 
 Go adds a strict `sectioned-list/v1` requirement when the list declares
-sections. Win32 and Windows GPU advertise it. Other negotiated renderers
-refuse the screen. An application that can offer a flat view can return an
-ordinary list for those renderers.
+sections. UIKit, Win32, and Windows GPU advertise it. Other negotiated
+renderers refuse the screen. An application that can offer a flat view can
+return an ordinary list for those renderers.
 
 ### Numeric form fields
 
@@ -293,7 +293,7 @@ mutations that attempt to bypass that transition with a stale query/selection.
 An ordinary list can set `List.ReorderAction` to the ID of a registered Go
 handler reserved for moves. Each row needs a unique, stable ID. Use this
 option on a list without search, filters, paging or multiple selection.
-Win32 and Windows GPU advertise `list-reorder/v1`. A screen can require
+UIKit, Win32, and Windows GPU advertise `list-reorder/v1`. A screen can require
 that capability when reordering is essential to the task.
 
 Move up submits `row` and `moveBefore`. Move down submits `row` and

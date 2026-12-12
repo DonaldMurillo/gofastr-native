@@ -42,6 +42,15 @@ This repository holds two Go modules, tagged separately:
   text (`rich-text/v1`), advertising all three capabilities in `hello` with
   clean legacy downgrade for older Go runtimes and updating the `uikit`
   synthetic `inspect` profile. See [UIKit components](render/ios/docs/components.md).
+- Native iOS UIKit now advertises `sectioned-list/v1` and `list-reorder/v1`
+  (with selective legacy `hello` downgrade for older Go runtimes). Sectioned
+  lists render non-empty groups with plain-text Dynamic Type headers (`.header`
+  VoiceOver trait) while preserving selection, row actions, disabled rows,
+  empty states, and scroll anchors across sections. Reorderable flat lists
+  support edit-mode drag reordering, VoiceOver `Move up` / `Move down` custom
+  actions, and labelled non-drag menu actions with authoritative Go refresh
+  and failure rollback. See
+  [UIKit components](render/ios/docs/components.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
