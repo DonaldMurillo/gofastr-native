@@ -82,6 +82,78 @@ This repository holds two Go modules, tagged separately:
   with worker writes from a private cache file. See
   [Android PDF previews and printing](docs/android.md#pdf-previews-and-printing)
   and [file services](docs/files-services.md#pdf-previews-on-android).
+- The macOS GPU renderer (`render/desktop`) advertises `clipboard/v1` (`read`
+  and `write`, including clearing with empty text) and `open-url/v1` (`open`)
+  for explicit screen actions. Foreground operations use the system
+  pasteboard's UTF-8 plain-text type or run `/usr/bin/open -- <url>` off the
+  UI thread. A window close request cancels pending work before checking
+  for unsaved drafts.
+- Native macOS AppKit renders shared sortable tables (`Screen.Table`) and
+  advertises `table/v1`. Sortable column headers cycle ascending and descending
+  order locally for case-sensitive text and signed 64-bit integer columns,
+  preserve sort order, single-row selection, scroll position and focus across
+  same-route refreshes, and open declared row destinations on Return or
+  double-click.
+- macOS AppKit (`render/macos`) advertises and renders `number-field/v1`,
+  `secure-text-field/v1`, `slider/v1`, and `progress/v1` for shared form and
+  status screens. Secure text stays masked, preserves the exact UTF-8 bytes
+  for explicit actions, and stays out of drafts and checkpoints. The renderer
+  clears submitted text when an action accepts it and clears any remaining
+  secure input when the form is removed.
+  See [AppKit controls](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit (`render/macos`) advertises `grid/v1` and `rich-text/v1`. Opt-in
+  collection grids (`List.Grid`) render up to 128 equal-width tiles in
+  row-major order with responsive column clamping, single/multi selection
+  synced to screen actions, keyboard navigation, and stable-ID selection and
+  focus across same-query refreshes, reflows, and Back navigation. Read-only
+  rich text (`Screen.RichText`) renders literal UTF-8 spans with bold system
+  font runs in a selectable `NSTextView` with automatic link detection disabled
+  and clamped selection preserved across in-place refreshes. See
+  [desktop renderers](docs/design/desktop-renderers.md#macos-appkit) and
+  [component contracts](docs/design/component-contracts.md#read-only-rich-text).
+- macOS AppKit (`render/macos`) advertises `sectioned-list/v1` and
+  `list-reorder/v1`. Sectioned lists group rows under non-selectable
+  `NSTableView` group headers in declared order, omit empty section headers,
+  show the list's empty message when all sections are empty, and preserve
+  selection and keyboard focus by stable row ID across section reorders and
+  cross-section moves, even with a different row's detail open. Reorderable
+  lists provide accessible **Move Up** and **Move Down** controls,
+  context-menu items, and Option+Up / Option+Down shortcuts that submit `row`
+  with `moveBefore` or `moveAfter` and return focus to the moved row.
+  A context-menu move expires if the list instance or the
+  displayed move changes. See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- The macOS AppKit renderer (`render/macos`) now installs a native menu-bar
+  item (`NSStatusItem`) named for the app, offering **Show**, the active front
+  pane's eligible Go screen actions (honoring `Screen.NotificationAreaMenu` when
+  declared or projecting `Screen.Actions` with primary actions first, respecting
+  `disabled` and capped at 32 entries), and **Close**. Screen actions are
+  disabled and refused while busy or while a sheet or modal alert owns the
+  window, re-validate route, pane identity and eligibility before dispatch, and
+  reconcile live text edits while preserving untouched and disabled field
+  values. **Close** uses the same reconciliation and follows the normal
+  unsaved-draft prompts. Stop disables menu dispatch immediately and removes
+  the status item on the main thread, including when called from a worker.
+  Window close and teardown also remove the item.
+  See [macOS AppKit](docs/design/desktop-renderers.md#macos-appkit).
+- The macOS AppKit renderer (`render/macos`) advertises `drop` alongside
+  `stream` under `files/v1` when the file stream bridge is configured.
+  Screens that declare `Screen.FileDropAction` accept a single local file
+  on the front pane or app sheet after both operations are negotiated.
+  Hover checks the drag payload and pane eligibility, and the cancellable
+  copy validates and streams the file off the UI thread. Application-modal
+  windows block admission, and stopping the renderer releases outstanding
+  transfer tickets. See [typed file services](docs/files-services.md#stream-a-file)
+  and [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit (`render/macos`) now advertises `secondary-windows/v1` (downgrading
+  cleanly against older Go runtimes that reject it) and supports opening
+  declared literal `Action.WindowRoute` targets in independent secondary
+  `NSWindow` sessions (up to 8 open secondary windows, focusing and reusing an
+  existing window for the same route). Each secondary window owns its own
+  `nativeui` connection, navigation stack, draft editing state, sheets, file
+  panels, busy state, and unsaved-edit leave prompts. Closing the primary
+  window or quitting checks all windows before closing any. A cancellation
+  leaves every window and connection open. See
+  [secondary windows on AppKit](docs/design/desktop-renderers.md#secondary-windows-on-appkit).
 - `extension/camera` adds the compiled `gofastr.camera/v1` reusable camera
   controls component with bounded `zoom`, `torch`, `focus`, and `exposure`
   controls and a native Android Camera2 adapter (`GofastrCamera.java` and
@@ -537,12 +609,37 @@ This repository holds two Go modules, tagged separately:
 - AppKit also supports single-file Open and Save As streams. The owning
   window or sheet shows a cancellable copy. Imports return a private Go
   handle, and Save As replaces the destination after the full copy succeeds.
+- AppKit supports `files/v1` multi-file import with the `multi-import`
+  operation when the host supplies the batch finalizer. Use `files.MultiPick`
+  for up to 32 files with per-file and total byte limits. The owning window or
+  sheet hosts the multi-selection Open panel and cancellable copy sheet,
+  rejects over-limit or invalid selections whole, and delivers ordered opaque
+  snapshots in `FileResult.Handles` after every file copies cleanly while
+  keeping unsaved drafts and focus in place.
+  Owner loss before settlement revokes both single-file and multi-file stream
+  imports.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit advertises `pdf-preview/v1` and renders bounded in-memory PDF
+  attachments (`FilePreview.PDF`, up to 1 MiB) after an explicit
+  **Preview PDF** action, allowing at most one active PDF preview per
+  renderer/window and using `PDFKit` off the main thread. Each page
+  rasterizes into a static bitmap capped at 2,048 pixels per edge with
+  **Previous page** / **Next page** controls, a `Page N of M` status label,
+  viewer-scoped keyboard navigation, and cancellation on viewer switch or
+  sheet/window dismissal. Encrypted, password-locked, empty, zero-page,
+  corrupt, or out-of-bounds PDFs show an unavailable notice.
+  See [PDF previews on macOS](docs/files-services.md#pdf-previews-on-macos).
 - AppKit screens can read, write, and clear clipboard text and hand off
   HTTP(S) links through explicit actions. See
   [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
+- AppKit screens can explicitly read and copy bounded PNG clipboard images
+  (up to 1 MiB and 2048 pixels per side) through `clipboard/v1` operations
+  `read-image` and `write-image`. Reads are PNG-only (`public.png`) and return
+  `unsupported` for TIFF or other non-PNG formats. See
+  [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images)
+  and [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
 - AppKit advertises `sharing/v1` `text` and `files`. An explicit action can
   open the system sharing chooser with plain text (up to 64 KiB), up to four
   bounded documents (1 MiB combined), or both, with an optional subject,
@@ -551,6 +648,23 @@ This repository holds two Go modules, tagged separately:
   failure, timeout or owner loss. Shares from continuations are refused. See
   [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing) and
   [AppKit file sharing](docs/design/device-services.md#appkit-file-sharing).
+- AppKit synchronizes `Screen.AppMenu` groups into `NSApp.mainMenu` alongside
+  the standard App, Edit, Go and Window menus and binds
+  `nativeui.Action.Shortcut` to macOS Command / Command+Shift key equivalents
+  on the focused pane or active sheet, preserving standard text-editing
+  shortcuts. Main-menu key equivalents follow pane focus, and an explicit
+  menu selection acts on the top screen. Busy commands, modal prompts, IME
+  composition, navigation, and window close guard action dispatch. See
+  [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit advertises `print/v1` with the `pdf` operation. A non-committing
+  explicit action can print a bounded in-memory PDF (up to 1 MiB, 64 pages,
+  and 16,384 points per edge) through an AppKit modal print sheet owned by the
+  foreground window or app sheet. Encrypted, locked, zero-page, malformed, and
+  oversized PDFs are rejected before constructing print UI. The print bridge
+  reports confirmed cancellations and submission failures separately. Owner
+  loss dismisses the active print sheet and settles once as cancelled while
+  preserving the live draft and focus. See
+  [Print a PDF on macOS (AppKit)](docs/files-services.md#print-a-pdf-on-macos-appkit).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
@@ -610,7 +724,8 @@ This repository holds two Go modules, tagged separately:
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
-  a named action in the focused pane or sheet on Windows Win32 and GPU.
+  a named action in the focused pane or sheet on Windows Win32 and GPU, and
+  maps to Command+letter or Command+Shift+letter on macOS AppKit.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
   actions](docs/design/desktop-renderers.md#keyboard-shortcuts-for-screen-actions).
 - `render/linux` draws `nativeui` screens with GTK 4, reached through

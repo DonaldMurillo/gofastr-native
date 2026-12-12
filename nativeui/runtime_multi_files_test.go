@@ -18,11 +18,19 @@ func TestMultiFileAdmission(t *testing.T) {
 	if _, reply := openStreamFixture(t, false, request, nil); reply.Error == nil || reply.Error.Code != "unsupported" || reply.FileID != "" {
 		t.Fatalf("single-stream renderer admitted multi-file import: %+v", reply)
 	}
-	if _, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "win32",
-		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
-		Operations:   map[Capability][]string{CapabilityFiles: {FileMultiImportOperation}},
-	}); err == nil {
-		t.Fatal("multi-file import was negotiated without stream support")
+	for _, renderer := range []string{"win32", "appkit"} {
+		if _, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
+			Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
+			Operations:   map[Capability][]string{CapabilityFiles: {FileMultiImportOperation}},
+		}); err == nil {
+			t.Fatalf("%s multi-file import was negotiated without stream support", renderer)
+		}
+		if contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
+			Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
+			Operations:   map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileMultiImportOperation}},
+		}); err != nil || contract.OperationSupport(CapabilityFiles, FileMultiImportOperation) != SupportAvailable {
+			t.Fatalf("%s multi-file import negotiation failed: %+v, %v", renderer, contract, err)
+		}
 	}
 	for _, invalid := range []FileRequest{
 		{MultiPick: &pick, StreamPick: &files.StreamPick{Title: "Open file", MaxBytes: 4}},

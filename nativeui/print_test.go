@@ -468,3 +468,162 @@ func TestAndroidPrintAdmissionContinuationAndFileDrop(t *testing.T) {
 		}
 	})
 }
+
+func TestAppKitPrintAdmissionAndSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		support       Support
+		operations    []string
+		status        EffectStatus
+		live          string
+		wantAdmitErr  string
+		wantSettleErr string
+		chainClear    bool
+		chainNav      bool
+		chainService  bool
+	}{
+		{name: "completed preserves live draft", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectCompleted, live: "updated draft"},
+		{name: "cancelled preserves live draft", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectCancelled, live: "updated draft"},
+		{name: "denied preserves live draft", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectDenied, live: "updated draft"},
+		{name: "failed preserves live draft", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectFailed, live: "updated draft"},
+		{name: "invalid live form fails validation instead of share fallback", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectCompleted, live: "", wantSettleErr: "validation"},
+		{name: "continuation cannot clear draft", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectCompleted, live: "updated draft", chainClear: true, wantSettleErr: "internal"},
+		{name: "continuation cannot navigate", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectCompleted, live: "updated draft", chainNav: true, wantSettleErr: "internal"},
+		{name: "continuation cannot chain another print", support: SupportAvailable, operations: []string{PrintPDFOperation}, status: EffectCompleted, live: "updated draft", chainService: true, wantSettleErr: "internal"},
+		{name: "refused when print capability missing", wantAdmitErr: "unsupported"},
+		{name: "refused when pdf operation missing", support: SupportAvailable, wantAdmitErr: "unsupported"},
+		{name: "refused when print capability is fallback", support: SupportFallback, operations: []string{PrintPDFOperation}, wantAdmitErr: "unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pdfBytes := []byte("%PDF-1.4\nappkit")
+			request := &ServiceRequest{ID: "print", Print: &PrintRequest{PDF: files.Document{
+				Name: "invoice.pdf", MediaType: "application/pdf", Data: pdfBytes,
+			}}}
+			outcomes := 0
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{
+						Title:   "Invoice",
+						Actions: []Action{{ID: "print", Label: "Print PDF"}},
+						Form:    &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Notes", Required: true, Value: "saved"}}},
+					}, nil
+				},
+				Actions: map[string]Handle{"print": func(context.Context, Request) (Result, error) {
+					return Result{Service: request}, nil
+				}},
+				Services: map[string]ServiceRespond{"print": func(_ context.Context, req Request, res ServiceResult) (Result, error) {
+					outcomes++
+					if res.Status != tc.status || req.ServiceValues["body"] != "draft at action" || req.Values["body"] != tc.live {
+						t.Fatalf("unexpected print continuation: %+v %+v", req, res)
+					}
+					switch {
+					case tc.chainClear:
+						return Result{ClearDraft: true}, nil
+					case tc.chainNav:
+						return Result{Navigation: &Navigation{Kind: "push", Route: "/other"}}, nil
+					case tc.chainService:
+						return Result{Service: request}, nil
+					default:
+						return Result{Announcement: "Print settled."}, nil
+					}
+				}},
+			}, Route{Path: "/other", Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Other", Text: "Other"}, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := &Hello{
+				Minimum: 1, Maximum: 1, Renderer: "appkit",
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+				},
+			}
+			if tc.support != "" {
+				hello.Capabilities[CapabilityPrint] = tc.support
+			}
+			if len(tc.operations) != 0 {
+				hello.Operations = map[Capability][]string{CapabilityPrint: tc.operations}
+			}
+			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
+			start := Command{
+				Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
+				RequestID: "start", Action: "print", Revision: 1,
+				Values: map[string]string{"body": "draft at action"},
+			}
+			for range 2 {
+				raw := serviceCommand(t, ctx, runtime, start)
+				if raw.Error != nil || raw.ServiceID != "" || raw.Response == nil || raw.Response.Service != nil {
+					t.Fatalf("raw action exposed unadmitted print snapshot: %+v", raw)
+				}
+			}
+			// Mutating caller slice must not alter the admitted snapshot.
+			pdfBytes[0] = 'X'
+			start.Kind = "complete"
+			admitted := serviceCommand(t, ctx, runtime, start)
+			if tc.wantAdmitErr != "" {
+				if admitted.Error == nil || admitted.Error.Code != tc.wantAdmitErr || admitted.ServiceID != "" ||
+					admitted.Response == nil || admitted.Response.Service != nil || outcomes != 0 {
+					t.Fatalf("expected admit error %q, got %+v", tc.wantAdmitErr, admitted)
+				}
+				return
+			}
+			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil ||
+				admitted.Response.Service == nil || admitted.Response.Service.Print == nil ||
+				string(admitted.Response.Service.Print.PDF.Data) != "%PDF-1.4\nappkit" {
+				t.Fatalf("expected admitted AppKit print snapshot: %+v", admitted)
+			}
+			// Retained document bytes must be cleared from session action records immediately on admission.
+			session := runtime.sessions[opened.Instance]
+			if session == nil || len(session.actions) == 0 {
+				t.Fatalf("expected active session actions for %q", opened.Instance)
+			}
+			for id, rec := range session.actions {
+				if rec.response.Service != nil {
+					t.Fatalf("action %q retained service payload after print admission: %+v", id, rec.response.Service)
+				}
+			}
+			// Replaying complete while in-flight returns the same admission ID.
+			if again := serviceCommand(t, ctx, runtime, start); again.ServiceID != admitted.ServiceID {
+				t.Fatalf("in-flight replay returned %q, want %q", again.ServiceID, admitted.ServiceID)
+			}
+			observed := start
+			observed.Kind, observed.RequestID, observed.ServiceID = "service-result", "observed", admitted.ServiceID
+			observed.Revision, observed.Values = 2, map[string]string{"body": tc.live}
+			observed.ServiceResult = &ServiceResult{Status: tc.status}
+			res := serviceCommand(t, ctx, runtime, observed)
+			if tc.wantSettleErr != "" {
+				if res.Error == nil || res.Error.Code != tc.wantSettleErr {
+					t.Fatalf("expected settle error %q, got %+v", tc.wantSettleErr, res)
+				}
+				return
+			}
+			if res.Error != nil {
+				t.Fatalf("service-result: %+v", res.Error)
+			}
+			// Duplicate byte-identical service-result is deduplicated.
+			if dup := serviceCommand(t, ctx, runtime, observed); dup.Error != nil {
+				t.Fatalf("duplicate service-result: %+v", dup.Error)
+			}
+			observed.Kind = "complete"
+			settled := serviceCommand(t, ctx, runtime, observed)
+			if settled.Error != nil || outcomes != 1 || settled.Response == nil ||
+				settled.Response.Announcement != "Print settled." ||
+				settled.Editor == nil || !settled.Editor.Dirty || settled.Editor.Values["body"] != tc.live {
+				t.Fatalf("unexpected settled print reply: %+v (outcomes=%d)", settled, outcomes)
+			}
+			// Retained document bytes were cleared from record.response.Service.
+			start.Revision, start.Values = observed.Revision, observed.Values
+			if replay := serviceCommand(t, ctx, runtime, start); replay.ServiceID != "" || replay.Response == nil || replay.Response.Service != nil {
+				t.Fatalf("settled print retained or reissued service bytes: %+v", replay)
+			}
+		})
+	}
+}
