@@ -1,5 +1,53 @@
 package nativeui
 
+// revokedExport retains only the IDs and status required for a terminal
+// UIKit export result after the screen and its transfer are revoked.
+type revokedExport struct {
+	fileID  string
+	result  exportResult
+	settled bool
+}
+
+type exportResult struct {
+	requestID string
+	status    EffectStatus
+}
+
+func (export *revokedExport) settle(command Command, reply Reply) Reply {
+	switch command.Kind {
+	case "file-result":
+		outcome := command.FileResult
+		if command.FileID != export.fileID || command.RequestID == "" || len(command.RequestID) > 128 ||
+			len(command.Values) != 0 || outcome == nil || outcome.File != nil || outcome.Handle != nil || outcome.Handles != nil {
+			reply.Error = commandFailure("invalid_request", "A status-only result for this export is required.")
+			return reply
+		}
+		switch outcome.Status {
+		case EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed:
+		default:
+			reply.Error = commandFailure("invalid_request", "Unknown file task outcome.")
+			return reply
+		}
+		observed := exportResult{requestID: command.RequestID, status: outcome.Status}
+		if export.result.requestID != "" && export.result != observed {
+			reply.Error = commandFailure("conflict", "This export already has a terminal result.")
+			return reply
+		}
+		export.result = observed
+	case "complete":
+		if export.result.requestID == "" || export.result.requestID != command.RequestID {
+			reply.Error = commandFailure("expired", "This screen instance is no longer active.")
+			return reply
+		}
+		export.settled = true
+	default:
+		reply.Error = commandFailure("expired", "This screen instance is no longer active.")
+		return reply
+	}
+	reply.Response = &Response{Version: 1, Announcement: fileOutcomeAnnouncement(export.result.status, true)}
+	return reply
+}
+
 // lockConnection retires protected instances without replaying pending writes.
 // Application storage must retain a recoverable identity before starting OS work.
 func (runtime *Runtime) lockConnection(connection string) {
@@ -18,14 +66,6 @@ func (runtime *Runtime) lockConnection(connection string) {
 		// OnLock revokes application-wide grants, so every protected session
 		// using those grants must lose its cached replies too.
 		if (session.connection == connection || runtime.options.OnLock != nil) && session.screen.Protection != nil {
-			// A UIKit export may already be publishing its staged file. Retain
-			// only its identity for a status-only reply after revoking access.
-			if pending := session.files; session.contract.Renderer == "uikit" && pending != nil &&
-				!pending.resolved && pending.definition.StreamExport != nil && pending.transfer != nil &&
-				pending.transfer.ExportReady() {
-				session.lockedExportID = pending.id
-				session.used = runtime.options.Now()
-			}
 			session.privacyRevoked, session.closed = true, true
 			if !session.active {
 				runtime.scrubProtected(session)
@@ -38,7 +78,15 @@ func (runtime *Runtime) lockConnection(connection string) {
 func (runtime *Runtime) scrubProtected(session *runtimeSession) {
 	runtime.cancelWatch(session)
 	runtime.releasePresentation(session)
+	pending := session.files
 	runtime.releaseFiles(session)
+	// Revoke the bridge before checking EOF. A worker that passed its last
+	// bridge check before revocation may already be publishing the file.
+	if session.privacyRevoked && session.contract.Renderer == "uikit" && pending != nil &&
+		pending.definition.StreamExport != nil && pending.transfer.ExportReady() {
+		session.revokedExport = &revokedExport{fileID: pending.id, result: pending.exportResult}
+		session.used = runtime.options.Now()
+	}
 	runtime.releaseService(session)
 	runtime.releaseDraft(session)
 	route := session.screen.Route
@@ -60,21 +108,4 @@ func (runtime *Runtime) finishRevoked(session *runtimeSession, reply *Reply) boo
 	reply.Response, reply.Editor = nil, nil
 	reply.Error = commandFailure("expired", "This protected screen was locked. Open it again to authenticate.")
 	return true
-}
-
-func (runtime *Runtime) finishLockedExport(session *runtimeSession, command Command, reply Reply) Reply {
-	if command.RequestID == "" || len(command.RequestID) > 128 || len(command.Values) != 0 || command.FileResult == nil ||
-		command.FileResult.File != nil || command.FileResult.Handle != nil || len(command.FileResult.Handles) != 0 {
-		reply.Error = commandFailure("invalid_request", "Only the status of the locked export can be reported.")
-		return reply
-	}
-	status := command.FileResult.Status
-	switch status {
-	case EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed:
-		session.lockedExportID = ""
-		reply.Response = &Response{Version: 1, Announcement: fileOutcomeAnnouncement(status, true)}
-	default:
-		reply.Error = commandFailure("invalid_request", "Unknown file task outcome.")
-	}
-	return reply
 }

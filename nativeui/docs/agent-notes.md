@@ -8,3 +8,11 @@
 - Identity: checkpoint the canonical draft key before clearing the create key; preserve the old pending record on either failure. Check both semantic owners during interrupted migration, including discard/close.
 - Evidence: `nativeui/runtime_reliability_test.go` uses external `CommandJSON` calls, actual file storage, lost acknowledgements, cleanup conflicts, active writes, and fresh runtime instances; `examples/notes/notesnative/reliability_test.go` covers actual `Stop`/`Start` and an `ENOTDIR` storage fault through the gomobile binding.
 - Next time: run `go test -race ./nativeui ./behavior ./examples/notes/notesnative`, repeat with `GOWORK=off`, and keep protocol/process-lifecycle evidence distinct from abrupt process-kill or renderer/device acceptance.
+
+## 2026-12-11 — Protected UIKit export settlement
+- Scope: UIKit streamed export, privacy lock.
+- Trigger: The provider could publish after the exporter locked and lose its terminal result.
+- Approach: Arbitrate cancellation at the move boundary. Revoke the Go bridge before checking clean EOF and retain only the opaque IDs and status needed for settlement. Order status-only commands after the Go lock so an old editor revision cannot reject them.
+- Evidence: `TestStreamedFilePickerLifecycle/locked-export` holds callback delivery until after publication. `TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks` exercises late terminal status and foreground slot reuse.
+- Next time: Exercise lock on the exporting owner with the result on both sides of the lock.
+- Status: active.
