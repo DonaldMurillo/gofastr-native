@@ -25,6 +25,36 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Terminal `nativeui` renderer (`render/tui`)
+
+`render/tui` renders Go-authored `nativeui` screens in a terminal on top of
+`render/nativeframe` and the `tui` module's retained view tree and widgets. It
+speaks the versioned `nativeui` JSON command contract (`hello`, `open`,
+`action`, `complete`, `checkpoint`, `leave`, `close`, `respond`,
+`service-result`, `disconnect`) with renderer `"tui"`, advertises explicit
+capabilities (`navigation/v1`, `editor/v1`, `drafts/v1`, `sheets/v1`,
+`announcement/v1`, `presentation/v1`, `live/v1`, `table/v1`,
+`sectioned-list/v1`, `number-field/v1`, `secure-text-field/v1`, `slider/v1`,
+`progress/v1`, `rich-text/v1`), and can retry `hello` with fewer capabilities
+when the runtime recognizes `"tui"`. Runtimes that predate `"tui"` require an
+app rebuild. The renderer advertises `clipboard/v1` (`write`/`read`) when host
+clipboard callbacks or bounded OSC 52 writes are configured. Mouse selection
+uses the same write opt-in and limits as the clipboard service. Live clipboard
+operations require a terminal focus-gain report and stop on focus loss. See
+[Terminal renderer](../tui-renderer.md).
+
+Headless terminal-buffer tests in `render/tui` verified protocol negotiation,
+capability advertisement, legacy downgrade, clean `disconnect`, busy gating,
+focus cycling, disabled-row refusal, masked secure-text input, destructive and
+multi-select presentations, clipboard/OSC 52 callbacks and background refusal,
+unsupported service settlement, wide/narrow resize relayout, and end-to-end
+multi-route flows on the real Notes and Gallery apps (list navigation, search,
+paging, form validation, save, dirty-draft leave prompts, draft recovery across
+reopen, sheets, tabs, tables and sectioned lists). Linux PTY tests verified
+clipboard focus updates through a consuming input hook, mouse copy opt-in and
+focus checks, and terminal restoration before app cleanup on a disconnect
+panic. Interactive real-TTY runs and screen-reader checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
