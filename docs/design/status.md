@@ -249,6 +249,50 @@ Android emulator runs, live Google Pay test-environment payment sheet runs,
 Apple Pay and iOS runs, physical-device checks, and TalkBack checks are
 **NOT RUN**.
 
+## Resumable file transfers extension
+
+`extension/transfers` (`gofastr.transfers/v1`) provides an opt-in compiled
+service extension (adapter API 2) for bounded, resumable in-process downloads
+and uploads without modifying `nativeui` or core renderer packages. Apps select
+`transfers.Definition()` explicitly and issue `enqueue`, `status`, `pause`,
+`resume`, `cancel`, and `cleanup` requests bounded to 8 tracked transfers,
+64 MiB per transfer, `https://`-only credential-free URLs, app-private relative
+paths, and at most 8 custom headers filtered through a 13-header
+forbidden-header denylist. On native Android, `GofastrTransfers.java` shares
+one process-wide `TransferPolicy` per canonical storage root on two in-process
+daemon worker threads while the app process is alive (not a foreground service
+or system background job); work stops if the process is killed and pauses on
+finishing teardown. A replacement waits for the old workers to exit before
+opening the same storage root. Downloads stage into app-private `.part` files.
+The adapter sends a saved strong `ETag` or qualifying `Last-Modified` as
+`If-Range` only to the response URL that supplied it. A `206 Partial Content`
+body must fill its declared range and reach a known total before promotion.
+Downloads verify optional SHA-256 digests before atomic promotion and strip all
+caller-supplied headers across cross-origin redirects. Uploads
+restart cleanly from byte 0 on retry/resume because plain `PUT` has no server
+offset-query protocol. `Authorization` headers are never persisted across
+restarts (authenticated transfers must be re-enqueued after restart), while
+non-`Authorization` headers and URLs are persisted in app-private
+`checkpoints.dat`. `ConnectivityManager` metering is checked at start;
+unmetered-only transfers remain `paused` until an explicit `resume` on an
+eligible network. The manifest declares `INTERNET` and `ACCESS_NETWORK_STATE`.
+See [resumable transfers](../resumable-transfers.md).
+
+CI-runnable Go and JDK checks verify `extensiontest.Check`,
+`extensionlint.Static`, request/result validation, `nativeuitest` admission and
+settlement, unmodified `TransferPolicy.java` (`TestAndroidTransferPolicyJVM`,
+including short `206` bodies, changed redirect targets, byte-0 upload restart,
+cross-origin header stripping, symlink confinement, and real-executor
+stale-generation fence tests), and unmodified `GofastrTransfers.java` against
+minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`, including a
+replacement waiting for workers during finishing teardown). Compilation
+against Android SDK 36 passed locally (`TestAndroidTransfersCompileAgainstSDK`
+and `gofastr-native extension check --pkg ./extension/transfers --java`). The
+per-test SDK compilation result in CI is unverified. Android
+emulator runtime execution, physical-device transfers, real HTTPS servers,
+hardware network transitions, activity recreation on a device, and TalkBack
+checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
