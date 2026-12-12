@@ -249,9 +249,13 @@ The window, following the GNOME HIG:
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
 announcements, sheets, presentations, live updates, `clipboard/v1`
-(`write`, plus `read` on Wayland), `open-url/v1` (`open`), and `files/v1`
-(with `stream` when a GTK file chooser is available). Alerts and the leave
-prompt use `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
+(`write`, plus `read` on Wayland), `open-url/v1` (`open`), `files/v1`
+(with `stream` when a GTK file chooser is available),
+`number-field/v1`,
+`secure-text-field/v1`, `slider/v1`, and `progress/v1`, with legacy `hello`
+downgrade in `render/nativeframe` when an older Go runtime rejects any of the
+four additive control capabilities. Alerts and the leave prompt use
+`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
 their own window (see below).
@@ -772,6 +776,55 @@ NOT RUN for Linux GTK 4 streamed files:
 - Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
   lacks the `GtkFileDialog` symbols.
 - Orca screen-reader checks on the file dialogs and copy progress dialog.
+
+### Number, secure-text, slider, and progress controls
+
+`render/linux` advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` via purego GTK 4 bindings with zero cgo:
+
+- `number-field/v1` renders as a `GtkEntry` with a decimal-capable input
+  purpose, including for ranges such as `[0, 1]`. Only a range fixed to one
+  non-negative whole number requests a digits-only keyboard. Number fields
+  support disabled and read-only states, inline errors, and live drafts.
+- `secure-text-field/v1` uses `GtkPasswordEntry` with private input hints
+  and a Show/Hide toggle. The entry buffer contains only mask characters.
+  Show draws the plaintext without exposing it through AT-SPI or the
+  clipboard. Returning to edit re-masks the value. Navigation, window
+  hide or deactivation, action submission, and reset also re-mask it.
+  Disabled and read-only fields cannot be revealed. Leaving the screen or
+  closing the window clears the field. `render/nativeframe` keeps secure
+  values out of checkpoints and drafts.
+- `slider/v1` renders as a horizontal `GtkScale` (`gtk_scale_new_with_range`)
+  paired with a formatted value readout label, deterministically clamping and
+  snapping to exact step increments (ties toward Max), respecting disabled,
+  busy, and modal gating, and emitting exact wire value strings.
+- `progress/v1` renders `Screen.Progress` above the pane content as a
+  non-focusable `GtkProgressBar` with a plain-text label and accessible name,
+  clamped to `[0.0, 1.0]` for determinate progress, pulsing on a GTK timer for
+  indeterminate progress, updating in place without rebuilding the pane, and
+  hidden cleanly when absent.
+
+Portable Go unit and controller tests in `render/linux` and
+`render/nativeframe` verify input-purpose selection, slider clamping/snapping/
+formatting/gating, progress clamping/indeterminate/clearing, secure-field
+visibility/re-masking state transitions, Gallery `/gallery/number`,
+`/gallery/secure-text`, `/gallery/slider`, and `/gallery/progress` screens
+(including on-disk verification that secrets never leak into drafts or
+checkpoints), custom read-only screens, and legacy `hello` downgrade.
+Synthetic `inspect` profiles match renderer declarations and open all four
+Gallery control screens under `gtk`. Cross-compiled `GOOS=linux CGO_ENABLED=0`
+`go vet` and `go test -c` pass.
+
+The GTK 4.14 regression test ran under Xvfb with an isolated AT-SPI bus.
+It checked the password role, text queries and events, native copy and cut,
+Unicode editing, focus, and clearing. The AT-SPI test reproduced plaintext
+queries on the previous renderer.
+
+NOT RUN for Linux GTK 4 form and status controls:
+
+- Interactive Linux desktop runs on Wayland and X11.
+- Input-method (IBus/Fcitx) composition and on-screen keyboard input.
+- Orca screen-reader accessibility checks.
 
 ### Sectioned lists
 

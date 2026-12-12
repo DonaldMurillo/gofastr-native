@@ -51,6 +51,8 @@ const (
 	gtkFileChooserOpen      = 0  // GTK_FILE_CHOOSER_ACTION_OPEN
 	gtkFileChooserSave      = 1  // GTK_FILE_CHOOSER_ACTION_SAVE
 	gtkResponseAccept       = -3 // GTK_RESPONSE_ACCEPT
+	accessiblePlaceholder   = 10 // GTK_ACCESSIBLE_PROPERTY_PLACEHOLDER
+	sourceContinue          = 1  // G_SOURCE_CONTINUE
 )
 
 var (
@@ -62,6 +64,7 @@ var (
 	gApplicationRun          func(app uintptr, argc int32, argv uintptr) int32
 	gSignalConnectData       func(instance uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64
 	gSignalHandlerDisconnect func(instance uintptr, handler uint64)
+	gSignalStopEmission      func(instance uintptr, signal string)
 	gtkWidgetGetFrameClock   func(widget uintptr) uintptr
 	gObjectUnref             func(object uintptr)
 	gObjectRefSink           func(object uintptr) uintptr
@@ -95,6 +98,7 @@ var (
 	gtkWindowDestroy        func(window uintptr)
 	gtkWindowGetFocus       func(window uintptr) uintptr
 	gtkWindowSetFocus       func(window, focus uintptr)
+	gtkWindowIsActive       func(window uintptr) bool
 
 	gtkHeaderBarNew       func() uintptr
 	gtkHeaderBarPackStart func(bar, child uintptr)
@@ -121,6 +125,7 @@ var (
 	gtkLabelSetXalign          func(label uintptr, xalign float32)
 	gtkLabelSetSelectable      func(label uintptr, selectable bool)
 	gtkLabelSetEllipsize       func(label uintptr, mode int32)
+	gtkLabelSetWidthChars      func(label uintptr, chars int32)
 	gtkScrolledWindowNew       func() uintptr
 	gtkScrolledWindowSetChild  func(window, child uintptr)
 	gtkScrolledWindowSetPolicy func(window uintptr, horizontal, vertical int32)
@@ -156,10 +161,29 @@ var (
 	gtkEntryNew                       func() uintptr
 	gtkEntrySetPlaceholderText        func(entry uintptr, text string)
 	gtkEntrySetActivatesDefault       func(entry uintptr, activates bool)
+	gtkEntrySetInputPurpose           func(entry uintptr, purpose int32)
+	gtkPasswordEntryNew               func() uintptr
+	gtkTextSetInputHints              func(text uintptr, hints uint32)
+	gtkTextSetPlaceholderText         func(text uintptr, placeholder string)
+	gtkTextSetActivatesDefault        func(text uintptr, activates bool)
+	gtkEditableGetDelegate            func(editable uintptr) uintptr
+	gtkEditableInsertText             func(editable uintptr, text string, length int32, position *int32)
 	gtkEntryGrabFocusWithoutSelecting func(entry uintptr) bool
 	gtkEditableGetText                func(editable uintptr) string
 	gtkEditableSetText                func(editable uintptr, text string)
+	gtkEditableSetEditable            func(editable uintptr, isEditable bool)
 	gtkEditableSetWidthChars          func(editable uintptr, chars int32)
+	gtkScaleNewWithRange              func(orientation int32, min, max, step float64) uintptr
+	gtkScaleSetDrawValue              func(scale uintptr, draw bool)
+	gtkScaleSetDigits                 func(scale uintptr, digits int32)
+	gtkRangeSetValue                  func(r uintptr, value float64)
+	gtkRangeGetValue                  func(r uintptr) float64
+	gtkRangeSetIncrements             func(r uintptr, step, page float64)
+	gtkRangeSetRoundDigits            func(r uintptr, digits int32)
+	gtkProgressBarNew                 func() uintptr
+	gtkProgressBarSetFraction         func(bar uintptr, fraction float64)
+	gtkProgressBarPulse               func(bar uintptr)
+	gtkProgressBarSetShowText         func(bar uintptr, show bool)
 	gtkTextViewNew                    func() uintptr
 	gtkTextViewGetBuffer              func(view uintptr) uintptr
 	gtkTextViewSetWrapMode            func(view uintptr, mode int32)
@@ -207,6 +231,19 @@ var (
 	gtkOverlaySetChild                func(overlay, child uintptr)
 	gtkOverlayAddOverlay              func(overlay, child uintptr)
 	gtkLabelSetMnemonicWidget         func(label, widget uintptr)
+
+	gtkWidgetHasFocus          func(widget uintptr) bool
+	gtkWidgetSetOpacity        func(widget uintptr, opacity float64)
+	gtkWidgetGetColor          func(widget uintptr, color *[4]float32)
+	gtkWidgetCreatePangoLayout func(widget uintptr, text string) uintptr
+	gtkDrawingAreaNew          func() uintptr
+	gtkDrawingAreaSetDrawFunc  func(area, draw, data, destroy uintptr)
+	pangoLayoutSetWidth        func(layout uintptr, width int32)
+	pangoLayoutSetEllipsize    func(layout uintptr, mode int32)
+	pangoLayoutGetPixelSize    func(layout uintptr, width, height *int32)
+	pangoCairoShowLayout       func(cairo, layout uintptr)
+	cairoSetSourceRGBA         func(cairo uintptr, r, g, b, a float64)
+	cairoMoveTo                func(cairo uintptr, x, y float64)
 
 	gtkStackNew                 func() uintptr
 	gtkStackAddTitled           func(stack, child uintptr, name, title string) uintptr
@@ -258,10 +295,12 @@ var (
 	gtkCheckButtonSetActive          func(button uintptr, active bool)
 	gtkCheckButtonGetActive          func(button uintptr) bool
 	gtkCheckButtonSetGroup           func(button, group uintptr)
+	gtkToggleButtonNew               func() uintptr
 	gtkToggleButtonNewWithLabel      func(label string) uintptr
 	gtkToggleButtonSetActive         func(button uintptr, active bool)
 	gtkToggleButtonGetActive         func(button uintptr) bool
 	gtkButtonSetLabel                func(button uintptr, label string)
+	gtkButtonSetIconName             func(button uintptr, icon string)
 	gtkCallbackActionNew             func(callback, data, destroy uintptr) uintptr
 	gtkWindowGetType                 func() uintptr
 	gtkAccessibleRoleGetType         func() uintptr
@@ -353,6 +392,7 @@ func loadGTK() error {
 		{&gApplicationRun, "g_application_run"},
 		{&gSignalConnectData, "g_signal_connect_data"},
 		{&gSignalHandlerDisconnect, "g_signal_handler_disconnect"},
+		{&gSignalStopEmission, "g_signal_stop_emission_by_name"},
 		{&gtkWidgetGetFrameClock, "gtk_widget_get_frame_clock"},
 		{&gObjectUnref, "g_object_unref"},
 		{&gObjectRefSink, "g_object_ref_sink"},
@@ -384,6 +424,7 @@ func loadGTK() error {
 		{&gtkWindowDestroy, "gtk_window_destroy"},
 		{&gtkWindowGetFocus, "gtk_window_get_focus"},
 		{&gtkWindowSetFocus, "gtk_window_set_focus"},
+		{&gtkWindowIsActive, "gtk_window_is_active"},
 		{&gtkHeaderBarNew, "gtk_header_bar_new"},
 		{&gtkHeaderBarPackStart, "gtk_header_bar_pack_start"},
 		{&gtkHeaderBarPackEnd, "gtk_header_bar_pack_end"},
@@ -407,6 +448,7 @@ func loadGTK() error {
 		{&gtkLabelSetXalign, "gtk_label_set_xalign"},
 		{&gtkLabelSetSelectable, "gtk_label_set_selectable"},
 		{&gtkLabelSetEllipsize, "gtk_label_set_ellipsize"},
+		{&gtkLabelSetWidthChars, "gtk_label_set_width_chars"},
 		{&gtkScrolledWindowNew, "gtk_scrolled_window_new"},
 		{&gtkScrolledWindowSetChild, "gtk_scrolled_window_set_child"},
 		{&gtkScrolledWindowSetPolicy, "gtk_scrolled_window_set_policy"},
@@ -440,10 +482,41 @@ func loadGTK() error {
 		{&gtkEntryNew, "gtk_entry_new"},
 		{&gtkEntrySetPlaceholderText, "gtk_entry_set_placeholder_text"},
 		{&gtkEntrySetActivatesDefault, "gtk_entry_set_activates_default"},
+		{&gtkEntrySetInputPurpose, "gtk_entry_set_input_purpose"},
+		{&gtkPasswordEntryNew, "gtk_password_entry_new"},
+		{&gtkTextSetInputHints, "gtk_text_set_input_hints"},
+		{&gtkTextSetPlaceholderText, "gtk_text_set_placeholder_text"},
+		{&gtkTextSetActivatesDefault, "gtk_text_set_activates_default"},
+		{&gtkEditableGetDelegate, "gtk_editable_get_delegate"},
+		{&gtkEditableInsertText, "gtk_editable_insert_text"},
 		{&gtkEntryGrabFocusWithoutSelecting, "gtk_entry_grab_focus_without_selecting"},
 		{&gtkEditableGetText, "gtk_editable_get_text"},
 		{&gtkEditableSetText, "gtk_editable_set_text"},
+		{&gtkEditableSetEditable, "gtk_editable_set_editable"},
 		{&gtkEditableSetWidthChars, "gtk_editable_set_width_chars"},
+		{&gtkWidgetHasFocus, "gtk_widget_has_focus"},
+		{&gtkWidgetSetOpacity, "gtk_widget_set_opacity"},
+		{&gtkWidgetGetColor, "gtk_widget_get_color"},
+		{&gtkWidgetCreatePangoLayout, "gtk_widget_create_pango_layout"},
+		{&gtkDrawingAreaNew, "gtk_drawing_area_new"},
+		{&gtkDrawingAreaSetDrawFunc, "gtk_drawing_area_set_draw_func"},
+		{&pangoLayoutSetWidth, "pango_layout_set_width"},
+		{&pangoLayoutSetEllipsize, "pango_layout_set_ellipsize"},
+		{&pangoLayoutGetPixelSize, "pango_layout_get_pixel_size"},
+		{&pangoCairoShowLayout, "pango_cairo_show_layout"},
+		{&cairoSetSourceRGBA, "cairo_set_source_rgba"},
+		{&cairoMoveTo, "cairo_move_to"},
+		{&gtkScaleNewWithRange, "gtk_scale_new_with_range"},
+		{&gtkScaleSetDrawValue, "gtk_scale_set_draw_value"},
+		{&gtkScaleSetDigits, "gtk_scale_set_digits"},
+		{&gtkRangeSetValue, "gtk_range_set_value"},
+		{&gtkRangeGetValue, "gtk_range_get_value"},
+		{&gtkRangeSetIncrements, "gtk_range_set_increments"},
+		{&gtkRangeSetRoundDigits, "gtk_range_set_round_digits"},
+		{&gtkProgressBarNew, "gtk_progress_bar_new"},
+		{&gtkProgressBarSetFraction, "gtk_progress_bar_set_fraction"},
+		{&gtkProgressBarPulse, "gtk_progress_bar_pulse"},
+		{&gtkProgressBarSetShowText, "gtk_progress_bar_set_show_text"},
 		{&gtkTextViewNew, "gtk_text_view_new"},
 		{&gtkTextViewGetBuffer, "gtk_text_view_get_buffer"},
 		{&gtkTextViewSetWrapMode, "gtk_text_view_set_wrap_mode"},
@@ -535,10 +608,12 @@ func loadGTK() error {
 		{&gtkCheckButtonSetActive, "gtk_check_button_set_active"},
 		{&gtkCheckButtonGetActive, "gtk_check_button_get_active"},
 		{&gtkCheckButtonSetGroup, "gtk_check_button_set_group"},
+		{&gtkToggleButtonNew, "gtk_toggle_button_new"},
 		{&gtkToggleButtonNewWithLabel, "gtk_toggle_button_new_with_label"},
 		{&gtkToggleButtonSetActive, "gtk_toggle_button_set_active"},
 		{&gtkToggleButtonGetActive, "gtk_toggle_button_get_active"},
 		{&gtkButtonSetLabel, "gtk_button_set_label"},
+		{&gtkButtonSetIconName, "gtk_button_set_icon_name"},
 		{&gtkCallbackActionNew, "gtk_callback_action_new"},
 		{&gtkWindowGetType, "gtk_window_get_type"},
 		{&gtkAccessibleRoleGetType, "gtk_accessible_role_get_type"},

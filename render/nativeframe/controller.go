@@ -303,35 +303,74 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
 		c.services.advertise(hello)
-		c.renderer.Capabilities = hello.Capabilities
+		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 	}
-	var sendHello func(*nativeui.Hello, bool)
-	sendHello = func(h *nativeui.Hello, canDowngrade bool) {
-		c.command(nativeui.Command{Kind: "hello", Hello: h}, func(reply nativeui.Reply, err error) {
-			if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
-				// Older Go runtimes reject unknown fields before handling the
-				// command. A lost or invalid reply can follow a successful hello.
-				if canDowngrade && len(h.Operations) > 0 && err != nil && err.Error() == "nativeui: invalid command" {
-					legacy := *h
-					legacy.Operations = nil
-					sendHello(&legacy, false)
-					return
-				}
-				failed(message)
-				return
-			}
-			c.connection = reply.Connection
-			c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
-				reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
-			c.open(root, nil, func(s *session) {
-				c.started = true
-				c.stack = []*session{s}
-				c.finish("")
-				ready()
-			}, func(message string) { failed("The first screen could not be shown: " + message) })
-		})
+	c.sendHello(hello, root, failed, ready)
+}
+
+// legacyDowngradableCapabilities are additive control capabilities that an
+// older Go runtime may reject during hello negotiation.
+var legacyDowngradableCapabilities = []nativeui.Capability{
+	nativeui.CapabilityNumberField,
+	nativeui.CapabilitySecureTextField,
+	nativeui.CapabilitySlider,
+	nativeui.CapabilityProgress,
+}
+
+func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
+	if reply.Error == nil || reply.Error.Code != "protocol" {
+		return false
 	}
-	sendHello(hello, true)
+	for _, capability := range legacyDowngradableCapabilities {
+		if _, advertised := hello.Capabilities[capability]; !advertised {
+			continue
+		}
+		if reply.Error.Message == fmt.Sprintf("nativeui: invalid capability %q", capability) {
+			delete(hello.Capabilities, capability)
+			delete(hello.Operations, capability)
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(string), ready func()) {
+	attempt := *hello
+	attempt.Capabilities = maps.Clone(hello.Capabilities)
+	if len(hello.Operations) > 0 {
+		attempt.Operations = maps.Clone(hello.Operations)
+		for capability, operations := range hello.Operations {
+			attempt.Operations[capability] = slices.Clone(operations)
+		}
+	}
+	c.command(nativeui.Command{Kind: "hello", Hello: &attempt}, func(reply nativeui.Reply, err error) {
+		// Retry only a decoding rejection. A lost or malformed reply can
+		// follow a successful hello.
+		if len(hello.Operations) > 0 && err != nil && err.Error() == "nativeui: invalid command" {
+			hello.Operations = nil
+			c.sendHello(hello, root, failed, ready)
+			return
+		}
+		if err == nil && omitLegacyCapability(hello, reply) {
+			c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+			c.sendHello(hello, root, failed, ready)
+			return
+		}
+		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
+			failed(message)
+			return
+		}
+		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+		c.connection = reply.Connection
+		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
+			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
+		c.open(root, nil, func(s *session) {
+			c.started = true
+			c.stack = []*session{s}
+			c.finish("")
+			ready()
+		}, func(message string) { failed("The first screen could not be shown: " + message) })
+	})
 }
 
 func (c *Controller) startFailed(message string) {

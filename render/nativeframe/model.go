@@ -247,6 +247,7 @@ type FieldView struct {
 	Required    bool
 	Disabled    bool
 	ReadOnly    bool
+	Number      *nativeui.NumberRange
 	Slider      nativeui.SliderRange
 	// Title marks a document's title field, drawn in a larger font.
 	Title bool
@@ -386,7 +387,12 @@ func mapForm(form nativeui.Form) *FormView {
 			Required: field.Required, Disabled: field.Disabled, ReadOnly: field.ReadOnly,
 			Title: view.Document && field.Style == "title", Detail: view.Document && field.Style == "detail"}
 		switch mapped.Kind {
-		case "text", "multiline", "toggle", "select", "date", "time", "number", nativeui.FieldSecureText:
+		case "text", "multiline", "toggle", "select", "date", "time", nativeui.FieldSecureText:
+		case "number":
+			if field.Number != nil {
+				bounds := *field.Number
+				mapped.Number = &bounds
+			}
 		case "slider":
 			if field.Slider != nil {
 				mapped.Slider = *field.Slider
