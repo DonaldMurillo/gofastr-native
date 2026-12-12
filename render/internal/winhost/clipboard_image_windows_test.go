@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"golang.org/x/sys/windows"
@@ -51,7 +52,7 @@ func TestClipboardPNGRead(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var calls []string
 			ownerErr := test.ownerErr
-			clipboard := pngClipboard{
+			clipboard := binaryClipboard{
 				checkOwner: func(uintptr) error { calls = append(calls, "owner"); return ownerErr },
 				open:       func(uintptr) bool { calls = append(calls, "open"); return !test.busy },
 				close:      func() { calls = append(calls, "close") },
@@ -61,7 +62,7 @@ func TestClipboardPNGRead(t *testing.T) {
 					if test.loss {
 						ownerErr = errClipboardOwner
 					}
-					block := allocClipboardPNG(test.data)
+					block := allocClipboardBytes(test.data)
 					if block == 0 {
 						t.Fatal("could not allocate a fixture block")
 					}
@@ -69,7 +70,7 @@ func TestClipboardPNGRead(t *testing.T) {
 					return block
 				},
 			}
-			result := clipboard.read(1)
+			result := clipboard.readPNG(1)
 			if result.Status != test.want || !slices.Equal(calls, test.calls) {
 				t.Fatalf("result %+v, calls %v", result, calls)
 			}
@@ -107,7 +108,7 @@ func TestClipboardPNGWrite(t *testing.T) {
 			var calls []string
 			var published uintptr
 			lost := false
-			clipboard := pngClipboard{
+			clipboard := binaryClipboard{
 				checkOwner: func(uintptr) error {
 					calls = append(calls, "owner")
 					switch {
@@ -131,12 +132,12 @@ func TestClipboardPNGWrite(t *testing.T) {
 			if test.invalid {
 				outgoing.Data = []byte("invalid")
 			}
-			result := clipboard.write(1, outgoing)
+			result := clipboard.writePNG(1, outgoing)
 			if result.Status == nativeui.EffectCompleted {
 				t.Cleanup(func() { globalFree.Call(published) })
-				replay := pngClipboard{checkOwner: func(uintptr) error { return nil }, open: func(uintptr) bool { return true },
+				replay := binaryClipboard{checkOwner: func(uintptr) error { return nil }, open: func(uintptr) bool { return true },
 					close: func() {}, available: func() bool { return true }, get: func() uintptr { return published }}
-				received := replay.read(1)
+				received := replay.readPNG(1)
 				if received.Status != nativeui.EffectCompleted || !bytes.Equal(received.Clipboard.Image.Data, image.Data) {
 					t.Fatalf("published block cannot be read: %+v", received)
 				}
@@ -153,7 +154,7 @@ func TestClipboardPNGWrite(t *testing.T) {
 	}
 }
 
-func TestClipboardPNGServicesWithHiddenOrDestroyedOwner(t *testing.T) {
+func TestBinaryClipboardServicesWithHiddenOrDestroyedOwner(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	class, _ := windows.UTF16PtrFromString("STATIC")
@@ -175,11 +176,18 @@ func TestClipboardPNGServicesWithHiddenOrDestroyedOwner(t *testing.T) {
 	if result := services.ReadClipboardImage(); result.Status != nativeui.EffectDenied || result.Clipboard != nil {
 		t.Fatalf("read with a background owner: %+v", result)
 	}
+	if result := services.ReadClipboardFiles(); result.Status != nativeui.EffectDenied || result.Clipboard != nil {
+		t.Fatalf("file read with a background owner: %+v", result)
+	}
 	if ok, _, err := destroy.Call(owner); ok == 0 {
 		t.Fatal(err)
 	}
 	owner = 0
 	if result := services.WriteClipboardImage(clipboardPNGFixture(t)); result.Status != nativeui.EffectUnsupported || result.Clipboard != nil {
 		t.Fatalf("write with a destroyed owner: %+v", result)
+	}
+	docs := []files.Document{{Name: "note.txt", MediaType: "text/plain", Data: []byte("note")}}
+	if result := services.WriteClipboardFiles(docs); result.Status != nativeui.EffectUnsupported || result.Clipboard != nil {
+		t.Fatalf("file write with a destroyed owner: %+v", result)
 	}
 }

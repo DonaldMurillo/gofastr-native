@@ -18,22 +18,28 @@ const shareFileLifetime = 15 * time.Minute
 // including when filename validation runs on a different host.
 func validShareFilenames(documents []files.Document) bool {
 	for _, document := range documents {
-		name := document.Name
-		if name == "" || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) ||
-			strings.ContainsAny(name, "/\\<>:\"|?*") || name != strings.Trim(name, " ") || strings.HasSuffix(name, ".") {
+		if !validShareFilename(document.Name) {
 			return false
 		}
-		base, _, _ := strings.Cut(name, ".")
-		base = strings.ToUpper(strings.TrimRight(base, " "))
-		switch base {
-		case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+	}
+	return true
+}
+
+func validShareFilename(name string) bool {
+	if name == "" || !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) ||
+		strings.ContainsAny(name, "/\\<>:\"|?*") || name != strings.Trim(name, " ") || strings.HasSuffix(name, ".") {
+		return false
+	}
+	base, _, _ := strings.Cut(name, ".")
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return false
+	}
+	if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
+		switch base[3:] {
+		case "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3":
 			return false
-		}
-		if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
-			switch base[3:] {
-			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3":
-				return false
-			}
 		}
 	}
 	return true

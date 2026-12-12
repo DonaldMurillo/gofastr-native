@@ -26,6 +26,7 @@ func TestWindowServiceActions(t *testing.T) {
 	defer w.destroy()
 	if services := w.DesktopServices(); services.ReadClipboard == nil || services.WriteClipboard == nil ||
 		services.ReadClipboardImage == nil || services.WriteClipboardImage == nil || services.OpenURL == nil ||
+		services.ReadClipboardFiles == nil || services.WriteClipboardFiles == nil ||
 		services.KeepAwake == nil || services.ReadDeviceInfo == nil || services.ReadDeviceBattery == nil || services.ReadDeviceLocale == nil {
 		t.Fatal("the Win32 window did not install the desktop services")
 	}

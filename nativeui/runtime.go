@@ -150,7 +150,7 @@ type runtimeAction struct {
 	response                   Response
 	failure                    *ActionError
 	serviceFailure             *ActionError
-	admittingImage             bool
+	admittingClipboard         bool
 	finished                   bool
 	settled                    bool
 	unknown                    bool
@@ -861,7 +861,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil || request.Passkey != nil ||
 		request.Speech != nil && (request.Speech.Policy == speech.RequireOnDevice || renderer == "uikit") ||
-		request.Clipboard != nil && request.Clipboard.Image != nil ||
+		withholdClipboard(request) ||
 		renderer == "appkit" && request.Share != nil) {
 		return nil
 	}
@@ -886,8 +886,8 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
 		return reply
 	}
-	if record.admittingImage {
-		reply.Error = commandFailure("pending", "The clipboard image is being admitted.")
+	if record.admittingClipboard {
+		reply.Error = commandFailure("pending", "The clipboard request is being admitted.")
 		return reply
 	}
 	if !record.settled && record.submitted != nil {
@@ -936,10 +936,10 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		session.appendRevision = command.Revision
 	}
 	record.settled = true
-	if service := record.response.Service; service != nil && service.Clipboard != nil && service.Clipboard.Image != nil {
-		record.admittingImage = true
+	if withholdClipboard(record.response.Service) {
+		record.admittingClipboard = true
 		defer func() {
-			record.admittingImage = false
+			record.admittingClipboard = false
 			if reply.Error != nil {
 				record.response.Service = nil
 				record.serviceFailure = reply.Error

@@ -1,8 +1,10 @@
 package winhost
 
 import (
+	"os"
 	"syscall"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -14,7 +16,18 @@ import (
 // synchronously supplies that window's HWND, or zero if it is unavailable.
 // post returns asynchronous outcomes to the controller's thread.
 func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.DesktopServices {
+	fileClipboard := windowsBinaryClipboard(cfHDrop)
 	services := nativeframe.DesktopServices{
+		ReadClipboardFiles: func() nativeui.ServiceResult {
+			outcome := clipboardFailure(errClipboardOwner)
+			withOwner(func(hwnd uintptr) { outcome = fileClipboard.readFiles(hwnd) })
+			return outcome
+		},
+		WriteClipboardFiles: func(documents []files.Document) nativeui.ServiceResult {
+			outcome := clipboardFailure(errClipboardOwner)
+			withOwner(func(hwnd uintptr) { outcome = fileClipboard.writeFiles(hwnd, os.TempDir(), documents) })
+			return outcome
+		},
 		ReadClipboard: func() nativeui.ServiceResult {
 			var text string
 			err := errClipboardOwner
@@ -49,15 +62,15 @@ func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.Desk
 		ReadDeviceLocale:  readDeviceLocaleSnapshot,
 	}
 	if format := clipboardPNGFormat(); format != 0 {
-		clipboard := windowsPNGClipboard(format)
+		clipboard := windowsBinaryClipboard(format)
 		services.ReadClipboardImage = func() nativeui.ServiceResult {
-			outcome := clipboardImageFailure(errClipboardOwner)
-			withOwner(func(hwnd uintptr) { outcome = clipboard.read(hwnd) })
+			outcome := clipboardFailure(errClipboardOwner)
+			withOwner(func(hwnd uintptr) { outcome = clipboard.readPNG(hwnd) })
 			return outcome
 		}
 		services.WriteClipboardImage = func(image sharing.ClipboardImage) nativeui.ServiceResult {
-			outcome := clipboardImageFailure(errClipboardOwner)
-			withOwner(func(hwnd uintptr) { outcome = clipboard.write(hwnd, image) })
+			outcome := clipboardFailure(errClipboardOwner)
+			withOwner(func(hwnd uintptr) { outcome = clipboard.writePNG(hwnd, image) })
 			return outcome
 		}
 	}
