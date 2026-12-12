@@ -670,6 +670,14 @@ struct MobileHelloNegotiation {
         Set(capabilities.compactMap { $0.value == "available" ? $0.key : nil })
     }
 
+    private mutating func removeOperations(_ rejected: Set<String>, for capability: String) -> Bool {
+        guard let existing = operations[capability] else { return false }
+        let remaining = existing.filter { !rejected.contains($0) }
+        guard remaining.count != existing.count else { return false }
+        operations[capability] = remaining.isEmpty ? nil : remaining
+        return true
+    }
+
     mutating func downgrade(commandError: String) -> Bool {
         guard commandError == "nativeui: invalid command", includeOperations else { return false }
         includeOperations = false
@@ -680,7 +688,19 @@ struct MobileHelloNegotiation {
         return true
     }
 
+    func retry(transportError: String? = nil, protocolError: String? = nil) -> Self? {
+        var next = self
+        if let error = transportError, next.downgrade(commandError: error) { return next }
+        if let message = protocolError, next.downgradeForErrorMessage(message) { return next }
+        return nil
+    }
+
     mutating func downgradeForErrorMessage(_ message: String) -> Bool {
+        if message == #"nativeui: invalid operation for capability "clipboard/v1""# ||
+            message == #"nativeui: invalid operations for capability "clipboard/v1""# ||
+            message.contains("read-image") || message.contains("write-image") {
+            return removeOperations(["read-image", "write-image"], for: "clipboard/v1")
+        }
         let prefix = "nativeui: invalid capability \""
         let suffix = "\""
         guard message.hasPrefix(prefix), message.hasSuffix(suffix) else { return false }

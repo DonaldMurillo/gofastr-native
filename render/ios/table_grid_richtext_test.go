@@ -218,7 +218,7 @@ func TestUIKitTableGridRichTextContracts(t *testing.T) {
 		"GofastrNative.swift": {
 			`"table/v1": "available"`, `"grid/v1": "available"`, `"rich-text/v1": "available"`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
-			`next.downgrade(commandError: error.localizedDescription)`, `next.downgradeForErrorMessage(message)`,
+			`negotiation.retry(transportError: error.localizedDescription)`, `negotiation.retry(protocolError: reply.error?.message)`,
 			`reply.acceptedCapabilities(negotiation)`, `routeCapabilities = capabilities`,
 			`if let grid = list.grid { buildGrid(list, grid: grid) }`,
 			`else if let tableModel = screen.table { buildTable(tableModel) }`,
