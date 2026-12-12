@@ -171,7 +171,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         viewport = new FrameLayout(this); shell.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
         tabs = row(); shell.addView(tabs); setContentView(shell); systemBars();
         viewport.addView(text("Opening app...", 18));
-        pendingRoute = state != null && state.containsKey("route") ? state.getString("route", "") : routeFrom(getIntent());
+        pendingRoute = launchRoute(state);
         lifecycle.execute(() -> {
             try {
                 BackendRuntime.acquire(backend,getFilesDir().getAbsolutePath()+"/app");
@@ -550,9 +550,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (services.isOAuthCallback(intent)) return;
-        setIntent(intent); String route=routeFrom(intent);
+        setIntent(intent); String route=launchRoute(null);
         if (incomingSharesEnabled()) captureIncomingShare(intent, null);
         if(!route.isEmpty()) { if(current!=null) navigate(route); else pendingRoute=route; }
+    }
+    private String launchRoute(Bundle state) {
+        Intent intent = getIntent();
+        if (intent != null && (intent.getBooleanExtra("gofastr.reminder", false) || intent.getBooleanExtra("gofastr.push", false))) {
+            // Drop the activity's copy, including RemoteInput clip data, even on restore.
+            setIntent(new Intent(Intent.ACTION_MAIN));
+            if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) intent = null;
+        }
+        return state != null && state.containsKey("route") ? state.getString("route", "") : routeFrom(intent);
     }
     private void captureIncomingShare(Intent intent, Bundle state) {
         if(intent==null)return;

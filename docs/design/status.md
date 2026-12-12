@@ -1078,9 +1078,11 @@ See [local reminders](../android.md#local-reminders).
 Native Android adds `inline-reply` and `badge-count` under `notifications/v1`.
 `AppEvents.SubscribeNotificationReplies` receives the reminder ID, action ID,
 registered route and bounded plain text on warm or cold entry. Android checks
-the reply against the active delivery and rejects oversized input. The custom
-count applies to one notification. Zero clears that count. Launcher and channel
-settings determine whether a number, a dot or no badge appears.
+the reply against the active delivery and records its token before queuing
+the event. A matched submission dismisses the notification even when the
+text is rejected. The custom count applies to one notification. Zero clears
+that count. Launcher and channel settings determine whether a number, a dot
+or no badge appears.
 
 Go checks cover `device/notifications` validation, `nativeui` capability
 gating, route registration, and settlement. Controlled JVM checks cover
@@ -1090,7 +1092,9 @@ action-route delivery, and `GofastrActivity.connect` legacy-hello fallback. They
 also verify that external body and action intents and taps from an older delivery
 cannot dismiss the current notification. Reply fixtures check explicit intent
 targets, API 24 and 31 flag behavior, warm and cold extraction, stale or altered
-actions, UTF-8 bounds, badge counts and explicit zero.
+actions, UTF-8 bounds, dismissal of rejected submissions, duplicate delivery
+during delayed cancellation, recreation before a route is saved, launches
+from history, badge counts and explicit zero.
 The native Android renderer compiles against the Android SDK and generated Go
 bindings. Android emulator runtime/service smoke, physical Android device
 scheduling and action-button taps, live warm and cold-launch inline replies,
