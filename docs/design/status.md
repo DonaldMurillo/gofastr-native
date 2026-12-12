@@ -1330,12 +1330,19 @@ escaping, real Gallery routes (`/gallery/table`, `/lists/grid`,
 `/gallery/rich-text`) through `nativeframe.Controller`, and legacy `hello`
 downgrade. Synthetic inspect profiles match the renderer declaration, and
 `GOOS=linux CGO_ENABLED=0` `go vet` and test binary compilation passed for both
-`amd64` and `arm64`. The GTK 4.18.6 keyboard regression test under Xvfb on
-Linux `amd64` covers Space selection in a table and a searchable grid, a grid
-selection rejected at the limit, focus after sort or refresh including a grid
-column change, and Enter and keypad Enter opening the selected table row.
-Interactive desktop runs on Wayland and X11, Orca screen-reader checks, and
-GTK runtime on Linux `arm64` are **NOT RUN**.
+`amd64` and `arm64`. The keyboard regression test covers Space selection in
+a table and a searchable grid, a grid selection rejected at the limit,
+and focus after sorting, refreshing or changing the column count. Enter
+and keypad Enter each open a detail screen without tabs. Back restores
+the sidebar, the active table tab and focus on the selected row.
+
+GTK 4.14.5 crashed when the stack removed a page while the sidebar still
+tracked it. The renderer now detaches the sidebar before replacing pages.
+All 12 `TestGTK*` tests passed under Xvfb with an isolated AT-SPI bus and
+`G_DEBUG=fatal-criticals` on Ubuntu 24.04 (GTK 4.14.5) and Debian trixie
+(GTK 4.18.6), each on `amd64` and under `arm64` emulation with Cairo.
+Interactive desktop runs on Wayland and X11, physical `arm64` hardware
+and Orca screen-reader checks are **NOT RUN**.
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
@@ -1390,7 +1397,8 @@ NOT RUN:
 - Orca and the accessibility tree. The accessible names are set but were
   not read back.
 - HiDPI scaling, dark style and high contrast.
-- GTK older than 4.18; the 4.12 minimum comes from the API docs.
+- The Notes walkthrough on GTK older than 4.18. The 4.12 minimum comes
+  from the API docs.
 
 Known gaps: no master-detail in a wide window; Back focuses the list's
 first row rather than the row that was open; no app icon, `.desktop` file
