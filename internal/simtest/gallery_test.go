@@ -77,6 +77,8 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 
 	// Start on Controls before tab restoration can select another demo.
 	run("unknown save", screen(gallery.Root), chromedp.Click(chromedp.CSS(`[data-gfw-row="unknown"] a`)),
+		chromedp.WaitVisible(chromedp.CSS(`[name="text"]`)),
+		setMobileField(`[name="text"]`, "Unsaved demo text"),
 		clickMobileAction("Save"), bodyHas("The save outcome is unknown"), clickMobileAction("Reset demo"),
 		presentationClosed(), waitForPath(gallery.Root, 10*time.Second), bodyHas("Demo reset. Nothing was saved."))
 
