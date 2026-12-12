@@ -769,10 +769,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         view.tintColor = MobileAppearance.accent
         view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
         applyChrome()
-        if let list = screen.list {
-            if let grid = list.grid { buildGrid(list, grid: grid) }
-            else { buildList(list) }
-        }
+        if let list = screen.list { buildListContent(list) }
         else if let tableModel = screen.table { buildTable(tableModel) }
         else if let form = screen.form { buildForm(form) }
         else if let preview = screen.filePreview { buildFilePreview(preview) }
@@ -878,6 +875,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         navigationItem.rightBarButtonItems = trailing
     }
 
+    private func buildListContent(_ list: MobileList) {
+        if let grid = list.grid { buildGrid(list, grid: grid) }
+        else { buildList(list) }
+    }
+
     private func buildList(_ list: MobileList) {
         let table = UITableView(frame: .zero, style: .insetGrouped)
         table.backgroundColor = .systemGroupedBackground
@@ -917,7 +919,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             let search = UISearchController(searchResultsController: nil)
             search.obscuresBackgroundDuringPresentation = false
             search.searchBar.placeholder = list.searchPlaceholder
-            search.searchBar.text = screen.values?[key]
+            search.searchBar.text = listQuery[key]
             search.searchBar.accessibilityIdentifier = "native.search"
             search.searchResultsUpdater = self
             navigationItem.searchController = search
@@ -978,7 +980,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             let search = UISearchController(searchResultsController: nil)
             search.obscuresBackgroundDuringPresentation = false
             search.searchBar.placeholder = list.searchPlaceholder
-            search.searchBar.text = screen.values?[key]
+            search.searchBar.text = listQuery[key]
             search.searchBar.accessibilityIdentifier = "native.search"
             search.searchResultsUpdater = self
             navigationItem.searchController = search
@@ -1036,11 +1038,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     @discardableResult
-    func openReadOnlyRefresh<T>(keeping content: KeyPath<MobileScreen, T?>,
+    func openReadOnlyRefresh<T>(keeping content: KeyPath<MobileScreen, T?>, values: [String: String] = [:],
                                 completion: @escaping (Result<MobileReply, Error>) -> Void) -> Bool {
         guard let source = instance else { return false }
         let current = revision
-        host.open(screen.route) { [weak self, host] result in
+        host.open(screen.route, values: values) { [weak self, host] result in
             guard let self, current == self.revision, self.instance == source else {
                 host.closeStale(result)
                 return
@@ -1284,38 +1286,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         showList()
         restoreListScroll(anchor)
         let queryValues = screen.list?.queryValues(values) ?? [:]
-        if instance != nil {
-            host.open(screen.route, values: queryValues) { [weak self] result in
-                guard let self else { return }
-                guard current == self.revision else {
-                    self.host.closeStale(result)
-                    return
-                }
-                self.listLoading = false
-                self.loadMore?.isEnabled = !self.busy
-                self.table?.refreshControl?.endRefreshing()
-                self.collectionGrid?.endRefreshing()
-                if case .success(let reply) = result, let error = reply.error { self.listReadFailed(error.message); return }
-                guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, model.list != nil else {
-                    self.listReadFailed("The list could not be refreshed. Retry this read; no action was repeated."); return
-                }
-                self.send("close") { _ in }
-                self.instance = reply.instance
-                self.screen = model
-                self.liveVersion = reply.dataVersion ?? model.live?.version
-                self.listNeedsRefresh = false
-                self.renderedMutationRevision = self.host.mutationRevision
-                self.listQuery = model.list?.refreshedValues(queryValues, authoritative: model.values) ?? [:]
-                self.selection.reconcile(model.list?.rows ?? [])
-                self.configureInputs()
-                self.applyChrome()
-                self.readMessage = model.live == nil ? nil : "Live updates"
-                self.showList()
-                self.restoreListScroll(anchor)
-                self.startWatch()
+        if openReadOnlyRefresh(keeping: \.list, values: queryValues, completion: { [weak self] result in
+            guard let self else { return }
+            self.listLoading = false
+            self.loadMore?.isEnabled = !self.busy
+            self.table?.refreshControl?.endRefreshing()
+            self.collectionGrid?.endRefreshing()
+            if case .success(let reply) = result, let error = reply.error { self.listReadFailed(error.message); return }
+            guard case .success(let reply) = result, let model = reply.screen, let list = model.list else {
+                self.listReadFailed("The list could not be refreshed. Retry this read; no action was repeated."); return
             }
-            return
-        }
+            self.send("close") { _ in }
+            self.instance = reply.instance
+            self.liveVersion = reply.dataVersion ?? model.live?.version
+            self.readMessage = model.live == nil ? nil : "Live updates"
+            self.applyRefreshedList(model, list: list, values: queryValues)
+            self.restoreListScroll(anchor)
+            self.startWatch()
+        }) { return }
         host.render(screen.route, values: queryValues) { [weak self] result in
             guard let self, current == self.revision else { return }
             self.listLoading = false
@@ -1324,21 +1312,44 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.collectionGrid?.endRefreshing()
             switch result {
             case .success(let response):
-                guard let model = response.screen, model.list != nil else { self.listReadFailed("The list could not be loaded."); return }
-                self.screen = model
+                guard let model = response.screen, let list = model.list else { self.listReadFailed("The list could not be loaded."); return }
                 self.liveVersion = model.live?.version
-                self.listNeedsRefresh = false
-                self.renderedMutationRevision = self.host.mutationRevision
-                self.listQuery = model.list?.refreshedValues(queryValues, authoritative: model.values) ?? [:]
-                self.selection.reconcile(model.list?.rows ?? [])
-                self.configureInputs()
-                self.applyChrome()
                 self.readMessage = nil
-                self.showList()
+                self.applyRefreshedList(model, list: list, values: queryValues)
                 self.restoreListScroll(anchor)
             case .failure(let error): self.listReadFailed(error.localizedDescription)
             }
         }
+    }
+
+    func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String]) {
+        let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
+        screen = model
+        listNeedsRefresh = false
+        renderedMutationRevision = host.mutationRevision
+        listQuery = list.refreshedValues(values, authoritative: model.values)
+        selection.reconcile(list.rows)
+        applyChrome()
+        if layoutChanged {
+            search?.searchResultsUpdater = nil
+            navigationItem.searchController = nil
+            search = nil
+            componentViews?.dispose()
+            componentViews = nil
+            status.removeFromSuperview()
+            inputs.removeAll()
+            fieldErrors.removeAll()
+            loadMore = nil
+            filterHeader = nil
+            table?.removeFromSuperview()
+            table = nil
+            collectionGrid?.removeFromSuperview()
+            collectionGrid = nil
+            buildListContent(list)
+        } else {
+            showList()
+        }
+        configureInputs()
     }
 
     private func listReadFailed(_ message: String) {

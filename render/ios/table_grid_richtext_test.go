@@ -580,6 +580,40 @@ enum GridOwnershipChecks {
         precondition(mounted != nil, "Grid must be mounted before removal")
         autoreleasepool { mounted?.removeFromSuperview() }
         wait("Removed grid retained its layout owner") { mounted == nil }
+        func listReply(_ layout: [String: Any], rows: Int) throws -> MobileReply {
+            var list = layout
+            list["rows"] = (0..<rows).map { index in
+                ["id": "item-\(index)", "title": "Item \(index)", "destination": ""]
+            }
+            return try JSONDecoder().decode(MobileReply.self, from: JSONSerialization.data(withJSONObject: [
+                "version": 1,
+                "instance": "list-source",
+                "screen": ["route": "/list", "title": "Items", "list": list],
+            ]))
+        }
+        let gridReply = try listReply(["grid": ["columns": 3]], rows: 3)
+        let flatReply = try listReply([:], rows: 129)
+        let listBackend = ReadBackend()
+        let listHost = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/list" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: listBackend.command))
+        let listController = NativeScreenController(gridReply.screen!, host: listHost, reply: gridReply)
+        listController.loadViewIfNeeded()
+        precondition(listController.view.subviews.contains { $0 is MobileCollectionGridView })
+        listController.applyRefreshedList(flatReply.screen!, list: flatReply.screen!.list!, values: [:])
+        let table = listController.view.subviews.compactMap { $0 as? UITableView }.first!
+        precondition(table.numberOfRows(inSection: 0) == 129, "Grid-to-list refresh must display all 129 rows")
+        precondition(!listController.view.subviews.contains { $0 is MobileCollectionGridView })
+        listController.applyRefreshedList(gridReply.screen!, list: gridReply.screen!.list!, values: [:])
+        precondition(table.superview == nil, "List-to-grid refresh must unmount the old table")
+        precondition(listController.view.subviews.contains { $0 is MobileCollectionGridView })
+        var listReplyDelivered = false
+        precondition(listController.openReadOnlyRefresh(keeping: \.list) { _ in listReplyDelivered = true })
+        wait("List refresh was not sent") { listBackend.isReading }
+        listBackend.release.signal()
+        wait("Different content from a grid refresh was not closed") { listBackend.retired.contains("refresh") }
+        precondition(listReplyDelivered && listController.view.subviews.contains { $0 is MobileCollectionGridView })
+
         for late in [false, true] {
             let backend = ReadBackend()
             let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/list" },
