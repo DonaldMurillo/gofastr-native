@@ -37,6 +37,7 @@ public final class Services {
     private final StreamFiles.Bridge fileBridge;
     private final MultiImport multiImport;
     private final DocumentScan documentScan;
+    private final PdfPrint pdfPrint;
     private StreamFiles stream;
     private AlertDialog streamDialog;
     private String streamId;
@@ -65,13 +66,14 @@ public final class Services {
         @Override public String cacheDirectory(){return host.getCacheDir().getAbsolutePath();}
         @Override public void runOnWorker(Runnable task){host.workers.execute(task);}
         @Override public void runOnMain(Runnable task){host.main.post(task);}
-    });this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host,host.workers,host.main::post);this.photoLibrary=new PhotoLibrary(host,host.workers);this.bookmarks=new DocumentBookmarks(host,fileBridge,host.workers);TransferProvider.clean(host);}
+    });this.documentScan=new DocumentScan(host,fileBridge,state);this.pdfPrint=new PdfPrint(host);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host,host.workers,host.main::post);this.photoLibrary=new PhotoLibrary(host,host.workers);this.bookmarks=new DocumentBookmarks(host,fileBridge,host.workers);TransferProvider.clean(host);PdfPrint.cleanTempFiles(host.getCacheDir());}
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
     boolean supportsDocumentBookmarks() { return fileBridge != null && DocumentBookmarks.available(host); }
     void fileSettled(String id) { multiImport.settled(id); }
+    void cancelPrint() { pdfPrint.cancel(); }
     boolean supportsOAuth() { return oauth.available(host); }
     boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
     void cancelOAuth() { oauth.cancel(); }
@@ -284,6 +286,7 @@ public final class Services {
                 String status = host.requestOrientation(request.getJSONObject("orientation").optString("operation"), orientationLease);
                 finish(outcome(status, "completed".equals(status) ? "App orientation request accepted." : ""));
             }
+            else if(request.has("print")) pdfPrint.start(request.optJSONObject("print"), admittedAction, owner, taskCallback(this::finish));
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
             else if(request.has("audio")) record(request.getJSONObject("audio"));
@@ -468,13 +471,13 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || bookmarks.cancel() || documentScan.cancel())return true;if(multiImport.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
-    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();multiImport.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;bluetoothLE.pause();bookmarks.pause();documentScan.pause();multiImport.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || bookmarks.cancel() || documentScan.cancel() || pdfPrint.cancel())return true;if(multiImport.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();pdfPrint.resume();multiImport.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
+    void pause(){foreground=false;bluetoothLE.pause();bookmarks.pause();documentScan.pause();pdfPrint.pause();multiImport.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
-    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);bookmarks.ownerLost(owner);documentScan.ownerLost(owner);multiImport.ownerLost(owner);}
+    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);bookmarks.ownerLost(owner);documentScan.ownerLost(owner);pdfPrint.ownerLost(owner);multiImport.ownerLost(owner);}
     void save(Bundle state){browser.save(state);documentScan.save(state);}
-    void dispose(){disposed=true;clipboard.dispose();brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();bookmarks.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();multiImport.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;clipboard.dispose();brightness.invalidate();documentScan.dispose();pdfPrint.dispose();bluetoothLE.dispose();bookmarks.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();multiImport.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;

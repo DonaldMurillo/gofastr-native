@@ -289,12 +289,7 @@ func TestAndroidFormControlsHelloDowngrade(t *testing.T) {
 import java.util.*;
 
 class FormControlsHelloChecks {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+`+androidHelloCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }

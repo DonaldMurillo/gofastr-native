@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -84,5 +85,49 @@ func TestPDFPreviewMatchesDocument(t *testing.T) {
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(new(FilePreview)) == nil {
 		t.Error("accepted a path or URL as a PDF source")
+	}
+}
+
+func TestAndroidPDFPreviewNegotiationAndScreen(t *testing.T) {
+	pdf := files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.4\n")}
+	app, err := New("/files/sample", Route{
+		Path: "/files/sample",
+		Screen: func(ctx context.Context, _ Request) (Screen, error) {
+			contract, ok := RendererContract(ctx)
+			if !ok || contract.Renderer != "android" {
+				t.Errorf("renderer contract = %+v, ok=%t", contract, ok)
+			}
+			preview := &FilePreview{
+				File: Attachment{ID: "sample", Name: pdf.Name, MediaType: pdf.MediaType, Size: len(pdf.Data), Destination: "/files/sample"},
+			}
+			if contract.Capabilities[CapabilityPDFPreview] == SupportAvailable {
+				doc := pdf
+				preview.PDF = &doc
+			}
+			return Screen{Title: "Attachment", FilePreview: preview}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := serviceCommand(t, t.Context(), runtime, Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityPDFPreview: SupportAvailable,
+		},
+	}})
+	if hello.Error != nil || hello.Contract == nil || hello.Contract.Capabilities[CapabilityPDFPreview] != SupportAvailable {
+		t.Fatalf("android pdf-preview hello: %+v", hello)
+	}
+	opened := serviceCommand(t, t.Context(), runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/files/sample"})
+	if opened.Error != nil || opened.Screen == nil || opened.Screen.FilePreview == nil || opened.Screen.FilePreview.PDF == nil ||
+		string(opened.Screen.FilePreview.PDF.Data) != "%PDF-1.4\n" {
+		t.Fatalf("android pdf preview screen: %+v", opened)
 	}
 }

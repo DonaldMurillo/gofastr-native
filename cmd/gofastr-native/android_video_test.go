@@ -51,13 +51,7 @@ func TestAndroidVideoHelloLegacyDowngrade(t *testing.T) {
 import java.util.*;
 
 class AndroidVideoHelloChecks {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class VideoPlayer { static final String CAPABILITY = "video/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+`+androidHelloCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -357,6 +351,12 @@ public class GofastrActivity extends Context {
     static class ComponentSlot { final Component component = new Component(); }
     static class Legacy { void suspend() {} }
     static class RevealedRow { void close() {} }
+    static class FormControls {
+        static class SecureTextControl {
+            boolean masked;
+            void remask() { masked = true; }
+        }
+    }
 
     class Frame {
         JSONObject screen = new JSONObject();
@@ -366,6 +366,7 @@ public class GofastrActivity extends Context {
         VideoPlayer video;
         boolean componentsVisible;
         final Map<String, ComponentSlot> components = new LinkedHashMap<>();
+        final Map<String, FormControls.SecureTextControl> secureControls = new LinkedHashMap<>();
 
         void reconcileVideo() {
 ` + videoReconcile + `
@@ -407,7 +408,10 @@ public class GofastrActivity extends Context {
                 "resumeComponents() did not start prepared autoPlay video");
 
         // Suspending the frame pauses and releases audio focus.
+        FormControls.SecureTextControl secret = new FormControls.SecureTextControl();
+        hiddenFrame.secureControls.put("password", secret);
         hiddenFrame.suspend();
+        check(secret.masked, "suspending a video frame left a secure field visible");
         check(!hiddenFrame.componentsVisible && VideoPlayer.STATE_PAUSED.equals(hiddenFrame.video.state())
                 && !hiddenMedia.playing && !hiddenFrame.video.hasAudioFocus() && audio.activeFocusCount == 0,
                 "suspend() did not pause active video");

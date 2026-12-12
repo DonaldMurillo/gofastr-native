@@ -91,6 +91,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private StatusBar statusBar;
     private final ScreenOrientation orientation = new ScreenOrientation(this);
     final KeepAwake keepAwake = new KeepAwake();
+    final PdfPreview.Coordinator pdfPreviews = new PdfPreview.Coordinator();
     final Appearance appearance = new Appearance(this);
     private final FormControls.Stylist formStylist = new FormControls.Stylist() {
         @Override public int dp(int size) { return GofastrActivity.this.dp(size); }
@@ -137,6 +138,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override public void onCreate(Bundle state) {
         setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
+        PdfPreview.cleanTempFiles(getCacheDir());
         statusBar = new StatusBar(getWindow(), this::dark);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
@@ -211,12 +213,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean savePhotos = PhotoLibrary.saveAvailable();
                 if (savePhotos) caps.put(PhotoLibrary.CAPABILITY, "available");
                 else if (!caps.containsKey(PhotoLibrary.CAPABILITY)) caps.put(PhotoLibrary.CAPABILITY, "unavailable");
+                caps.put("pdf-preview/v1", "available");
+                boolean printAvailable = PdfPrint.available(this);
+                caps.put("print/v1", printAvailable ? "available" : "unavailable");
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 List<String> photoOperations = PhotoLibrary.mergeOperations(
                         operations.get(PhotoLibrary.CAPABILITY), pickPhotos, savePhotos);
                 if (!photoOperations.isEmpty()) operations.put(PhotoLibrary.CAPABILITY, photoOperations);
+                if (printAvailable) operations.put("print/v1", Collections.singletonList("pdf"));
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations());
@@ -301,6 +307,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onStop() {
         appVisible = false;
         if (current != null) current.suspend();
+        pdfPreviews.closeActive();
         services.stopped();
         if (events != null) events.visibility(false);
         super.onStop();
@@ -384,7 +391,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         releaseOrientation();
         services.brightness.invalidate();
         if (events != null) events.motionVisibility(false);
-        stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
+        stopWatch(); pdfPreviews.closeActive(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
     }
@@ -417,8 +424,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(!found)return;
         privacyGeneration++;navigationPending=false;privacyLockPending=true;
         if(current!=null && current.retired) {
+            pdfPreviews.closeActive();
             services.cancelOAuth();
             services.cancelDocumentScan();
+            services.cancelPrint();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -470,6 +479,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onDestroy() {
         clipboardGeneration++;
         keepAwake.dispose();
+        pdfPreviews.closeActive();
         destroyed=true; stopWatch();
         statusBar.clearOverride();
         releaseOrientation();
@@ -552,6 +562,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, "progress/v1", message)) continue;
                 if (omitUnknownCapability(hello, "sectioned-list/v1", message)) continue;
                 if (omitUnknownCapability(hello, "list-reorder/v1", message)) continue;
+                if (omitUnknownCapability(hello, "pdf-preview/v1", message)) continue;
+                if (omitUnknownCapability(hello, "print/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -570,6 +582,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("progress/v1");
                     advertised.remove("sectioned-list/v1");
                     advertised.remove("list-reorder/v1");
+                    advertised.remove("pdf-preview/v1");
+                    advertised.remove("print/v1");
+                    hello.getJSONObject("operations").remove("print/v1");
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
@@ -587,6 +602,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("app-settings/v1");
             advertised.remove("sectioned-list/v1");
             advertised.remove("list-reorder/v1");
+            advertised.remove("pdf-preview/v1");
+            advertised.remove("print/v1");
             advertised.remove("background-jobs/v1");
             advertised.remove("table/v1");
             advertised.remove(VideoPlayer.CAPABILITY);
@@ -1402,19 +1419,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 @Override public void styleIcon(TextView view, String iconName, boolean disabled) { view.setCompoundDrawables(appearance.icon(iconName, disabled ? muted() : accent(), 22), null, null, null); }
             };
         }
-        void update() {
-            revealedRow=null;
-            if(progressControl!=null) progressControl.update(screen.optJSONObject("progress"));
-            syncSliderInteractivity();
-            JSONObject list=screen.optJSONObject("list"),table=screen.optJSONObject("table");
-            boolean keepTable=table!=null && list==null && screen.optString("text").isEmpty()
-                    && tableView!=null && rows.getChildCount()==1 && rows.getChildAt(0)==tableView.view();
-            if(list!=null && list.optJSONObject("grid")!=null) {
-                Grids.render(gridHost(),rows,list,values,selectionMode,gridState);
-                JSONObject paging=list.optJSONObject("paging");
-                if(paging!=null && !paging.optString("next").isEmpty())rows.addView(button(paging.optString("label"),"native.paging",v->{if(!interactionsAllowed(this))return;values.put(paging.optString("key"),paging.optString("next"));revision++;refresh(this);}));
-            } else if(!keepTable) {
-                gridState.clear();
+        private void renderList(JSONObject list) {
             SectionedLists.RenderResult rendered=listRenderer.render(rows,list,values,new SectionedLists.Host() {
                 @Override public boolean canAct(){return GofastrActivity.this.canAct(Frame.this);}
                 @Override public boolean selectionMode(){return selectionMode;}
@@ -1490,6 +1495,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             });
             if(rendered.restoredFocus!=null)retainedFocus=rendered.restoredFocus;
             else if(rendered.hadFocusInsideList)retainedFocus=null;
+        }
+        void update() {
+            revealedRow=null;
+            if(progressControl!=null) progressControl.update(screen.optJSONObject("progress"));
+            syncSliderInteractivity();
+            JSONObject list=screen.optJSONObject("list"),table=screen.optJSONObject("table");
+            boolean keepTable=table!=null && list==null && screen.optString("text").isEmpty()
+                    && tableView!=null && rows.getChildCount()==1 && rows.getChildAt(0)==tableView.view();
+            if(list!=null && list.optJSONObject("grid")!=null) {
+                Grids.render(gridHost(),rows,list,values,selectionMode,gridState);
+                JSONObject paging=list.optJSONObject("paging");
+                if(paging!=null && !paging.optString("next").isEmpty())rows.addView(button(paging.optString("label"),"native.paging",v->{if(!interactionsAllowed(this))return;values.put(paging.optString("key"),paging.optString("next"));revision++;refresh(this);}));
+            } else {
+                gridState.clear();
+                if(!keepTable) renderList(list);
             }
             if(table!=null) {
                 if(tableView==null) tableView=new Tables(GofastrActivity.this);
