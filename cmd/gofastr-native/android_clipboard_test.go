@@ -82,6 +82,10 @@ func TestAndroidClipboardOnJVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	text, err := renderandroid.Sources.ReadFile("ClipboardText.java")
+	if err != nil {
+		t.Fatal(err)
+	}
 	bounded, err := renderandroid.Sources.ReadFile("Bounded.java")
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +95,11 @@ func TestAndroidClipboardOnJVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	imports := androidJavaSection(t, string(access), "import java.io.ByteArrayOutputStream;", "/**")
+	imports += androidJavaSection(t, string(text), "import java.nio.CharBuffer;", "/**")
+	_, textClass, found := strings.Cut(string(text), "final class ClipboardText")
+	if !found {
+		t.Fatal("text clipboard adapter missing")
+	}
 	_, class, found := strings.Cut(string(access), "final class ClipboardAccess")
 	if !found {
 		t.Fatal("clipboard adapter missing")
@@ -100,7 +109,7 @@ func TestAndroidClipboardOnJVM(t *testing.T) {
 		t.Fatal("bounded reader missing")
 	}
 	owner := androidJavaSection(t, string(activity), "    private boolean clipboardWindowFocused(", "    private void mutate(")
-	injected := "    static final class Bounded" + boundedClass + "\n    static final class ClipboardAccess" + class + owner
+	injected := "    static final class Bounded" + boundedClass + "\n    static final class ClipboardText" + textClass + "\n    static final class ClipboardAccess" + class + owner
 	source := strings.Replace(string(fixture), "    // Production clipboard adapter and ownership checks", injected, 1)
 	runAndroidJavaFixture(t, "AndroidClipboardFixture", imports+source)
 }

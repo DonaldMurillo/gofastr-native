@@ -87,6 +87,18 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		reply.Error = commandFailure("unsupported", "Photo selection is unavailable in this renderer.")
 		return
 	}
+	if definition.FolderPick != nil {
+		if session.contract.OperationSupport(CapabilityFiles, FileFolderImportOperation) != SupportAvailable {
+			reply.Response.Files = nil
+			reply.Error = commandFailure("unsupported", "Folder import is unavailable in this renderer.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Response.Files = nil
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to import a folder.")
+			return
+		}
+	}
 	if support != SupportAvailable && support != SupportFallback {
 		reply.Response.Files = nil
 		message := "File access is unavailable in this renderer."
@@ -113,6 +125,8 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 	} else if scan := definition.DocumentScan; scan != nil {
 		session.files.transfer = filebridge.ClaimImport(identifier, scan.MaxBytes, scan.Accept)
 	} else if pick := definition.MultiPick; pick != nil {
+		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+	} else if pick := definition.FolderPick; pick != nil {
 		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
 	} else if export := definition.StreamExport; export != nil {
 		session.files.transfer = filebridge.ClaimExport(identifier, export.Open)
@@ -298,7 +312,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 				return reply
 			}
 		}
-		if outcome.Status == EffectCompleted && pending.definition.MultiPick != nil {
+		if outcome.Status == EffectCompleted && pending.definition.multiStreamImport() {
 			outcome.Handles = pending.transfer.BorrowMultiImport()
 			if len(outcome.Handles) == 0 {
 				reply.Error = commandFailure("validation", "The import did not finish reading the selected files.")

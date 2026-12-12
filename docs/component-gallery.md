@@ -51,9 +51,9 @@ On Win32, run `gofastr-native run --platform windows --renderer native
 draft in new window**. Enter text in the second window and close it with
 **Keep draft**. Use the same button to reopen the draft.
 
-Open **Device → Text recognition** in Windows GPU and choose **Recognize text**
-to read the bundled image with the local Windows recognizer. The action appears
-when Windows has a recognizer for a profile language.
+Open **Device → Text recognition** in Win32 or Windows GPU and choose
+**Recognize text** to read the bundled image with the local Windows recognizer.
+The action appears when Windows has a recognizer for a profile language.
 
 On native Android built with `--android-document-scan`, open **Device → Scan
 document** and choose **Scan first page** to capture up to four camera pages
@@ -74,13 +74,13 @@ The root has four tabs.
 | Route | Shows | Requires |
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
-| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (Android, Win32 and Windows GPU) |
-| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (Android, Win32 and Windows GPU) |
-| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (Android, Win32, and Windows GPU) |
-| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (Win32, Windows GPU, and native Android) |
+| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (native Android, Win32, Windows GPU, and WebView) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (native Android, Win32, Windows GPU, and WebView) |
+| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (native Android, Win32, Windows GPU, and WebView) |
+| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (native Android, Win32, Windows GPU, and WebView) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
-| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (Android, Win32 and Windows GPU) |
-| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (Android, Win32 and Windows GPU) |
+| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (native Android, Win32, Windows GPU, and WebView) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (native Android, Win32, Windows GPU, and WebView) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
@@ -123,11 +123,12 @@ row's **Actions for Review budget** menu. On native Android, swipe left on
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
-`/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
-`/gallery/slider`, `/lists/sections`, `/gallery/progress`, `/lists/reorder` and
-`/gallery/table` are refused for privacy, clipboard, sharing, number fields,
-sliders, sectioned lists, progress, list reordering and tables.
-`TestInspectGalleryUnderSyntheticProfiles` checks this.
+`/device/protected`, `/device/clipboard`, `/device/share-text`, `/lists/sections`,
+`/lists/reorder` and `/gallery/table` are refused for privacy, clipboard,
+sharing, sectioned lists, list reordering and tables, while `/gallery/number`,
+`/gallery/slider`, `/gallery/secure-text`, `/gallery/progress` and
+`/gallery/rich-text` open. `TestInspectGalleryUnderSyntheticProfiles` checks
+this.
 
 ## Tests
 

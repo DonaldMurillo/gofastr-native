@@ -2,14 +2,12 @@ package dev.gofastr.nativeui;
 
 import android.content.ClipData;
 import android.content.ClipDescription;
-import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
-import android.os.Build;
 import android.util.Base64;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -18,9 +16,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.CharBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -28,12 +23,10 @@ import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.zip.CRC32;
 
 /** Explicit clipboard operations. Discovery only checks for the system service. */
 final class ClipboardAccess {
-    private static final int MAX_TEXT_BYTES = 64 << 10; // sharing.MaxTextBytes
     private static final int MAX_IMAGE_BYTES = 1 << 20; // sharing.MaxImageBytes
     private static final int MAX_IMAGE_DIMENSION = 2048; // sharing.MaxImageDimension
     private static final int MAX_SOURCE_IMAGE_BYTES = 4 << 20;
@@ -52,7 +45,7 @@ final class ClipboardAccess {
     private static final int FOURCC_ANMF = ('A' << 24) | ('N' << 16) | ('M' << 8) | 'F';
 
     private final Context context;
-    private final ClipboardManager manager;
+    private final ClipboardText textClipboard;
     private final Executor workers;
     private final Executor main;
     private File stagedImage;
@@ -78,13 +71,13 @@ final class ClipboardAccess {
 
     ClipboardAccess(Context context, Executor workers, Executor main) {
         this.context = context;
-        this.manager = context.getSystemService(ClipboardManager.class);
+        this.textClipboard = new ClipboardText(context);
         this.workers = workers;
         this.main = main;
     }
 
     List<String> operations() {
-        return manager == null ? Collections.emptyList() : Arrays.asList(READ, WRITE, READ_IMAGE, WRITE_IMAGE);
+        return textClipboard.manager == null ? Collections.emptyList() : Arrays.asList(READ, WRITE, READ_IMAGE, WRITE_IMAGE);
     }
 
     static boolean isRead(JSONObject service) {
@@ -105,13 +98,13 @@ final class ClipboardAccess {
     void perform(JSONObject request, Owner owner, Consumer<JSONObject> done) {
         switch (request.optString("operation")) {
             case READ:
-                if (disposed || owner == null || !owner.ownsWindow()) { done.accept(cancelled()); return; }
-                JSONObject result = access(this::readText);
-                done.accept(owner.ownsWindow() ? result : cancelled());
+                done.accept(textClipboard.perform(request, disposed || owner == null ? null : owner::ownsWindow));
                 return;
             case "":
             case WRITE:
-                done.accept(access(() -> writeText(request.optString("text"))));
+                JSONObject result = textClipboard.perform(request, null);
+                if ("completed".equals(result.optString("status"))) releaseStagedImage();
+                done.accept(result);
                 return;
             case READ_IMAGE:
                 readImage(owner, done);
@@ -129,60 +122,18 @@ final class ClipboardAccess {
         releaseStagedImage();
     }
 
-    private JSONObject access(Supplier<JSONObject> operation) {
-        if (manager == null) return Services.outcome("unsupported", "The clipboard is unavailable.");
-        try {
-            return operation.get();
-        } catch (SecurityException e) {
-            return Services.outcome("denied", "Clipboard access was denied.");
-        } catch (RuntimeException e) {
-            // Clipboard data may appear in an exception. Report only a fixed message.
-            return Services.outcome("failed", "The clipboard operation failed.");
-        }
-    }
-
-    private JSONObject readText() {
-        ClipData clip = manager.getPrimaryClip();
-        if (clip == null || clip.getItemCount() != 1 || !clip.getDescription().hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)) {
-            return noText();
-        }
-        ClipData.Item item = clip.getItemAt(0);
-        if (item.getUri() != null || item.getIntent() != null) return noText();
-        CharSequence value = item.getText();
-        if (value == null) return noText();
-        // Bound the UTF-16 input before copying it or allocating the UTF-8 buffer.
-        if (value.length() > MAX_TEXT_BYTES) return oversized();
-        String text = value.toString();
-        if (text.indexOf('\0') >= 0) return invalidText();
-        try {
-            if (StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(text)).remaining() > MAX_TEXT_BYTES) {
-                return oversized();
-            }
-        } catch (CharacterCodingException e) {
-            return invalidText();
-        }
-        return JSON.object("status", "completed", "clipboard", JSON.object("text", text));
-    }
-
-    private JSONObject writeText(String text) {
-        if (text.isEmpty() && Build.VERSION.SDK_INT >= 28) manager.clearPrimaryClip();
-        else manager.setPrimaryClip(ClipData.newPlainText("", text));
-        releaseStagedImage();
-        return Services.outcome("completed", text.isEmpty() ? "Clipboard cleared." : "Copied to clipboard.");
-    }
-
     private void readImage(Owner owner, Consumer<JSONObject> done) {
         if (disposed || owner == null || !owner.ownsWindow()) {
             done.accept(cancelledForOperation(READ_IMAGE));
             return;
         }
-        if (manager == null) {
+        if (textClipboard.manager == null) {
             done.accept(Services.outcome("unsupported", "The clipboard is unavailable."));
             return;
         }
         ClipData clip;
         try {
-            clip = manager.getPrimaryClip();
+            clip = textClipboard.manager.getPrimaryClip();
         } catch (SecurityException e) {
             done.accept(Services.outcome("denied", "Clipboard access was denied."));
             return;
@@ -275,7 +226,7 @@ final class ClipboardAccess {
             done.accept(cancelledForOperation(WRITE_IMAGE));
             return;
         }
-        if (manager == null) {
+        if (textClipboard.manager == null) {
             done.accept(Services.outcome("unsupported", "The clipboard is unavailable."));
             return;
         }
@@ -319,11 +270,11 @@ final class ClipboardAccess {
                             if (!disposed) done.accept(cancelledForOperation(WRITE_IMAGE));
                             return;
                         }
-                        JSONObject outcome = access(() -> {
+                        JSONObject outcome = textClipboard.access(() -> {
                             ContentResolver resolver = context.getContentResolver();
                             if (resolver == null) return writeImageFailed();
                             ClipData clip = ClipData.newUri(resolver, "Image", uri);
-                            manager.setPrimaryClip(clip);
+                            textClipboard.manager.setPrimaryClip(clip);
                             replaceStagedImage(candidate);
                             return Services.outcome("completed", "Copied the PNG image to the clipboard.");
                         });
@@ -583,10 +534,6 @@ final class ClipboardAccess {
         byte[] toByteArray() { return buffer.toByteArray(); }
     }
 
-    static JSONObject cancelled() {
-        return Services.outcome("cancelled", "Clipboard read cancelled.");
-    }
-
     static JSONObject cancelled(JSONObject service) {
         return cancelledForOperation(clipboardOperation(service));
     }
@@ -594,19 +541,7 @@ final class ClipboardAccess {
     private static JSONObject cancelledForOperation(String operation) {
         if (WRITE_IMAGE.equals(operation)) return Services.outcome("cancelled", "Clipboard image write cancelled.");
         if (READ_IMAGE.equals(operation)) return Services.outcome("cancelled", "Clipboard image read cancelled.");
-        return cancelled();
-    }
-
-    private static JSONObject noText() {
-        return Services.outcome("failed", "The clipboard does not contain one plain-text item.");
-    }
-
-    private static JSONObject invalidText() {
-        return Services.outcome("failed", "The clipboard contains invalid text.");
-    }
-
-    private static JSONObject oversized() {
-        return Services.outcome("failed", "Clipboard text exceeds 64 KiB.");
+        return ClipboardText.cancelled();
     }
 
     private static JSONObject noImage() {

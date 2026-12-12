@@ -110,8 +110,8 @@ func (event TraceEvent) Clone() TraceEvent {
 	return event
 }
 
-var traceKinds = map[string]bool{"hello": true, "open": true, "close": true, "disconnect": true, "ack": true, "lock": true, "checkpoint": true, "leave": true, "action": true,
-	"respond": true, "file-result": true, "service-result": true, "complete": true, "watch": true, "render-media": true}
+var traceKinds = map[string]bool{"hello": true, "open": true, "open-collection": true, "close": true, "disconnect": true, "ack": true, "lock": true, "checkpoint": true, "leave": true, "action": true,
+	"respond": true, "file-result": true, "service-result": true, "complete": true, "watch": true, "render-media": true, "render-screen": true}
 
 var traceCodes = map[string]bool{"protocol": true, "busy": true, "expired": true, "unsupported": true, "pending": true, "superseded": true, "stale": true,
 	"invalid_request": true, "internal": true, "unknown": true, "conflict": true, "validation": true, "not_found": true, "forbidden": true, "draft": true,

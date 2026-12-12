@@ -190,11 +190,16 @@ type Controller struct {
 	fileDrop       bool
 	servicePending bool
 	ocr            *textRecognition
+	speech         *speechPlayback
 	services       DesktopServices
 	status         string
 	started        bool
 	failed         string
 	wide           bool
+
+	keepAwakeOwner       *session
+	cancelKeepAwakeRetry func() // a screen left while the host request was still active
+
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
@@ -226,9 +231,10 @@ type Controller struct {
 
 	// The workers write appStarted and connected. Shutdown reads them after
 	// calls.Wait, even if the UI thread has stopped accepting replies.
-	appStarted bool
-	connected  string
-	shutdown   bool
+	appStarted   bool
+	connected    string
+	shutdown     bool
+	windowHidden bool
 	// calls counts backend calls scheduled and not yet returned, so
 	// Shutdown never stops the app under an accepted action.
 	calls sync.WaitGroup
@@ -254,11 +260,10 @@ func NewController(renderer Renderer, app App, surface Surface, run Runner) *Con
 func (c *Controller) Start(dataDir string) {
 	c.begin("Starting…")
 	c.run(func() func() {
-		err := c.app.Start(dataDir)
-		if err == nil {
-			c.appStarted = true
-		}
-		if err != nil {
+		// If Start panics, Stop can release resources acquired before the panic.
+		c.appStarted = true
+		if err := c.app.Start(dataDir); err != nil {
+			c.appStarted = false
 			return func() { c.startFailed("The app could not start: " + err.Error()) }
 		}
 		root := c.app.Root()
@@ -289,6 +294,9 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 		}
 		if c.renderer.MultiFilePick {
 			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileMultiImportOperation)
+		}
+		if c.renderer.FolderPick {
+			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileFolderImportOperation)
 		}
 	}
 	if surface, ok := c.surface.(ServiceSurface); ok {
@@ -327,12 +335,16 @@ func (c *Controller) Started() bool { return c.started }
 // connection. Only a controller that started the app runs Stop. Call it
 // after Close lets the window go.
 func (c *Controller) Shutdown() error {
+	c.ReleaseKeepAwake()
 	if c.shutdown {
 		return nil
 	}
 	c.shutdown = true
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
+	}
+	if c.speech != nil {
+		c.closeSession(c.speech.owner)
 	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
@@ -397,7 +409,9 @@ func (c *Controller) Frame(wide bool) Frame {
 		// The window has room for more or fewer screens: the list on
 		// view may be another one.
 		c.wide = wide
+		c.syncKeepAwake()
 		c.updateLive()
+		c.cancelSpeechIfInactive()
 	}
 	frame := Frame{Title: c.app.Name, ActiveTab: -1, Busy: c.busy}
 	if len(c.stack) == 0 {
@@ -595,6 +609,9 @@ func (c *Controller) OpenRow(level, index int) {
 				}
 			}
 		}
+		if c.speech != nil && (c.sheetAt < 0 || level >= c.sheetAt) {
+			c.CancelSpeech()
+		}
 		return
 	}
 	if c.sheetAt >= 0 && level < c.sheetAt {
@@ -636,6 +653,9 @@ func (c *Controller) OpenTab(index int) {
 	}
 	if c.busy {
 		c.waiting = func() { c.OpenTab(index) }
+		if c.speech != nil && c.sheetAt < 0 {
+			c.CancelSpeech()
+		}
 		return
 	}
 	if c.sheetAt >= 0 {
@@ -661,7 +681,15 @@ func (c *Controller) OpenTab(index int) {
 
 // Back leaves the top screen and shows the one below it, read again.
 func (c *Controller) Back() {
-	if c.busy || len(c.stack) < 2 || len(c.stack)-1 == c.sheetAt {
+	if len(c.stack) < 2 || len(c.stack)-1 == c.sheetAt {
+		return
+	}
+	if c.speech != nil {
+		c.waiting = func() { c.Back() }
+		c.CancelSpeech()
+		return
+	}
+	if c.busy {
 		return
 	}
 	top := c.stack[len(c.stack)-1]
@@ -688,6 +716,11 @@ func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
+		return
+	}
+	if c.speech != nil {
+		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
+		c.CancelSpeech()
 		return
 	}
 	if c.filePending || c.servicePending || c.asking {
@@ -1035,7 +1068,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 					drop(reply.FileID, *file, answer)
 				})
 				return
-			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil:
+			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil || file.FolderPick != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
 						surface.StreamFile(reply.FileID, *file, answer)
@@ -1187,6 +1220,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 				}
 				c.sheetAt = len(c.stack)
 				c.stack = append(c.stack, fresh)
+				c.cancelSpeechIfInactive()
 				c.finish(announced)
 			}, c.openFailed)
 			return
@@ -1344,7 +1378,20 @@ func (c *Controller) endSheet(then func()) {
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
 func (c *Controller) CloseSheet() {
-	if c.busy || c.sheetAt < 0 {
+	if c.sheetAt < 0 {
+		return
+	}
+	if c.ocr != nil {
+		c.waiting = c.CloseSheet
+		c.CancelTextRecognition()
+		return
+	}
+	if c.speech != nil {
+		c.waiting = c.CloseSheet
+		c.CancelSpeech()
+		return
+	}
+	if c.busy {
 		return
 	}
 	c.endSheet(c.changed)
@@ -1443,6 +1490,9 @@ func (c *Controller) requery(s *session) {
 // that are still there. The screen above, opened from one of fresh's
 // rows, finds its row again.
 func (c *Controller) adopt(old, fresh *session) {
+	if c.keepAwakeOwner == old {
+		c.keepAwakeOwner = fresh
+	}
 	fresh.row, fresh.destination, fresh.rowID, fresh.listKey = old.row, old.destination, old.rowID, old.listKey
 	if rowIndex(fresh.screen.List, old.selectedID) >= 0 {
 		fresh.selectedID = old.selectedID
@@ -1766,9 +1816,16 @@ func (c *Controller) closeSession(s *session) {
 	}
 	s.closed = true
 	s.secure = nil
+	if c.keepAwakeOwner == s {
+		c.ReleaseKeepAwake()
+	}
 	if c.ocr != nil && c.ocr.owner == s {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()
+	}
+	if c.speech != nil && c.speech.owner == s {
+		c.busy, c.servicePending = false, false
+		c.stopSpeech()
 	}
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})
@@ -1821,14 +1878,16 @@ func (c *Controller) command(command nativeui.Command, done func(nativeui.Reply,
 			c.turn.Wait()
 		}
 		c.order.Unlock()
+		defer func() {
+			c.order.Lock()
+			c.serving++
+			c.turn.Broadcast()
+			c.order.Unlock()
+		}()
 		reply, err := call(c.app, command)
 		if command.Kind == "hello" && err == nil && reply.Error == nil {
 			c.connected = reply.Connection
 		}
-		c.order.Lock()
-		c.serving++
-		c.turn.Broadcast()
-		c.order.Unlock()
 		return func() { done(reply, err) }
 	})
 }

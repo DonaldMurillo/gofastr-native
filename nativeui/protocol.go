@@ -191,6 +191,10 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: document scanning requires streamed files")
 	}
+	if contract.OperationSupport(CapabilityFiles, FileFolderImportOperation) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: folder import requires streamed files")
+	}
 	if err := contract.Check([]Requirement{{Capability: CapabilityNavigation}, {Capability: CapabilityEditor}}); err != nil {
 		return Contract{}, err
 	}
@@ -286,10 +290,11 @@ type EffectReceipt struct {
 
 // knownRenderer names the compiled renderers that speak this protocol:
 // UIKit on iOS, Android, the WebView host, AppKit on macOS, Win32 on
-// Windows, GTK on Linux and the GPU desktop window (render/desktop).
+// Windows, GTK on Linux, the GPU desktop window (render/desktop) and the
+// terminal renderer (render/tui).
 func knownRenderer(renderer string) bool {
 	switch renderer {
-	case "uikit", "android", "webview", "appkit", "win32", "gtk", "gpu":
+	case "uikit", "android", "webview", "appkit", "win32", "gtk", "gpu", "tui":
 		return true
 	}
 	return false

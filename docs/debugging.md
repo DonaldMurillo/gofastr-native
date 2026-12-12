@@ -198,12 +198,19 @@ The profiles are assumptions taken from renderer source, not device measurements
 |---|---|---|
 | `uikit` | uikit | Core UIKit screens and built-in services such as device and network snapshots, AR availability, text-to-speech, contacts, notifications, and purchases. Assumes iOS 16+ without opt-ins, camera or extensions. |
 | `android` | android | Core Android screens and built-in services such as device info, clipboard, repeating reminders and calendar `edit`. Assumes no opt-ins, optional providers or extensions. |
-| `webview` | webview | Navigation, editor, drafts, announcement, presentation and live reads. Sheets, share and files as fallback. Assumes the bundled file adapter, with no services host or optional browser APIs. |
+| `webview` | webview | Navigation, editor, drafts, announcements, presentations, live reads, shared form controls, progress, rich text, tables, grids, sectioned lists and list reordering. Sheets, share and files as fallback. Assumes the bundled file adapter with no services host or optional browser APIs. |
+| `android-webview` | webview | The WebView profile plus Android network status, device snapshots, contact picking, reminders, text clipboard and sharing, URL handoff, Custom Tabs and app settings. Assumes a trusted Android WebView on API 29 or later with handlers and network status enabled. |
 | `minimal` | webview | navigation and editor only. |
 | `appkit` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and bounded files. |
-| `win32` | win32 | Navigation, editor, drafts, announcement, presentation, sheets, live, number fields, sliders, file dialogs, clipboard `read` and `write`, external URL `open`, text sharing, and PDF printing with the Windows print and PDF APIs. |
+| `win32` | win32 | Shared Windows desktop capabilities and secondary windows. |
 | `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. The GPU profile uses the capabilities common to its desktop hosts. |
-| `windows-gpu` | gpu | The common GPU capabilities plus number fields, sliders, clipboard `read` and `write`, external URL `open`, text sharing, OCR `recognize` with an installed Windows recognizer, and PDF printing with the Windows print and PDF APIs. |
+| `windows-gpu` | gpu | The common GPU capabilities plus shared Windows desktop capabilities. |
+
+Both Windows profiles assume shared form and collection controls, native file
+dialogs and shell drops, streaming and batch file or folder import, clipboard
+text and images, external URL handoff, text and file sharing, device snapshots,
+network status, keep-awake, OCR with an installed recognizer, SAPI5 speech
+with an installed voice, and PDF printing with the Windows print and PDF APIs.
 
 `--profile all`, the default, runs every profile.
 

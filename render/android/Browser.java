@@ -92,7 +92,7 @@ final class Browser {
     void open(JSONObject request, Consumer<JSONObject> callback) {
         URI url = parse(request.optString("url"), request.optString("dismissLabel"));
         if (url == null) {
-            callback.accept(Services.outcome("failed", "The web URL or browser options are invalid."));
+            callback.accept(JSON.object("status", "failed", "message", "The web URL or browser options are invalid."));
             return;
         }
         openTab(url, callback);
@@ -100,7 +100,7 @@ final class Browser {
 
     void openTab(URI url, Consumer<JSONObject> callback) {
         if (settlement != null || nextCode == Integer.MAX_VALUE) {
-            callback.accept(Services.outcome("failed", "The in-app browser could not open."));
+            callback.accept(JSON.object("status", "failed", "message", "The in-app browser could not open."));
             return;
         }
 
@@ -108,11 +108,11 @@ final class Browser {
         ActivityInfo activity;
         try { activity = provider(host, intent); }
         catch (SecurityException e) {
-            callback.accept(Services.outcome("failed", "Android blocked Custom Tabs discovery."));
+            callback.accept(JSON.object("status", "failed", "message", "Android blocked Custom Tabs discovery."));
             return;
         }
         if (activity == null) {
-            callback.accept(Services.outcome("unsupported", "No browser with Custom Tabs is available."));
+            callback.accept(JSON.object("status", "unsupported", "message", "No browser with Custom Tabs is available."));
             return;
         }
         intent.setClassName(activity.packageName, activity.name);
@@ -128,10 +128,10 @@ final class Browser {
             host.startActivityForResult(intent, activeCode);
         } catch (ActivityNotFoundException e) {
             clear();
-            callback.accept(Services.outcome("unsupported", "The Custom Tabs provider is no longer available."));
+            callback.accept(JSON.object("status", "unsupported", "message", "The Custom Tabs provider is no longer available."));
         } catch (RuntimeException e) {
             clear();
-            callback.accept(Services.outcome("failed", "The in-app browser could not open."));
+            callback.accept(JSON.object("status", "failed", "message", "The in-app browser could not open."));
         }
     }
 
@@ -146,8 +146,8 @@ final class Browser {
         clear();
         // A provider can return immediately without showing its tab. Ordinary
         // Custom Tabs do not return a meaningful result code or page payload.
-        callback.accept(covered ? Services.outcome("completed", "Browser closed.")
-            : Services.outcome("failed", "Android did not confirm that the browser opened."));
+        callback.accept(covered ? JSON.object("status", "completed", "message", "Browser closed.")
+            : JSON.object("status", "failed", "message", "Android did not confirm that the browser opened."));
         return true;
     }
 
@@ -155,7 +155,7 @@ final class Browser {
         if (settlement == null) return false;
         Consumer<JSONObject> callback = settlement;
         dispose();
-        callback.accept(Services.outcome("cancelled", "Browsing cancelled."));
+        callback.accept(JSON.object("status", "cancelled", "message", "Browsing cancelled."));
         return true;
     }
 
