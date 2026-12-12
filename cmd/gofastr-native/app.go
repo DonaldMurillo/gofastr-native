@@ -70,30 +70,31 @@ type app struct {
 	MinSDK      int
 	TargetSDK   int
 
-	Scheme          string
-	Origin          string
-	Host            string
-	HostTemplate    string
-	Icon            string // absolute path of a square PNG app icon (macOS)
-	Renderer        string
-	CameraUsage     string
-	MicrophoneUsage string
-	SpeechUsage     string
-	URLScheme       string
-	AppLinkHosts    []string
-	ReceiveShares   bool
-	SecureStorage   bool
-	NetworkStatus   bool
-	BluetoothLE     bool
-	AndroidNFC      bool
-	Calendar        bool
-	CalendarUsage   string
-	BiometricUsage  string
-	Location        bool
-	LocationUsage   string
-	Widgets         bool
-	SignInWithApple bool
-	Push            bool
+	Scheme           string
+	Origin           string
+	Host             string
+	HostTemplate     string
+	Icon             string // absolute path of a square PNG app icon (macOS)
+	Renderer         string
+	CameraUsage      string
+	MicrophoneUsage  string
+	SpeechUsage      string
+	URLScheme        string
+	AppLinkHosts     []string
+	ReceiveShares    bool
+	SecureStorage    bool
+	NetworkStatus    bool
+	BluetoothLE      bool
+	AndroidNFC       bool
+	Calendar         bool
+	CalendarUsage    string
+	BiometricUsage   string
+	Location         bool
+	LocationUsage    string
+	Widgets          bool
+	SignInWithApple  bool
+	Push             bool
+	AndroidGeofences bool
 	// PushConfig is google-services.json and PushLibraries the directory
 	// push-libraries filled; both set enables FCM push on Android.
 	PushConfig           string

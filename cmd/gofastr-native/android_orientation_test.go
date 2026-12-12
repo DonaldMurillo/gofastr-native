@@ -217,6 +217,11 @@ public class OrientationActivityChecks extends Activity {
     final class StatusBar {
         void clearOverride() {}
     }
+    final class MainHandler {
+        void removeCallbacks(Runnable r) {}
+    }
+    final MainHandler main = new MainHandler();
+    final Runnable geofenceMaintenance = () -> {};
     final class Services {
         final OrientationActivityChecks host = OrientationActivityChecks.this;
         final Brightness brightness = new Brightness();

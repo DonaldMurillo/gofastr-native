@@ -23,7 +23,7 @@ var errDesktopNotBuilt = errors.New("not built yet; see docs/design/desktop-rend
 // phoneOnlyFlags are build flags that configure phone services a desktop
 // build does not have.
 var phoneOnlyFlags = []string{
-	"location", "location-usage", "calendar", "calendar-usage", "camera-usage", "microphone-usage",
+	"location", "location-usage", "android-geofences", "calendar", "calendar-usage", "camera-usage", "microphone-usage",
 	"speech-usage",
 	"url-scheme", "app-link-hosts", "receive-shares", "secure-storage", "biometric-usage", "widgets",
 	"android-oauth-redirect-uri", "android-passkeys-rp-id", "android-document-scan",

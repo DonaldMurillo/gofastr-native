@@ -18,6 +18,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -266,12 +267,27 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					contract.Operations[CapabilityAudio] = operations
 				}
 			}
+			if operations := contract.Operations[CapabilityLocation]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == string(location.ObserveGeofences) ||
+						(!android && (operation == string(location.RegisterGeofence) ||
+							operation == string(location.RemoveGeofence) ||
+							operation == string(location.ListGeofences)))
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityLocation)
+				} else {
+					contract.Operations[CapabilityLocation] = operations
+				}
+			}
 		}
 		reply.ThermalEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
 		reply.AudioEvents = reply.AppEvents && android &&
 			(contract.OperationSupport(CapabilityAudio, audio.ObserveRoute) == SupportAvailable ||
 				contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable)
+		reply.GeofenceEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
@@ -296,7 +312,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
 		"audio-visibility", "audio-route-interest", "audio-route-change",
 		"audio-interruption-interest", "audio-interruption-change",
-		"events-close":
+		"geofence-interest", "geofence-event", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)

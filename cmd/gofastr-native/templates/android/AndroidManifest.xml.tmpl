@@ -161,7 +161,13 @@
 {{if eq .Renderer "native"}}
         <provider android:name="dev.gofastr.nativeui.TransferProvider"
             android:authorities="{{xml .ID}}.transfers" android:exported="false" android:grantUriPermissions="true" />
-{{if .PushConfig}}        <service android:name="dev.gofastr.nativeui.fcm.GofastrMessagingService" android:exported="false">
+{{if .AndroidGeofences}}        <receiver android:name="dev.gofastr.nativeui.GeofenceReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+{{end}}{{if .PushConfig}}        <service android:name="dev.gofastr.nativeui.fcm.GofastrMessagingService" android:exported="false">
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
 {{end}}{{.LibraryComponents}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />

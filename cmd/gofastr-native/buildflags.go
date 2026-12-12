@@ -13,14 +13,15 @@ import (
 // buildFlags is the one parser for the flags doctor, build, run, and dev
 // share. Build, run, and dev use the same app and feature validation.
 type buildFlags struct {
-	fs            *flag.FlagSet
-	networkStatus *bool
-	bluetoothLE   *bool
-	androidNFC    *bool
-	location      *bool
-	locationUsage *string
-	calendar      *bool
-	calendarUsage *string
+	fs               *flag.FlagSet
+	networkStatus    *bool
+	bluetoothLE      *bool
+	androidNFC       *bool
+	location         *bool
+	locationUsage    *string
+	calendar         *bool
+	calendarUsage    *string
+	androidGeofences *bool
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
@@ -52,7 +53,8 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		bluetoothLE:         fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native Android 12+"),
 		androidNFC:          fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading on native Android"),
 		location:            fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
-		locationUsage:       fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
+		locationUsage:       fs.String("location-usage", "", "location purpose text; required on iOS and with --android-geofences, optional on Android"),
+		androidGeofences:    fs.Bool("android-geofences", false, "enable opt-in Android geofence monitoring (requires --location and --location-usage)"),
 		calendar:            fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
 		calendarUsage:       fs.String("calendar-usage", "Read and manage calendar events when you use calendar features.", "calendar permission purpose text"),
 		platform:            fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
@@ -156,6 +158,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-background-jobs") {
 			fmt.Fprintln(stderr, "--android-background-jobs applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-geofences") {
+			fmt.Fprintln(stderr, "--android-geofences applies only to build, run, and dev")
 			return 2
 		}
 		if *f.debugTrace {
@@ -362,6 +368,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
 	a.AndroidDocumentScan = *f.androidDocumentScan
+	a.AndroidGeofences = *f.androidGeofences
 	a.BluetoothLE = *f.bluetoothLE
 	a.AndroidNFC = *f.androidNFC
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
