@@ -122,7 +122,7 @@ test('table DOM cycles aria-sort, refuses non-sortable columns and disabled rows
       return { instance: 'table-refreshed-' + refreshes, screen: { route: '/items', table: updated } };
     }
     return {};
-  }, { table: sampleTable(), config: { route: '/items', routes } });
+  }, { table: sampleTable(), config: { route: '/items', routes }, openScreen: { route: '/items' } });
 
   const rowIds = () => fixture.root.querySelectorAll('[data-gfw-table-row]').map(tr => tr.dataset.gfwTableRow);
   const colHeader = id => fixture.root.querySelector(`[data-gfw-table-col="${id}"]`);
@@ -192,7 +192,7 @@ test('only the latest action can replace a table with an asynchronous refresh', 
     if (command.kind === 'action' || command.kind === 'complete') return { response: {} };
     if (command.kind === 'open') return new Promise(resolve => opens.push(resolve));
     return {};
-  }, { table: sampleTable() });
+  }, { table: sampleTable(), openScreen: { route: '/items' } });
   const tableReply = (generation, count) => {
     const table = sampleTable();
     table.rows[0].cells[1] = count;
@@ -220,6 +220,30 @@ test('only the latest action can replace a table with an asynchronous refresh', 
   await flush();
   assert.equal(fixture.root.dataset.gfwInstance, 'table-4');
   fixture.depart();
+});
+
+test('table refresh replaces the page when the screen structure changes', async t => {
+  const actions = [{ id: 'show', label: 'Show' }];
+  for (const [change, screen] of [
+    ['content type', { title: 'Stock', text: 'Complete.', actions }],
+    ['title', { title: 'Updated stock', table: sampleTable(), actions }],
+    ['actions', { title: 'Stock', table: sampleTable(), actions: [] }],
+    ['selection field', { title: 'Stock', table: { ...sampleTable(), selection: { key: 'item' } }, actions }],
+  ]) {
+    await t.test(change, async () => {
+      const fixture = await connected(async command => {
+        if (command.kind === 'action' || command.kind === 'complete') return { response: {} };
+        if (command.kind === 'open') return { instance: 'changed', screen: { route: '/items', ...screen } };
+        return {};
+      }, { table: sampleTable(), openScreen: { route: '/items', title: 'Stock', actions } });
+
+      await fixture.launch();
+      assert.deepEqual(plain(fixture.navigations), [['/items', { replace: true, force: true }]]);
+      assert.equal(fixture.root.dataset.gfwInstance, 'instance-1');
+      assert.deepEqual(fixture.commands.filter(command => command.kind === 'close').map(command => command.instance), ['changed']);
+      fixture.depart();
+    });
+  }
 });
 
 test('grid respects responsive column bounds, SelectionMax, disabled tile refusal, keyboard/click activation, and busy/modal gating', async () => {

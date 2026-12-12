@@ -331,7 +331,9 @@
 
   const screenShell = (screen = {}) => {
     const { progress, richText, images, attachments, components, requires, ...shell } = screen;
-    return JSON.stringify(shell);
+    if (!shell.table) return JSON.stringify(shell);
+    const { table, live, values, ...layout } = shell;
+    return JSON.stringify({ ...layout, tableSelection: table.selection?.key, live: !!live });
   };
 
   const start = async (root, state) => {
@@ -859,18 +861,24 @@
   };
 
   const refreshTable = async (root, state) => {
-    if (!current(state) || !root.isConnected || state.busy || modalOpen() || state.uncertain || state.hasEditor) return;
-    const originalInstance = state.instance;
-    const responseGeneration = state.responseGeneration;
+    const { instance: originalInstance, responseGeneration, navigationEpoch } = state;
+    const stillCurrent = () => current(state) && root.isConnected && !state.busy && !state.leaving &&
+      !modalOpen() && !state.uncertain && !state.hasEditor && !historyBarrier?.pending &&
+      state.instance === originalInstance && state.responseGeneration === responseGeneration && state.navigationEpoch === navigationEpoch;
+    if (!stillCurrent()) return;
     const hello = await connect(root);
+    if (!stillCurrent()) return;
     const reply = await request(root, { kind: 'open', connection: hello.connection, route: state.config.route, values: {} });
     const discard = () => {
       if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
     };
-    if (!current(state) || !root.isConnected || state.busy || modalOpen() || state.uncertain || state.hasEditor ||
-        state.instance !== originalInstance || state.responseGeneration !== responseGeneration ||
-        reply.error || !reply.instance || !reply.screen?.table || reply.screen.form) {
+    if (!stillCurrent() || reply.error || !reply.instance || !reply.screen) {
       discard();
+      return;
+    }
+    if (screenContentKind(reply.screen) !== 'table' || screenShell(reply.screen) !== state.screenShell) {
+      discard();
+      navigate(root, state, reply.screen.route || state.config.route, { replace: true, force: true });
       return;
     }
     const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
@@ -882,7 +890,6 @@
     state.config.table = reply.screen.table;
     state.config.route = reply.screen.route || state.config.route;
     state.config.live = reply.screen.live;
-    state.screenShell = screenShell(reply.screen);
     state.dataVersion = reply.screen.live?.version || reply.dataVersion || '';
     state.revision = reply.revision || 0;
     state.tableOrder = components.reconcileTableOrder(reply.screen.table, state.tableOrder);
