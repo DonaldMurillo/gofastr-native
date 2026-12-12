@@ -21,7 +21,13 @@ final class MobileForegroundCoordinator {
 
     func cancel(ownedBy source: UIViewController) {
         guard owner === source else { return }
-        if let task = active as? MobileFileTask, task.retireOwnerDuringPublication() { return }
+        if let task = active as? MobileFileTask, task.retireOwnerDuringPublication() {
+            // The worker retains its status callback through publication.
+            active = nil
+            owner = nil
+            focus = nil
+            return
+        }
         cancel()
     }
 

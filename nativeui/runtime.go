@@ -62,6 +62,10 @@ type runtimeConnection struct {
 	used     time.Time
 }
 
+func (connection runtimeConnection) idle(now time.Time, timeout time.Duration) bool {
+	return connection.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(connection.used) > timeout
+}
+
 type draftOwner struct {
 	instance, connection string
 	win32                bool
@@ -904,7 +908,8 @@ func (runtime *Runtime) expire() {
 		idle := session.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(session.used) > runtime.options.IdleTimeout
 		// A closed UIKit export can still have a provider's move in flight.
 		export := session.revokedExport
-		awaitingExport := export != nil && !export.settled && !idle
+		connection, connected := runtime.connections[session.connection]
+		awaitingExport := export != nil && !export.settled && connected && !connection.idle(now, runtime.options.IdleTimeout)
 		if !session.active && (session.closed || idle) && !awaitingExport {
 			runtime.retireSession(session)
 			delete(runtime.sessions, identifier)
@@ -914,7 +919,7 @@ func (runtime *Runtime) expire() {
 	for identifier, connection := range runtime.connections {
 		// Win32 releases its own connections. An idle window can still be
 		// showing a draft or waiting for a system dialog to answer.
-		if connection.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(connection.used) > runtime.options.IdleTimeout {
+		if connection.idle(now, runtime.options.IdleTimeout) {
 			delete(runtime.connections, identifier)
 			runtime.options.Events.detach(identifier)
 		}

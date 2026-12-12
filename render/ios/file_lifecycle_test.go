@@ -194,9 +194,22 @@ enum FilePickerLifecycleChecks {
             foreground.cancel(ownedBy: source!)
             source = nil
         }
-        precondition(foreground.isActive && statuses.isEmpty && ticket.lifecycle.isEmpty,
+        precondition(statuses.isEmpty && ticket.lifecycle.isEmpty,
                      "Retirement suppressed the worker outcome or released its ticket")
+        let nextSource = UIViewController()
+        let nextIdentifier = "next-task"
+        if change == .lockOwner {
+            precondition(!foreground.isActive, "A retired exporter still owns the foreground slot")
+            precondition(foreground.show(MobilePresentation(kind: "alert"), identifier: nextIdentifier,
+                                         from: nextSource) { _, _ in })
+        } else {
+            precondition(foreground.isActive)
+        }
         waitFor { statuses == [.completed] }
+        if change == .lockOwner {
+            precondition(foreground.isActive, "The old result closed the new owner's task")
+            foreground.finish(nextIdentifier, restoreFocus: false) {}
+        }
         precondition(!foreground.isActive && statuses.count == 1)
     }
 

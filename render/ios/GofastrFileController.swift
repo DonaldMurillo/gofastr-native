@@ -48,7 +48,9 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     func retireOwnerDuringPublication() -> Bool {
         // Race retirement against the same boundary as the worker's move.
         guard model.streamExport != nil, let stream, !stream.cancel(), stream.isPublishing else { return false }
-        MobileForegroundDismissal.dismiss(controller) {}
+        let picker = controller
+        controller = nil
+        MobileForegroundDismissal.dismiss(picker) {}
         return true
     }
 

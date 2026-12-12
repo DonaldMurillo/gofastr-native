@@ -142,14 +142,15 @@ func TestStreamExportSettlesOnlyAfterCleanEOF(t *testing.T) {
 
 func TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks(t *testing.T) {
 	for _, scenario := range []struct {
-		name, announcement string
-		status             EffectStatus
-		read, submitFirst  bool
-		resumeLate         bool
+		name, announcement        string
+		status                    EffectStatus
+		read, submitFirst         bool
+		resumeLate, openAfterIdle bool
 	}{
 		{name: "published", announcement: "File saved", status: EffectCompleted, read: true},
 		{name: "move failed", announcement: "File access failed", status: EffectFailed, read: true},
 		{name: "resume existing connection", announcement: "File saved", status: EffectCompleted, read: true, resumeLate: true},
+		{name: "open first after resuming", announcement: "File saved", status: EffectCompleted, read: true, openAfterIdle: true},
 		{name: "submitted before lock", announcement: "File saved", status: EffectCompleted, read: true, submitFirst: true},
 		{name: "never read", status: EffectCompleted},
 	} {
@@ -187,6 +188,13 @@ func TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks(t *testing.T) {
 			if reply := f.send(Command{Kind: "checkpoint", Connection: f.connection, Instance: f.instance}); reply.Error == nil || reply.Error.Code != "expired" {
 				t.Fatalf("protected checkpoint survived lock: %+v", reply)
 			}
+			advancePastIdle := func() {
+				later := f.runtime.options.Now().Add(f.runtime.options.IdleTimeout + time.Second)
+				f.runtime.options.Now = func() time.Time { return later }
+			}
+			if scenario.openAfterIdle {
+				advancePastIdle()
+			}
 			// Opening another screen reaps closed instances. Its foreground
 			// task must get a fresh ticket even while the old provider settles.
 			next := f.send(Command{Kind: "open", Connection: f.connection, Route: "/files"})
@@ -207,8 +215,7 @@ func TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks(t *testing.T) {
 			if scenario.resumeLate {
 				// A suspended connection that was never reaped can still
 				// report the outcome when its worker resumes.
-				later := f.runtime.options.Now().Add(f.runtime.options.IdleTimeout + time.Second)
-				f.runtime.options.Now = func() time.Time { return later }
+				advancePastIdle()
 			}
 			if !scenario.read {
 				if reply := f.send(result); reply.Error == nil || reply.Error.Code != "expired" {
