@@ -178,6 +178,65 @@ func checkSecondaryWindowsLegacyDiscard(in dir: URL, acceptsSecondaryWindows: Bo
     expect(stopCount == 1, "legacy backend stops once")
 }
 
+func checkSecondaryWindowStop(in dir: URL, worker: Bool) {
+    let lock = NSLock()
+    var active = Set<String>()
+    var disconnects: [String] = []
+    var remainingAtStop: [Int] = []
+    let backend = GofastrMacBackend(start: { _ in }, stop: {
+        lock.withLock { remainingAtStop.append(active.count) }
+    }, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        return lock.withLock {
+            switch input["kind"] as? String {
+            case "hello":
+                let id = "conn-\(active.count + 1)"
+                active.insert(id)
+                return #"{"version":1,"connection":"\#(id)","contract":{"capabilities":{"secondary-windows/v1":"available"}}}"#
+            case "open":
+                let route = input["route"] as! String
+                return #"{"version":1,"instance":"i\#(active.count)","screen":{"route":"\#(route)","title":"Stop","text":"Ready"}}"#
+            case "disconnect":
+                let id = input["connection"] as! String
+                disconnects.append(id)
+                active.remove(id)
+            default: break
+            }
+            return #"{"version":1}"#
+        }
+    })
+    let primary = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(),
+                                     statusBarHost: FakeStatusBarHost(), terminateApp: {})
+    primary.start(directory: dir.path, title: "Stop")
+    awaitUI("primary starts before stop") { primary.isStarted }
+    primary.coordinator!.openSecondary(route: "/draft", requestedBy: primary) { _ in }
+    awaitUI("secondary starts before stop") { primary.secondaryWindowRenderers.first?.isStarted == true }
+    lock.withLock {
+        expect(active == ["conn-1", "conn-2"] && disconnects.isEmpty, "both connections open before stop")
+    }
+    if worker {
+        let returned = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            primary.stop()
+            returned.signal()
+        }
+        expect(returned.wait(timeout: .now() + 3) == .success, "worker stop does not wait for AppKit")
+    } else {
+        primary.stop()
+    }
+    func verifyStop() {
+        lock.withLock {
+            expect(disconnects.sorted() == ["conn-1", "conn-2"] && remainingAtStop == [0] && active.isEmpty,
+                   "each connection disconnects once before backend stop: \(disconnects), remaining at stop: \(remainingAtStop)")
+        }
+    }
+    verifyStop()
+    awaitUI("stop closes secondary windows") { primary.secondaryWindowRenderers.isEmpty }
+    primary.stop()
+    verifyStop()
+    primary.hostWindow?.orderOut(nil)
+}
+
 func checkSecondaryWindowsLifecycle(in dir: URL) throws {
     let lock = NSLock()
     var nextConn = 0
