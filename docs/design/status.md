@@ -293,6 +293,40 @@ emulator runtime execution, physical-device transfers, real HTTPS servers,
 hardware network transitions, activity recreation on a device, and TalkBack
 checks are **NOT RUN**.
 
+## Android geocoding service extension
+
+`extension/geocoding` provides the opt-in `gofastr.geocoding/v1` compiled
+service extension for bounded `forward` and `reverse` geocoding using the
+platform `android.location.Geocoder` without external dependencies or location
+permissions. Forward query text and reverse coordinates are sent to the
+platform geocoder backend (normally off-device over the network), so apps must
+cover this in their privacy disclosures. Discovery checks `Geocoder.isPresent()`
+without network access and reports `available` with `forward` and `reverse`, or
+`unavailable` on devices without a geocoder backend. Lookups use API 33+
+`Geocoder.GeocodeListener` on Android 13+ and `ExtensionHost.execute` on API
+24–32, enforcing bounded queries and fields, finite coordinates, single active
+lookup, single settlement, deadline timeouts, and late-callback suppression.
+Pause, owner loss, and disposal settle the task as `cancelled` and discard late
+replies. On API 24–32, the worker skips lookups that settle while queued.
+`Geocoder` provides no way to recall a dispatched request. See
+[geocoding](../geocoding.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
+result bounds, coordinate and bounding-box validation, cross-operation field
+rejection, zero-place completion, and `nativeuitest` admission. Executable JVM
+checks in the Go test suite exercise unmodified `GeocodingPolicy.java` and
+`GofastrGeocoding.java` across discovery, unavailable providers, request-key
+validation, forward/reverse normalization, truncation, errors, timeouts,
+single-settlement guards, stale-callback token fencing, and
+pause/stop/destroy/activity-switch teardown. The adapter fixture also verifies
+zero platform calls for API 24–32 lookups that settle before their workers run.
+Unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` compiled locally
+against Android SDK 36 and JDK 17 via `javac --release 11` and
+`gofastr-native extension check --pkg ./extension/geocoding --java`. The root
+CI log reports the package result and omits the individual SDK compile test
+result. Android emulator runs, physical-device geocoding network/provider runs,
+and TalkBack checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
