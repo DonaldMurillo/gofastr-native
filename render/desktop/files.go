@@ -6,6 +6,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -14,6 +15,7 @@ type fileDialogs struct {
 	choose         func(nativeui.FileRequest) (string, nativeui.EffectStatus)
 	chooseStream   func(string, nativeui.FileRequest) (string, nativeui.EffectStatus)
 	chooseMultiple func(string, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
+	folderPick     bool
 	async          bool
 	close          func()
 }
@@ -25,7 +27,7 @@ func buildWindowsFileDialogs(chooserAvailable, subclassAvailable bool,
 	if !chooserAvailable {
 		return fileDialogs{}
 	}
-	dialogs := fileDialogs{choose: choose}
+	dialogs := fileDialogs{choose: choose, folderPick: true}
 	if subclassAvailable {
 		dialogs.chooseMultiple = chooseMultiple
 	}
@@ -97,9 +99,13 @@ func (w *screens) File(request nativeui.FileRequest, answer func(nativeui.FileRe
 	}()
 }
 
-// StreamFile opens the chooser and copies the selection on a worker.
+// StreamFile opens the chooser and copies the selected file, files, or folder on a worker.
 func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
 	w.fileTransfer = id
+	if request.FolderPick != nil {
+		w.streamSelectedFolder(id, request, answer)
+		return
+	}
 	if request.MultiPick != nil {
 		w.streamMultipleFiles(id, request, answer)
 		return
@@ -115,6 +121,7 @@ func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer fun
 			status = nativeui.EffectCancelled
 		}
 		if status != nativeui.EffectCompleted {
+			filebridge.Release(id)
 			answer(nativeui.FileResult{Status: status})
 			return
 		}
@@ -135,6 +142,35 @@ func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer fun
 		path, status := choose()
 		w.post(func() { finish(path, status) })
 	}()
+}
+
+func (w *screens) streamSelectedFolder(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+	finish := func(result nativeui.FileResult) {
+		if result.Status != nativeui.EffectCompleted {
+			filebridge.Release(id)
+		}
+		answer(result)
+	}
+	if !w.fileDialogs.folderPick || w.fileDialogs.choose == nil {
+		finish(nativeui.FileResult{Status: nativeui.EffectUnsupported})
+		return
+	}
+	if filebridge.Check(id) != nil {
+		finish(nativeui.FileResult{Status: nativeui.EffectCancelled})
+		return
+	}
+	path, status := w.fileDialogs.choose(request)
+	if filebridge.Check(id) != nil {
+		status = nativeui.EffectCancelled
+	}
+	if status != nativeui.EffectCompleted {
+		finish(nativeui.FileResult{Status: status})
+		return
+	}
+	pick := *request.FolderPick
+	w.streamCopy(id, "Importing folder", true, func() nativeui.EffectStatus {
+		return winhost.TransferFolderImport(id, path, w.dir, pick)
+	}, finish)
 }
 
 func (w *screens) streamMultipleFiles(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {

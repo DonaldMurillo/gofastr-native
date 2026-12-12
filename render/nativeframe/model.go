@@ -60,6 +60,8 @@ type Renderer struct {
 	FileDrop bool
 	// MultiFilePick enables multi-file import on the stream surface.
 	MultiFilePick bool
+	// FolderPick enables bounded folder import on the stream surface.
+	FolderPick bool
 }
 
 // Frame is everything the window draws at one moment.

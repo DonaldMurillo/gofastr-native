@@ -5,6 +5,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/hajimehoshi/ebiten/v2"
 	"golang.org/x/sys/windows"
 )
@@ -22,6 +23,14 @@ func platformFileDialogs(context.Context) fileDialogs {
 		windowSubclassAvailable(),
 		func(request nativeui.FileRequest) (path string, status nativeui.EffectStatus) {
 			ebiten.RunOnMainThread(func() {
+				if request.FolderPick != nil {
+					if !winhost.FolderChooserAvailable() {
+						status = nativeui.EffectUnsupported
+						return
+					}
+					path, status = winhost.ChooseFolder(findGPUWindow(), request)
+					return
+				}
 				path, status = hostfiles.Choose(findGPUWindow(), request)
 			})
 			return path, status

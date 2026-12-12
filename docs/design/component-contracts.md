@@ -12,17 +12,17 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
-  strict `number-field/v1` requirement. Win32, Windows GPU, and Linux GTK 4
-  advertise it.
-  Negotiated renderers without that capability refuse these screens.
+  strict `number-field/v1` requirement. Win32, Windows GPU, Linux GTK 4, and WebView
+  advertise it. Negotiated renderers without that capability refuse these
+  screens.
   Slider fields require `Slider *nativeui.SliderRange`. On the wire,
   `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
-  `slider/v1` requirement.
+  `slider/v1` requirement. Win32, Windows GPU, Linux GTK 4, and WebView advertise it.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
   stable row IDs and optional single-row selection binding. Go adds a strict
-  `table/v1` requirement. Win32, Windows GPU and Linux GTK 4 advertise it
+  `table/v1` requirement. Win32, Windows GPU, Linux GTK 4, and WebView advertise it
   independently of form and navigation capabilities.
 - `nativeui.List.Sections []ListSection` groups rows in slice order. Each
   section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
@@ -48,7 +48,7 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   in order for an opt-in Windows notification-area icon. Each entry names a
   distinct action declared by the same screen and uses a plain-text label.
 - `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
-  bold emphasis. Win32, Windows GPU and Linux GTK 4 advertise `rich-text/v1`.
+  bold emphasis. Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1`.
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,
@@ -139,11 +139,11 @@ message appears when there are no rows in any section.
 
 Selection, destinations, row actions, search, filters, and paging keep
 their existing contracts. Selection IDs and the `row` action value always
-identify rows. Win32, Windows GPU, and Linux GTK 4 display headers in reading
-order and skip them when moving through rows with the keyboard.
+identify rows. Win32, Windows GPU, Linux GTK 4, and WebView display headers in reading order;
+Win32, Windows GPU, and Linux GTK 4 skip them when moving through rows with the keyboard.
 
 Go adds a strict `sectioned-list/v1` requirement when the list declares
-sections. Win32, Windows GPU, and Linux GTK 4 advertise it. Other negotiated
+sections. Win32, Windows GPU, Linux GTK 4, and WebView advertise it. Other negotiated
 renderers refuse the screen. An application that can offer a flat view can
 return an ordinary list for those renderers.
 
@@ -167,9 +167,11 @@ action rejects a partial value. The person can correct it or, for an optional
 field, clear it.
 
 Number fields are available in forms. Collection filters use the existing
-field kinds. The legacy WebView page and POST path report numeric forms as
-unavailable. `RenderJSON` exposes the field and its requirement to definition
-consumers. `DispatchJSON` applies the same Go value validation as Dispatch.
+field kinds. WebView renders them with `<input type="text">` and `inputmode`
+(`decimal`, or `numeric` for a non-negative single-integer range) so partial
+and trailing-zero edits round-trip unchanged to Go validation. `RenderJSON`
+exposes the field and its requirement to definition consumers. `DispatchJSON`
+applies the same Go value validation as Dispatch.
 
 ### Read-only rich text
 
@@ -196,8 +198,10 @@ refuse the screen. Keep using `Screen.Text` for a plain-text screen. A screen
 can contain one of `Text`, `RichText`, `Form`, `List` or `FilePreview`.
 Both Windows renderers allow selection and copying and expose the text to
 UI Automation. Linux GTK 4 renders the escaped spans in a read-only selectable
-`GtkLabel` with no auto-linking. In the Gallery, open **Controls → Rich text**
-and choose **Switch hours** to refresh the notice.
+`GtkLabel` with no auto-linking. WebView renders coalesced literal text nodes and `<strong>`
+elements without `innerHTML`, preserving selection when a refresh produces the
+same runs. In the Gallery, open **Controls → Rich text** and choose
+**Switch hours** to refresh the notice.
 
 ### Secure text fields
 
@@ -216,7 +220,12 @@ it out of accessibility queries and events. Returning to edit, navigation,
 window hide or deactivation, action submission, and reset re-mask the
 field. Leaving the screen or closing the window clears the value.
 Windows GPU takes direct keyboard characters without opening an input-method
-composition session. Other renderers refuse the form. The accessibility
+composition session. WebView renders `<input type="password" autocomplete="off"
+spellcheck="false">` with an accessible Show/Hide toggle (`aria-pressed`),
+re-masks on `visibilitychange`, `pagehide`, and navigation, keeps values out of
+`sessionStorage` drafts, checkpoints, continuations, and HTML validation
+responses, and clears the input when an action succeeds or ends with an unknown
+outcome. Other renderers refuse the form. The accessibility
 element identifies the input as a password field and omits its value.
 
 Enter the value again when reopening the form. An explicit action receives
@@ -247,14 +256,15 @@ validation. A malformed action or checkpoint leaves the last accepted draft
 values in place. If a saved draft's slider value falls outside a changed
 range or step, opening the draft uses the field's current default.
 
-Win32, Windows GPU, and Linux GTK 4 display the current value. Left and Down
-subtract one step. Right and Up add one step. Home and End select Min and Max.
-Win32's Page Down and Page Up also move one step. Dragging snaps to the nearest
-step. UI Automation exposes the slider's name, bounds, value, and small change
-in the same units as the form. Disabled sliders expose their current value as
-read-only. Win32, Windows GPU, and Linux GTK 4 advertise `slider/v1`. The
-legacy WebView page and action endpoint return an unavailable response for a
-slider screen.
+Win32, Windows GPU, and Linux GTK 4 display the current value. Left and Down subtract
+one step. Right and Up add one step. Home and End select Min and Max. Win32's
+Page Down and Page Up also move one step. Dragging snaps to the nearest step.
+UI Automation exposes the slider's name, bounds, value, and small change in
+the same units as the form. Disabled sliders expose their current value as
+read-only. Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1`. WebView
+renders `<input type="range">` with matching `min`, `max`, and `step`, clamps
+and snaps values, updates a live `<output>` readout and `aria-valuetext`, and
+disables the slider while an action is in flight.
 
 ## Collection values and pure behavior
 
@@ -290,7 +300,7 @@ mutations that attempt to bypass that transition with a stale query/selection.
 An ordinary list can set `List.ReorderAction` to the ID of a registered Go
 handler reserved for moves. Each row needs a unique, stable ID. Use this
 option on a list without search, filters, paging or multiple selection.
-Win32, Windows GPU, and Linux GTK 4 advertise `list-reorder/v1`. A screen can
+Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. A screen can
 require that capability when reordering is essential to the task.
 
 Move up submits `row` and `moveBefore`. Move down submits `row` and

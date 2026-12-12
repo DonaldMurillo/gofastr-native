@@ -903,6 +903,9 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		gotContract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileMultiImportOperation) != nativeui.SupportAvailable {
 		t.Fatalf("portal capabilities missing: %+v", gotContract)
 	}
+	if gotContract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation) == nativeui.SupportAvailable {
+		t.Fatal("portal advertised Windows folder import")
+	}
 
 	runAction := func(actionID string, uris ...string) {
 		t.Helper()
