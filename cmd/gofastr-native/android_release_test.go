@@ -147,6 +147,10 @@ func TestAndroidReleaseSignsAndVerifiesWithOwnerKey(t *testing.T) {
 	if rep.Android == nil || rep.Android.SignerCertificateSHA256 != cert.sha256 || rep.BuildNumber != 77 || len(rep.Artifacts) != 1 {
 		t.Fatalf("report %+v", rep)
 	}
+	share := mustPrepareShare(t, shareOptions{platform: "android", out: out, host: "127.0.0.1"})
+	if m := share.meta; share.file != apk || m.ID != a.ID || m.Version != a.Version || m.BuildNumber != "77" || m.SHA256 != rep.Artifacts[0].SHA256 {
+		t.Fatalf("share selected %s with metadata %+v", share.file, m)
+	}
 	for _, leak := range []string{password, "GOFASTR_TEST_RELEASE_PASS", keystore, filepath.Base(keystore)} {
 		if strings.Contains(string(content), leak) {
 			t.Fatalf("report contains %q", leak)

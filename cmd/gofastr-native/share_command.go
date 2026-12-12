@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,16 +31,19 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/buildhistory"
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/qrcode"
 )
 
 const shareUsage = `Usage:
+  gofastr-native share --platform android|android-device|ios-device --out <dir>
   gofastr-native share --file <app.apk|app.ipa> [--host <ip>] [--port 8787]
+                       [--token <value>] [--one-time]
                        [--for 30m] [--name <title>] [--qr-invert] [--dry-run]
   iOS also needs one of:
                        --tls-cert <cert.pem> --tls-key <key.pem>
-                       --base-url https://<your HTTPS address>
+                       --public-url https://<your HTTPS address>
 
 share serves one built app on the local network and prints a URL and a QR
 code. Open it on a phone on the same network to download and install.
@@ -51,21 +55,24 @@ own key is the right thing to hand to other people.
 iOS: only ad hoc or development IPAs from build --platform ios-device, and
 only on devices listed in the provisioning profile. iOS installs over the
 air only from HTTPS with a certificate the phone already trusts, so pass
---tls-cert/--tls-key, or --base-url when your own HTTPS proxy or tunnel
+--tls-cert/--tls-key, or --public-url when your own HTTPS proxy or tunnel
 forwards to this server. share never installs certificates on a phone.
 
-  --file        the .apk or .ipa to serve (the only file served)
+  --out         build directory with one top-level APK or IPA for --platform
+  --file        select one .apk or .ipa instead of --platform and --out
   --host        address to listen on and put in the URL (default: this
-                computer's private network address; not 0.0.0.0 or ::)
+                computer's private network address; alias --bind)
+  --public-url  HTTPS address of your proxy or tunnel (alias --base-url)
   --port        port (default 8787; 0 picks a free one)
+  --token       set the URL token (16-128 letters A-Z, a-z, digits, - or _)
+  --one-time    expire the link on the first download, even if interrupted
   --for         stop after this long (default 30m; 0 serves until Ctrl-C)
-  --name        title on the download page (default: from release-report.json
-                next to the file, or the IPA's Info.plist, or the file name)
+  --name        override the app name on the download page
   --qr-invert   print the QR code for a light terminal background
   --dry-run     print the URL and what would be served, then exit
 
-Every URL carries a random token; requests without it get 404. Nothing else
-on this computer is served.
+By default a random token protects each share. Requests without it get 404.
+Nothing else on this computer is served.
 `
 
 // shareMeta describes the served app on the page and in the iOS manifest.
@@ -82,11 +89,12 @@ type shareMeta struct {
 
 type shareServer struct {
 	meta shareMeta
-	// file is the absolute path of the only file served: --file, or once
-	// snapshot has run, a private copy whose bytes match meta.SHA256.
-	file  string
-	token string
-	base  string // URL prefix the phone uses, ending in /<token>/
+	// file is the selected artifact's absolute path until snapshot replaces
+	// it with a private copy whose bytes match meta.SHA256.
+	file    string
+	token   string
+	oneTime bool
+	base    string // URL prefix the phone uses, ending in /<token>/
 	// mount is --base-url's decoded path without its trailing slash ("" for
 	// none). A proxy may forward requests with it or without it.
 	mount string
@@ -107,13 +115,19 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, shareUsage) }
 	file := fs.String("file", "", "the .apk or .ipa to serve")
+	platform := fs.String("platform", "", "android, android-device or ios-device")
+	outDir := fs.String("out", "", "directory containing the built app")
 	host := fs.String("host", "", "address to listen on and advertise")
+	fs.StringVar(host, "bind", "", "alias for --host")
+	token := fs.String("token", "", "URL token (random by default)")
+	oneTime := fs.Bool("one-time", false, "expire the URL on the first download")
 	port := fs.Int("port", 8787, "port; 0 picks a free one")
 	serveFor := fs.Duration("for", 30*time.Minute, "stop after this long; 0 serves until Ctrl-C")
 	name := fs.String("name", "", "title on the download page")
 	certFile := fs.String("tls-cert", "", "TLS certificate (PEM) the phone trusts")
 	keyFile := fs.String("tls-key", "", "TLS private key (PEM)")
 	baseURL := fs.String("base-url", "", "HTTPS address your own proxy or tunnel forwards here")
+	fs.StringVar(baseURL, "public-url", "", "alias for --base-url")
 	invert := fs.Bool("qr-invert", false, "QR code for a light terminal background")
 	dry := fs.Bool("dry-run", false, "print the plan only")
 	if err := fs.Parse(args); err != nil {
@@ -127,7 +141,8 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return 2
 	}
 	opts := shareOptions{file: *file, host: *host, port: *port, serveFor: *serveFor, name: *name,
-		cert: *certFile, key: *keyFile, baseURL: *baseURL}
+		cert: *certFile, key: *keyFile, baseURL: *baseURL, platform: *platform, out: *outDir,
+		token: *token, oneTime: *oneTime}
 	srv, listen, err := prepareShare(opts, systemInterfaces)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -171,6 +186,9 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if *port == 0 && opts.baseURL == "" {
 		// The URL must carry the port the system picked.
 		srv.base = shareBase(opts.cert != "", ln.Addr().String(), srv.token)
+	}
+	if opts.baseURL != "" {
+		fmt.Fprintf(stdout, "Forward your HTTPS proxy to http://%s\n", ln.Addr())
 	}
 	printShare(stdout, srv, *invert, opts)
 	if *serveFor > 0 {
@@ -259,23 +277,69 @@ func (s *shareServer) logf(format string, args ...any) {
 
 type shareOptions struct {
 	file, host, name, cert, key, baseURL string
+	platform, out, token                 string
+	oneTime                              bool
 	port                                 int
 	serveFor                             time.Duration
 }
 
+// Pick only a finished build. For example, work/android also contains
+// unsigned APKs, and more than one app can have been built into --out.
+func (o shareOptions) artifact() (string, error) {
+	if o.file != "" {
+		if o.platform != "" || o.out != "" {
+			return "", errors.New("choose either --file or --platform with --out")
+		}
+		return o.file, nil
+	}
+	if o.platform == "" || o.out == "" {
+		return "", errors.New("--file is required unless both --platform and --out are given")
+	}
+	var ext string
+	switch o.platform {
+	case "android", "android-device":
+		ext = ".apk"
+	case "ios-device":
+		ext = ".ipa"
+	default:
+		return "", errors.New("--platform must be android, android-device or ios-device")
+	}
+	entries, err := os.ReadDir(o.out)
+	if err != nil {
+		return "", fmt.Errorf("--out: %w", err)
+	}
+	var file string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.EqualFold(filepath.Ext(entry.Name()), ext) {
+			continue
+		}
+		if file != "" {
+			return "", fmt.Errorf("multiple %s files in --out %s: select one with --file", ext, o.out)
+		}
+		file = filepath.Join(o.out, entry.Name())
+	}
+	if file == "" {
+		return "", fmt.Errorf("no %s file in --out %s", ext, o.out)
+	}
+	return file, nil
+}
+
+var shareTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+
 // prepareShare validates the options, reads the app's metadata and picks
 // the listen address. It opens no socket.
 func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*shareServer, string, error) {
-	if o.file == "" {
-		return nil, "", errors.New("--file is required: the .apk or .ipa to serve")
-	}
-	abs, err := filepath.Abs(o.file)
+	file, err := o.artifact()
 	if err != nil {
 		return nil, "", err
 	}
-	info, err := os.Stat(abs)
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := os.Lstat(abs)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, "", fmt.Errorf("--file %s is not a readable file", o.file)
+		return nil, "", fmt.Errorf("%s is not a readable file (symlinks are not supported)", file)
 	}
 	ext := strings.ToLower(filepath.Ext(abs))
 	if ext != ".apk" && ext != ".ipa" {
@@ -291,12 +355,19 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 		return nil, "", errors.New("--tls-cert and --tls-key go together")
 	}
 	if o.cert != "" && o.baseURL != "" {
-		return nil, "", errors.New("use --tls-cert/--tls-key or --base-url, not both")
+		return nil, "", errors.New("use --tls-cert/--tls-key or --public-url (--base-url), not both")
 	}
+	var publicURL *url.URL
 	if o.baseURL != "" {
-		u, err := url.Parse(o.baseURL)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-			return nil, "", errors.New("--base-url must be an https:// address with no query, fragment or user info")
+		publicURL, err = url.Parse(o.baseURL)
+		if err != nil || publicURL.Scheme != "https" || publicURL.Hostname() == "" ||
+			publicURL.ForceQuery || publicURL.RawQuery != "" || strings.Contains(o.baseURL, "#") || publicURL.User != nil {
+			return nil, "", errors.New("--public-url (--base-url) must be an https:// address with no query, fragment or user info")
+		}
+		for _, part := range strings.Split(publicURL.Path, "/") {
+			if part == ".." || part == "." || strings.Contains(part, `\`) {
+				return nil, "", errors.New("--public-url must not contain dot segments or backslashes")
+			}
 		}
 	}
 	meta := shareMeta{FileName: filepath.Base(abs), Size: info.Size(), IOS: ext == ".ipa"}
@@ -305,7 +376,7 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 	}
 	if meta.IOS {
 		if o.cert == "" && o.baseURL == "" {
-			return nil, "", errors.New("iOS installs over the air only from HTTPS with a certificate the phone trusts: pass --tls-cert and --tls-key, or --base-url for your own HTTPS proxy or tunnel. share never installs certificates on a phone")
+			return nil, "", errors.New("iOS installs over the air only from HTTPS with a certificate the phone trusts: pass --tls-cert and --tls-key, or --public-url (--base-url) for your own HTTPS proxy or tunnel. share never installs certificates on a phone")
 		}
 		plist, err := ipaInfoPlist(abs)
 		if err != nil {
@@ -313,14 +384,21 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 		}
 		meta.ID, meta.Version, meta.BuildNumber = plist["CFBundleIdentifier"], plist["CFBundleShortVersionString"], plist["CFBundleVersion"]
 		meta.Title = firstNonEmpty(plist["CFBundleDisplayName"], plist["CFBundleName"])
-		if meta.ID == "" || meta.Version == "" {
-			return nil, "", errors.New("the IPA's Info.plist has no CFBundleIdentifier or CFBundleShortVersionString")
-		}
-	}
-	if rep, ok := readShareReport(filepath.Join(filepath.Dir(abs), "release-report.json"), meta.SHA256); ok {
-		meta.Title, meta.ID, meta.Version = firstNonEmpty(rep.Name, meta.Title), firstNonEmpty(rep.ID, meta.ID), firstNonEmpty(rep.Version, meta.Version)
+	} else if rep, ok := readShareReport(filepath.Join(filepath.Dir(abs), reportName), meta.SHA256); ok {
+		meta.Title, meta.ID, meta.Version = rep.Name, rep.ID, rep.Version
 		if rep.BuildNumber > 0 {
 			meta.BuildNumber = strconv.Itoa(rep.BuildNumber)
+		}
+	} else {
+		// Debug builds have no release report. Match the APK by content,
+		// since a later build can reuse its name and output directory.
+		path, _ := buildhistory.DefaultPath()
+		records, _ := buildhistory.Load(path)
+		for _, rec := range records {
+			if rec.SHA256 == meta.SHA256 && normalizePlatform(rec.Platform) == "android-emu" {
+				meta.Title, meta.ID, meta.Version, meta.BuildNumber = rec.Name, rec.ID, rec.Version, strconv.Itoa(rec.Build)
+				break
+			}
 		}
 	}
 	// The title comes from the file or the command line and is printed to
@@ -345,17 +423,22 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 	} else if !ip.IsPrivate() && !ip.IsLoopback() {
 		hostWarning = host + " is not a private network address: anyone who can reach it and knows the link can download the app while share runs"
 	}
-	token, err := shareToken()
-	if err != nil {
-		return nil, "", err
+	token := o.token
+	if token == "" {
+		token, err = shareToken()
+		if err != nil {
+			return nil, "", err
+		}
+	} else if !shareTokenPattern.MatchString(token) {
+		return nil, "", errors.New("--token must be 16-128 characters from A-Z, a-z, 0-9, - and _")
 	}
 	listen := net.JoinHostPort(host, strconv.Itoa(o.port))
-	srv := &shareServer{meta: meta, file: abs, token: token, hostWarning: hostWarning, log: io.Discard}
-	if o.baseURL != "" {
-		u, _ := url.Parse(o.baseURL) // validated above
+	srv := &shareServer{meta: meta, file: abs, token: token, oneTime: o.oneTime, hostWarning: hostWarning, log: io.Discard}
+	if publicURL != nil {
 		// Compared with the decoded request path in ServeHTTP.
-		srv.mount = strings.TrimSuffix(u.Path, "/")
-		srv.base = strings.TrimSuffix(o.baseURL, "/") + "/" + token + "/"
+		srv.mount = strings.TrimSuffix(publicURL.Path, "/")
+		publicURL.Path = srv.mount + "/" + token + "/"
+		srv.base = publicURL.String()
 	} else {
 		srv.base = shareBase(o.cert != "", listen, token)
 	}
@@ -460,7 +543,16 @@ func fileSHA256(name string) (string, error) {
 // file, so a stale report next to a rebuilt APK is ignored.
 func readShareReport(name, sum string) (releaseReport, bool) {
 	var rep releaseReport
-	b, err := os.ReadFile(name)
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return rep, false
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return rep, false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
 	if err != nil || len(b) > 4<<20 || json.Unmarshal(b, &rep) != nil {
 		return rep, false
 	}
@@ -472,7 +564,8 @@ func readShareReport(name, sum string) (releaseReport, bool) {
 	return rep, false
 }
 
-// ipaInfoPlist reads the string values of Payload/<App>.app/Info.plist.
+// ipaInfoPlist reads the app's Info.plist and checks the profile in the
+// same bundle. An extension's profile cannot qualify the app for sharing.
 // The CLI writes XML plists; a binary plist is reported, not guessed at.
 func ipaInfoPlist(ipa string) (map[string]string, error) {
 	zr, err := zip.OpenReader(ipa)
@@ -500,9 +593,48 @@ func ipaInfoPlist(ipa string) (map[string]string, error) {
 		if bytes.HasPrefix(b, []byte("bplist")) {
 			return nil, errors.New("the IPA's Info.plist is a binary plist; share reads the XML plists build --platform ios-device writes")
 		}
-		return plistStrings(b)
+		plist, err := plistStrings(b)
+		if err != nil {
+			return nil, err
+		}
+		if plist["CFBundleIdentifier"] == "" || plist["CFBundleShortVersionString"] == "" {
+			return nil, errors.New("the IPA's Info.plist has no CFBundleIdentifier or CFBundleShortVersionString")
+		}
+		if err := checkShareProfile(zr, "Payload/"+parts[1]+"/embedded.mobileprovision", plist["CFBundleIdentifier"]); err != nil {
+			return nil, err
+		}
+		return plist, nil
 	}
 	return nil, errors.New("the IPA has no Payload/<App>.app/Info.plist")
+}
+
+// Read the XML payload of the CMS envelope to classify the build. The
+// device still verifies the signature and checks its own device ID.
+func checkShareProfile(zr *zip.ReadCloser, name, bundleID string) error {
+	f, err := zr.Open(name)
+	if err != nil {
+		return errors.New("the IPA needs an embedded ad hoc or development provisioning profile")
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+	if err != nil || len(b) > 4<<20 {
+		return errors.New("the IPA's provisioning profile is unreadable or over 4 MiB")
+	}
+	start := bytes.Index(b, []byte("<plist"))
+	if start < 0 {
+		return errors.New("the IPA's provisioning profile has no XML plist")
+	}
+	p, err := parseProvisioningProfile(b[start:])
+	if err != nil {
+		return fmt.Errorf("the IPA's provisioning profile: %w", err)
+	}
+	if p.kind() != profileDevelopment && p.kind() != profileAdHoc {
+		return fmt.Errorf("cannot share a %s IPA: use an ad hoc or development profile", p.kind())
+	}
+	if !patternMatches(p.AppIdentifier, p.Prefix+"."+bundleID) || !time.Now().Before(p.Expiry) {
+		return errors.New("the IPA's provisioning profile has expired or does not cover this app")
+	}
+	return nil
 }
 
 // plistStrings returns the top-level <key>/<string> pairs of an XML plist.
@@ -640,13 +772,9 @@ func (s *shareServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token, rest, ok := strings.Cut(strings.TrimPrefix(p, "/"), "/")
 	// rest must equal one of three exact names below, so "..", "//" and
 	// the like reach nothing.
-	if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 {
+	if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 ||
+		(s.oneTime && s.downloads.Load() != 0) || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		http.NotFound(w, r)
-		return
-	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	switch {
@@ -674,19 +802,38 @@ func (s *shareServer) serveFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the file is no longer available", http.StatusGone)
 		return
 	}
+	// Claim a one-time link atomically, after opening the artifact. Page,
+	// manifest and HEAD requests must leave it available for the installer.
+	if s.oneTime && r.Method == http.MethodGet && !s.downloads.CompareAndSwap(0, 1) {
+		http.NotFound(w, r)
+		return
+	}
 	if s.meta.IOS {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	} else {
 		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	}
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+strings.NewReplacer(`"`, "", `\`, "").Replace(s.meta.FileName)+"\"")
-	if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
-		n := s.downloads.Add(1)
+	if r.Method == http.MethodGet && (s.oneTime || r.Header.Get("Range") == "") {
+		n := int64(1)
+		if !s.oneTime {
+			n = s.downloads.Add(1)
+		}
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		s.logf("download %d: %s to %s\n", n, s.meta.FileName, host)
+		s.logf("download %d: %s to %s\n", n, printable(s.meta.FileName), host)
 	}
 	s.active.Add(1)
 	defer s.active.Add(-1)
+	if s.oneTime {
+		// A second range could never succeed. Return the full file even
+		// when a client asks for just the first bytes.
+		w.Header().Set("Accept-Ranges", "none")
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+		if r.Method == http.MethodGet {
+			_, _ = io.Copy(w, f)
+		}
+		return
+	}
 	http.ServeContent(w, r, s.meta.FileName, info.ModTime(), f)
 }
 
@@ -779,11 +926,14 @@ func (s *shareServer) manifest() string {
 }
 
 func printShare(w io.Writer, s *shareServer, invert bool, o shareOptions) {
-	fmt.Fprintf(w, "Sharing %s (%s, SHA-256 %s)\n", s.meta.Title, humanSize(s.meta.Size), s.meta.SHA256)
+	fmt.Fprintf(w, "Sharing %s (%s, %s, SHA-256 %s)\n", s.meta.Title, printable(s.meta.FileName), humanSize(s.meta.Size), s.meta.SHA256)
 	if qr, err := terminalQR(s.pageURL(), invert); err == nil {
 		fmt.Fprintf(w, "\n%s\n", qr)
 	}
 	fmt.Fprintf(w, "Open on a phone on the same network:\n  %s\n", s.pageURL())
+	if s.oneTime {
+		fmt.Fprintln(w, "One download only. The link expires when the download starts.")
+	}
 	if s.hostWarning != "" {
 		fmt.Fprintf(w, "Warning: %s.\n", s.hostWarning)
 	}

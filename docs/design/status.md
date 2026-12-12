@@ -5325,7 +5325,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   place when neither the user nor the new output directory has a key.
 - `share` download and install on a phone: NOT RUN, on Android and over the
   air on an iPhone. Unit tests cover the server on loopback over HTTP and
-  HTTPS, the token and path checks, a `--base-url` path, letting a download
+  HTTPS, selection from `--out`, APK metadata matched by SHA-256, iOS
+  profile kinds, concurrent requests for a one-time link, path checks,
+  a `--public-url` or `--base-url` path, letting a download
   in progress finish on stop, the iOS manifest's structure, and decoding the
   terminal QR code.
 - **Gallery and Notes on a physical iPhone.** On December 12, 2026,

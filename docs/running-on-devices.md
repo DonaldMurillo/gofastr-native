@@ -138,79 +138,68 @@ Hardware status: install and launch on a physical ARM64 phone is **NOT RUN**.
 The device selection, state messages and install explanations are covered by
 unit tests with recorded `adb` output.
 
-## Sharing a build over the local network
+<a id="sharing-a-build-over-the-local-network"></a>
 
-`share` serves one built app to phones on the same network, with no cable
-and no adb on the phone's side. It prints a URL and a QR code; the phone's
-camera or browser opens a download page.
+## Share builds on your local network
+
+Connect the phone and computer to the same trusted network. Build the app,
+then point `share` at the output directory. Scan the terminal QR code or open
+the printed URL on the phone. Use `--qr-invert` on a light background.
 
 ```sh
-go run ./cmd/gofastr-native build --platform android --renderer native --pkg ./examples/notes/notesnative
-go run ./cmd/gofastr-native share --file dist/mobile/android-emu/Notesnative.apk
+go run ./cmd/gofastr-native build --platform android-device --renderer native --pkg ./examples/notes/notesnative
+go run ./cmd/gofastr-native share --platform android-device --out dist/mobile/android-device --one-time
 ```
 
-`build` prints the APK's path when it finishes.
+`android` and `android-device` select a single APK at the top of `--out`.
+`ios-device` selects a single IPA. If several match, use
+`share --file dist/mobile/android-device/Notesnative.apk` instead. Add
+`--dry-run` to inspect the selection and URL without opening a socket.
 
-- It listens on this computer's private network address (192.168.x, 10.x or
-  172.16-31.x, preferring Wi-Fi and Ethernet over container and VM bridges)
-  and port 8787. `--host` and `--port` override them; `--port 0` picks a free
-  port. `--host` must be one address: `0.0.0.0`, `::` and multicast addresses
-  are refused, and an address outside the private ranges (other than
-  loopback) prints a warning.
-- Every URL contains a random 128-bit token. Requests without it get 404,
-  and only the page, the one `--file` and, for an IPA, its install manifest
-  are served. No directory is listed. Anyone on the network who sees the URL
-  can download the app.
-- It stops after `--for` (default 30 minutes; `0` serves until Ctrl-C) and
-  logs each download with the phone's address. Downloads in progress when it
-  stops get 10 more seconds to finish. Connections left idle for a minute are
-  closed.
-- It serves a private copy of `--file` taken when it starts, checked against
-  the SHA-256 on the page, so a rebuild while it runs is not served. Restart
-  `share` to serve the new build. The copy is deleted when `share` stops
-  after `--for`, on Ctrl-C, SIGTERM or SIGHUP (the terminal closed), also
-  when its output goes through a pipe such as `| tee share.log` that Ctrl-C
-  closed first; if the process is killed with SIGKILL or crashes, the copy
-  stays in the system's temporary directory. Under `nohup`, SIGHUP is
-  ignored as usual.
-- When nothing reads its output any more (`share | head -n 5` after `head`
-  exits), `share` stops at the next line it writes, usually the next
-  download's log line, lets that download finish, and exits with status 1.
-  If the reader exits while `share` is still printing the URL and QR code,
-  `share` stops before it serves anything.
-- The page shows the app ID, version and build number when a
-  `release-report.json` for that exact file sits next to it, plus the size
-  and SHA-256 of the file. `--name` sets the title.
-- The QR code is drawn for a dark terminal. Use `--qr-invert` on a light
-  background.
+**Android.** Download the APK, open it and allow “Install unknown apps” for
+the browser if prompted. Use a [release build](release.md#android) signed
+with your own key for distribution. The page shows the size and SHA-256.
+The app name, package ID, version and build number come from a neighboring
+`release-report.json` or local build history matching that SHA-256. Without
+either, the title defaults to the filename. Override it with `--name`.
 
-Android installs the APK once the browser is allowed to install apps
-("Install unknown apps"). For builds you hand to other people, share a
-[release build](release.md#android) signed with your own key: a debug build
-cannot be updated by another computer's debug build.
+**iOS.** Use an ad hoc or development IPA from `build --platform ios-device`.
+The app's provisioning profile must list the phone. The
+`itms-services://?action=download-manifest&url=…` link needs an HTTPS
+manifest and IPA with a certificate the phone already trusts. Plain HTTP
+is refused. `share` never installs certificates or profiles on the phone.
 
-iOS installs over the air only from HTTPS with a certificate the phone
-already trusts, and only on devices listed in the IPA's provisioning profile
-(an ad hoc or development build from `build --platform ios-device`). Give
-`share` one of:
+```sh
+go run ./cmd/gofastr-native share --platform ios-device --out dist/mobile/ios-device \
+  --bind 127.0.0.1 --port 8787 --public-url https://builds.example.org
+```
 
-- `--tls-cert cert.pem --tls-key key.pem`: it serves HTTPS itself. The
-  certificate must name the `--host` address and chain to a root the phone
-  trusts.
-- `--base-url https://...`: your own HTTPS reverse proxy or tunnel forwards
-  to `share`, which builds the page and manifest links on that address. When
-  the address has a path, the proxy may forward requests with that path or
-  strip it.
+Replace the example address with your own HTTPS tunnel or reverse proxy
+forwarding to `127.0.0.1:8787`. `--public-url` (alias `--base-url`) sets the
+address in the QR code, page and manifest. A proxy may preserve or strip a
+path prefix. For direct HTTPS, use your LAN address and
+`--tls-cert cert.pem --tls-key key.pem` instead. The certificate must cover
+that address.
 
-`share` never installs a certificate or profile on a phone. The install link
-is `itms-services://?action=download-manifest&url=<manifest>`; the manifest
-uses `CFBundleIdentifier`, `CFBundleShortVersionString` and the display name
-from the IPA's `Info.plist`.
+**Access and lifetime**
 
-Status: serving, the token check, the page, the manifest, HTTPS and the QR
-code are covered by unit tests, including a real listener on loopback and a
-QR decode of the terminal output. Download and install on a physical Android
-phone and over-the-air install on an iPhone are **NOT RUN**.
+- By default, `share` listens on one private IPv4 address and port 8787.
+  Use `--host` or `--bind` with a specific IP and `--port` to change them.
+  Port `0` selects a free port. Wildcard and multicast addresses are refused.
+- Only the page, one app and the iOS manifest are served. Anyone with the
+  URL can download the build. Keep the random 128-bit token private, or set
+  your own with `--token` (16–128 ASCII letters, digits, `-` or `_`).
+  HTTP exposes the URL on the network.
+- `--one-time` expires the link when the first app download starts. Opening
+  the page or manifest leaves it valid. Resume and range downloads are
+  disabled in this mode. Restart `share` for another attempt.
+- Press Ctrl-C to stop early. `--for` defaults to 30 minutes and `0` removes
+  the time limit. Active transfers get ten seconds to finish. The server
+  logs downloads and serves a private copy until it stops. Restart after
+  rebuilding. A crash or forced kill can leave the copy in temporary storage.
+
+Physical Android phone download and install over the LAN and over-the-air
+install on an iPhone are **NOT RUN**.
 
 ## The devices window and build history
 
