@@ -156,6 +156,12 @@ An Android `ServiceFactory` that launches a permission prompt can override
 action. Check this flag and start the prompt synchronously within that call.
 The default overload delegates to the three-argument method.
 
+Android service factories can override
+`perform(host, request, boolean admittedAction, result)` for operations that
+require a current foreground screen action. The renderer supplies admission
+for generic extension service requests. By default, the overload calls the
+three-argument method. Core capability replacements keep using that method.
+
 `ExtensionHost` provides:
 
 | Method | Use |
