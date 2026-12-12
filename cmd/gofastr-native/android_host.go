@@ -57,23 +57,11 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		}
 		sources = append(sources, service)
 	}
-	entries, err := renderandroid.Sources.ReadDir(".")
+	renderer, err := prepareAndroidRenderer(r, dir)
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range entries {
-		dst := filepath.Join(dir, "renderer", entry.Name())
-		if err := r.do("copy native Android renderer "+entry.Name(), func() error {
-			content, err := renderandroid.Sources.ReadFile(entry.Name())
-			if err != nil {
-				return err
-			}
-			return writeSource(dst, content)
-		}); err != nil {
-			return nil, err
-		}
-		sources = append(sources, dst)
-	}
+	sources = append(sources, renderer...)
 	var factories []string
 	if a.PlayBillingConfig != "" {
 		entries, err := renderbilling.Sources.ReadDir(".")
@@ -174,6 +162,28 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		return nil, err
 	}
 	return append(sources, catalog), nil
+}
+
+func prepareAndroidRenderer(r *runner, dir string) ([]string, error) {
+	entries, err := renderandroid.Sources.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	var sources []string
+	for _, entry := range entries {
+		dst := filepath.Join(dir, "renderer", entry.Name())
+		if err := r.do("copy native Android renderer "+entry.Name(), func() error {
+			content, err := renderandroid.Sources.ReadFile(entry.Name())
+			if err != nil {
+				return err
+			}
+			return writeSource(dst, content)
+		}); err != nil {
+			return nil, err
+		}
+		sources = append(sources, dst)
+	}
+	return sources, nil
 }
 
 // androidBindPackages is the app package followed by every Go package a
