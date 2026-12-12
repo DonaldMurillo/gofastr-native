@@ -74,7 +74,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 ### Optional Android adapters
 
 - [Camera controls](camera-controls.md): preview, zoom, torch, focus and exposure.
-- [Health Connect](health.md): scoped health data access.
+- [HealthKit and Health Connect](health.md) cover scoped health data access.
 - [USB and serial accessories](usb-accessories.md)
 - [Nearby peer discovery](nearby-peers.md): DNS-SD discovery and advertising.
 - [Watch companion](watch-companion.md): state and messages through an app-supplied transport.
