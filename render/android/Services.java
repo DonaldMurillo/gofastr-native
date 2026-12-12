@@ -467,13 +467,7 @@ public final class Services {
         Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.ownerLost(owner);
     }
     void save(Bundle state){browser.save(state);documentScan.save(state);}
-    void dispose(){
-        disposed=true;
-        foregroundScreenLost();
-        brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();
-        Extensions.ServiceFactory ext=activeExtension;activeExtension=null;if(ext!=null)ext.dispose();
-        if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;
-    }
+    void dispose(){disposed=true;foregroundScreenLost();brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();Extensions.ServiceFactory ext=activeExtension;activeExtension=null;if(ext!=null)ext.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;

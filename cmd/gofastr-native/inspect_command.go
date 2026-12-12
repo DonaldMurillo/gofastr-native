@@ -75,7 +75,7 @@ build tag.
   --dry-run      print the plan; build and run nothing
 `
 
-const inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu or all"
+const inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu, linux-gpu-portal or all"
 
 // inspectTag is passed to go list and go build so an app can keep its
 // InspectApp export out of gomobile and release builds.
@@ -154,9 +154,9 @@ func inspectProfiles() []inspectProfile {
 		{Name: "android-webview", Renderer: "webview", Caps: androidWebView, Operations: androidWebViewOperations},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
-	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "windows-gpu"} {
+	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "windows-gpu", "linux-gpu-portal"} {
 		renderer := name
-		if name == "windows-gpu" {
+		if name == "windows-gpu" || name == "linux-gpu-portal" {
 			renderer = "gpu"
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
@@ -172,6 +172,18 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
+			}
+		}
+		if renderer == "gtk" {
+			// This synthetic profile represents GTK on Wayland.
+			setSupport(caps, "available", "clipboard", "open-url", "files")
+			setSupport(caps, "available", "number-field", "progress", "slider", "secure-text-field")
+			setSupport(caps, "available", "rich-text", "grid", "table")
+			setSupport(caps, "available", "sectioned-list", "list-reorder")
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
 			}
 		}
 		if renderer == "win32" {
@@ -196,6 +208,12 @@ func inspectProfiles() []inspectProfile {
 			// Assume a Windows OCR recognizer is installed for this profile.
 			setSupport(caps, "available", "ocr")
 			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}
+		}
+		if name == "linux-gpu-portal" {
+			setSupport(caps, "available", "files")
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
+			}
 		}
 		profiles = append(profiles, profile)
 	}
