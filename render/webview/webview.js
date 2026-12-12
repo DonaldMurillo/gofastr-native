@@ -1731,11 +1731,16 @@
 
   const readCompletion = async (root, state, requestId) => {
     state.completionCheckpoint ||= holdCheckpoints(state);
+    let unappliedRevision;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const reply = await command(root, state, 'complete', { requestId });
+        const reply = await command(root, state, 'complete', { requestId, unappliedRevision });
         if (!root.isConnected || !current(state)) return reply;
-        if (reply.error?.code === 'stale' || (reply.revision !== state.revision && !reply.error)) continue;
+        if (reply.error?.code === 'stale') continue;
+        if (reply.revision !== state.revision && (!reply.error || reply.draftAppended)) {
+          if (reply.draftAppended) unappliedRevision = reply.revision;
+          continue;
+        }
         if (!reply.response) markUncertain(root, state);
         return reply;
       }
@@ -1850,10 +1855,29 @@
       stale: () => !current(state) || !root.isConnected,
       unconfirmed: reply => !reply.writeRejected || ['pending', 'unknown'].includes(reply.error?.code),
       unconfirmedMessage: 'The service result has not been observed. Only completion can be checked.',
-      reject: reply => { throw new Error(reply.error.message); },
+      reject: reply => {
+        services.close(root, false);
+        if (reply.error.code === 'draft' && reply.draftAppended && reply.revision === state.revision) {
+          // Go kept the append in memory even though durable storage failed.
+          applyEditor(state, reply.editor, true);
+          remember(root, state);
+          formResult(state, false);
+        }
+        throw new Error(reply.error.message);
+      },
       close: () => services.close(root, false),
       uncertainMessage: 'The service result is uncertain. It was not retried.',
     });
+  };
+
+  const applyEditor = (state, editor, serviceResult) => {
+    state.baseline = editor.baseline;
+    if (editor.dirty && !serviceResult) return;
+    for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
+      if (field.type === 'hidden' || components.isSecureField(field)) continue;
+      const confirmed = editor.values[field.dataset.gfwField] ?? '';
+      if (!state.composing.has(field)) components.setField(field, confirmed);
+    }
   };
 
   const applyResponse = async (root, state, requestId, reply, opener, serviceResult = false) => {
@@ -1879,16 +1903,7 @@
       root.dataset.gfwConfig = JSON.stringify(state.config);
       state.source = root.dataset.gfwConfig;
     }
-    if (reply.editor && reply.revision === state.revision) {
-      state.baseline = reply.editor.baseline;
-      if (!reply.editor.dirty || serviceResult) {
-        for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-          if (field.type === 'hidden' || components.isSecureField(field)) continue;
-          const confirmed = reply.editor.values[field.dataset.gfwField] ?? '';
-          if (!state.composing.has(field)) components.setField(field, confirmed);
-        }
-      }
-    }
+    if (reply.editor && reply.revision === state.revision) applyEditor(state, reply.editor, serviceResult);
     const messages = [];
     if (reply.editor?.dirty) {
       remember(root, state);

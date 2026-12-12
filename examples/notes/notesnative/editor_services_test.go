@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
@@ -78,6 +79,75 @@ func TestSingleContactInNewNote(t *testing.T) {
 	cancelled := serviceResult(t, command, picker.ServiceID, nativeui.ServiceResult{Status: nativeui.EffectCancelled})
 	if !maps.Equal(cancelled.Editor.Values, reply.Editor.Values) || !cancelled.Editor.Dirty {
 		t.Fatalf("cancel changed the draft: %+v", cancelled.Editor)
+	}
+}
+
+func TestContactCompletionRetryAndDeletion(t *testing.T) {
+	startApp(t)
+	connection := hello(t, "webview", map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilityContacts: nativeui.SupportAvailable, nativeui.CapabilityDrafts: nativeui.SupportAvailable,
+	})
+	open := nativeui.Command{Kind: "open", Connection: connection, Route: "/notes/new"}
+	editor := showcaseCommand(t, open)
+	command := nativeui.Command{Connection: connection, Instance: editor.Instance, Action: "contacts", RequestID: "pick",
+		Revision: 2, Values: map[string]string{"title": "Guests", "body": "First edit"}}
+	picker := filesAction(t, command)
+	command.RequestID = "picked"
+	first := serviceResult(t, command, picker.ServiceID, nativeui.ServiceResult{Status: nativeui.EffectCompleted,
+		Contacts: &contacts.Selection{Contacts: []contacts.Contact{{ID: "one", GivenName: "Ada"}}}})
+	if !first.DraftAppended || first.Editor.Values["body"] != "First edit\nAda" {
+		t.Fatalf("first completion: %+v", first.Editor)
+	}
+	command.Kind, command.Revision, command.UnappliedRevision = "complete", 3, &first.Revision
+	command.Values["body"] = "Newer edit\n"
+	for range 2 {
+		retry := showcaseCommand(t, command)
+		if retry.Error != nil || !retry.DraftAppended || !retry.Editor.DraftStored || retry.Editor.Values["body"] != "Newer edit\nAda" {
+			t.Fatalf("retry: %+v, editor %+v", retry, retry.Editor)
+		}
+	}
+	// The same text is now deliberate. A normal completion read must respect it.
+	command.Revision, command.UnappliedRevision = 4, nil
+	for range 2 {
+		deleted := showcaseCommand(t, command)
+		if deleted.Error != nil || deleted.DraftAppended || deleted.Editor.Values["body"] != "Newer edit\n" {
+			t.Fatalf("deletion: %+v, editor %+v", deleted, deleted.Editor)
+		}
+	}
+	if restored := showcaseCommand(t, open); !restored.Editor.Restored || restored.Editor.Values["body"] != "Newer edit\n" {
+		t.Fatalf("reopened draft: %+v", restored.Editor)
+	}
+}
+
+func TestContactPickerDraftLimit(t *testing.T) {
+	startApp(t)
+	body := strings.Repeat("x", 550000)
+	note, err := Save("", "Large draft", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection := hello(t, "webview", map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilityContacts: nativeui.SupportAvailable, nativeui.CapabilityDrafts: nativeui.SupportAvailable,
+	})
+	editor := showcaseCommand(t, nativeui.Command{Kind: "open", Connection: connection, Route: "/notes/" + note.ID})
+	command := nativeui.Command{Connection: connection, Instance: editor.Instance, Action: "contacts", RequestID: "pick", Values: editor.Editor.Values}
+	picker := filesAction(t, command)
+	command.Kind, command.RequestID, command.ServiceID = "service-result", "picked", picker.ServiceID
+	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted,
+		Contacts: &contacts.Selection{Contacts: []contacts.Contact{{ID: "one", GivenName: "Ada"}}}}
+	if result := showcaseCommand(t, command); result.Error != nil {
+		t.Fatal(result.Error)
+	}
+	command.Kind = "complete"
+	reply := showcaseCommand(t, command)
+	if reply.Error == nil || reply.Error.Code != "draft" || reply.Response == nil || reply.Response.Announcement != "" ||
+		!reply.DraftAppended || reply.Editor.DraftStored || !reply.Editor.Dirty || reply.Editor.CanLeave ||
+		reply.Editor.Baseline["body"] != body || reply.Editor.Values["body"] != body+"\nAda" {
+		t.Fatalf("expected a storage error with the appended draft in memory, got %v", reply.Error)
+	}
+	command.Kind, command.Revision, command.Values["body"] = "checkpoint", 1, "Shorter text"
+	if edited := showcaseCommand(t, command); edited.Error != nil || !edited.Editor.DraftStored || edited.Editor.Values["body"] != "Shorter text" {
+		t.Fatalf("could not edit and store a shorter draft: %v", edited.Error)
 	}
 }
 

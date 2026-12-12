@@ -35,6 +35,13 @@ an announcement. The target must be a writable multiline field. On
 if needed. A renderer should apply the returned `editor.values` when the
 revision still matches, even if the draft is dirty.
 
+If newer input arrives before a reply with `draftAppended: true` can be
+displayed, retry `complete` with the same request ID, the latest buffer and
+revision, and `unappliedRevision` set to the reply's revision. Omit that field
+once the editor shows the append so later deletions remain intact. A `draft`
+storage error can still return the appended text in memory. WebView closes
+the picker, keeps that text editable and reports the storage failure.
+
 ## Android
 
 Android 17 (API 37) and later use the system Contact Picker when it resolves.

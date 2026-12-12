@@ -89,6 +89,7 @@ type runtimeSession struct {
 	screen          Screen
 	editor          *behavior.Editor
 	revision        uint64
+	appendRequest   string // Request that appended to this revision, until the next checkpoint.
 	draftKey        string
 	draft           *behavior.DraftRevision
 	restored        bool
@@ -473,6 +474,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.watch(ctx, session, command, reply)
 	}
 	replay := false
+	reconcileAppend := false
 	switch command.Kind {
 	case "respond", "file-result", "service-result":
 		replay = session.actions[command.RequestID] != nil
@@ -480,6 +482,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		// A lost completion can be read again with the pre-insertion buffer.
 		record := session.actions[command.RequestID]
 		replay = record != nil && record.settled && record.draftAppend != nil && command.Revision == session.revision
+		// Only the renderer knows whether the previous reply reached the controls.
+		// An ordinary newer buffer may intentionally omit the appended text.
+		if record != nil && record.draftAppend != nil && session.appendRequest == command.RequestID &&
+			command.Revision > session.revision && command.UnappliedRevision != nil && *command.UnappliedRevision == session.revision {
+			// Omitted fields already retain the runtime's appended value.
+			_, reconcileAppend = command.Values[record.draftAppend.Field]
+		}
 	}
 	if !replay {
 		runtime.cancelWatch(session)
@@ -508,6 +517,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	// The continuation checks its input identity before returning the cached
 	// result. A replay must leave the live editor and its revision alone.
 	if !replay {
+		session.appendRequest = ""
 		session.revision = command.Revision
 	}
 	if !replay && session.editor != nil && command.Kind != "action" {
@@ -567,7 +577,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	case "service-result":
 		return runtime.serviceResult(ctx, session, command, reply)
 	case "complete":
-		return runtime.complete(ctx, session, command, reply)
+		return runtime.complete(ctx, session, command, reply, reconcileAppend)
 	default:
 		reply.Error = commandFailure("invalid_request", "Unknown mobile command.")
 	}
@@ -823,7 +833,7 @@ func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	return cloneService(request)
 }
 
-func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply) Reply {
+func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply, reconcileAppend bool) Reply {
 	record := session.actions[command.RequestID]
 	if record == nil || !record.finished {
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
@@ -867,7 +877,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 			session.screen.Route = saved.Route
 		}
 	}
-	if edit := record.draftAppend; edit != nil && !record.settled && record.failure == nil {
+	if edit := record.draftAppend; edit != nil && (!record.settled || reconcileAppend) && record.failure == nil {
 		values := session.editor.Snapshot().Current
 		body := values[edit.Field]
 		if body != "" && !strings.HasSuffix(body, "\n") {
@@ -878,8 +888,10 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		} else {
 			values[edit.Field] = body + edit.Text
 			session.editor.Checkpoint(values)
+			session.appendRequest = command.RequestID
 		}
 	}
+	reply.DraftAppended = session.appendRequest != "" && session.appendRequest == command.RequestID
 	record.settled = true
 	if service := record.response.Service; service != nil && service.Clipboard != nil && service.Clipboard.Image != nil {
 		record.admittingImage = true
@@ -1093,6 +1105,9 @@ func (runtime *Runtime) ack(session *runtimeSession, command Command, reply Repl
 		return reply
 	}
 	session.effects[receipt.ID] = *receipt
+	if session.appendRequest == command.RequestID {
+		session.appendRequest = ""
+	}
 	reply.Effects = []EffectReceipt{*receipt}
 	return reply
 }
