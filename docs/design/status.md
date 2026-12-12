@@ -557,8 +557,14 @@ zero-dependency native Android 14+ (API 34+) Health Connect adapter
 passes foreground action admission to the adapter before authorization.
 The Android build requires an app-owned privacy policy activity and generates
 the protected Health Connect alias. Capability discovery reports `unavailable`
-on Android < 14 or when `HealthConnectManager` is absent. See
-[health data service extension](../health.md).
+on Android < 14 or when `HealthConnectManager` is absent.
+
+UIKit provides read-only HealthKit access for the same four types. Apps
+must supply the HealthKit entitlement and `NSHealthShareUsageDescription`.
+HealthKit hides read decisions, so `status` and `authorize` report
+`unavailable` for read scopes even when records are visible. Write scopes
+are unavailable and writes return `unsupported`. See the
+[HealthKit setup and read semantics](../health.md#uikit-healthkit-adapter).
 
 Go tests verify extension contract registration (`extensiontest.Check` and
 `extensionlint`), request and result validation across all four operations and
@@ -568,8 +574,11 @@ settlement after pause, filtering heart-rate samples to the requested window,
 heart-rate read dispatch across provider pages and its 16-page limit, and
 builder inputs for weight and heart rate. Android SDK checks compile the adapter
 and the app-owned activity and link the generated manifest.
-Android emulator runs, Health Connect runtime, physical devices, TalkBack,
-and VoiceOver are **NOT RUN**.
+Swift policy tests exercise request bounds, sample projection and cancellation.
+The macOS job includes a HealthKit compilation check against the iOS SDK
+and UIKit host. HealthKit authorization and reads on the iOS simulator and
+a physical iPhone are **NOT RUN**. Android emulator runs, Health Connect
+runtime, physical devices, TalkBack and VoiceOver are **NOT RUN**.
 
 ## Android USB and serial accessories extension
 

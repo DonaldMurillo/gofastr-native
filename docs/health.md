@@ -1,11 +1,12 @@
 # Health data service extension (`gofastr.health/v1`)
 
 `extension/health` is an opt-in compiled service extension (`gofastr.health/v1`,
-adapter API 2) for scoped health data access with per-type authorization and a
-native Android Health Connect adapter. Applications import `extension/health`
+adapter API 2) for scoped health data access with per-type authorization.
+Android uses Health Connect for reads and writes. UIKit uses HealthKit for
+reads only. Applications import `extension/health`
 and register `health.Definition()` with `nativeui.NewWithExtensions`.
 
-Other renderers (iOS UIKit, WebView, desktop) do not currently ship an adapter
+Other renderers (WebView, desktop) do not currently ship an adapter
 and settle `gofastr.health/v1` requests as `unsupported`.
 
 ## Registration and usage
@@ -59,15 +60,15 @@ rejected) and per-operation required/forbidden field checks:
 
 - `status`: Checks authorization state (`granted`, `denied`, or `unavailable`)
   for 1 to 8 distinct `(Type, Access)` scopes without prompting the user.
-- `authorize`: Requests only missing declared permissions for 1 to 8 distinct
+- `authorize`: Requests access for 1 to 8 distinct
   `(Type, Access)` scopes and returns the resulting per-scope status. Return
   this request from a direct screen action. Android cancels authorization from
   other requests or from an action whose screen or foreground session has ended.
 - `read`: Queries one `RecordType` over an RFC3339 time window (`EndTime >
   StartTime`, at most 31 days) with `MaxRecords` between 1 and 64. Returns
   bounded records with opaque IDs (no OS paths or exception text), finite
-  non-negative values, and canonical units. Refuses with `denied` if the
-  required read permission is missing or revoked; never prompts implicitly.
+  non-negative values, and canonical units. Reads never prompt. Android
+  returns `denied` if the required read permission is missing or revoked.
   Heart-rate results use equal start and end timestamps for each sample. A
   sample counts toward `MaxRecords` only if its timestamp is at or after
   `StartTime` and before `EndTime`, even when its source record spans the boundary.
@@ -75,9 +76,41 @@ rejected) and per-operation required/forbidden field checks:
   collects `MaxRecords` samples, exhausts the results, or reads 16 provider pages.
   At the page limit, the read completes with the samples collected so far, even
   if more are available.
-- `write`: Inserts one validated record (no caller-supplied `ID`) and returns
+- `write` (Android only): Inserts one validated record (no caller-supplied `ID`) and returns
   `written: true` with an opaque `recordId`. Refuses with `denied` if the
   required write permission is missing or revoked; never prompts implicitly.
+
+## UIKit HealthKit adapter
+
+Enable the [HealthKit capability](https://developer.apple.com/documentation/healthkit/setting-up-healthkit)
+for the app and sign it with the `com.apple.developer.healthkit` entitlement.
+Add a nonempty `NSHealthShareUsageDescription` to the app's `Info.plist`
+explaining why the app needs these records. The extension manifest supplies
+the Swift source and factory only. The app owns both settings.
+
+`GofastrHealth.swift` reports `unavailable` when
+`HKHealthStore.isHealthDataAvailable()` is false or the usage description
+is missing or blank. Discovery and `status` never prompt. Call `authorize`
+from a foreground action with the read scopes the app needs. The adapter
+requests no sharing permissions. Write scopes return `unavailable` and
+`write` returns `unsupported`.
+
+[HealthKit hides read decisions](https://developer.apple.com/documentation/healthkit/protecting-user-privacy).
+For read scopes, `unavailable` in `status` and `authorize` means the decision
+cannot be observed. A completed authorization request means the system
+finished processing the request. Proceed to `read` without requiring a
+`granted` state. An empty result can mean either no matching data or no
+access. Query failures return a generic error without provider details.
+
+Reads return individual samples ordered by start time, end time and opaque
+ID within the returned batch. HealthKit limits the query to `MaxRecords`
+before the adapter drops invalid measurements. The adapter includes intervals
+contained in the requested window, excluding starts at `EndTime`. For heart
+rate only the sample start must fall in the window. Sleep reports minutes per asleep
+stage and excludes awake and in-bed samples. Steps are sample counts and
+can overlap across sources. No totals, source or device details, or sample
+metadata are included. Cancellation stops the query and ignores late
+callbacks, including callbacks from system authorization UI.
 
 ## Android privacy policy activity
 
@@ -132,10 +165,14 @@ pause followed by a successful insert, sample filtering before the record
 limit, and the Android record builder arguments. The JVM tests use stand-ins
 for the provider and Android record builders. SDK checks compile the adapters
 and the app-supplied activity and link the generated manifest with `aapt2`.
+Swift policy tests cover request bounds, unavailable scope states, record
+projection and one-shot cancellation. On macOS with the iOS SDK, the
+HealthKit compilation test builds the embedded adapter with the UIKit host.
 
 Not executed:
 
 - Android emulator runtime and service smoke: **NOT RUN**
+- iOS simulator and physical iPhone HealthKit authorization and reads: **NOT RUN**
 - Health Connect permission dialogs and record reads and writes on Android:
   **NOT RUN**
 - Physical-device checks: **NOT RUN**
