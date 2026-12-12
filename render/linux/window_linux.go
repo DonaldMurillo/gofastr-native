@@ -23,33 +23,67 @@ import (
 //
 // Every GTK call runs on the thread that called Run. Signal handlers are
 // purego callbacks; purego can make only a fixed number of them, so each
-// kind of handler is made once and finds the window through the package's
-// one current window, and the pane it acts on through its user data.
+// kind of handler is made once. Each signal source carries the numeric
+// ID of its owning window. Neither focus changes nor delayed callbacks
+// can redirect events to a new window.
+var windows = make(map[uintptr]*window)
+var lastID uintptr
 
-// current is the window the signal handlers act on. A process has one.
-var current *window
+// Window and operation IDs are allocated only on the GTK thread. They
+// remain unique across application runs, including after cancellation.
+func nextID() uintptr {
+	lastID++
+	return lastID
+}
+
+func findWindow(matches func(*window) bool) *window {
+	for _, w := range windows {
+		if matches(w) {
+			return w
+		}
+	}
+	return nil
+}
+
+const windowKey = "gofastr-native-window"
+
+func signalWindow(instance uintptr) *window {
+	w := windows[gObjectGetData(instance, windowKey)]
+	if w != nil && w.closing {
+		return nil
+	}
+	return w
+}
+
+func (w *window) connect(instance uintptr, signal string, handler, data uintptr) uint64 {
+	gObjectSetData(instance, windowKey, w.id)
+	return gSignalConnectData(instance, signal, handler, data, 0, 0)
+}
 
 type window struct {
-	app        App
-	dir        string
-	controller *nativeframe.Controller
+	id            uintptr
+	group         *application
+	route         string
+	checkingClose bool
+	app           App
+	dir           string
+	controller    *nativeframe.Controller
 
-	gapp, win         uintptr
-	back, spinner     uintptr
-	actions           uintptr // box at the end of the header bar
-	menuBar           uintptr
-	menuAction        uintptr
-	menuActionHandler uint64
-	menuGeneration    uint64
-	appMenu           appMenu
-	frame             nativeframe.Frame
-	sidebar, rule     uintptr
-	stack             uintptr
-	status            uintptr
-	backAction        uintptr
-	pages             map[string]uintptr
-	shownTabs         []tab
-	switching         bool
+	gapp, win      uintptr
+	back, spinner  uintptr
+	actions        uintptr // box at the end of the header bar
+	menuBar        uintptr
+	menuAction     uintptr
+	menuGeneration uint64
+	appMenu        appMenu
+	frame          nativeframe.Frame
+	sidebar, rule  uintptr
+	stack          uintptr
+	status         uintptr
+	backAction     uintptr
+	pages          map[string]uintptr
+	shownTabs      []tab
+	switching      bool
 	// wantTab is the tab picked in the sidebar while its route opens, or
 	// -1. The sidebar keeps showing it until the request ends.
 	wantTab int
@@ -67,22 +101,18 @@ type window struct {
 	drawn        bool
 	closing      bool
 	timers       map[uintptr]uint32
-	// nextTimer numbers After's timers; afterRuns are their functions.
-	nextTimer uintptr
-	afterRuns map[uintptr]func()
+	afterRuns    map[uintptr]func()
 	// painted runs once the next frame is painted; paintClock and
 	// paintHandler are the frame clock and the after-paint handler then.
 	painted       []func()
 	paintClock    uintptr
 	paintHandler  uint64
 	dialogs       map[uintptr]func(int)
-	nextDialog    uintptr
 	fileDialogs   map[uintptr]*gtkFileDialogPending
 	nativeDialogs map[uintptr]*gtkNativeDialogPending
 	// services handles clipboard/v1 and open-url/v1 requests for the active
 	// window or modal sheet.
 	services       *serviceManager
-	nextServiceOp  uintptr
 	clipboardReads map[uintptr]*gtkClipboardReadOp
 	uriLaunches    map[uintptr]*gtkURILaunchOp
 	// reconciling is set while the window writes values into widgets,
@@ -272,38 +302,23 @@ func makeHandlers() {
 	makeSecureHandlers()
 	makeDropHandlers()
 	onActivate = purego.NewCallback(func(app, data uintptr) {
-		if w := current; w != nil {
+		w := findWindow(func(w *window) bool { return w.gapp == app && !w.closing && w.route == "" })
+		if w == nil {
+			w = findWindow(func(w *window) bool { return w.gapp == app && !w.closing && w.controller.Started() })
+		}
+		if w != nil {
 			w.activate()
 		}
 	})
 	onCloseAsked = purego.NewCallback(func(win, data uintptr) uintptr {
-		if w := current; w != nil && !w.closing {
-			w.controller.Close(func() {
-				w.closing = true
-				w.finishURIRead("")
-				for _, p := range w.panes() {
-					w.clearSecureFields(p)
-					w.stopProgressPulse(p)
-				}
-				if w.services != nil {
-					w.services.shutdown()
-				}
-				if w.files != nil {
-					w.files.closeAll()
-				}
-				w.syncAppMenu()
-				post(func() {
-					if w.win != 0 {
-						gtkWindowDestroy(w.win)
-					}
-				})
-			})
+		if w := windows[data]; w != nil {
+			w.requestClose()
 			return 1
 		}
 		return 0
 	})
 	onAction = purego.NewCallback(func(action, parameter, data uintptr) {
-		w := current
+		w := signalWindow(action)
 		if w == nil {
 			return
 		}
@@ -337,12 +352,12 @@ func makeHandlers() {
 		}
 	})
 	onTabChanged = purego.NewCallback(func(stack, spec, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(stack); w != nil {
 			w.tabChanged()
 		}
 	})
 	onRowOpened = purego.NewCallback(func(list, position, data uintptr) {
-		w := current
+		w := signalWindow(list)
 		if w == nil {
 			return
 		}
@@ -353,7 +368,7 @@ func makeHandlers() {
 		}
 	})
 	onItem = purego.NewCallback(func(factory, item, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(factory); w != nil {
 			w.item(item, data)
 		}
 	})
@@ -364,53 +379,53 @@ func makeHandlers() {
 		return int32(strings.Compare(gtkStringObjectGetString(a), gtkStringObjectGetString(b)))
 	})
 	onField = purego.NewCallback(func(instance, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(instance); w != nil {
 			w.fieldEvent(data)
 		}
 	})
 	onFieldNotify = purego.NewCallback(func(instance, spec, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(instance); w != nil {
 			w.fieldEvent(data)
 		}
 	})
 	onQuery = purego.NewCallback(func(instance, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(instance); w != nil {
 			w.queryEvent(data)
 		}
 	})
 	onQueryNotify = purego.NewCallback(func(instance, spec, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(instance); w != nil {
 			w.queryEvent(data)
 		}
 	})
 	onSelection = purego.NewCallback(func(model, position, count, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(model); w != nil {
 			w.selectionChanged(data)
 		}
 	})
 	onItemSelected = purego.NewCallback(func(item, spec, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(item); w != nil {
 			w.itemSelected(item, data)
 		}
 	})
 	onRowCheck = purego.NewCallback(func(check, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(check); w != nil {
 			w.rowChecked(check, data)
 		}
 	})
 	onRowMove = purego.NewCallback(func(button, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(button); w != nil {
 			w.rowMoved(button, data)
 		}
 	})
 	onShortcut = purego.NewCallback(func(widget, args, data uintptr) uintptr {
-		if w := current; w != nil && w.shortcut(data) {
+		if w := signalWindow(widget); w != nil && w.shortcut(data) {
 			return 1
 		}
 		return 0
 	})
 	onClicked = purego.NewCallback(func(button, data uintptr) {
-		w := current
+		w := signalWindow(button)
 		switch {
 		case w == nil:
 		case data == clickDismiss:
@@ -424,7 +439,7 @@ func makeHandlers() {
 		}
 	})
 	onDialogClose = purego.NewCallback(func(win, data uintptr) uintptr {
-		w := current
+		w := signalWindow(win)
 		switch {
 		case w == nil:
 			return 0
@@ -443,26 +458,26 @@ func makeHandlers() {
 		return 1
 	})
 	onPainted = purego.NewCallback(func(clock, data uintptr) {
-		if w := current; w != nil {
+		if w := windows[data]; w != nil {
 			w.runPainted()
 		}
 	})
 	onWindowHide = purego.NewCallback(func(win, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(win); w != nil {
 			w.remaskAll()
 		}
 	})
 	onWindowActive = purego.NewCallback(func(win, spec, data uintptr) {
-		if w := current; w != nil && !gtkWindowIsActive(win) {
+		if w := signalWindow(win); w != nil && !gtkWindowIsActive(win) {
 			w.remaskAll()
 		}
 	})
 	onProgressPulse = purego.NewCallback(func(data uintptr) uintptr {
-		w := current
+		w := windows[data>>1]
 		if w == nil {
 			return sourceRemove
 		}
-		p := w.pane(data)
+		p := w.pane(data & 1)
 		if p == nil || p.progress == nil || !p.progress.indeterminate {
 			return sourceRemove
 		}
@@ -470,7 +485,7 @@ func makeHandlers() {
 		return sourceContinue
 	})
 	onKeyPressed = purego.NewCallback(func(controller, keyval, keycode, state, data uintptr) uintptr {
-		if w := current; w != nil && w.handleKeyPressed(uint32(keyval), uint32(keycode), uint32(state), data) {
+		if w := signalWindow(controller); w != nil && w.handleKeyPressed(uint32(keyval), uint32(keycode), uint32(state), data) {
 			return 1
 		}
 		return 0
@@ -483,18 +498,18 @@ func makeHandlers() {
 		gObjectSetData(widget, preeditDataKey, active)
 	})
 	onDestroy = purego.NewCallback(func(widget, data uintptr) {
-		if w := current; w != nil {
+		if w := windows[gObjectGetData(widget, windowKey)]; w != nil {
 			w.handleDestroy(widget, data)
 		}
 	})
 	onCollection = purego.NewCallback(func(widget, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(widget); w != nil {
 			w.collectionEvent(widget, data)
 		}
 	})
 	onMediaImage = purego.NewCallback(loadMediaImage)
 	onTableOpen = purego.NewCallback(func(widget, args, data uintptr) uintptr {
-		if w := current; w != nil && !w.reconciling {
+		if w := signalWindow(widget); w != nil && !w.reconciling {
 			p := w.pane(data)
 			if p != nil && p.table != nil && gtkToggleButtonGetActive(widget) && w.openTableRow(p, p.table.selectButtons[widget]) {
 				return 1
@@ -507,12 +522,11 @@ func makeHandlers() {
 		return sourceRemove
 	})
 	onTimer = purego.NewCallback(func(data uintptr) uintptr {
-		if w := current; w != nil {
-			if run, ok := w.afterRuns[data]; ok {
-				delete(w.afterRuns, data)
-				delete(w.timers, data)
-				run()
-			}
+		if w := findWindow(func(w *window) bool { return w.afterRuns[data] != nil }); w != nil {
+			run := w.afterRuns[data]
+			delete(w.afterRuns, data)
+			delete(w.timers, data)
+			run()
 		}
 		return sourceRemove
 	})
@@ -524,12 +538,11 @@ func makeHandlers() {
 			index = -1
 		}
 		gObjectUnref(dialog)
-		if w := current; w != nil {
-			if answer, ok := w.dialogs[data]; ok {
-				delete(w.dialogs, data)
-				w.syncAppMenu()
-				answer(int(index))
-			}
+		if w := findWindow(func(w *window) bool { return w.dialogs[data] != nil }); w != nil {
+			answer := w.dialogs[data]
+			delete(w.dialogs, data)
+			w.syncAppMenu()
+			answer(int(index))
 		}
 	})
 	onClipboardRead = purego.NewCallback(func(clipboard, result, data uintptr) {
@@ -548,7 +561,7 @@ func makeHandlers() {
 		finishGTKFileDialog(dialog, result, data, gtkFileDialogSaveFinish)
 	})
 	onFileResponse = purego.NewCallback(func(native, response, data uintptr) {
-		if w := current; w != nil {
+		if w := signalWindow(native); w != nil {
 			w.finishGTKFileChooserNative(native, int32(response), data)
 		}
 	})
@@ -585,10 +598,14 @@ func runPosted() {
 
 // runner runs backend work on a goroutine and its result on the GTK
 // thread.
-func runner(work func() func()) {
+func (w *window) runner(work func() func()) {
 	go func() {
 		done := work()
-		post(done)
+		post(func() {
+			if !w.closing {
+				done()
+			}
+		})
 	}()
 }
 
@@ -596,16 +613,27 @@ func runner(work func() func()) {
 // a second time.
 func (w *window) activate() {
 	if w.win != 0 {
-		gtkWindowPresent(w.win)
+		gtkWindowPresent(w.top())
 		return
 	}
+	w.build()
+	gtkWindowPresent(w.win)
+	w.controller.Start(w.dir)
+}
+
+func (w *window) build() {
 	w.win = gtkApplicationWindowNew(w.gapp)
+	// Transient dialogs inherit the parent's group. A modal grab must
+	// leave the other application windows interactive.
+	group := gtkWindowGroupNew()
+	gtkWindowGroupAddWindow(group, w.win)
+	gObjectUnref(group)
 	gtkWindowSetTitle(w.win, w.app.Name)
 	gtkWindowSetDefaultSize(w.win, 900, 640)
-	connect(w.win, "close-request", onCloseAsked, 0)
-	connect(w.win, "hide", onWindowHide, 0)
-	connect(w.win, "notify::is-active", onWindowActive, 0)
-	connect(w.win, "destroy", onDestroy, destroyMain)
+	w.connect(w.win, "close-request", onCloseAsked, w.id)
+	w.connect(w.win, "hide", onWindowHide, 0)
+	w.connect(w.win, "notify::is-active", onWindowActive, 0)
+	w.connect(w.win, "destroy", onDestroy, destroyMain)
 
 	header := gtkHeaderBarNew()
 	w.back = gtkButtonNewFromIconName(IconBack)
@@ -619,20 +647,24 @@ func (w *window) activate() {
 	gtkWindowSetTitlebar(w.win, header)
 
 	w.backAction = gSimpleActionNew("back", 0)
-	connect(w.backAction, "activate", onAction, actionBack)
+	w.connect(w.backAction, "activate", onAction, actionBack)
 	gActionMapAddAction(w.win, w.backAction)
+	gObjectUnref(w.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
 	rowAction := gSimpleActionNew("row-action", stringType)
-	connect(run, "activate", onAction, actionRun)
+	w.connect(run, "activate", onAction, actionRun)
 	gActionMapAddAction(w.win, run)
+	gObjectUnref(run)
 	w.menuAction = gSimpleActionNew("menu", stringType)
 	gVariantTypeFree(stringType)
-	w.menuActionHandler = gSignalConnectData(w.menuAction, "activate", onAction, actionAppMenu, 0, 0)
+	w.connect(w.menuAction, "activate", onAction, actionAppMenu)
 	gSimpleActionSetEnabled(w.menuAction, false)
 	gActionMapAddAction(w.win, w.menuAction)
-	connect(rowAction, "activate", onAction, actionRowAction)
+	gObjectUnref(w.menuAction)
+	w.connect(rowAction, "activate", onAction, actionRowAction)
 	gActionMapAddAction(w.win, rowAction)
+	gObjectUnref(rowAction)
 
 	// Capture Back and Find before the focused widget sees the key. Find
 	// yields Ctrl+F to a screen shortcut declared on the pane.
@@ -646,7 +678,7 @@ func (w *window) activate() {
 	// widgets, popovers and input methods have first chance at the key.
 	keys := gtkEventControllerKeyNew()
 	gtkEventControllerSetPropagationPhase(keys, phaseBubble)
-	connect(keys, "key-pressed", onKeyPressed, paneMain)
+	w.connect(keys, "key-pressed", onKeyPressed, paneMain)
 	gtkWidgetAddController(w.win, keys)
 
 	body := gtkBoxNew(orientationHorizontal, 0)
@@ -658,7 +690,7 @@ func (w *window) activate() {
 	gtkBoxAppend(body, w.sidebar)
 	gtkBoxAppend(body, w.rule)
 	gtkBoxAppend(body, w.stack)
-	connect(w.stack, "notify::visible-child-name", onTabChanged, 0)
+	w.connect(w.stack, "notify::visible-child-name", onTabChanged, 0)
 
 	outer := gtkBoxNew(orientationVertical, 0)
 	w.menuBar = gtkPopoverMenuBarNewFromModel(0)
@@ -672,8 +704,6 @@ func (w *window) activate() {
 
 	w.main = &pane{index: paneMain, box: gObjectRefSink(gtkBoxNew(orientationVertical, 12))}
 	w.Changed()
-	gtkWindowPresent(w.win)
-	w.controller.Start(w.dir)
 }
 
 // addShortcut adds a shortcut that calls onShortcut with kind.
@@ -696,7 +726,7 @@ func statusLine() uintptr {
 // Changed draws the controller's current frame. It is the Surface method
 // the controller calls after every change.
 func (w *window) Changed() {
-	if w.win == 0 {
+	if w.closing || w.win == 0 {
 		return
 	}
 	frame := w.controller.Frame(false)
@@ -759,7 +789,7 @@ func (w *window) drawPane(p *pane, c content, owner, back uintptr) {
 	// selection, progress, or the list/table/grid/rich-text read again. The widgets stay.
 	previous := p.shown
 	p.shown = c
-	p.updateMedia(previous)
+	w.updateMedia(p, previous)
 	w.updateProgress(p, c.Progress)
 	if c.Form != nil {
 		w.updateForm(p, c.Form)
@@ -1003,7 +1033,7 @@ func (w *window) setContent(p *pane, c content) {
 		gtkWidgetSetVexpand(scroller, true)
 		gtkBoxAppend(p.box, scroller)
 	}
-	p.updateMedia(content{})
+	w.updateMedia(p, content{})
 }
 
 // goBack is the Back button and Alt+Left. The sheet has its own.
@@ -1077,9 +1107,9 @@ func (w *window) choose(message, detail string, labels []string, cancel, preferr
 	runtime.KeepAlive(array)
 	gtkAlertDialogSetCancelButton(dialog, int32(cancel))
 	gtkAlertDialogSetDefaultButton(dialog, int32(preferred))
-	w.nextDialog++
+	id := nextID()
 	parent := w.top()
-	w.dialogs[w.nextDialog] = func(index int) {
+	w.dialogs[id] = func(index int) {
 		// Without a window manager nothing gives the keyboard back to the
 		// window that asked, so present it again while it is still the top
 		// window.
@@ -1091,7 +1121,7 @@ func (w *window) choose(message, detail string, labels []string, cancel, preferr
 		}
 	}
 	w.syncAppMenu()
-	gtkAlertDialogChoose(dialog, parent, 0, onAnswered, w.nextDialog)
+	gtkAlertDialogChoose(dialog, parent, 0, onAnswered, id)
 }
 
 // afterPaint runs run once widget's next frame has been laid out and
@@ -1108,7 +1138,7 @@ func (w *window) afterPaint(widget uintptr, run func()) {
 	}
 	// The surface can release its clock before the window emits destroy.
 	gObjectRef(w.paintClock)
-	w.paintHandler = gSignalConnectData(w.paintClock, "after-paint", onPainted, 0, 0, 0)
+	w.paintHandler = gSignalConnectData(w.paintClock, "after-paint", onPainted, w.id, 0, 0)
 }
 
 func (w *window) disconnectPaint() {
@@ -1130,8 +1160,7 @@ func (w *window) runPainted() {
 
 // After runs run on the GTK thread after delay.
 func (w *window) After(delay time.Duration, run func()) (cancel func()) {
-	w.nextTimer++
-	id := w.nextTimer
+	id := nextID()
 	w.afterRuns[id] = run
 	w.timers[id] = gTimeoutAdd(uint32(max(0, delay.Milliseconds())), onTimer, id)
 	return func() {
@@ -1229,7 +1258,7 @@ func (w *window) updateProgress(p *pane, v *progressView) {
 		pw.indeterminate = true
 		gtkProgressBarPulse(pw.bar)
 		if pw.pulseTimer == 0 {
-			pw.pulseTimer = gTimeoutAdd(120, onProgressPulse, uintptr(p.index))
+			pw.pulseTimer = gTimeoutAdd(120, onProgressPulse, w.id<<1|uintptr(p.index))
 		}
 		return
 	}

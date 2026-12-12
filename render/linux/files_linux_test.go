@@ -32,7 +32,6 @@ func TestGTKFileDialogCallbackAfterTeardown(t *testing.T) {
 				gtkFileDialogSave, gtkFileDialogOpen = saveDialog, openDialog
 				gtkFileDialogSaveFinish, gtkFileDialogOpenFinish = saveFinish, openFinish
 				gCancellableCancel, gObjectUnref, gtkWindowPresent = cancel, unref, present
-				current = nil
 			})
 			var object uintptr
 			newObject := func() uintptr { object++; return object }
@@ -60,7 +59,7 @@ func TestGTKFileDialogCallbackAfterTeardown(t *testing.T) {
 			handlersOnce.Do(makeHandlers)
 
 			old := &window{fileDialogs: map[uintptr]*gtkFileDialogPending{}}
-			current = old
+			old.register(t)
 			mgr := newFileManager(fileHost{
 				activeOwner: func() (fileOwner, bool) { return fileOwner{id: 1}, true },
 				openDialog: func(_ fileOwner, spec fileDialogSpec, done func(string, nativeui.EffectStatus)) fileDialogHandle {
@@ -73,15 +72,17 @@ func TestGTKFileDialogCallbackAfterTeardown(t *testing.T) {
 				t.Fatal("save dialog did not open")
 			}
 			mgr.closeAll()
-			current = nil
+			delete(windows, old.id)
 			if !slices.Equal(cancelled, []uintptr{save.cancellable}) || unrefs[save.dialog] != 1 ||
 				unrefs[save.cancellable] != 1 || len(old.fileDialogs) != 0 {
 				t.Errorf("teardown left native state: cancelled=%v unrefs=%v pending=%d", cancelled, unrefs, len(old.fileDialogs))
 			}
 
 			answers := 0
+			var current *window
 			if nextRun {
 				current = &window{fileDialogs: map[uintptr]*gtkFileDialogPending{}}
+				current.register(t)
 				current.openGTKFileDialog(101, fileDialogSpec{Kind: fileDialogOpen}, func(string, nativeui.EffectStatus) { answers++ })
 			}
 			purego.SyscallN(save.callback, save.dialog, 0, save.id)
