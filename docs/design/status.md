@@ -170,6 +170,41 @@ passes. Android emulator watch service runs, physical Wear OS and watchOS,
 watchOS simulator, Wear Data Layer transport delivery, TalkBack, and VoiceOver
 checks are **NOT RUN**.
 
+## Car templates service extension (`gofastr.car/v1`)
+
+`extension/car` provides a compiled service extension (`gofastr.car/v1`, adapter
+API 2) for CarPlay and Android Auto distraction-optimized templates (`list`,
+`grid`, `message`, `pane`), a 5-deep navigation stack (`status`, `set-root`,
+`push`, `pop`, `pop-to-root`, `update`), session- and render-scoped callbacks,
+top-template action-ID allowlist verification, opaque session/event IDs, and a
+32-entry FIFO event inbox (`next-event`, `acknowledge`). On Android, `GofastrCar.java` and
+`CarTemplatePolicy.java` compile against standard Android SDK API 24+ with zero
+external dependencies and expose `GofastrCar.CarHostBridge` so host apps can
+bind Android Auto's Car App Library without adding Play or Jetpack dependencies
+to core. Startup discovery reads the configured bridge and `UiModeManager` to
+report capability support and operation names in one snapshot. It never starts
+a session or prompts. See [car templates](../car-templates.md).
+
+Go tests cover all eight operations, all four template kinds, distraction
+bounds, unknown/forbidden fields, opaque IDs, `extensiontest.Check`,
+`extensionlint.Static`, and end-to-end `nativeui.NewWithExtensions` admission
+via `nativeuitest`. A JVM suite runs
+`CarTemplatePolicy.java` covering template validation, 5-deep stack limits,
+lifecycle transitions, stale/unknown action-ID filtering, 32-entry FIFO inbox
+eviction, and synchronous host disconnect and pop during stack changes. A JVM
+test of the generated Android catalog covers stale callbacks with reused IDs,
+bridge replacement, and exactly one terminal result when teardown supersedes
+an in-flight request. The test checks that `status` passes the capability gate
+outside car UI mode when projection drops before the host disconnect callback.
+Go validates the returned disconnected snapshot. The catalog test also
+connects projection during startup discovery. Go accepts the in-progress
+handshake and a fresh handshake with all eight car operations.
+`GofastrCar.java` and `CarTemplatePolicy.java` compile
+against `android.jar` (`javac --release 11`)
+and pass `gofastr-native extension check --pkg ./extension/car --java`.
+Android Auto Desktop Head Unit (DHU), CarPlay Simulator, physical head-unit
+hardware, and voice/rotary accessibility checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

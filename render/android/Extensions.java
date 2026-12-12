@@ -61,6 +61,10 @@ public final class Extensions {
     public interface ServiceFactory extends Factory {
         /** Optional operation names for capabilities this factory provides. Never checks or requests a grant. */
         default Map<String,List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
+        /** Override when support and operation names depend on the same changing state. */
+        default Discovery discover(ExtensionHost host) {
+            return new Discovery(capabilities(host), supportedOperations(host));
+        }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
 
         /**
@@ -145,6 +149,16 @@ public final class Extensions {
             onLost = null;
         }
     }
+    /** Capability states and operation names reported together during startup. */
+    public static final class Discovery {
+        public final Map<String,String> capabilities;
+        public final Map<String,List<String>> operations;
+
+        public Discovery(Map<String,String> capabilities, Map<String,List<String>> operations) {
+            this.capabilities = capabilities;
+            this.operations = operations;
+        }
+    }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
     public static synchronized void install(String name, Factory factory) { factories.put(name, factory); }
     public static synchronized Factory get(String name) { return factories.get(name); }
@@ -161,20 +175,36 @@ public final class Extensions {
         return result;
     }
     public static synchronized Map<String,List<String>> supportedOperations(ExtensionHost host) {
-        Map<String,List<String>> result = new LinkedHashMap<>();
+        return discover(host).operations;
+    }
+    public static synchronized Discovery discover(ExtensionHost host) {
+        Map<String,String> capabilities = new LinkedHashMap<>();
+        Map<String,List<String>> operations = new LinkedHashMap<>();
+        Map<String,Factory> services = new LinkedHashMap<>();
         for (Map.Entry<String,Factory> installed: factories.entrySet()) {
             String name = installed.getKey();
             Factory factory = installed.getValue();
-            if (factory instanceof ComponentFactory && "available".equals(factory.capabilities(host).get(name))) {
-                List<String> operations = ((ComponentFactory)factory).operations(host);
-                if (!operations.isEmpty()) result.put(name, operations);
+            Discovery service = factory instanceof ServiceFactory ? ((ServiceFactory)factory).discover(host) : null;
+            Map<String,String> support = service == null ? factory.capabilities(host) : service.capabilities;
+            capabilities.putAll(support);
+            if (factory instanceof ComponentFactory && "available".equals(support.get(name))) {
+                List<String> componentOperations = ((ComponentFactory)factory).operations(host);
+                if (!componentOperations.isEmpty()) operations.put(name, componentOperations);
             }
-            if (factory instanceof ServiceFactory) {
-                for (Map.Entry<String,List<String>> entry: ((ServiceFactory)factory).supportedOperations(host).entrySet()) {
-                    if (service(host, entry.getKey()) == factory) result.put(entry.getKey(), entry.getValue());
+            if (service != null) {
+                // Use the same first-available order as service(), without reading live state again.
+                support.forEach((capability, state) -> {
+                    if ("available".equals(state)) services.putIfAbsent(capability, factory);
+                });
+                for (Map.Entry<String,List<String>> entry: service.operations.entrySet()) {
+                    String capability = entry.getKey();
+                    if ("available".equals(support.get(capability)) && services.get(capability) == factory) {
+                        operations.put(capability, entry.getValue());
+                    }
                 }
             }
         }
-        return result;
+        operations.keySet().removeIf(capability -> !"available".equals(capabilities.get(capability)));
+        return new Discovery(capabilities, operations);
     }
 }

@@ -173,6 +173,12 @@ and settle when the screen leaves the foreground or its owner closes. Use the
 action and its callback on the main thread. The default overload forwards to the
 three-argument method for existing adapters.
 
+If availability and operation names depend on the same changing state,
+override `discover(host)` to return an `Extensions.Discovery` with both maps
+from one read of that state. The renderer sends those maps together in the
+startup handshake. The default implementation calls the existing methods.
+The renderer still checks live availability when it dispatches a service.
+
 `ExtensionHost` provides:
 
 | Method | Use |
