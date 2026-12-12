@@ -25,6 +25,37 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Reusable camera controls component (Android)
+
+`extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
+`zoom`, `torch`, `focus`, and `exposure` controls, optional keyed navigation
+actions, and a native Android Camera2 adapter (`GofastrCamera.java`,
+`CameraControlState.java`, adapter API 2) without changing core packages.
+Capability discovery checks `FEATURE_CAMERA_ANY` without opening camera
+hardware or prompting for permissions and advertises `zoom`, `torch`, `focus`,
+and `exposure`. The preview requires an exact match for the requested lens
+facing. On API 30+ it uses `CONTROL_ZOOM_RATIO`, falling back to centered
+`SCALER_CROP_REGION` on API 24–29. Point focus maps through the preview
+texture and stream crop. Locked focus issues a one-shot trigger and reports
+the result. Failed, aborted, or rejected triggers report a focus failure
+while the preview keeps running. Cameras without flash report the torch as
+unavailable. Exposure rounds and clamps EV compensation to hardware steps. Teardown
+turns off the torch and releases Camera2 resources. A pending open keeps
+its worker until Camera2 delivers the device or an error. Retired opens
+cannot update the replacement preview. See [camera controls](../camera-controls.md).
+
+Go tests cover `extensiontest.Check`, `extensionlint`, config/wire bounds, and
+`nativeui` capability/operation negotiation. Controlled JVM tests verify
+clamping, crop-region math, metering coordinates, EV step rounding, flash
+availability, permission denial/grant, and teardown. Tests run the Camera2
+adapter with controlled callbacks to cover replacement-session races, exact
+lens selection, focus request sequences, and failed focus starts.
+`GofastrCamera.java` and `CameraControlState.java` compiled against the
+Android SDK and adapter API 2 via both `go test` and
+`gofastr-native extension check --pkg ./extension/camera --java`.
+Android emulator runtime execution, physical-device Camera2 preview and
+zoom/torch/focus/exposure hardware verification, and TalkBack checks are
+**NOT RUN**.
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

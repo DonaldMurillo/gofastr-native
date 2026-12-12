@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- `extension/camera` adds the compiled `gofastr.camera/v1` reusable camera
+  controls component with bounded `zoom`, `torch`, `focus`, and `exposure`
+  controls and a native Android Camera2 adapter (`GofastrCamera.java` and
+  `CameraControlState.java`, API 24+ with `CONTROL_ZOOM_RATIO` on API 30+ and
+  `SCALER_CROP_REGION` fallback on API 24–29). See
+  [camera controls](docs/camera-controls.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
