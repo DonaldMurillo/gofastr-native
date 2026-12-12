@@ -1,9 +1,12 @@
 package linux
 
 import (
+	"math"
 	"runtime"
 	"slices"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 // Form widgets, following the GNOME HIG: a GtkEntry for text, a
@@ -42,10 +45,18 @@ type fieldWidget struct {
 	// buffer and hint belong to a multiline field: its text buffer and
 	// the placeholder shown over it while it is empty.
 	buffer, hint uintptr
+	// A secure field's editor contains one mask character per rune.
+	reveal, secureEditor, securePreview uintptr
+	secure                              secureFieldState
+	secureValue                         []rune
+	writingMask                         bool
+	// readout belongs to a slider field: its formatted value label.
+	readout uintptr
 	// options are what a select's drop-down lists, in order.
 	options []option
 	// A date or time is a menu button showing value; its popover holds
-	// calendar, or hour and minute. current is the wire value shown.
+	// calendar, or hour and minute. current is the wire value shown;
+	// sliders also keep their snapped wire value here.
 	value, calendar, hour, minute uintptr
 	current                       string
 	// problem shows shownError; both start empty.
@@ -58,27 +69,49 @@ const (
 	fieldChanged = iota
 	fieldCleared
 	fieldSet
-	fieldEventBits = 2
+	fieldReveal
+	fieldFocus
+	fieldEventBits = 3
 )
+
+func (w *window) fieldByID(id uintptr) *fieldWidget {
+	for _, p := range w.panes() {
+		if p == nil || p.form == nil {
+			continue
+		}
+		if i := slices.IndexFunc(p.form.fields, func(f *fieldWidget) bool { return f.id == id }); i >= 0 {
+			return p.form.fields[i]
+		}
+	}
+	return nil
+}
 
 func (w *window) fieldEvent(data uintptr) {
 	if w.reconciling {
 		return
 	}
-	id, event := data>>fieldEventBits, data&(1<<fieldEventBits-1)
-	var f *fieldWidget
-	for _, p := range w.panes() {
-		if p.form == nil {
-			continue
-		}
-		if i := slices.IndexFunc(p.form.fields, func(f *fieldWidget) bool { return f.id == id }); i >= 0 {
-			f = p.form.fields[i]
-		}
-	}
+	f, event := w.fieldByID(data>>fieldEventBits), data&(1<<fieldEventBits-1)
 	if f == nil || f.spec.Disabled {
 		return
 	}
 	switch event {
+	case fieldFocus:
+		if gtkWidgetHasFocus(f.secureEditor) && f.secure.remask() {
+			w.applySecureVisibility(f)
+		}
+		return
+	case fieldReveal:
+		if f.spec.Kind != nativeui.FieldSecureText {
+			return
+		}
+		if !f.secure.canToggle() {
+			f.secure.remask()
+			w.applySecureVisibility(f)
+			return
+		}
+		f.secure.revealed = gtkToggleButtonGetActive(f.reveal)
+		w.applySecureVisibility(f)
+		return
 	case fieldCleared:
 		w.setChoice(f, "")
 		gtkMenuButtonPopdown(f.control)
@@ -91,7 +124,14 @@ func (w *window) fieldEvent(data uintptr) {
 		gtkMenuButtonPopdown(f.control)
 		return
 	case fieldChanged:
+		if f.spec.ReadOnly {
+			return
+		}
 		switch f.spec.Kind {
+		case nativeui.FieldSecureText:
+			if f.secure.remask() {
+				w.applySecureVisibility(f)
+			}
 		case "date", "time":
 			w.setChoice(f, w.pickerValue(f))
 			return
@@ -102,6 +142,31 @@ func (w *window) fieldEvent(data uintptr) {
 			value := w.read(f)
 			w.report(f)
 			w.setOptions(f, value)
+			return
+		case "slider":
+			if f.spec.Slider == nil {
+				return
+			}
+			if !sliderCanEdit(f.spec.Disabled, w.shown.Busy || w.controller.Busy(), w.isPaneModalBlocked(f.pane)) {
+				was := w.reconciling
+				w.reconciling = true
+				val, text := f.spec.Slider.parseOrSnap(f.current)
+				gtkRangeSetValue(f.control, val)
+				gtkLabelSetText(f.readout, text)
+				w.reconciling = was
+				return
+			}
+			raw := gtkRangeGetValue(f.control)
+			snapped, text := f.spec.Slider.snap(raw)
+			if math.Abs(snapped-raw) > 1e-9 {
+				was := w.reconciling
+				w.reconciling = true
+				gtkRangeSetValue(f.control, snapped)
+				w.reconciling = was
+			}
+			f.current = text
+			gtkLabelSetText(f.readout, text)
+			w.report(f)
 			return
 		}
 	}
@@ -150,6 +215,8 @@ func (w *window) setChoice(f *fieldWidget, value string) {
 // read is f's value in the wire form.
 func (w *window) read(f *fieldWidget) string {
 	switch f.spec.Kind {
+	case nativeui.FieldSecureText:
+		return string(f.secureValue)
 	case "multiline":
 		var start, end textIter
 		gtkTextBufferGetBounds(f.buffer, &start, &end)
@@ -165,7 +232,7 @@ func (w *window) read(f *fieldWidget) string {
 			return ""
 		}
 		return f.options[index].Value
-	case "date", "time":
+	case "date", "time", "slider":
 		return f.current
 	}
 	return gtkEditableGetText(f.control)
@@ -203,6 +270,18 @@ func (w *window) write(f *fieldWidget, value string) {
 		}
 	case "date", "time":
 		w.showChoice(f, value)
+	case "slider":
+		if f.spec.Slider != nil {
+			val, text := f.spec.Slider.parseOrSnap(value)
+			f.current = text
+			gtkRangeSetValue(f.control, val)
+			gtkLabelSetText(f.readout, text)
+		}
+	case nativeui.FieldSecureText:
+		if f.secure.onReset() {
+			w.applySecureVisibility(f)
+		}
+		f.writeSecureValue(value)
 	default:
 		if gtkEditableGetText(f.control) != value {
 			gtkEditableSetText(f.control, value)
@@ -409,6 +488,46 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		gtkBoxAppend(inside, buttons)
 		gtkPopoverSetChild(popover, inside)
 		gtkMenuButtonSetPopover(f.control, popover)
+	case "number":
+		f.control = gtkEntryNew()
+		gtkWidgetSetHexpand(f.control, true)
+		gtkEntrySetInputPurpose(f.control, numberInputPurpose(spec.Number))
+		gtkEntrySetActivatesDefault(f.control, p.index == paneSheet)
+		if spec.Placeholder != "" {
+			gtkEntrySetPlaceholderText(f.control, spec.Placeholder)
+		}
+		if spec.ReadOnly {
+			gtkEditableSetEditable(f.control, false)
+		}
+		connect(f.control, "changed", onField, data(fieldChanged))
+	case nativeui.FieldSecureText:
+		w.buildSecureField(f)
+	case "slider":
+		specSlider := sliderSpec{Min: 0, Max: 100, Step: 1}
+		if spec.Slider != nil {
+			specSlider = *spec.Slider
+		}
+		step := specSlider.Step
+		if step <= 0 {
+			step = 1
+		}
+		f.control = gtkScaleNewWithRange(orientationHorizontal, specSlider.Min, specSlider.Max, step)
+		gtkScaleSetDrawValue(f.control, false)
+		digits := specSlider.digits()
+		gtkScaleSetDigits(f.control, digits)
+		gtkRangeSetRoundDigits(f.control, digits)
+		gtkRangeSetIncrements(f.control, step, step)
+		gtkWidgetSetHexpand(f.control, true)
+		gtkWidgetSetValign(f.control, alignCenter)
+		connect(f.control, "value-changed", onField, data(fieldChanged))
+		f.readout = gtkLabelNew("")
+		gtkLabelSetXalign(f.readout, 1)
+		gtkLabelSetWidthChars(f.readout, specSlider.readoutWidthChars())
+		gtkWidgetAddCSSClass(f.readout, "dim-label")
+		gtkWidgetSetValign(f.readout, alignCenter)
+		f.outer = gtkBoxNew(orientationHorizontal, 8)
+		gtkBoxAppend(f.outer, f.control)
+		gtkBoxAppend(f.outer, f.readout)
 	default:
 		f.control = gtkEntryNew()
 		gtkWidgetSetHexpand(f.control, true)
@@ -416,6 +535,9 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		gtkEntrySetActivatesDefault(f.control, p.index == paneSheet)
 		if spec.Placeholder != "" {
 			gtkEntrySetPlaceholderText(f.control, spec.Placeholder)
+		}
+		if spec.ReadOnly {
+			gtkEditableSetEditable(f.control, false)
 		}
 		if spec.Title {
 			gtkWidgetAddCSSClass(f.control, "title-2")
@@ -425,7 +547,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 	if f.outer == 0 {
 		f.outer = f.control
 	}
-	if spec.Kind == "text" || spec.Kind == "multiline" || spec.Kind == "select" {
+	if spec.Kind == "text" || spec.Kind == "multiline" || spec.Kind == "select" || spec.Kind == "number" || spec.Kind == nativeui.FieldSecureText || spec.Kind == "slider" {
 		gtkWidgetSetHexpand(f.outer, true)
 	}
 	if spec.Full {
@@ -524,7 +646,11 @@ func (w *window) focusForm(p *pane, key string) bool {
 		if f.spec.Detail && p.form.details != 0 {
 			gtkExpanderSetExpanded(p.form.details, true)
 		}
-		if f.spec.Kind == "text" {
+		if f.spec.Kind == nativeui.FieldSecureText {
+			// Focus the delegate to keep the caret and selection in place.
+			return gtkWidgetGrabFocus(f.secureEditor)
+		}
+		if f.spec.Kind == "text" || f.spec.Kind == "number" {
 			// Focusing an entry would select its text, and the next key
 			// would replace it.
 			return gtkEntryGrabFocusWithoutSelecting(f.control)
@@ -545,4 +671,77 @@ func (w *window) focusedField(p *pane, focus uintptr) string {
 		}
 	}
 	return ""
+}
+
+func (w *window) applySecureVisibility(f *fieldWidget) {
+	if f == nil || f.spec.Kind != nativeui.FieldSecureText {
+		return
+	}
+	was := w.reconciling
+	w.reconciling = true
+	visible := f.secure.visible()
+	gtkWidgetSetVisible(f.securePreview, visible && len(f.secureValue) != 0)
+	opacity := 1.0
+	if visible && len(f.secureValue) != 0 {
+		opacity = 0
+	}
+	gtkWidgetSetOpacity(f.secureEditor, opacity)
+	if f.reveal != 0 {
+		if gtkToggleButtonGetActive(f.reveal) != visible {
+			gtkToggleButtonSetActive(f.reveal, visible)
+		}
+		gtkButtonSetIconName(f.reveal, f.secure.toggleIcon())
+		label(f.reveal, f.secure.toggleLabel())
+	}
+	w.reconciling = was
+}
+
+func (w *window) remaskPane(p *pane) {
+	if p == nil || p.form == nil {
+		return
+	}
+	for _, f := range p.form.fields {
+		if f.spec.Kind == nativeui.FieldSecureText && f.secure.remask() {
+			w.applySecureVisibility(f)
+		}
+	}
+}
+
+func (w *window) remaskAll() {
+	for _, p := range w.panes() {
+		w.remaskPane(p)
+	}
+}
+
+// clearSecureFields re-masks every secure entry in p and clears its GTK text
+// buffer before navigation, rebuild or window close.
+func (w *window) clearSecureFields(p *pane) {
+	if p == nil || p.form == nil {
+		return
+	}
+	was := w.reconciling
+	w.reconciling = true
+	for _, f := range p.form.fields {
+		if f.spec.Kind != nativeui.FieldSecureText {
+			continue
+		}
+		f.secure.onNavigate()
+		w.applySecureVisibility(f)
+		f.writeSecureValue("")
+	}
+	w.reconciling = was
+}
+
+func (w *window) syncSliders(p *pane) {
+	if p == nil || p.form == nil {
+		return
+	}
+	busy := w.shown.Busy || (w.controller != nil && w.controller.Busy())
+	modal := w.isPaneModalBlocked(p)
+	for _, f := range p.form.fields {
+		if f.spec.Kind != "slider" {
+			continue
+		}
+		gtkWidgetSetSensitive(f.outer, sliderCanEdit(f.spec.Disabled, busy, modal))
+	}
 }

@@ -89,9 +89,20 @@ type pane struct {
 	box   uintptr
 	shown content
 	drawn bool
-	// form and list are the screen's form and list widgets, or nil.
-	form *formWidgets
-	list *listWidgets
+	// form, list and progress are the screen's form, list and progress
+	// widgets, or nil.
+	form     *formWidgets
+	list     *listWidgets
+	progress *progressWidgets
+}
+
+// progressWidgets holds a pane's GtkProgressBar and its plain-text label.
+type progressWidgets struct {
+	box           uintptr
+	label         uintptr
+	bar           uintptr
+	pulseTimer    uint32
+	indeterminate bool
 }
 
 const (
@@ -183,6 +194,13 @@ var (
 	onFileOpened   uintptr
 	onFileSaved    uintptr
 	onFileResponse uintptr
+	// onWindowHide and onWindowActive re-mask secure fields when a window
+	// hides or loses focus.
+	onWindowHide   uintptr
+	onWindowActive uintptr
+	// onProgressPulse advances indeterminate GtkProgressBars on the GTK
+	// thread.
+	onProgressPulse uintptr
 )
 
 // Handler user data.
@@ -213,6 +231,7 @@ const (
 )
 
 func makeHandlers() {
+	makeSecureHandlers()
 	onActivate = purego.NewCallback(func(app, data uintptr) {
 		if w := current; w != nil {
 			w.activate()
@@ -222,6 +241,10 @@ func makeHandlers() {
 		if w := current; w != nil && !w.closing {
 			w.controller.Close(func() {
 				w.closing = true
+				for _, p := range w.panes() {
+					w.clearSecureFields(p)
+					w.stopProgressPulse(p)
+				}
 				if w.services != nil {
 					w.services.shutdown()
 				}
@@ -244,12 +267,14 @@ func makeHandlers() {
 			w.goBack()
 		case actionRun:
 			if parameter != 0 {
+				w.remaskPane(w.main)
 				w.controller.Action(w.main.shown.Level, gVariantGetString(parameter, 0))
 			}
 		case actionSheetBack:
 			w.sheetBack()
 		case actionSheetRun:
 			if parameter != 0 && w.sheet != nil {
+				w.remaskPane(w.sheet.pane)
 				w.controller.Action(w.sheet.pane.shown.Level, gVariantGetString(parameter, 0))
 			}
 		}
@@ -355,6 +380,28 @@ func makeHandlers() {
 			w.runPainted()
 		}
 	})
+	onWindowHide = purego.NewCallback(func(win, data uintptr) {
+		if w := current; w != nil {
+			w.remaskAll()
+		}
+	})
+	onWindowActive = purego.NewCallback(func(win, spec, data uintptr) {
+		if w := current; w != nil && !gtkWindowIsActive(win) {
+			w.remaskAll()
+		}
+	})
+	onProgressPulse = purego.NewCallback(func(data uintptr) uintptr {
+		w := current
+		if w == nil {
+			return sourceRemove
+		}
+		p := w.pane(data)
+		if p == nil || p.progress == nil || !p.progress.indeterminate {
+			return sourceRemove
+		}
+		gtkProgressBarPulse(p.progress.bar)
+		return sourceContinue
+	})
 	onIdle = purego.NewCallback(func(data uintptr) uintptr {
 		runPosted()
 		return sourceRemove
@@ -455,6 +502,8 @@ func (w *window) activate() {
 	gtkWindowSetTitle(w.win, w.app.Name)
 	gtkWindowSetDefaultSize(w.win, 900, 640)
 	connect(w.win, "close-request", onCloseAsked, 0)
+	connect(w.win, "hide", onWindowHide, 0)
+	connect(w.win, "notify::is-active", onWindowActive, 0)
 
 	header := gtkHeaderBarNew()
 	w.back = gtkButtonNewFromIconName(IconBack)
@@ -565,6 +614,7 @@ func (w *window) Changed() {
 	gtkWidgetSetVisible(w.status, v.Status != "")
 	w.shown, w.drawn = v, true
 	w.updateSheet(v.Sheet, v.Status)
+	w.syncAllSliders()
 }
 
 // drawPane shows c in p, whose widgets are in the window owner. A new
@@ -587,8 +637,9 @@ func (w *window) drawPane(p *pane, c content, owner, back uintptr) {
 		return
 	}
 	// Only values changed: typing, a checkpoint, a failed save, a
-	// selection, or the list read again. The widgets stay.
+	// selection, progress, or the list read again. The widgets stay.
 	p.shown = c
+	w.updateProgress(p, c.Progress)
 	if c.Form != nil {
 		w.updateForm(p, c.Form)
 	}
@@ -764,11 +815,16 @@ func (w *window) tabChanged() {
 
 // setContent rebuilds p's content box for c.
 func (w *window) setContent(p *pane, c content) {
+	w.clearSecureFields(p)
+	w.stopProgressPulse(p)
 	removeChildren(p.box)
-	p.list, p.form = nil, nil
+	p.list, p.form, p.progress = nil, nil, nil
 	margins(p.box, 12, 12)
 	if c.Prompt != "" {
 		gtkBoxAppend(p.box, wrapped(c.Prompt))
+	}
+	if c.Progress != nil {
+		w.buildProgress(p, c.Progress)
 	}
 	if c.List {
 		w.buildList(p, c)
@@ -956,4 +1012,77 @@ func removeChildren(box uintptr) {
 // inside reports whether widget is focus or holds it.
 func inside(focus, widget uintptr) bool {
 	return focus != 0 && widget != 0 && (focus == widget || gtkWidgetIsAncestor(focus, widget))
+}
+
+func (w *window) isPaneModalBlocked(p *pane) bool {
+	if p == nil {
+		return true
+	}
+	if w.present != nil {
+		return true
+	}
+	return p.index == paneMain && w.sheet != nil
+}
+
+func (w *window) syncAllSliders() {
+	for _, p := range w.panes() {
+		w.syncSliders(p)
+	}
+}
+
+func (w *window) buildProgress(p *pane, v *progressView) {
+	pw := &progressWidgets{
+		box:   gtkBoxNew(orientationVertical, 4),
+		label: wrapped(""),
+		bar:   gtkProgressBarNew(),
+	}
+	gtkProgressBarSetShowText(pw.bar, false)
+	gtkWidgetSetFocusable(pw.bar, false)
+	gtkWidgetSetHexpand(pw.bar, true)
+	gtkBoxAppend(pw.box, pw.label)
+	gtkBoxAppend(pw.box, pw.bar)
+	gtkBoxAppend(p.box, pw.box)
+	p.progress = pw
+	w.updateProgress(p, v)
+}
+
+func (w *window) updateProgress(p *pane, v *progressView) {
+	if p == nil || p.progress == nil {
+		return
+	}
+	pw := p.progress
+	if v == nil {
+		w.stopProgressPulse(p)
+		gtkWidgetSetVisible(pw.box, false)
+		return
+	}
+	gtkWidgetSetVisible(pw.box, true)
+	gtkLabelSetText(pw.label, v.Label)
+	gtkWidgetSetVisible(pw.label, v.Label != "")
+	if v.Label != "" {
+		gtkAccessibleUpdateProperty(pw.bar, accessibleLabel, v.Label, -1)
+	} else {
+		gtkAccessibleResetProperty(pw.bar, accessibleLabel)
+	}
+	if v.Indeterminate {
+		pw.indeterminate = true
+		gtkProgressBarPulse(pw.bar)
+		if pw.pulseTimer == 0 {
+			pw.pulseTimer = gTimeoutAdd(120, onProgressPulse, uintptr(p.index))
+		}
+		return
+	}
+	w.stopProgressPulse(p)
+	gtkProgressBarSetFraction(pw.bar, v.Fraction)
+}
+
+func (w *window) stopProgressPulse(p *pane) {
+	if p == nil || p.progress == nil {
+		return
+	}
+	if p.progress.pulseTimer != 0 {
+		gSourceRemove(p.progress.pulseTimer)
+		p.progress.pulseTimer = 0
+	}
+	p.progress.indeterminate = false
 }

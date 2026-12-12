@@ -25,6 +25,13 @@ This repository holds two Go modules, tagged separately:
   and non-regular files, writes exports atomically, cancels when the owner
   closes, and supports legacy `hello` negotiation. See
   [typed file services](docs/files-services.md#stream-a-file).
+- Linux GTK 4 (`render/linux`) now supports `number-field/v1`, `secure-text-field/v1`,
+  `slider/v1`, and `progress/v1` through purego GTK 4 bindings with zero cgo,
+  including input-purpose hints, masked password entries with accessible
+  Show/Hide re-masking and buffer clearing, step-snapped sliders with value
+  readouts and busy/modal gating, determinate/indeterminate progress bars,
+  legacy `hello` capability downgrade in `render/nativeframe`, and aligned
+  `gtk` inspect profiles.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

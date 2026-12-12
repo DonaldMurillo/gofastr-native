@@ -33,6 +33,8 @@ type sheetWindow struct {
 func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
+			w.clearSecureFields(ws.pane)
+			w.stopProgressPulse(ws.pane)
 			w.sheet = nil
 			if w.services != nil {
 				w.services.cancelOwner(ws.win)
@@ -91,6 +93,8 @@ func (w *window) openSheet() bool {
 	gtkAccessibleUpdateFlag(win, accessibleModal, 1, -1)
 	gtkWindowSetDefaultSize(win, 560, 560)
 	connect(win, "close-request", onDialogClose, closeSheet)
+	connect(win, "hide", onWindowHide, 0)
+	connect(win, "notify::is-active", onWindowActive, 0)
 
 	w.nextSheetID++
 	ws := &sheetWindow{id: w.nextSheetID, win: win}

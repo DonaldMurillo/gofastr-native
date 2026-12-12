@@ -147,6 +147,9 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
+		if renderer == "gtk" {
+			setSupport(caps, "available", "number-field", "progress", "slider", "secure-text-field")
+		}
 		if renderer == "appkit" {
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
