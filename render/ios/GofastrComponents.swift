@@ -55,7 +55,7 @@ struct MobileListPaging: Decodable {
 
 struct MobileListSection: Decodable {
     let id: String
-    let header: String
+    let header: String?
     let rows: [MobileRow]
 
     private enum CodingKeys: String, CodingKey {
@@ -71,7 +71,7 @@ struct MobileListSection: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
-        header = try container.decode(String.self, forKey: .header)
+        header = try container.decodeIfPresent(String.self, forKey: .header)
         rows = try container.decodeIfPresent([MobileRow].self, forKey: .rows) ?? []
     }
 }

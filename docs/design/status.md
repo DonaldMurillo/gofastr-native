@@ -706,9 +706,11 @@ provider test checks that the status clears when the row is deselected.
 Controller tests cover pending opens, duplicate destinations, modal guards,
 and an unsaved detail that stays open when a row action moves its row.
 Executable Swift fixtures cover UIKit wire decoding (including `"rows": null`
-for sectioned lists and empty sections), empty-section omission, cross-section
-selection and scroll-anchor lookup, and selective legacy `hello` downgrade; the
-optimized UIKit library compiled and linked against the iOS simulator SDK.
+for sectioned lists and empty sections), omitted and null section headers,
+empty-section omission, cross-section selection and scroll-anchor lookup, and
+selective legacy `hello` downgrade. A 10,000-section fixture exercises indexed
+row counts, section lookups, and row lookups. The optimized UIKit library
+compiled and linked against the iOS simulator SDK.
 The all-profile inspection opened the Gallery demo under UIKit, Win32, and
 Windows GPU and refused it under the other six profiles. The WebView Gallery
 confirmed the refusal in both phone shapes.

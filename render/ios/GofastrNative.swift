@@ -1399,11 +1399,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard let group = screen.list?.visibleSection(at: section) else { return nil }
+        guard let group = screen.list?.visibleSection(at: section),
+              let title = group.header, !title.isEmpty else { return nil }
         let header = tableView.dequeueReusableHeaderFooterView(withIdentifier: "section-header")
             ?? UITableViewHeaderFooterView(reuseIdentifier: "section-header")
         var config = UIListContentConfiguration.groupedHeader()
-        config.text = group.header
+        config.text = title
         config.textProperties.transform = .none
         config.textProperties.font = .preferredFont(forTextStyle: .subheadline)
         config.textProperties.adjustsFontForContentSizeCategory = true
@@ -1412,7 +1413,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         header.contentConfiguration = config
         header.isAccessibilityElement = true
         header.accessibilityTraits.insert(.header)
-        header.accessibilityLabel = group.header
+        header.accessibilityLabel = title
         header.accessibilityIdentifier = "native.section.\(group.id)"
         return header
     }

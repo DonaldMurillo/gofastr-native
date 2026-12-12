@@ -56,6 +56,8 @@ section is empty, the table renders the single `native.list-empty` cell with no
 section headers. Flat lists without `sections` keep their existing single-section
 behavior. Selection, row actions, disabled rows, pull-to-refresh, load-more,
 and scroll-anchor restoration resolve rows by stable ID across sections.
+If a response omits a section heading or provides null, UIKit still displays
+the section's rows and skips the heading view.
 
 Ordinary flat lists declaring `reorderAction` (`list-reorder/v1`) support
 adjacent single-step moves through three accessible paths: edit-mode drag
@@ -206,6 +208,15 @@ interactive iOS Simulator runs for sectioned lists and list reordering,
 physical iOS devices, VoiceOver drag and Move Up / Move Down on hardware,
 Dynamic Type visual checks, IME, and rotation are **NOT RUN**. Native Android
 is deferred.
+
+### 2026-12-11 — sectioned list decoding and layout
+
+- Scope: UIKit sectioned lists.
+- Trigger: an omitted section header failed decoding before empty sections could be filtered.
+- Approach: decode the heading as optional and index non-empty sections once per snapshot.
+- Evidence: `TestSectionedListAndReorderSwiftContracts` covers omitted and null headers and queries the row count, section and row for 10,000 one-row sections.
+- Next time: keep section count and indexed table lookups independent of flattened rows.
+- Status: active.
 
 ### 2026-11-05 — component and restoration maintenance
 - Scope: UIKit components/navigation.
