@@ -4689,6 +4689,9 @@ response handling, mismatched portal request paths, strict `file://` URI
 decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
 bounded, streamed, multi-file and folder imports. Tests cover FileChooser
 versions 0 through 4, Unicode extension matching and stale revisions.
+If the binding times out while an import handler is running, **Check result**
+reads the same receipt again. Tests hold the handler open, then verify that
+it runs once and both file and folder pickers work after settlement.
 Linux tests check D-Bus directory option encoding, link and special file
 rejection, overflow, mid-copy growth and cancellation. They check for open
 snapshot descriptors after rollback.
