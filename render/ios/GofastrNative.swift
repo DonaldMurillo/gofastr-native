@@ -2037,6 +2037,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             else if field.readOnly == true { result[field.key] = field.value }
             else if let typed = input as? MobileTypedControl { result[field.key] = typed.value }
             else if let slider = input as? MobileSliderControl { result[field.key] = slider.value }
+            else if let number = input as? MobileNumberTextField { result[field.key] = number.wireValue() }
             else if let text = input as? UITextField { result[field.key] = text.text ?? "" }
             else { result[field.key] = (input as? UITextView)?.text ?? field.value }
         }
