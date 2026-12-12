@@ -126,6 +126,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("app-settings/v1", appSettings ? "available" : "unavailable");
                 caps.put("keep-awake/v1", "available");
                 caps.put("repeating-notifications/v1", "available");
+                caps.put("notification-actions/v1", "available");
                 caps.put("browser/v1", Browser.available(this) ? "available" : "unavailable");
                 caps.put(StatusBar.CAPABILITY, "available");
                 boolean storeReview = StoreReview.available(this);
@@ -389,7 +390,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private String routeFrom(Intent intent) {
         if(intent==null) return "";
-        if(intent.getBooleanExtra("gofastr.reminder", false) || intent.getBooleanExtra("gofastr.push", false)) return localRoute(intent.getStringExtra("route"));
+        if(intent.getBooleanExtra("gofastr.reminder", false)) {
+            String route = ReminderReceiver.tapRoute(this, intent);
+            if (route == null) return "";
+            ReminderReceiver.dismissNotification(this, intent);
+            return localRoute(route);
+        }
+        if(intent.getBooleanExtra("gofastr.push", false)) return localRoute(intent.getStringExtra("route"));
         if(!Intent.ACTION_VIEW.equals(intent.getAction()))return "";
         android.net.Uri uri=intent.getData();
         if(uri==null) return "";
@@ -461,6 +468,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, NfcReader.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, "notification-actions/v1", message)) continue;
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
@@ -472,6 +480,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
                     omitNfc(hello);
+                    advertised.remove("notification-actions/v1");
                     omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
@@ -485,6 +494,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
             advertised.remove("background-jobs/v1");
+            advertised.remove("notification-actions/v1");
             omitMotion(hello);
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
