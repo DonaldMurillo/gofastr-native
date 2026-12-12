@@ -7,7 +7,7 @@
 //	gofastr-native dev --platform android-emu|android-device|ios-sim|go --pkg <bind package>
 //	gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg ./examples/notes/notesmobile [--profile release ...]
 //	gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg ./examples/notes/notesmobile [--screenshot shot.png]
-//	gofastr-native share  --file dist/mobile/android-emu/Notesnative.apk
+//	gofastr-native share  --platform android-device --out dist/mobile/android-device
 //
 // Run it from the Go module that holds the bind package (the module must
 // require golang.org/x/mobile; this one pins it with a tool directive).
@@ -44,6 +44,7 @@ Usage:
   gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg <bind package> [flags]
   gofastr-native push-libraries --out <dir> --accept-licenses
   gofastr-native play-billing-libraries --out <dir> --accept-licenses
+  gofastr-native share  --platform android|android-device|ios-device --out <dir> [--one-time]
   gofastr-native share  --file <app.apk|app.ipa> [--host <ip>] [--port 8787] [--for 30m]
                        (serve a built app to phones on the local network;
                        share --help for iOS HTTPS options)
