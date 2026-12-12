@@ -25,6 +25,35 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android photo-library save
+
+Native Android 10+ (API 29+) advertises `save` under `photos/v1` for explicit,
+bounded JPEG and PNG writes into the device photo library through scoped
+`MediaStore` (`IS_PENDING = 1` -> stream -> `IS_PENDING = 0`) with no broad
+storage permission. When the compiled photo extension is installed, Android
+advertises `library` alongside `save` under `photos/v1`; without the extension,
+Go refuses photo-library selection (`FileRequest.Photo` or `extension/photos`)
+up front with `unsupported`. Android API 28 and earlier omits `save` and
+settles as `unsupported`. See
+[saving to the photo library](../photos-services.md#saving-to-the-photo-library)
+and [Android photo-library save](../android.md#saving-to-the-photo-library).
+
+Go tests cover `device/photos.SaveRequest` validation (JPEG/PNG decode, byte
+and dimension bounds, filename sanitization, MIME/extension matching) and
+`SaveResult` acceptance, plus `nativeui` capability/operation negotiation,
+operation-gated photo-pick refusal vs admission, non-committing action gating,
+continuation refusal (`invalid_request`), unsupported renderer refusal,
+settlement validation, settled-record byte clearing, and trace/error payload
+redaction. Controlled JVM fixture tests cover API 29+ vs API 28 discovery,
+atomic `IS_PENDING` write/publish, partial-write and publish-failure deletion
+of pending rows, pre-decode bounds rejection, `admittedAction && foreground`
+gating, corrupt image rejection, `Services.run` dispatch, activity `dispose()`
+cleanup, and `GofastrActivity.connect` legacy-hello compatibility. Synthetic inspect profiles match renderer declarations.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed on a local
+Windows host with an Android SDK and JDK installed (CI hosts do not install an
+Android SDK and skip that check). Android emulator runtime checks, physical
+Android gallery verification, and TalkBack checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

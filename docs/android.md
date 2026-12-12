@@ -55,7 +55,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   system chooser. Camera capture uses the system camera and a temporary private
   content URI. A worker bounds source bytes, samples decoding, applies orientation,
   and reencodes a JPEG without source metadata. Camera access can be disabled with
-  `--camera-usage ''`.
+  `--camera-usage ''`. On Android 10+ (API 29+), the native renderer also
+  advertises `save` under `photos/v1` for [explicit scoped photo-library
+  writes](#saving-to-the-photo-library) without broad storage permissions, and
+  adds `library` under `photos/v1` when the compiled photo extension is installed.
 - [Document scanning](#document-scanning) is opt-in via `--android-document-scan`
   (requires enabled camera access). It captures up to 8 pages through the
   installed camera app and streams one bounded PDF back to Go through the
@@ -347,6 +350,40 @@ draft intact.
 
 In native Android Gallery, open **Device**, then **Window brightness**. Choose
 **Set to 40%**, then **Reset**, or switch tabs to release the override.
+
+## Saving to the photo library
+
+Native Android 10 and later (API 29+) advertises `photos.Save` (`save`) under
+`nativeui.CapabilityPhotos` (`photos/v1`) without any build flag or manifest
+storage permission. When the compiled photo extension (`extension/photos`) is
+also installed, Android advertises `photos.PickLibrary` (`library`) alongside
+`save`; without the extension, `photos/v1` lists only `["save"]` and Go refuses
+photo-library selection up front with `unsupported`. Android 9 and earlier
+(API 24–28) omits `save` and returns `unsupported` if invoked. Check
+`contract.OperationSupport(nativeui.CapabilityPhotos, photos.Save)` for
+`nativeui.SupportAvailable` before offering the action. Discovery does not
+query `MediaStore` or prompt for permission.
+
+Return a `nativeui.ServiceRequest` with `SavePhoto` (`device/photos.SaveRequest`)
+from an explicit, non-committing screen action and register its ID in the
+route's `Services` map; see
+[saving to the photo library](photos-services.md#saving-to-the-photo-library).
+
+- The renderer gates execution on the admitted foreground screen action
+  (`admittedAction && foreground`) and rejects unadmitted or backgrounded
+  requests with `cancelled`.
+- Image bytes (bounded JPEG or PNG, at most 1 MiB and 2048 pixels per edge)
+  are validated for filename, media type, file signature, bounds, and full
+  bitmap decode off the main UI thread.
+- Writes insert a pending row into `MediaStore.Images.Media.EXTERNAL_CONTENT_URI`
+  under `Environment.DIRECTORY_PICTURES` with `IS_PENDING = 1`, stream the
+  bytes through `ContentResolver.openOutputStream(uri)`, and publish the row
+  atomically by clearing `IS_PENDING = 0`. Any write, publish, permission,
+  cancellation, or activity-destroy interruption deletes the pending row via
+  `ContentResolver.delete(uri, null, null)` so partial or corrupt entries are
+  not left in the user's gallery.
+- Settlement posts back to the main thread with `SaveResult{Saved: true}` on
+  success and never returns a gallery URI or filesystem path.
 
 ## Status-bar appearance
 
