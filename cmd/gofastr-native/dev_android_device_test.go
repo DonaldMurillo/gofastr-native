@@ -190,13 +190,23 @@ func TestDevAndroidDeviceReload(t *testing.T) {
 
 func TestDevAndroidDeviceScreenshotDoesNotTriggerReload(t *testing.T) {
 	dir := t.TempDir()
-	shot := filepath.Join(dir, "shot.png")
-	set := watchSet{dirs: []string{dir}, files: []string{shot}, exclude: []string{shot}}
+	shot := filepath.Join(dir, "Shot.png")
+	output := shot
+	if runtime.GOOS == "windows" {
+		output = filepath.Join(dir, "shot.png")
+	}
+	set := watchSet{dirs: []string{dir}, files: []string{shot}, exclude: []string{output}}
 	before := set.fingerprint()
 	if err := os.WriteFile(shot, []byte("png"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if !sameFingerprint(before, set.fingerprint()) {
 		t.Fatal("screenshot triggered a rebuild")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Shot.png.txt"), []byte("edit"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sameFingerprint(before, set.fingerprint()) {
+		t.Fatal("a sibling file change did not trigger a rebuild")
 	}
 }
