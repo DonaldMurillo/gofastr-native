@@ -1,5 +1,6 @@
-// Package camera provides a compiled reusable camera controls component
-// exposing bounded zoom, torch, focus, and exposure settings.
+// Package camera provides Android and UIKit camera previews with bounded
+// zoom, torch, focus, and exposure. Only declared navigation actions reach Go.
+// UIKit stills are temporary and local to the preview.
 package camera
 
 import (
@@ -138,6 +139,7 @@ func DefaultConfig() Config {
 }
 
 //go:embed gofastr-native.extension.json GofastrCamera.java CameraControlState.java
+//go:embed GofastrCamera.swift GofastrCameraState.swift GofastrCameraSession.swift
 var assets embed.FS
 
 // Definition returns the compiled camera adapter and authoritative Go validator.

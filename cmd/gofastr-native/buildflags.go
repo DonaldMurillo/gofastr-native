@@ -194,11 +194,15 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "dev --platform must be android-emu, android-device, ios-sim, or go")
 			return 2
 		}
-		for _, name := range []string{"screenshot", "wait"} {
-			if f.given(name) {
-				fmt.Fprintf(stderr, "dev does not take --%s; use run for a one-off screenshot\n", name)
+		for _, name := range []string{"screenshot", "wait", "logs"} {
+			if !f.phone && f.given(name) {
+				fmt.Fprintf(stderr, "dev --%s requires --platform android-device\n", name)
 				return 2
 			}
+		}
+		if f.given("wait") && *f.shot == "" {
+			fmt.Fprintln(stderr, "dev --wait requires --screenshot")
+			return 2
 		}
 	case desktopPlatform(*f.platform):
 		// Every desktop has a native renderer, a web host and the GPU
