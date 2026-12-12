@@ -79,6 +79,12 @@ func Run(app App) error {
 	w.services.shutdown()
 	w.files.closeAll()
 	gObjectUnref(w.gapp)
+	if w.main != nil {
+		// Release the reference held across tab changes, including any
+		// attachment pictures still parented to the main content box.
+		w.main.retireMedia()
+		gObjectUnref(w.main.box)
+	}
 	err = w.controller.Shutdown()
 	current = nil
 	if status != 0 && err == nil {
