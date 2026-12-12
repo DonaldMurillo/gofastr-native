@@ -36,9 +36,9 @@ top-template action-ID allowlist verification, opaque session/event IDs, and a
 `CarTemplatePolicy.java` compile against standard Android SDK API 24+ with zero
 external dependencies and expose `GofastrCar.CarHostBridge` so host apps can
 bind Android Auto's Car App Library without adding Play or Jetpack dependencies
-to core. Capability discovery inspects the configured bridge and
-`UiModeManager` without starting a session or prompting. See
-[car templates](../car-templates.md).
+to core. Startup discovery reads the configured bridge and `UiModeManager` to
+report capability support and operation names in one snapshot. It never starts
+a session or prompts. See [car templates](../car-templates.md).
 
 Go tests cover all eight operations, all four template kinds, distraction
 bounds, unknown/forbidden fields, opaque IDs, `extensiontest.Check`,
@@ -51,7 +51,9 @@ test of the generated Android catalog covers stale callbacks with reused IDs,
 bridge replacement, and exactly one terminal result when teardown supersedes
 an in-flight request. The test checks that `status` passes the capability gate
 outside car UI mode when projection drops before the host disconnect callback.
-Go validates the returned disconnected snapshot.
+Go validates the returned disconnected snapshot. The catalog test also
+connects projection during startup discovery. Go accepts the in-progress
+handshake and a fresh handshake with all eight car operations.
 `GofastrCar.java` and `CarTemplatePolicy.java` compile
 against `android.jar` (`javac --release 11`)
 and pass `gofastr-native extension check --pkg ./extension/car --java`.
