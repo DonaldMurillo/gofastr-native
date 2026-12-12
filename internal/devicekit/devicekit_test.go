@@ -257,6 +257,24 @@ FEDCBA9876543210       no permissions (missing udev rules? user is in the plugde
 	}
 }
 
+func TestCompleteEmulatorProbe(t *testing.T) {
+	for out, want := range map[string]bool{
+		"\n\nqcom\n":          true,
+		"0\r\n\r\nexynos\r\n": true,
+		"\n1\nranchu\n":       true,
+		"":                    false,
+		"ranchu\n":            false,
+		"\n\n\n":              false,
+		"\n\nran":             false,
+		"error\n\nqcom\n":     false,
+		"\n\nqcom\nextra\n":   false,
+	} {
+		if CompleteEmulatorProbe(out) != want {
+			t.Errorf("CompleteEmulatorProbe(%q) != %v", out, want)
+		}
+	}
+}
+
 func TestLooksLikeEmulator(t *testing.T) {
 	for out, want := range map[string]bool{
 		"1\n\nranchu\n":      true,

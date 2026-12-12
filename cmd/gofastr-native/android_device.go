@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
@@ -21,19 +23,36 @@ type adbDevice struct {
 func (d adbDevice) ready() bool    { return d.state == "device" }
 func (d adbDevice) emulator() bool { return d.virtual || strings.HasPrefix(d.serial, "emulator-") }
 
-// markVirtualDevices asks each ready device whose serial does not already
-// say emulator- whether it is one. A network device with a failed probe
-// could be an emulator, so it cannot qualify as a phone. Offline devices
-// cannot be queried. androidStateFix gives advice for either kind.
-func markVirtualDevices(devices []adbDevice, adb string, query func(name string, args ...string) (string, error)) {
+const adbProbeTimeout = 3 * time.Second
+
+// Limit each read-only probe independently of the build or watch session.
+func (r runner) adbProbe(adb string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, adbProbeTimeout)
+	defer cancel()
+	r.ctx = ctx
+	if r.probe != nil {
+		return r.probe(adb, args...)
+	}
+	cmd := r.command(adb, args...)
+	cmd.WaitDelay = 250 * time.Millisecond
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return string(out), err
+}
+
+// Only probe candidates for selection. A disconnected or unresponsive
+// device cannot qualify as a phone, regardless of its transport.
+func markVirtualDevices(devices []adbDevice, want, adb string, query func(name string, args ...string) (string, error)) {
 	for i, d := range devices {
-		if !d.ready() || d.emulator() {
+		if (want != "" && d.serial != want) || !d.ready() || d.emulator() {
 			continue
 		}
 		out, err := query(adb, "-s", d.serial, "shell", devicekit.EmulatorProbe)
-		if err != nil && d.network {
+		if err != nil || !devicekit.CompleteEmulatorProbe(out) {
 			devices[i].state = "unverified"
-		} else if err == nil && devicekit.LooksLikeEmulator(out) {
+		} else if devicekit.LooksLikeEmulator(out) {
 			devices[i].virtual = true
 		}
 	}
@@ -65,10 +84,13 @@ func androidStateFix(d adbDevice) string {
 	case d.state == "unauthorized":
 		return "unlock the phone and accept \"Allow USB debugging?\" (tick \"Always allow from this computer\"). No prompt: unplug and reconnect, or use Developer options > Revoke USB debugging authorizations, then reconnect"
 	case d.state == "unverified":
+		if !d.network {
+			return "could not verify that this is a phone. Reconnect the USB cable, unlock the phone and accept the USB debugging prompt"
+		}
 		if !strings.Contains(d.serial, ":") {
 			return "could not verify that this is a phone. Toggle Wireless debugging and retry, or use USB debugging"
 		}
-		return "could not verify that this is a phone. Reconnect with " + shellJoin("adb", []string{"connect", d.serial}) + " and retry, or use USB debugging"
+		return "could not verify that this is a phone. Check Wireless debugging and reconnect with " + shellJoin("adb", []string{"connect", d.serial}) + " and retry, or use USB debugging"
 	case d.state == "offline" && strings.Contains(d.serial, ":"):
 		return "the device attached with adb connect (an emulator, or a phone over Wi-Fi) is not answering: an emulator may still be booting; on a phone, toggle Wireless debugging. Then run " + shellJoin("adb", []string{"disconnect", d.serial}) + " and " + shellJoin("adb", []string{"connect", d.serial}) + " again"
 	case d.state == "offline":

@@ -12,9 +12,10 @@ import (
 // embedFixture is a one-package module whose embed patterns cover a glob,
 // a whole directory and an all: directory.
 type embedFixture struct {
-	t       *testing.T
-	dir     string
-	exclude []string
+	t          *testing.T
+	dir        string
+	exclude    []string
+	screenshot string
 }
 
 func newEmbedFixture(t *testing.T) *embedFixture {
@@ -55,7 +56,7 @@ func (f *embedFixture) remove(name string) {
 func (f *embedFixture) set() watchSet {
 	f.t.Helper()
 	r := &runner{ctx: context.Background(), out: &bytes.Buffer{}, dir: f.dir}
-	set, err := computeWatchSet(r, []watchQuery{{dir: f.dir, pattern: "."}}, f.exclude)
+	set, err := computeWatchSet(r, []watchQuery{{dir: f.dir, pattern: "."}}, f.exclude, f.screenshot)
 	if err != nil {
 		f.t.Fatal(err)
 	}

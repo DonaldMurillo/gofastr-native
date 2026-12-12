@@ -104,6 +104,11 @@ and enter the code. Then use `adb connect <ip:connection-port>` with the
 address and port on the main Wireless debugging screen. Check `adb devices`
 and use the same commands above.
 
+For [automatic rebuilds and restarts](developer-workflow.md#develop-on-an-android-phone),
+replace `run` with `dev`. Add `--logs` to follow logcat or
+`--screenshot phone.png` to capture each launch. Use the full serial from
+`adb devices`, including the port or the mDNS service suffix.
+
 **Copy an APK.** Replace `run` with `build` above. Copy
 `dist/mobile/android-device/Notesnative.apk` (or the APK under `--out`) to
 the phone, open it and allow installs from the file manager if prompted.

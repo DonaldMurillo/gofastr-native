@@ -1,0 +1,1 @@
+{"lens":"front","zoom":10,"torch":"auto","focus":{"mode":"point","pointX":0,"pointY":1},"exposure":{"mode":"locked","compensationEV":-4},"allowZoom":true,"allowTorch":true,"allowFocus":true,"allowExposure":true,"heightDp":320,"actions":[{"id":"album","label":"Album","destination":"/private"}]}
