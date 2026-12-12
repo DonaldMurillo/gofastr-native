@@ -77,6 +77,11 @@ This repository holds two Go modules, tagged separately:
   idempotent `finish` acknowledgment across `INAPP` and `SUBS`, and optional
   `subscriptions` entries in `--play-billing-config`. See
   [in-app purchases](docs/iap.md#android-google-play-billing).
+- Native Android builds can opt into expanded [contact selection](docs/contacts-services.md#android)
+  with `--contacts` (`READ_CONTACTS`) to support multi-field single-contact
+  selection (`phone`, `email`, `postal`, `organization`) and bounded in-app
+  multi-contact selection (up to 50 contacts) on pre-Android 17 devices while
+  keeping the default permission-free single-contact picker path intact.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

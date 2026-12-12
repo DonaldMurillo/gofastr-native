@@ -73,6 +73,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if definition.Contacts != nil && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Contact selection requires an explicit screen action.")
+		return
+	}
 	if review := definition.StoreReview; review != nil {
 		if record.resolves != "" || record.dropRevision != nil {
 			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")

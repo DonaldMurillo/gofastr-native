@@ -95,6 +95,7 @@ type app struct {
 	SignInWithApple  bool
 	Push             bool
 	AndroidGeofences bool
+	Contacts         bool
 	// PushConfig is google-services.json and PushLibraries the directory
 	// push-libraries filled; both set enables FCM push on Android.
 	PushConfig             string

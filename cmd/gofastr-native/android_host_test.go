@@ -20,6 +20,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar = true
+	a.Contacts = true
 	a.AndroidDocumentScan = true
 	a.AndroidBackgroundAudio = true
 	a.BluetoothLE = true
