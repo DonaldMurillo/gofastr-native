@@ -5380,12 +5380,23 @@ and recovers retired live reads without replaying writes or replacing inputs.
   attached phone (never booting an emulator, telling TCP-attached emulators
   apart with `getprop`), `doctor` without an emulator or AVD, and advice for
   missing, unauthorized, offline and multiple phones are covered by tests
-  with recorded `adb` output. A failed `getprop` probe blocks installation
-  for both host:port and mDNS wireless serials. A simulated signing conflict
-  checks that `run` leaves the installed app in place. Phone builds default
+  with recorded `adb` output. Failed, incomplete or timed-out `getprop`
+  probes block installation over USB, host:port and mDNS. A simulated
+  signing conflict checks that `run` leaves the installed app in place.
+  Phone builds default
   to `dist/mobile/android-device` or `dist/mobile/android-device-release`.
   Debug builds reuse the previous `android-emu/work/debug.keystore` in
   place when neither the user nor the new output directory has a key.
+- [Android phone development loop](../developer-workflow.md#develop-on-an-android-phone).
+  Tests simulate USB, IP and mDNS serials, including loss of the pinned
+  target, rechecking it before and after the checkpoint wait, reinstall,
+  relaunch, logcat and screen capture. Tests also check that a pinned
+  serial skips unrelated devices and a corrupt capture leaves the previous
+  PNG intact. Watch tests cover a symlinked package directory and a
+  screenshot directory created after startup inside an embedded tree.
+  Captures leave the loop idle and source or asset edits trigger a rebuild.
+  Physical USB and wireless runs, checkpoint recovery and
+  measured iteration times are **NOT RUN**.
 - `share` download and install on a phone: NOT RUN, on Android and over the
   air on an iPhone. Unit tests cover the server on loopback over HTTP and
   HTTPS, selection from `--out`, APK metadata matched by SHA-256, iOS
