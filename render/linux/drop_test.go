@@ -3,6 +3,7 @@ package linux
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,13 +16,14 @@ import (
 )
 
 func TestDropPath(t *testing.T) {
-	for _, list := range []string{"file:///docs/a%20b.txt", "# File\r\nfile://localhost/docs/a%20b.txt\r\n"} {
+	for _, list := range []string{"file:///docs/a%20b.txt", "# File\r\nfile://localhost/docs/a%20b.txt\r\n", "file://LOCALHOST/docs/a%20b.txt"} {
 		if got := dropPath(list); got != "/docs/a b.txt" {
 			t.Errorf("decoded %q as %q", list, got)
 		}
 	}
 	for _, list := range []string{"", "# empty", "file:///a\r\nfile:///b", "file:///a\nhttps://example.org",
 		"file:///a\x00file:///b", "https://example.org/a", "smb://host/a", "file://remote/a", "file://user@localhost/a",
+		"file://localho%C5%BFt/docs/a.txt", "file://localho\u017ft/docs/a.txt",
 		"file:///a?b", "file:///a#b", "file:relative", "file:////host/share", "file:///../b", "file:///a/%2E%2e/b",
 		"file:///a%2fb", "file:///a%00b", "file:///a%0ab", "file:///%ff", "file:///a%", "file:///", "file:///" + strings.Repeat("x", maxDropURIBytes)} {
 		if got := dropPath(list); got != "" {
@@ -36,6 +38,9 @@ type dropFixture struct {
 	outcomes        []nativeui.EffectStatus
 	contents, draft string
 	info            files.StreamInfo
+	holdComplete    bool
+	held            string
+	lastReply       nativeui.Reply
 }
 
 func newDropFixture(t *testing.T) *dropFixture {
@@ -44,9 +49,13 @@ func newDropFixture(t *testing.T) *dropFixture {
 	route := func(path, action string) nativeui.Route {
 		return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Drop", FileDropAction: action,
-				Form:    &nativeui.Form{Fields: []nativeui.Field{{Key: "body", Label: "Body", Kind: "text"}}},
-				Actions: []nativeui.Action{{ID: "import", Label: "Open"}, {ID: "sheet", Label: "Sheet"}, {ID: "next", Label: "Next"}}}, nil
+				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "body", Label: "Body", Kind: "text"}}},
+				Actions: []nativeui.Action{{ID: "import", Label: "Open"}, {ID: "sheet", Label: "Sheet"}, {ID: "next", Label: "Next"},
+					{ID: "save", Label: "Save", Commit: true}}}, nil
 		}, Actions: map[string]nativeui.Handle{
+			"save": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{}, errors.New("save failed")
+			},
 			"import": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Files: &nativeui.FileRequest{ID: "import",
 					StreamPick: &files.StreamPick{Title: "Open", Extensions: []string{".txt"}, MaxBytes: 8}}}, nil
@@ -87,10 +96,18 @@ func newDropFixture(t *testing.T) *dropFixture {
 				return "", err
 			}
 			f.commands = append(f.commands, cmd)
+			if cmd.Kind == "complete" && f.holdComplete {
+				f.holdComplete, f.held = false, payload
+				return "", errors.New("completion not delivered")
+			}
 			if cmd.Kind == "file-result" {
 				f.outcomes = append(f.outcomes, cmd.FileResult.Status)
 			}
 			reply, err := rt.CommandJSON(t.Context(), payload)
+			f.lastReply = nativeui.Reply{}
+			if err == nil {
+				err = json.Unmarshal([]byte(reply), &f.lastReply)
+			}
 			if strings.Contains(payload+reply, "private-drop-") {
 				t.Error("drop path appeared on the wire")
 			}

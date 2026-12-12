@@ -757,6 +757,16 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 			reply.Error = commandFailure("invalid_request", "This screen does not accept the dropped file.")
 			return reply
 		}
+		// A lost completion can leave the renderer showing a stale drop target.
+		if editor := runtime.editorState(session); editor != nil && (editor.Pending || editor.Unknown) {
+			reply.Editor = editor
+			if editor.Pending {
+				reply.Error = commandFailure(string(behavior.ReasonPending), "Wait for the save to finish before importing a file.")
+			} else {
+				reply.Error = commandFailure(string(behavior.ReasonUnknown), "Check whether the save succeeded before importing a file.")
+			}
+			return reply
+		}
 	}
 	if session.screen.isReorderAction(command.Action) &&
 		session.contract.Capabilities[CapabilityListReorder] != SupportAvailable {
