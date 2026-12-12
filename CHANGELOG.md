@@ -12,6 +12,61 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The Linux GTK 4 renderer (`render/linux`) advertises `clipboard/v1`
+  (`write`, plus `read` on Wayland) over `GdkClipboard` and `open-url/v1`
+  (`open`) over GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback,
+  on both the main window and modal sheets. See
+  [desktop renderers](docs/design/desktop-renderers.md#linux-gtk-4).
+- The Linux renderer (`render/linux`) supports bounded and streamed file Open
+  and Save (`files/v1`, operation `stream`) on GTK 4.12 or later via `purego`
+  without cgo. It uses the portal-capable `GtkFileDialog` and falls back to
+  `GtkFileChooserNative` when the `GtkFileDialog` symbols are missing. The
+  active window or modal sheet owns the dialogs. The renderer refuses symlinks
+  and non-regular files, writes exports atomically, cancels when the owner
+  closes, and supports legacy `hello` negotiation. See
+  [typed file services](docs/files-services.md#stream-a-file).
+- Linux GTK 4 (`render/linux`) now supports `number-field/v1`, `secure-text-field/v1`,
+  `slider/v1`, and `progress/v1` through purego GTK 4 bindings with zero cgo,
+  including input-purpose hints, masked password entries with accessible
+  Show/Hide re-masking and buffer clearing, step-snapped sliders with value
+  readouts and busy/modal gating, determinate/indeterminate progress bars,
+  legacy `hello` capability downgrade in `render/nativeframe`, and aligned
+  `gtk` inspect profiles.
+- Linux GTK 4 (`render/linux`) supports `Screen.AppMenu` via `GtkPopoverMenuBar`
+  over GIO `GMenu`/`GSimpleAction` and focus-scoped `Action.Shortcut` dispatch
+  via `GtkEventControllerKey` (purego, zero cgo), preserving standard
+  text-editing shortcuts in editable fields and honoring busy and modal
+  sheet/presentation/dialog gating.
+- Linux GPU (`render/desktop`) now advertises bounded UTF-8 `clipboard/v1`
+  (`read`, `write`) and `open-url/v1` (`open`) when host display tools
+  (`wl-paste`/`wl-copy`, `xclip`/`xsel`, `gio`) resolve without prompting,
+  enforcing explicit-action admission for clipboard reads and URL opens,
+  foreground and cancellation gating, sanitized helper environments, a single
+  URL argument, worker cancellation and join on window close, and cancellation
+  on standalone `Controller.Shutdown`.
+- Linux GTK 4 (`render/linux`, purego without cgo) now advertises and renders
+  sortable tables (`table/v1`), responsive collection grids (`grid/v1`), and
+  read-only rich text (`rich-text/v1` with escaped Pango markup and no
+  auto-linking) in main panes and modal sheets, with legacy `hello` capability
+  downgrade in `render/nativeframe` and aligned `gtk` inspect profiles.
+- Native Linux GTK 4 (`render/linux`, purego without cgo) now advertises
+  `sectioned-list/v1` and `list-reorder/v1` with automatic legacy `hello`
+  downgrade in `render/nativeframe`. Sectioned lists render non-activatable,
+  non-selectable, non-focusable section headings with per-row action menus
+  while preserving flat-row index mapping across activation, multi-select,
+  search, filters, and Load More. Reorderable lists provide accessible per-row
+  Move up and Move down controls with boundary, disabled-row, busy, and modal
+  gating and focus restoration after refresh.
+- Linux GPU (`render/desktop`) now implements `files/v1` bounded Open and Save,
+  single-file `stream`, and `multi-import` through XDG Desktop Portal
+  (`org.freedesktop.portal.FileChooser`) in pure Go. Startup advertises
+  `files/v1` after a bounded, prompt-free FileChooser version check.
+  The `linux-gpu-portal` inspect profile models a desktop with a FileChooser
+  backend. Active portal requests run off the UI thread,
+  subscribe to `org.freedesktop.portal.Request.Response` before opening,
+  strictly decode local `file://` URIs without exposing host paths to Go app
+  code, and close via `org.freedesktop.portal.Request.Close` on window teardown
+  or transfer cancellation.
 - `render/tui` renders Go-authored `nativeui` screens in the terminal through
   the versioned `nativeui` command contract (`renderer: "tui"`) using the `tui`
   module's retained view tree and widgets, supporting tabs, stack and

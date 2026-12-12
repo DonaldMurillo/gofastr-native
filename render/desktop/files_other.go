@@ -1,7 +1,9 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package desktop
 
-func platformFileDialogs() fileDialogs { return fileDialogs{} }
+import "context"
+
+func platformFileDialogs(context.Context) fileDialogs { return fileDialogs{} }
 
 func platformFileDropsAvailable() bool { return false }

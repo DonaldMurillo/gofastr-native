@@ -100,6 +100,9 @@ func (w *window) Present(v nativeframe.PresentView, answer func(choice string, s
 	gtkBoxAppend(body, row)
 	gtkWindowSetChild(win, body)
 	w.present = d
+	w.remaskAll()
+	w.syncAllSliders()
+	w.syncAppMenu()
 
 	button, option := p.focus()
 	switch {
@@ -147,5 +150,7 @@ func (w *window) answerPresent(index int) {
 	}
 	w.present = nil
 	gtkWindowDestroy(d.win)
+	w.syncAllSliders()
+	w.syncAppMenu()
 	d.answer(choice, selected)
 }
