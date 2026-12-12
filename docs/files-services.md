@@ -265,10 +265,12 @@ batch awaiting admission can settle successfully if the ticket remains live,
 or as cancelled if revocation wins. Selected paths stay in UIKit.
 See [UIKit typed files adapter](../render/ios/docs/files.md).
 
-## Import a folder on Windows
+<a id="import-a-folder-on-windows"></a>
 
-Win32 and Windows GPU advertise `FileFolderImportOperation` (`folder-import`)
-alongside `stream` under `files/v1`. Check `nativeui.RendererContract(ctx)` and
+## Import a folder on Windows or Android
+
+Win32, Windows GPU and native Android support `FileFolderImportOperation`
+(`folder-import`) alongside `stream` under `files/v1`. Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation)`
 for `nativeui.SupportAvailable` before offering a folder import action.
 
@@ -294,6 +296,21 @@ through `files.MaxFolderFiles` (32), `MaxBytes` must be 1 through
 direct regular files in the selected folder are imported; when `Recursive` is
 true, subdirectories up to `files.MaxFolderDepth` (4) levels deep are walked
 and imported handle names are sanitized relative POSIX paths (`sub/notes.txt`).
+The scan limit is 8,192 entries, including directories and filtered files.
+Dot-prefixed names follow the same extension rules as other names.
+
+Native Android advertises the operation when the system can open
+`ACTION_OPEN_DOCUMENT_TREE`. After the activity resumes, a worker queries
+the selected tree through `DocumentsContract`. Only the relative display
+names, media types and streamed bytes cross the file bridge. The app gets
+private snapshots without a persistent tree grant. SAF exposes documents
+and directories, so the importer cannot inspect underlying filesystem links.
+It rejects repeated document IDs, duplicate sibling names, unsafe paths,
+virtual or partial documents, incomplete listings and empty selections.
+Unknown sizes are allowed. The importer counts bytes during copying and
+rejects size mismatches. Cancelling the picker or progress dialog, pausing
+during the scan or copy, losing the screen, or encountering a provider
+error discards the whole batch.
 
 Windows opens the native folder chooser via `IFileOpenDialog`
 (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
@@ -311,8 +328,8 @@ deterministically by relative POSIX name, reusing the multi-import ownership
 and revocation model. Cancelling, failing, or closing the owning window or
 sheet revokes pending snapshots and preserves unsaved form drafts and focus.
 
-Folder import is Windows-only. Persistent document grants are specific to
-native Android. [Resumable transfers](resumable-transfers.md) run in the
+Persistent document grants are specific to native Android.
+[Resumable transfers](resumable-transfers.md) run in the
 app process; they do not provide background recovery after process death.
 
 ## File cards in a screen

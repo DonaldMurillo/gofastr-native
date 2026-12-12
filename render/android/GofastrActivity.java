@@ -288,6 +288,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if (services.supportsDocumentScan()) fileOps.add("scan-document");
                     if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);
                     if (services.supportsMultiImport()) fileOps.add(MultiImport.OPERATION);
+                    if (services.supportsFolderImport()) fileOps.add(FolderImport.OPERATION);
                     operations.put("files/v1", fileOps);
                 }
                 applyPasskeySupport(caps, operations);
@@ -654,6 +655,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (fileOps != null) {
                     boolean invalid = "nativeui: invalid operation for capability \"files/v1\"".equals(message)
                             || "nativeui: invalid operations for capability \"files/v1\"".equals(message);
+                    if ((invalid || "nativeui: folder import requires streamed files".equals(message))
+                            && fileOps.contains("folder-import")) {
+                        fileOps = omitFileOperation(hello, fileOps, "folder-import");
+                        continue;
+                    }
                     if (invalid && fileOps.contains("bookmarks")) {
                         fileOps = omitFileOperation(hello, fileOps, "bookmarks");
                         continue;
@@ -748,6 +754,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
                     fileOps = omitFileOperation(hello, fileOps, "bookmarks");
                     fileOps = omitFileOperation(hello, fileOps, "multi-import");
+                    fileOps = omitFileOperation(hello, fileOps, "folder-import");
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -1256,7 +1263,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return;
         }
         JSONObject files = response.optJSONObject("files");
-        if (!foreground && files != null && files.has("multiPick")) {
+        if (!foreground && files != null && (files.has("multiPick") || files.has("folderPick"))) {
             String id = reply.optString("fileId");
             services.files(id, files, false, null, result -> mutate(f, "file-result", JSON.object("fileId", id, "fileResult", result), null, null, null));
             return;

@@ -23,7 +23,7 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	}
 	dir := t.TempDir()
 	files := map[string]string{}
-	for _, name := range []string{"MultiImport.java", "StreamFiles.java", "JSON.java"} {
+	for _, name := range []string{"MultiImport.java", "FolderImport.java", "StreamFiles.java", "JSON.java"} {
 		raw, err := renderandroid.Sources.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -44,6 +44,11 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	dispatch := androidJavaSection(t, services, "    void activityResult(", "        if(code!=activityCode")
 	fixtureSource := strings.Replace(string(fixture), "        // SERVICES_LIFECYCLE", lifecycle+lost+dispatch+"    }", 1)
 	files[filepath.Join("dev", "gofastr", "nativeui", "AndroidMultiImportFixture.java")] = fixtureSource
+	folder, err := os.ReadFile(filepath.Join("testdata", "AndroidFolderImportFixture.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[filepath.Join("dev", "gofastr", "nativeui", "AndroidFolderImportFixture.java")] = string(folder)
 	for rel, src := range androidMultiImportStubs() {
 		files[filepath.FromSlash(rel)] = src
 	}
@@ -62,7 +67,7 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile Android multi-import fixture: %v\n%s", err, output)
 	}
-	for _, scenario := range []string{"existing", "picker-resume", "truncated-file"} {
+	for _, scenario := range []string{"existing", "picker-resume", "truncated-file", "folder"} {
 		t.Run(scenario, func(t *testing.T) {
 			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidMultiImportFixture", scenario).CombinedOutput(); err != nil {
 				t.Fatalf("Android multi-import fixture: %v\n%s", err, output)
@@ -119,6 +124,9 @@ class AndroidMultiImportHelloDowngrade {
         if (ops != null && ops.has("files/v1")) {
             @SuppressWarnings("unchecked")
             List<String> fileOps = (List<String>) ops.get("files/v1");
+            if (fileOps.contains("folder-import") && "no-folder".equals(rejectMode)) {
+                return error("nativeui: invalid operation for capability \"files/v1\"");
+            }
             if (fileOps.contains("multi-import")) {
                 if ("invalid-operation".equals(rejectMode)) {
                     return error("nativeui: invalid operation for capability \"files/v1\"");
@@ -165,6 +173,10 @@ class AndroidMultiImportHelloDowngrade {
         new AndroidMultiImportHelloDowngrade("lifecycle").verify(2, List.of("stream"));
         new AndroidMultiImportHelloDowngrade("invalid-command").verify(2, null);
         List<String> combined = List.of("stream", "scan-document", "bookmarks", "multi-import");
+        List<String> folder = List.of("stream", "scan-document", "bookmarks", "multi-import", "folder-import");
+        new AndroidMultiImportHelloDowngrade("modern").verify(1, folder, folder);
+        new AndroidMultiImportHelloDowngrade("no-folder").verify(2, folder, combined);
+        new AndroidMultiImportHelloDowngrade("lifecycle").verify(2, folder, List.of("stream", "scan-document"));
         new AndroidMultiImportHelloDowngrade("modern").verify(1, combined, combined);
         new AndroidMultiImportHelloDowngrade("lifecycle").verify(2, combined, List.of("stream", "scan-document"));
         new AndroidMultiImportHelloDowngrade("invalid-operation").verify(3, combined, List.of("stream", "scan-document"));
@@ -181,7 +193,7 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 	for _, want := range []string{
 		`if (services.supportsMultiImport()) fileOps.add(MultiImport.OPERATION);`,
 		`operations.put("files/v1", fileOps);`,
-		`if (!foreground && files != null && files.has("multiPick"))`,
+		`if (!foreground && files != null && (files.has("multiPick") || files.has("folderPick")))`,
 		`services.resume();`,
 		`services.pause();`,
 		`services.activityResult(requestCode,resultCode,data);`,
@@ -208,7 +220,9 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 		`multiImport.pause();`,
 		`multiImport.ownerLost(owner);`,
 		`multiImport.dispose();`,
-		`if(multiImport.onActivityResult(status,data))return;`,
+		`multiImport.onActivityResult(status, data);`,
+		`boolean supportsFolderImport() { return fileBridge != null && FolderImport.available(host); }`,
+		`multiImport.startFolder(id, request.optJSONObject("folderPick"), admittedAction && foreground, owner, taskCallback(this::finish));`,
 	} {
 		if !bytes.Contains(services, []byte(want)) {
 			t.Errorf("Services.java is missing %q", want)
@@ -249,14 +263,20 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 			if err := xml.Unmarshal(manifest, &parsed); err != nil {
 				t.Fatal(err)
 			}
-			found := 0
+			found, trees := 0, 0
 			for _, q := range parsed.Queries {
+				if q.Action.Name == "android.intent.action.OPEN_DOCUMENT_TREE" {
+					trees++
+				}
 				if q.Action.Name == "android.intent.action.OPEN_DOCUMENT" {
 					found++
 					if q.Category.Name != "android.intent.category.OPENABLE" || q.Data.MimeType != "*/*" {
 						t.Errorf("unexpected OPEN_DOCUMENT query: %+v", q)
 					}
 				}
+			}
+			if (renderer == "native" && trees != 1) || (renderer == "webview" && trees != 0) {
+				t.Errorf("OPEN_DOCUMENT_TREE query count = %d for %s", trees, renderer)
 			}
 			if (renderer == "native" && found != 1) || (renderer == "webview" && found != 0) {
 				t.Errorf("OPEN_DOCUMENT query count = %d for %s", found, renderer)
@@ -329,6 +349,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import java.util.*;
 public class Intent {
+    public static final String ACTION_OPEN_DOCUMENT_TREE = "android.intent.action.OPEN_DOCUMENT_TREE";
     public static final String ACTION_OPEN_DOCUMENT = "android.intent.action.OPEN_DOCUMENT";
     public static final String CATEGORY_OPENABLE = "android.intent.category.OPENABLE";
     public static final String EXTRA_ALLOW_MULTIPLE = "android.intent.extra.ALLOW_MULTIPLE";
@@ -349,6 +370,7 @@ public class Intent {
     public ClipData getClipData() { return clipData; }
     public Uri getData() { return data; }
     public ComponentName resolveActivity(PackageManager pm) {
+        if (pm != null && pm.canOpenDocument && ACTION_OPEN_DOCUMENT_TREE.equals(action)) return new ComponentName();
         if (pm != null && pm.canOpenDocument && ACTION_OPEN_DOCUMENT.equals(action) && categories.contains(CATEGORY_OPENABLE)) {
             return new ComponentName();
         }
@@ -421,6 +443,14 @@ public class Cursor implements Closeable {
     private final String displayName;
     private final long size;
     public Cursor(String displayName, long size) { this.displayName = displayName; this.size = size; }
+    public android.os.Bundle getExtras() { return new android.os.Bundle(); }
+    public boolean moveToNext() { return false; }
+    public int getInt(int column) { return (int)getLong(column); }
+    public int getColumnIndexOrThrow(String name) {
+        int column = getColumnIndex(name);
+        if (column < 0) throw new IllegalArgumentException(name);
+        return column;
+    }
     public boolean moveToFirst() { return true; }
     public int getColumnIndex(String name) {
         if (OpenableColumns.DISPLAY_NAME.equals(name)) return 0;
@@ -441,10 +471,31 @@ public interface OpenableColumns {
     String DISPLAY_NAME = "_display_name";
     String SIZE = "_size";
 }`,
+		"android/os/Bundle.java": `package android.os;
+public class Bundle extends java.util.HashMap<String,Object> {
+    public boolean getBoolean(String key) { return Boolean.TRUE.equals(get(key)); }
+}`,
 		"android/provider/DocumentsContract.java": `package android.provider;
 import android.content.ContentResolver;
 import android.net.Uri;
 public final class DocumentsContract {
+    public static final String EXTRA_LOADING = "loading", EXTRA_ERROR = "error";
+    public static final class Document {
+        public static final String COLUMN_DOCUMENT_ID = "document_id", COLUMN_DISPLAY_NAME = "_display_name",
+            COLUMN_FLAGS = "flags", COLUMN_SIZE = "_size", COLUMN_MIME_TYPE = "mime_type";
+        public static final String MIME_TYPE_DIR = "vnd.android.document/directory";
+        public static final int FLAG_VIRTUAL_DOCUMENT = 512, FLAG_PARTIAL = 8192;
+    }
+    public static boolean isTreeUri(Uri tree) { return Uri.content("tree/root").equals(tree); }
+    public static String getTreeDocumentId(Uri tree) { return "root"; }
+    public static Uri buildChildDocumentsUriUsingTree(Uri tree, String id) {
+        if (!isTreeUri(tree)) throw new AssertionError("foreign tree");
+        return Uri.content("children/" + id);
+    }
+    public static Uri buildDocumentUriUsingTree(Uri tree, String id) {
+        if (!isTreeUri(tree)) throw new AssertionError("foreign tree");
+        return Uri.content("docs/" + id);
+    }
     public static boolean deleteDocument(ContentResolver resolver, Uri uri) { return false; }
 }`,
 		"android/content/ContentResolver.java": `package android.content;
@@ -500,6 +551,7 @@ public class JSONObject {
         Object v = fields.get(key);
         return v == null ? "" : v.toString();
     }
+    public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
     public int optInt(String key, int fallback) {
         Object v = fields.get(key);
         return v instanceof Number ? ((Number) v).intValue() : fallback;
