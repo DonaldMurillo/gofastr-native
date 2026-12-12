@@ -157,7 +157,7 @@ func (runtime *Runtime) finishRevoked(session *runtimeSession, reply *Reply) boo
 		return false
 	}
 	runtime.scrubProtected(session)
-	reply.Response, reply.Editor = nil, nil
+	reply.Response, reply.Editor, reply.EffectIDs = nil, nil, nil
 	reply.Error = commandFailure("expired", "This protected screen was locked. Open it again to authenticate.")
 	return true
 }

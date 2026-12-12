@@ -13,12 +13,30 @@ import (
 )
 
 func TestLockFencesActiveProtectedServiceAndScrubsCachedContent(t *testing.T) {
+	checkProtectedServiceLock(t, false, false)
+}
+
+func TestLockDuringProtectedServiceAdmission(t *testing.T) {
+	t.Run("authorized", func(t *testing.T) { checkProtectedServiceLock(t, true, false) })
+	t.Run("denied", func(t *testing.T) { checkProtectedServiceLock(t, true, true) })
+}
+
+func checkProtectedServiceLock(t *testing.T, duringAdmission, deny bool) {
+	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
+	var admitting atomic.Bool
 	var locked atomic.Int32
 	app, err := New("/locked", Route{Path: "/locked", Screen: func(context.Context, Request) (Screen, error) {
 		return Screen{Title: "Locked", Text: "Authenticate"}, nil
 	}},
 		Route{Path: "/private", Screen: func(context.Context, Request) (Screen, error) {
+			if admitting.Load() {
+				close(entered)
+				<-release
+				if deny {
+					return Screen{}, unavailableAction("read")
+				}
+			}
 			return Screen{Title: "Protected", Protection: &ScreenProtection{LockRoute: "/locked"}, Form: &Form{Fields: []Field{{Key: "body", Label: "Note", Kind: "multiline", Value: "private fixture text"}}}, Actions: []Action{{ID: "read", Label: "Read"}}}, nil
 		}, Actions: map[string]Handle{
 			"read": func(context.Context, Request) (Result, error) {
@@ -49,15 +67,19 @@ func TestLockFencesActiveProtectedServiceAndScrubsCachedContent(t *testing.T) {
 	if reply := serviceCommand(t, ctx, runtime, base); reply.Error != nil {
 		t.Fatal(reply.Error)
 	}
-	base.Kind = "complete"
-	shown := serviceCommand(t, ctx, runtime, base)
-	if shown.Error != nil || shown.ServiceID == "" {
-		t.Fatal("protected service was not admitted")
+	base.Kind, base.Version = "complete", ProtocolVersion
+	if duringAdmission {
+		admitting.Store(true)
+	} else {
+		shown := serviceCommand(t, ctx, runtime, base)
+		if shown.Error != nil || shown.ServiceID == "" {
+			t.Fatal("protected service was not admitted")
+		}
+		base = Command{Version: 1, Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, RequestID: "received", ServiceID: shown.ServiceID, ServiceResult: &ServiceResult{Status: EffectCompleted, SecureStorage: &securestore.Result{Found: true, Value: []byte("read bytes")}}}
 	}
+	session := runtime.sessions[opened.Instance]
 	result := make(chan Reply, 1)
-	go func() {
-		result <- runtime.Handle(ctx, Command{Version: 1, Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, RequestID: "received", ServiceID: shown.ServiceID, ServiceResult: &ServiceResult{Status: EffectCompleted, SecureStorage: &securestore.Result{Found: true, Value: []byte("read bytes")}}})
-	}()
+	go func() { result <- runtime.Handle(ctx, base) }()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -74,14 +96,13 @@ func TestLockFencesActiveProtectedServiceAndScrubsCachedContent(t *testing.T) {
 		t.Fatal("revoked service did not settle")
 	}
 	encoded, _ := json.Marshal(reply)
-	if reply.Error == nil || strings.Contains(string(encoded), "private returned") {
-		t.Fatal("locked service returned cached protected content")
+	if reply.Error == nil || reply.Error.Code != "expired" || reply.Editor != nil || reply.Response != nil || reply.ServiceID != "" || strings.Contains(string(encoded), "private") {
+		t.Errorf("locked service returned error %v, editor present = %t, response present = %t", reply.Error, reply.Editor != nil, reply.Response != nil)
 	}
-	session := runtime.sessions[opened.Instance]
-	if session.editor != nil || session.screen.Form != nil || session.service != nil || len(session.actions) != 0 || locked.Load() != 1 {
+	if session.active || !session.closed || session.editor != nil || session.screen.Form != nil || session.service != nil || len(session.actions) != 0 || locked.Load() != 1 {
 		t.Fatal("protected runtime retained live content after lock")
 	}
-	if reply := serviceCommand(t, ctx, runtime, Command{Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "received"}); reply.Error == nil {
+	if reply := serviceCommand(t, ctx, runtime, Command{Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: base.RequestID}); reply.Error == nil {
 		t.Fatal("locked service replay remained readable")
 	}
 	if reply := serviceCommand(t, ctx, runtime, Command{Kind: "checkpoint", Connection: other.Connection, Instance: otherOpened.Instance}); reply.Error == nil {

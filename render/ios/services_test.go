@@ -140,7 +140,10 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	if end <= start {
 		t.Fatal("missing one-shot service result boundary")
 	}
-	if strings.Count(string(native)[start:end], `send("service-result"`) != 1 || !strings.Contains(string(native)[start:end], "self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, numbers: self.host.supportsDraftNumbers || commits ? numbers : [:])") {
+	submission := string(native)[start:end]
+	if strings.Count(submission, `send("service-result"`) != 1 ||
+		!strings.Contains(submission, "self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,") ||
+		!strings.Contains(submission, "numbers: self.host.supportsDraftNumbers || commits ? numbers : [:], fileGeneration: fileGeneration)") {
 		t.Fatal("service results must write once and recover through read-only completion")
 	}
 }
