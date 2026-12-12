@@ -155,6 +155,14 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 			}
 		}
+		if renderer == "gtk" {
+			// This synthetic profile represents GTK on Wayland.
+			setSupport(caps, "available", "clipboard", "open-url")
+			profile.Operations = map[string][]string{
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
+			}
+		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files", "secondary-windows")
 		}
