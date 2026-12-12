@@ -27,7 +27,8 @@ func TestAndroidPhotoSaveWiringAndManifest(t *testing.T) {
 	activity := read("GofastrActivity.java")
 	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
 	for _, want := range []string{
-		`boolean pickPhotos = "available".equals(extensionCaps.get(PhotoLibrary.CAPABILITY))`,
+		`boolean pickPhotos = "available".equals(extensions.capabilities.get(PhotoLibrary.CAPABILITY))`,
+		`|| "fallback".equals(extensions.capabilities.get(PhotoLibrary.CAPABILITY))`,
 		`boolean savePhotos = PhotoLibrary.saveAvailable();`,
 		`if (savePhotos) caps.put(PhotoLibrary.CAPABILITY, "available");`,
 		`else if (!caps.containsKey(PhotoLibrary.CAPABILITY)) caps.put(PhotoLibrary.CAPABILITY, "unavailable");`,

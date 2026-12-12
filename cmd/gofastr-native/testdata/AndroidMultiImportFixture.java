@@ -760,6 +760,8 @@ public final class AndroidMultiImportFixture {
                 secureStorage = new OtherServices(), location = new OtherServices();
         final OtherServices host = new OtherServices();
         StreamFiles stream;
+        Extensions.ServiceFactory activeExtension;
+        Extensions.ForegroundAction extensionAction;
         Object recorder;
         Runnable speechAfterPermission;
         boolean foreground;
@@ -767,8 +769,21 @@ public final class AndroidMultiImportFixture {
 
         ServiceLifecycle(MultiImport importer) { this.multiImport = importer; }
         void stopRecording(boolean keep) { throw new AssertionError("Unexpected recording"); }
+        void failed(RuntimeException error) { throw new AssertionError("Unexpected extension error", error); }
 
         // SERVICES_LIFECYCLE
+    }
+
+    static final class Extensions {
+        interface ServiceFactory {
+            void onPause();
+            void ownerLost(Object owner);
+        }
+
+        abstract static class ForegroundAction {
+            Object owner;
+            abstract void lose();
+        }
     }
 
     static final class OtherServices {
