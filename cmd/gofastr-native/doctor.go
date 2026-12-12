@@ -305,7 +305,7 @@ func accelSummary(out string) string {
 }
 
 func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn func(string, string, string)) {
-	listing, err := r.query(sdk.adb, "devices")
+	listing, err := r.adbProbe(sdk.adb, "devices")
 	if err != nil {
 		warn("adb devices", err.Error(), "")
 		return
@@ -315,7 +315,7 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 		info("attached devices", "none (dev and run boot an AVD when none is attached)")
 		return
 	}
-	markVirtualDevices(devices, sdk.adb, r.query)
+	markVirtualDevices(devices, "", sdk.adb, r.adbProbe)
 	for _, d := range devices {
 		if !d.ready() {
 			if d.emulator() {
@@ -329,7 +329,7 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 		state := "attached"
 		if d.emulator() {
 			state = "booting"
-			if done, err := r.query(sdk.adb, "-s", d.serial, "shell", "getprop", "sys.boot_completed"); err == nil && strings.TrimSpace(done) == "1" {
+			if done, err := r.adbProbe(sdk.adb, "-s", d.serial, "shell", "getprop", "sys.boot_completed"); err == nil && strings.TrimSpace(done) == "1" {
 				state = "booted"
 			}
 		}
@@ -341,14 +341,14 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 // lists devices (starting the adb server) and fails unless a phone is
 // attached and authorized. Emulators are listed but do not count.
 func doctorPhones(r *runner, sdk androidSDK, add func(check), info func(string, string), warn func(string, string, string)) {
-	listing, err := r.query(sdk.adb, "devices")
+	listing, err := r.adbProbe(sdk.adb, "devices")
 	if err != nil {
 		add(check{name: "adb devices", got: err.Error(), fix: "check that adb runs: " + sdk.adb + " devices"})
 		return
 	}
 	ready := 0
 	devices := parseADBDeviceStates(listing)
-	markVirtualDevices(devices, sdk.adb, r.query)
+	markVirtualDevices(devices, "", sdk.adb, r.adbProbe)
 	for _, d := range devices {
 		switch {
 		case d.emulator():

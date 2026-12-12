@@ -55,12 +55,12 @@ func TestGTKAttachmentPreviews(t *testing.T) {
 		t.Fatal("could not register GTK application")
 	}
 	w.controller = nativeframe.NewController(renderer, app, gtkCollectionSurface{window: w, t: t}, func(work func() func()) { work()() })
-	current = w
+	w.register(t)
 	defer func() {
 		w.teardownPane(w.main)
 		gtkWindowDestroy(w.win)
 		gObjectUnref(w.main.box)
-		current = nil
+		delete(windows, w.id)
 		gApplicationRun(w.gapp, 0, 0)
 		if err := w.controller.Shutdown(); err != nil {
 			t.Error(err)

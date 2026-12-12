@@ -97,8 +97,7 @@ func (b *gtkServiceBackend) startClipboardRead(owner uintptr, done func(clipboar
 	if cancellable == 0 {
 		return nil, errClipboardReadFailed
 	}
-	b.w.nextServiceOp++
-	id := b.w.nextServiceOp
+	id := nextID()
 	op := &gtkClipboardReadOp{cancellable: cancellable, done: done}
 	b.w.clipboardReads[id] = op
 	op.stopTimeout = b.w.After(clipboardReadTimeout, func() {
@@ -144,8 +143,7 @@ func (b *gtkServiceBackend) startURILaunch(owner uintptr, uri string, done func(
 		gObjectUnref(launcher)
 		return nil, errors.New("linux: could not allocate GCancellable")
 	}
-	b.w.nextServiceOp++
-	id := b.w.nextServiceOp
+	id := nextID()
 	op := &gtkURILaunchOp{cancellable: cancellable, done: done}
 	b.w.uriLaunches[id] = op
 	cancel := func() {
@@ -193,8 +191,8 @@ func clipboardReadError(failure uintptr) clipboardReadInput {
 func handleClipboardReadCallback(clipboard, result, id uintptr) {
 	var failure uintptr
 	stream := gdkClipboardReadFinish(clipboard, result, nil, &failure)
-	w := current
-	if w == nil || w.closing || w.clipboardReads[id] == nil {
+	w := findWindow(func(w *window) bool { return w.clipboardReads[id] != nil })
+	if w == nil || w.closing {
 		if stream != 0 {
 			gObjectUnref(stream)
 		}
@@ -225,8 +223,8 @@ func handleClipboardBytesCallback(stream, result, id uintptr) {
 	if bytes != 0 {
 		defer gBytesUnref(bytes)
 	}
-	w := current
-	if w == nil || w.closing || w.clipboardReads[id] == nil {
+	w := findWindow(func(w *window) bool { return w.clipboardReads[id] != nil })
+	if w == nil || w.closing {
 		if failure != 0 {
 			gErrorFree(failure)
 		}
@@ -273,7 +271,7 @@ func handleURILaunchedCallback(launcher, result, data uintptr) {
 		}
 		gErrorFree(failure)
 	}
-	w := current
+	w := findWindow(func(w *window) bool { return w.uriLaunches[data] != nil })
 	if w == nil || w.closing {
 		return
 	}
