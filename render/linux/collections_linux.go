@@ -225,7 +225,7 @@ func (w *window) buildTable(p *pane, tv *tableView) {
 			gtkWidgetAddCSSClass(widget, "flat")
 			gtkWidgetSetHexpand(widget, true)
 			gtkAccessibleUpdateProperty(widget, accessibleLabel, col.Name, -1)
-			id := connectID(widget, "clicked", onCollection, collectionData(p, collectionTableSort))
+			id := w.connect(widget, "clicked", onCollection, collectionData(p, collectionTableSort))
 			t.headerSignals = append(t.headerSignals, signalBinding{instance: widget, id: id})
 			t.sortButtons[widget] = col.ID
 		} else {
@@ -328,7 +328,7 @@ func (w *window) updateTable(p *pane, tv *tableView, owner uintptr) {
 			gtkGridAttach(cells, cell, int32(colIdx), 0, 1, 1)
 		}
 		gtkButtonSetChild(toggle, cells)
-		id := connectID(toggle, "toggled", onCollection, collectionData(p, collectionTableSelect))
+		id := w.connect(toggle, "toggled", onCollection, collectionData(p, collectionTableSelect))
 		t.rowSignals = append(t.rowSignals, signalBinding{instance: toggle, id: id})
 		t.selectButtons[toggle] = r.ID
 		t.rowWidgets = append(t.rowWidgets, toggle)
@@ -351,7 +351,7 @@ func (w *window) updateTable(p *pane, tv *tableView, owner uintptr) {
 			open := gtkButtonNewWithLabel("Open")
 			gtkWidgetSetValign(open, alignCenter)
 			gtkAccessibleUpdateProperty(open, accessibleLabel, "Open "+r.Summary, -1)
-			openID := connectID(open, "clicked", onCollection, collectionData(p, collectionTableOpen))
+			openID := w.connect(open, "clicked", onCollection, collectionData(p, collectionTableOpen))
 			t.rowSignals = append(t.rowSignals, signalBinding{instance: open, id: openID})
 			t.openButtons[open] = r.ID
 			gtkBoxAppend(rowBox, open)
@@ -423,8 +423,8 @@ func (w *window) buildGrid(p *pane, c content) {
 		gtkAccessibleUpdateProperty(g.search, accessibleLabel, c.Search.Placeholder, -1)
 		gtkWidgetSetHexpand(g.search, true)
 		g.querySignals = append(g.querySignals,
-			signalBinding{instance: g.search, id: connectID(g.search, "changed", onQuery, queryData(p, queryTyped, 0))},
-			signalBinding{instance: g.search, id: connectID(g.search, "stop-search", onQuery, queryData(p, queryStop, 0))},
+			signalBinding{instance: g.search, id: w.connect(g.search, "changed", onQuery, queryData(p, queryTyped, 0))},
+			signalBinding{instance: g.search, id: w.connect(g.search, "stop-search", onQuery, queryData(p, queryStop, 0))},
 		)
 		gtkBoxAppend(p.box, g.search)
 	}
@@ -434,7 +434,7 @@ func (w *window) buildGrid(p *pane, c content) {
 			f := &filterWidget{spec: spec}
 			if spec.Kind == "toggle" {
 				f.control = gtkToggleButtonNewWithLabel(spec.Label)
-				id := connectID(f.control, "toggled", onQuery, queryData(p, queryFilter, i))
+				id := w.connect(f.control, "toggled", onQuery, queryData(p, queryFilter, i))
 				g.querySignals = append(g.querySignals, signalBinding{instance: f.control, id: id})
 				gtkBoxAppend(bar, f.control)
 			} else {
@@ -449,7 +449,7 @@ func (w *window) buildGrid(p *pane, c content) {
 				f.control = gtkDropDownNewFromStrings(first)
 				runtime.KeepAlive(array)
 				gtkLabelSetMnemonicWidget(name, f.control)
-				id := connectID(f.control, "notify::selected", onQueryNotify, queryData(p, queryFilter, i))
+				id := w.connect(f.control, "notify::selected", onQueryNotify, queryData(p, queryFilter, i))
 				g.querySignals = append(g.querySignals, signalBinding{instance: f.control, id: id})
 				gtkBoxAppend(group, name)
 				gtkBoxAppend(group, f.control)
@@ -490,7 +490,7 @@ func (w *window) buildGrid(p *pane, c content) {
 
 	g.more = gtkButtonNewWithLabel("")
 	gtkWidgetSetHalign(g.more, alignCenter)
-	moreID := connectID(g.more, "clicked", onQuery, queryData(p, queryMore, 0))
+	moreID := w.connect(g.more, "clicked", onQuery, queryData(p, queryMore, 0))
 	g.querySignals = append(g.querySignals, signalBinding{instance: g.more, id: moreID})
 	gtkBoxAppend(p.box, g.more)
 
@@ -606,7 +606,7 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 				gtkToggleButtonSetActive(mainBtn, tile.Chosen)
 				gtkButtonSetChild(mainBtn, body)
 				gtkAccessibleUpdateProperty(mainBtn, accessibleLabel, tile.Name, -1)
-				id := connectID(mainBtn, "toggled", onCollection, collectionData(p, collectionGridToggle))
+				id := w.connect(mainBtn, "toggled", onCollection, collectionData(p, collectionGridToggle))
 				g.tileSignals = append(g.tileSignals, signalBinding{instance: mainBtn, id: id})
 				g.toggleButtons[mainBtn] = i
 			} else {
@@ -614,7 +614,7 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 				gtkWidgetSetSensitive(mainBtn, tile.Enabled)
 				gtkButtonSetChild(mainBtn, body)
 				gtkAccessibleUpdateProperty(mainBtn, accessibleLabel, tile.Name, -1)
-				id := connectID(mainBtn, "clicked", onCollection, collectionData(p, collectionGridOpen))
+				id := w.connect(mainBtn, "clicked", onCollection, collectionData(p, collectionGridOpen))
 				g.tileSignals = append(g.tileSignals, signalBinding{instance: mainBtn, id: id})
 				g.openButtons[mainBtn] = i
 			}
@@ -625,7 +625,7 @@ func (w *window) updateGrid(p *pane, c content, owner uintptr) {
 			if gv.Multiple && tile.Enabled {
 				open := gtkButtonNewWithLabel("Open")
 				gtkAccessibleUpdateProperty(open, accessibleLabel, "Open "+tile.Name, -1)
-				openID := connectID(open, "clicked", onCollection, collectionData(p, collectionGridOpen))
+				openID := w.connect(open, "clicked", onCollection, collectionData(p, collectionGridOpen))
 				g.tileSignals = append(g.tileSignals, signalBinding{instance: open, id: openID})
 				g.openButtons[open] = i
 				gtkBoxAppend(card, open)

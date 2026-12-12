@@ -144,9 +144,10 @@ func TestConnectReportsReadinessAfterOpen(t *testing.T) {
 }
 
 func TestCloseWithCancelRefusesPendingWork(t *testing.T) {
-	for _, pending := range []string{"file", "service"} {
+	for _, pending := range []string{"file", "service", "action"} {
 		t.Run(pending, func(t *testing.T) {
 			_, c, surface := started(t)
+			c.busy = pending == "action"
 			c.filePending = pending == "file"
 			c.servicePending = pending == "service"
 			cancelled := 0

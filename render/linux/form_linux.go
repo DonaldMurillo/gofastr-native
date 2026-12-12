@@ -394,7 +394,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 	switch spec.Kind {
 	case "multiline":
 		f.control = gtkTextViewNew()
-		connect(f.control, "preedit-changed", onPreeditChanged, 0)
+		w.connect(f.control, "preedit-changed", onPreeditChanged, 0)
 		gtkTextViewSetWrapMode(f.control, wrapWordChar)
 		// Tab moves the focus on, so the Tab order follows the fields.
 		gtkTextViewSetAcceptsTab(f.control, false)
@@ -403,7 +403,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		gtkTextViewSetLeftMargin(f.control, 8)
 		gtkTextViewSetRightMargin(f.control, 8)
 		f.buffer = gtkTextViewGetBuffer(f.control)
-		connect(f.buffer, "changed", onField, data(fieldChanged))
+		w.connect(f.buffer, "changed", onField, data(fieldChanged))
 		scroller := gtkScrolledWindowNew()
 		gtkScrolledWindowSetPolicy(scroller, policyNever, policyAutomatic)
 		gtkScrolledWindowSetChild(scroller, f.control)
@@ -431,7 +431,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		f.control = gtkSwitchNew()
 		gtkWidgetSetHalign(f.control, alignStart)
 		gtkWidgetSetValign(f.control, alignCenter)
-		connect(f.control, "notify::active", onFieldNotify, data(fieldChanged))
+		w.connect(f.control, "notify::active", onFieldNotify, data(fieldChanged))
 	case "select":
 		f.options = spec.choices(spec.Value)
 		labels := make([]string, len(f.options))
@@ -442,7 +442,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		f.control = gtkDropDownNewFromStrings(first)
 		runtime.KeepAlive(array)
 		gtkWidgetSetHalign(f.control, alignStart)
-		connect(f.control, "notify::selected", onFieldNotify, data(fieldChanged))
+		w.connect(f.control, "notify::selected", onFieldNotify, data(fieldChanged))
 	case "date", "time":
 		f.control = gtkMenuButtonNew()
 		f.value = gtkLabelNew("")
@@ -464,7 +464,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 				gtkSpinButtonSetWrap(spin, true)
 				gtkEditableSetWidthChars(spin, 2)
 				gtkWidgetSetHexpand(spin, true)
-				connect(spin, "value-changed", onField, data(fieldChanged))
+				w.connect(spin, "value-changed", onField, data(fieldChanged))
 			}
 			gtkAccessibleUpdateProperty(f.hour, accessibleLabel, "Hour", -1)
 			gtkAccessibleUpdateProperty(f.minute, accessibleLabel, "Minute", -1)
@@ -474,16 +474,16 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 			gtkBoxAppend(inside, spins)
 		} else {
 			f.calendar = gtkCalendarNew()
-			connect(f.calendar, "day-selected", onField, data(fieldChanged))
+			w.connect(f.calendar, "day-selected", onField, data(fieldChanged))
 			gtkBoxAppend(inside, f.calendar)
 		}
 		set := gtkButtonNewWithLabel("Set")
 		gtkWidgetAddCSSClass(set, "suggested-action")
-		connect(set, "clicked", onField, data(fieldSet))
+		w.connect(set, "clicked", onField, data(fieldSet))
 		gtkBoxAppend(buttons, set)
 		if !spec.Required {
 			clear := gtkButtonNewWithLabel("Clear")
-			connect(clear, "clicked", onField, data(fieldCleared))
+			w.connect(clear, "clicked", onField, data(fieldCleared))
 			gtkBoxPrepend(buttons, clear)
 		}
 		gtkBoxAppend(inside, buttons)
@@ -501,7 +501,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		if spec.ReadOnly {
 			gtkEditableSetEditable(f.control, false)
 		}
-		connect(f.control, "changed", onField, data(fieldChanged))
+		w.connect(f.control, "changed", onField, data(fieldChanged))
 	case nativeui.FieldSecureText:
 		w.buildSecureField(f)
 	case "slider":
@@ -521,7 +521,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		gtkRangeSetIncrements(f.control, step, step)
 		gtkWidgetSetHexpand(f.control, true)
 		gtkWidgetSetValign(f.control, alignCenter)
-		connect(f.control, "value-changed", onField, data(fieldChanged))
+		w.connect(f.control, "value-changed", onField, data(fieldChanged))
 		f.readout = gtkLabelNew("")
 		gtkLabelSetXalign(f.readout, 1)
 		gtkLabelSetWidthChars(f.readout, specSlider.readoutWidthChars())
@@ -545,7 +545,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		if spec.Title {
 			gtkWidgetAddCSSClass(f.control, "title-2")
 		}
-		connect(f.control, "changed", onField, data(fieldChanged))
+		w.connect(f.control, "changed", onField, data(fieldChanged))
 	}
 	if f.outer == 0 {
 		f.outer = f.control
