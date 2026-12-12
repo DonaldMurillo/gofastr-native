@@ -349,14 +349,14 @@ the window thread, in the order they were made.
 ### Secondary windows on Win32
 
 Use a screen action with `WindowRoute` to open a registered literal route.
-The action takes no Go handler. Win32 and AppKit show it after negotiating
+The action takes no Go handler. Win32, AppKit and GTK show it after negotiating
 `secondary-windows/v1`. Other renderers omit the action.
 
 ```go
 nativeui.Action{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}
 ```
 
-An app can open one secondary window at a time. Invoking the same action
+A Win32 app can open one secondary window at a time. Invoking the same action
 brings the existing window forward. Each window has its own navigation
 and editor state. If one window owns a draft, the other can open it after
 that owner closes the editor. Closing the secondary window uses its
@@ -518,6 +518,19 @@ handlers are `purego` callbacks, made once for each kind of handler because
 `purego` can make only a fixed number. `GtkStackSidebar` rather than
 `GtkStackSwitcher` holds the tabs: a switcher would take the header bar's
 title and fits only a few short labels.
+
+GTK advertises `secondary-windows/v1`. A screen action with a registered
+literal `WindowRoute` opens a separate `GtkApplicationWindow`. Any window
+can open another. Invoking the same route again presents its existing
+window, even after navigation. Up to eight secondary windows can be open
+or opening at once. A failed open releases its slot.
+
+Each window has a controller, runtime connection and GTK window group.
+Menus, shortcuts, sheets, draft prompts, file dialogs and drop targets
+belong to that window. A draft stays with one connection until its editor
+closes. Closing a window checks its own forms, including pending and
+unconfirmed saves. The primary window can close first. The app stops
+after the last window disconnects.
 
 `render/linux` wires `nativeframe.DesktopServices` to advertise
 `clipboard/v1` (`write`, plus `read` on Wayland) and `open-url/v1` (`open`)

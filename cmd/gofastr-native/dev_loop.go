@@ -10,7 +10,7 @@ import (
 )
 
 // errStopDev ends the loop for a condition a rebuild cannot fix, such as
-// a signing mismatch that only a manual, data-deleting uninstall resolves.
+// a signing mismatch that requires restoring a key or changing the app ID.
 var errStopDev = errors.New("dev stopped")
 
 // devLoop schedules rebuilds. It has no file system, clock, or process
