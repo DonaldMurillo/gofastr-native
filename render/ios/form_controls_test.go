@@ -252,7 +252,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`var progress: MobileProgress?`,
 			`retainedScreens.forEach { $0.remaskSecureFields() }`,
 			`clearSecureFields()`, `remaskSecureFields()`, `clearAcceptedSecureFields(secureSnapshot)`,
-			`for field in fields where !field.isSecureText`,
+			`for field in fields where !field.isSecureText`, `result[field.key] = number.wireValue()`,
 			`secureStore.stripSecure(from:`,
 			`let secureSnapshot = secureStore.snapshotForAction()`,
 			`let submissionValues = secureStore.actionValues(merging: values, snapshot: secureSnapshot)`,
@@ -295,6 +295,10 @@ func exerciseUIKitFormAndProgressControls() throws {
     let numberControl = MobileNumberTextField(numberField)
     precondition(numberControl.keyboardType == .numbersAndPunctuation)
     numberControl.configure(numberField, enabled: true)
+    numberControl.text = "-1,5"
+    precondition(numberControl.wireValue(locale: Locale(identifier: "fr_FR")) == "-1.5")
+    precondition(numberControl.text == "-1,5")
+
 
     let secureField = try decoder.decode(MobileField.self, from: Data(#"{"key":"sample","label":"Sample text","value":"","kind":"secure-text","required":true}"#.utf8))
     let secureControl = MobileSecureTextControl(secureField)
@@ -369,6 +373,14 @@ enum FormControlsChecks {
         // Keyboard selection across positive decimal, fractional step, positive integer, and negative ranges
         let decRange = try decoder.decode(MobileNumberRange.self, from: Data(#"{"min":0,"max":100}"#.utf8))
         precondition(decRange.keyboardStyle == .decimalPad)
+        let french = Locale(identifier: "fr_FR")
+        let english = Locale(identifier: "en_US")
+        precondition(MobileNumberRange.wireValue("1,5", locale: french) == "1.5")
+        precondition(MobileNumberRange.wireValue("-1,5", locale: french) == "-1.5")
+        precondition(MobileNumberRange.wireValue("1.5", locale: french) == "1.5")
+        precondition(MobileNumberRange.wireValue("1,5", locale: english) == "1,5")
+        precondition(MobileNumberRange.wireValue("1.234,5", locale: french) == "1.234.5")
+
         let fracStepRange = try decoder.decode(MobileNumberRange.self, from: Data(#"{"min":0,"max":10,"step":0.5}"#.utf8))
         precondition(fracStepRange.keyboardStyle == .decimalPad)
         let intStepRange = try decoder.decode(MobileNumberRange.self, from: Data(#"{"min":0,"max":100,"step":1}"#.utf8))

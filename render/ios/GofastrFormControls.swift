@@ -5,6 +5,10 @@ final class MobileNumberTextField: UITextField {
 
     var isReadOnly: Bool { field.readOnly == true }
 
+    func wireValue(locale: Locale = .current) -> String {
+        MobileNumberRange.wireValue(text ?? "", locale: locale)
+    }
+
     init(_ field: MobileField, documentTitle: Bool = false) {
         self.field = field
         super.init(frame: .zero)

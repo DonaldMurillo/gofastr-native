@@ -17,6 +17,12 @@ struct MobileNumberRange: Decodable, Equatable {
         self.step = step
     }
 
+    // Go accepts a period as the decimal separator and validates the remaining syntax.
+    static func wireValue(_ text: String, locale: Locale) -> String {
+        guard let separator = locale.decimalSeparator, !separator.isEmpty, separator != "." else { return text }
+        return text.replacingOccurrences(of: separator, with: ".")
+    }
+
     var allowsNegative: Bool { min < 0 }
 
     var isIntegerOnly: Bool {
