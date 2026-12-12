@@ -23,9 +23,26 @@ The iOS adapter uses `CNContactPickerViewController` and returns
 `CNContact.identifier` as the contact ID.
 It does not request Contacts authorization and does not require
 `NSContactsUsageDescription`. Selected contact data is returned to the
-application; Notes only displays the selected names and first phone numbers
-in a transient announcement and does not save them or modify note text.
+application. Notes announces the selected names and phone numbers and appends
+one line per contact to the current draft. These lines can persist in local
+draft storage. Only **Done** saves them to the note. Notes omits contact IDs.
 Treat identifiers as opaque private data, not authorization to read contacts.
+
+For a completed contact pick, a Go service responder can return
+`DraftAppend: &nativeui.DraftAppend{Field: "body", Text: lines}` alongside
+an announcement. The target must be a writable multiline field. On
+`complete`, the runtime appends to the latest buffer, starting a new line
+if needed. A renderer should apply the returned `editor.values` when the
+revision still matches, even if the draft is dirty.
+
+If newer input arrives before a reply with `draftAppended: true` can be
+displayed, retry `complete` with the same request ID, the latest buffer and
+revision, and `unappliedRevision` set to the reply's revision. While waiting
+for **Check completion**, include the request ID and that same revision marker
+on each checkpoint. Go stores the updated text with the append. Omit the
+marker once the editor shows the append so later deletions remain intact. A `draft`
+storage error can still return the appended text in memory. WebView closes
+the picker, keeps that text editable and reports the storage failure.
 
 ## Android
 

@@ -93,6 +93,8 @@ type runtimeSession struct {
 	screen          Screen
 	editor          *behavior.Editor
 	revision        uint64
+	appendRequest   string
+	appendRevision  uint64 // Last completion that returned this append, independent of checkpoints.
 	draftKey        string
 	draft           *behavior.DraftRevision
 	restored        bool
@@ -144,6 +146,7 @@ type runtimeAction struct {
 	sourceAction               string
 	inputValues                map[string]string
 	submitted                  *behavior.Submission
+	draftAppend                *DraftAppend
 	response                   Response
 	failure                    *ActionError
 	serviceFailure             *ActionError
@@ -480,9 +483,35 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.watch(ctx, session, command, reply)
 	}
 	replay := false
+	reconcileAppend := false
+	var unapplied *DraftAppend
+	if (command.Kind == "complete" || command.Kind == "checkpoint") &&
+		command.UnappliedRevision != nil && *command.UnappliedRevision == session.appendRevision &&
+		session.appendRequest != "" && session.appendRequest == command.RequestID {
+		if record := session.actions[command.RequestID]; record != nil {
+			unapplied = record.draftAppend
+		}
+	}
 	switch command.Kind {
 	case "respond", "file-result", "service-result":
 		replay = session.actions[command.RequestID] != nil
+	case "complete":
+		// A lost completion can be read again with the pre-insertion buffer.
+		record := session.actions[command.RequestID]
+		replay = record != nil && record.settled && record.draftAppend != nil && command.Revision == session.revision
+		// Only the renderer knows whether the previous reply reached the controls.
+		// An ordinary newer buffer may intentionally omit the appended text.
+		if unapplied != nil && command.Revision > session.revision {
+			// Omitted fields already retain the runtime's appended value.
+			_, reconcileAppend = command.Values[unapplied.Field]
+		}
+	case "checkpoint":
+		// A delayed checkpoint of the pre-append buffer must not overwrite
+		// an already displayed or subsequently edited draft.
+		if command.UnappliedRevision != nil && unapplied == nil {
+			reply.Error = commandFailure("stale", "The draft append has already changed.")
+			return reply
+		}
 	}
 	if !replay {
 		runtime.cancelWatch(session)
@@ -508,9 +537,21 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 	}
+	// Persist the latest input with the unseen append, without consuming it.
+	if command.Kind == "checkpoint" && unapplied != nil {
+		if _, supplied := draftValues[unapplied.Field]; supplied {
+			if failure := appendDraftText(draftValues, unapplied); failure != nil {
+				reply.Error = failure
+				return reply
+			}
+		}
+	}
 	// The continuation checks its input identity before returning the cached
 	// result. A replay must leave the live editor and its revision alone.
 	if !replay {
+		if unapplied == nil || reconcileAppend {
+			session.appendRequest = ""
+		}
 		session.revision = command.Revision
 	}
 	if !replay && session.editor != nil && command.Kind != "action" {
@@ -570,7 +611,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	case "service-result":
 		return runtime.serviceResult(ctx, session, command, reply)
 	case "complete":
-		return runtime.complete(ctx, session, command, reply)
+		return runtime.complete(ctx, session, command, reply, reconcileAppend)
 	default:
 		reply.Error = commandFailure("invalid_request", "Unknown mobile command.")
 	}
@@ -827,7 +868,19 @@ func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	return cloneService(request)
 }
 
-func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply) Reply {
+func appendDraftText(values map[string]string, edit *DraftAppend) *ActionError {
+	body := values[edit.Field]
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	if len(body)+len(edit.Text) > behavior.MaxDraftBytes {
+		return commandFailure("validation", "The contact details would make this draft too large.")
+	}
+	values[edit.Field] = body + edit.Text
+	return nil
+}
+
+func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply, reconcileAppend bool) Reply {
 	record := session.actions[command.RequestID]
 	if record == nil || !record.finished {
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
@@ -870,6 +923,17 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 			}
 			session.screen.Route = saved.Route
 		}
+	}
+	if edit := record.draftAppend; edit != nil && (!record.settled || reconcileAppend) && record.failure == nil {
+		values := session.editor.Snapshot().Current
+		if record.failure = appendDraftText(values, edit); record.failure == nil {
+			session.editor.Checkpoint(values)
+			session.appendRequest = command.RequestID
+		}
+	}
+	reply.DraftAppended = session.appendRequest != "" && session.appendRequest == command.RequestID
+	if reply.DraftAppended {
+		session.appendRevision = command.Revision
 	}
 	record.settled = true
 	if service := record.response.Service; service != nil && service.Clipboard != nil && service.Clipboard.Image != nil {
@@ -1084,6 +1148,9 @@ func (runtime *Runtime) ack(session *runtimeSession, command Command, reply Repl
 		return reply
 	}
 	session.effects[receipt.ID] = *receipt
+	if session.appendRequest == command.RequestID {
+		session.appendRequest = ""
+	}
 	reply.Effects = []EffectReceipt{*receipt}
 	return reply
 }

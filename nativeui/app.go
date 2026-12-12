@@ -329,6 +329,9 @@ func unavailableAction(action string) *ActionError {
 }
 
 func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+	if result.DraftAppend != nil {
+		return Response{}, errors.New("nativeui: a draft append requires a completed contact picker")
+	}
 	response := Response{Version: 1, Result: result}
 	if result.Service != nil {
 		if err := result.Service.Validate(); err != nil {
