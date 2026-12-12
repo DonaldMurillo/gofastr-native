@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-12 - WKWebView provisional navigation
+- Scope: [iOS WebView bridge](../webview-hosting.md#ios-simulator-verification).
+- Trigger: the previous page can still send messages after provisional start, even when the URL already matches the destination.
+- Approach: revoke early, suspend both handlers and reopen with a fresh generation only for the matching navigation's commit or failure.
+- Evidence: holding `/hold` in `TestWKWebViewServicesMounted` exposed both `delayed-form` and `info` reaching the fixture before the fix. Neither reached it with the gate in place.
+- Next time: send messages while the response is held, check a page-global marker after commit and verify the surviving page after cancellation.
+
 ## 2026-12-12 - Speech provider selection
 - Scope: [speech policy](../speech.md#processing-policy), native Android and UIKit.
 - Trigger: legacy speech adapters can ignore a new request field; a supported locale may still need a download.

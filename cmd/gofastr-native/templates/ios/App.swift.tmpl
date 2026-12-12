@@ -95,7 +95,15 @@ final class GoWebViewController: UIViewController, WKNavigationDelegate {
 
 extension GoWebViewController {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        services.navigationStarted()
+        services.beginProvisionalNavigation(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        services.endProvisionalNavigation(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        services.endProvisionalNavigation(navigation)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -124,6 +132,7 @@ extension GoWebViewController {
 final class GoBridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var webView: WKWebView?
     weak var services: GofastrWebViewServices?
+    private let origin = GofastrServiceOrigin(url: URL(string: appOrigin)!)
     private let queue = DispatchQueue(label: "gofastr.bridge", attributes: .concurrent)
 
     private struct Reply: Decodable {
@@ -139,27 +148,30 @@ final class GoBridge: NSObject, WKScriptMessageHandlerWithReply {
                                replyHandler: @escaping (Any?, String?) -> Void) {
         // Only the app's own top-level page reaches the Go app: never a
         // frame, and never a page another origin put in the web view.
-        guard message.frameInfo.isMainFrame,
-              message.frameInfo.securityOrigin.protocol == appScheme,
+        let source = message.frameInfo.securityOrigin
+        guard let webView, message.webView === webView,
+              origin.permits(mainFrame: message.frameInfo.isMainFrame, scheme: source.protocol,
+                             host: source.host, port: source.port, current: webView.url),
+              let generation = services?.messageGeneration,
               let msg = message.body as? String else {
             replyHandler(nil, "gofastr-native: refused")
             return
         }
-        let generation = services?.currentGeneration
         queue.async { [weak self] in
             let raw = {{.Prefix}}Bridge(msg)
-            guard let data = raw.data(using: .utf8),
-                  let reply = try? JSONDecoder().decode(Reply.self, from: data),
-                  reply.navigate == true, reply.error == nil else {
-                DispatchQueue.main.async {
-                    let answer = self?.services?.observeGoReply(raw, generation: generation) ?? raw
-                    replyHandler(answer, nil)
-                }
-                return
-            }
+            let reply = try? JSONDecoder().decode(Reply.self, from: Data(raw.utf8))
             DispatchQueue.main.async {
-                self?.services?.navigationStarted()
-                let shown = self?.show(reply) ?? false
+                guard let self, let services = self.services, generation == services.currentGeneration,
+                      self.origin.permitsCurrent(self.webView?.url) else {
+                    replyHandler(nil, "The screen changed. The request was not retried.")
+                    return
+                }
+                guard let reply, reply.navigate == true, reply.error == nil else {
+                    replyHandler(services.observeGoReply(raw, generation: generation), nil)
+                    return
+                }
+                services.navigationStarted()
+                let shown = self.show(reply)
                 replyHandler(shown ? #"{"navigate":true}"# : #"{"error":"could not show the answer"}"#, nil)
             }
         }

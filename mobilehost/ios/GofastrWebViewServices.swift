@@ -5,6 +5,12 @@ import WebKit
 extension GofastrServiceRunner: GofastrWebViewServicePerforming {}
 
 public final class GofastrWebViewServices: NSObject, WKScriptMessageHandlerWithReply {
+    private enum NavigationState {
+        case ready
+        case provisional(WKNavigation?)
+    }
+
+    private var navigationState = NavigationState.ready
     private weak var presenter: UIViewController?
     private weak var webView: WKWebView?
     private let origin: URL
@@ -32,6 +38,22 @@ public final class GofastrWebViewServices: NSObject, WKScriptMessageHandlerWithR
 
     public var currentGeneration: Int {
         session.currentGeneration
+    }
+
+    var messageGeneration: Int? {
+        guard case .ready = navigationState else { return nil }
+        return currentGeneration
+    }
+
+    func beginProvisionalNavigation(_ navigation: WKNavigation?) {
+        navigationState = .provisional(navigation)
+        navigationStarted()
+    }
+
+    func endProvisionalNavigation(_ navigation: WKNavigation?) {
+        guard case let .provisional(pending) = navigationState, pending === navigation else { return }
+        session.advanceGeneration()
+        navigationState = .ready
     }
 
     public func observeGoReply(_ replyJSON: String, generation: Int? = nil) -> String {
@@ -62,6 +84,10 @@ public final class GofastrWebViewServices: NSObject, WKScriptMessageHandlerWithR
     public func userContentController(_ userContentController: WKUserContentController,
                                      didReceive message: WKScriptMessage,
                                      replyHandler: @escaping (Any?, String?) -> Void) {
+        guard messageGeneration != nil else {
+            replyHandler(nil, "The screen is changing.")
+            return
+        }
         let source = message.frameInfo.securityOrigin
         session.handle(
             mainFrame: message.frameInfo.isMainFrame,

@@ -53,7 +53,7 @@ func TestCalendarBuildGating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, wire := range []string{"bridge.services = services", "services?.currentGeneration", "observeGoReply(raw, generation: generation)", "services?.navigationStarted()"} {
+	for _, wire := range []string{"bridge.services = services", "generation == services.currentGeneration", "observeGoReply(raw, generation: generation)", "services.navigationStarted()"} {
 		if !strings.Contains(string(webAppSwift), wire) {
 			t.Fatalf("iOS WebView App.swift missing %s", wire)
 		}
