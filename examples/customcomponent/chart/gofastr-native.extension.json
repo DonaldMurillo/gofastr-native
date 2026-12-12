@@ -1,0 +1,8 @@
+{
+  "name": "com.example.trailchart/v1",
+  "api": 2,
+  "kind": "component",
+  "capabilities": ["com.example.trailchart/v1"],
+  "ios": {"factory": "TrailChartFactory", "sources": ["TrailChart.swift"]},
+  "android": {"factory": "com.example.trailchart.TrailChartFactory", "sources": ["TrailChartFactory.java"]}
+}
