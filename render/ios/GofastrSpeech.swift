@@ -44,12 +44,60 @@ final class GofastrSpeechProvider: NSObject, MobileSpeechProviding, AVSpeechSynt
         }
     }
 
-    func start(_ request: MobileSpeechRequest, event: @escaping (MobileSpeechEvent) -> Void) throws {
+    private func recognizer(for language: String?, strict: Bool) -> SFSpeechRecognizer? {
+        guard let language, !language.isEmpty else { return SFSpeechRecognizer() }
+        let requested = Locale(identifier: language)
+        guard let candidate = SFSpeechRecognizer(locale: requested),
+              candidate.locale.language.isEquivalent(to: requested.language) else { return nil }
+        if strict, let region = requested.region, candidate.locale.region != region { return nil }
+        return candidate
+    }
+
+    private func localVoice(for language: String?) -> AVSpeechSynthesisVoice? {
+        let tag = language.flatMap { $0.isEmpty ? nil : $0 } ?? AVSpeechSynthesisVoice.currentLanguageCode()
+        guard let voice = AVSpeechSynthesisVoice(identifier: AVSpeechSynthesisVoiceIdentifierAlex),
+              voice.language.caseInsensitiveCompare(tag) == .orderedSame else { return nil }
+        return voice
+    }
+
+    func supportsOnDevice(_ request: MobileSpeechRequest) -> Bool {
+        if request.operation == .speak { return localVoice(for: request.language) != nil }
+        guard let candidate = recognizer(for: request.language, strict: true) else { return false }
+        return candidate.isAvailable && candidate.supportsOnDeviceRecognition
+    }
+
+    func status(_ request: MobileSpeechRequest, configuration: MobileSpeechCapabilities) -> MobileSpeechStatus {
+        let language = request.language.flatMap { $0.isEmpty ? nil : $0 }
+        if request.operation == .synthesisStatus {
+            let voices = AVSpeechSynthesisVoice.speechVoices()
+            let voice = AVSpeechSynthesisVoice(language: language)
+            let local = localVoice(for: language)
+            let languages = Set(voices.map(\.language))
+            return MobileSpeechStatus(provider: "AVSpeechSynthesizer", configured: true,
+                providerAvailable: !voices.isEmpty, language: voice == nil ? .unavailable : .available,
+                onDevice: local != nil ? .available : (voice == nil ? .unavailable : .unknown),
+                supportedLanguages: Array(languages.sorted().prefix(512)),
+                installedOnDeviceLanguages: local.map { [$0.language] } ?? [])
+        }
+        let candidate = recognizer(for: language, strict: true)
+        let languages = Set(SFSpeechRecognizer.supportedLocales().map { $0.identifier(.bcp47) })
+        return MobileSpeechStatus(provider: "SFSpeechRecognizer", configured: configuration.recognitionConfigured,
+            microphone: authorization(for: .microphone), recognition: authorization(for: .speech),
+            providerAvailable: candidate?.isAvailable == true, language: candidate == nil ? .unavailable : .available,
+            onDevice: candidate?.isAvailable == true && candidate?.supportsOnDeviceRecognition == true ? .available : .unavailable,
+            supportedLanguages: Array(languages.sorted().prefix(512)))
+    }
+
+    func start(_ request: MobileSpeechRequest, onDevice: Bool, event: @escaping (MobileSpeechEvent) -> Void) throws {
+        guard request.policy != .requireOnDevice || onDevice else { throw MobileServiceFailure.unsupported }
         let language = request.language.flatMap { $0.isEmpty ? nil : $0 }
         switch request.operation {
         case .speak:
             let utterance = AVSpeechUtterance(string: request.text ?? "")
-            if let language {
+            if onDevice {
+                guard let voice = localVoice(for: language) else { throw MobileServiceFailure.unsupported }
+                utterance.voice = voice
+            } else if let language {
                 guard let voice = AVSpeechSynthesisVoice(language: language) else { throw MobileServiceFailure.unsupported }
                 utterance.voice = voice
             }
@@ -60,20 +108,11 @@ final class GofastrSpeechProvider: NSObject, MobileSpeechProviding, AVSpeechSynt
             self.synthesizer = synthesizer
             synthesizer.speak(utterance)
         case .recognize:
-            let recognizer: SFSpeechRecognizer?
-            if let language {
-                let requested = Locale(identifier: language)
-                recognizer = SFSpeechRecognizer(locale: requested)
-                // Speech can silently fall back to the keyboard's dictation locale.
-                guard recognizer?.locale.language.isEquivalent(to: requested.language) == true else {
-                    throw MobileServiceFailure.unsupported
-                }
-            } else {
-                recognizer = SFSpeechRecognizer()
-            }
-            guard let recognizer, recognizer.isAvailable else { throw MobileServiceFailure.unsupported }
+            guard let recognizer = recognizer(for: language, strict: onDevice), recognizer.isAvailable,
+                  !onDevice || recognizer.supportsOnDeviceRecognition else { throw MobileServiceFailure.unsupported }
             self.recognizer = recognizer
-            try startRecognition(recognizer, event: event)
+            try startRecognition(recognizer, onDevice: onDevice, event: event)
+        case .recognitionStatus, .synthesisStatus: throw MobileServiceFailure.invalid
         }
     }
 
@@ -128,7 +167,15 @@ final class GofastrSpeechProvider: NSObject, MobileSpeechProviding, AVSpeechSynt
         }
     }
 
-    private func startRecognition(_ recognizer: SFSpeechRecognizer, event: @escaping (MobileSpeechEvent) -> Void) throws {
+    static func recognitionRequest(onDevice: Bool) -> SFSpeechAudioBufferRecognitionRequest {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = onDevice
+        request.taskHint = .dictation
+        request.shouldReportPartialResults = true
+        return request
+    }
+
+    private func startRecognition(_ recognizer: SFSpeechRecognizer, onDevice: Bool, event: @escaping (MobileSpeechEvent) -> Void) throws {
         let session = AVAudioSession.sharedInstance()
         previousSession = (session.category, session.mode, session.categoryOptions)
         try session.setCategory(.record, mode: .measurement)
@@ -139,15 +186,15 @@ final class GofastrSpeechProvider: NSObject, MobileSpeechProviding, AVSpeechSynt
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw MobileServiceFailure.unsupported }
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.taskHint = .dictation
-        request.shouldReportPartialResults = true
+        let request = Self.recognitionRequest(onDevice: onDevice)
         let input = SpeechAudioInput(request)
         audioInput = input
         recognitionTask = recognizer.recognitionTask(with: request) { result, error in
             let value: MobileSpeechEvent
             if let result, result.isFinal { value = .recognized(result.bestTranscription.formattedString) }
-            else if error != nil { value = .failed }
+            else if let error = error as NSError? {
+                value = onDevice && error.domain == "kLSRErrorDomain" && error.code == 102 ? .unsupported : .failed
+            }
             else if let result { value = .partial(result.bestTranscription.formattedString) }
             else { return }
             DispatchQueue.main.async { event(value) }
@@ -258,7 +305,7 @@ final class MobileSpeechController: UIViewController {
         case .idle: status.text = "Preparing speech…"
         case .authorizing: status.text = "Checking microphone and speech recognition access…"
         case .speaking: status.text = "Speaking…"
-        case .listening: status.text = "Listening for one utterance. Apple’s speech service may process audio online."
+        case .listening: status.text = session.onDevice ? "Listening on device for one utterance." : "Listening for one utterance. Apple’s speech service may process audio online."
         case .processing: status.text = "Transcribing…"
         case .finished:
             status.text = nil

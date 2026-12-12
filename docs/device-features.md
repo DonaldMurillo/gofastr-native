@@ -29,7 +29,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Network status | `ServiceRequest.Network`, `AppEvents.SubscribeNetwork` | ConnectivityManager snapshots and foreground changes with `--network-status` | One-shot snapshot (`network/v1`) |
 | Calendar events | `ServiceRequest.Calendar` | System editor with an unknown save outcome | EventKitUI editor and EventKit store operations (`--calendar`), see [calendar events](calendar-events.md) |
 | Remote push | `ServiceRequest.Push` | Firebase Cloud Messaging and a private inbox (`--push-config`, `--push-libraries`) | APNs registration and tap routing (`--push`); no inbox |
-| Speech | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer (`text-to-speech/v1`, `speech-recognition/v1`); see [speech](android.md#speech) | Unavailable through the screen runtime |
+| [Speech and offline limits](speech.md#processing-policy) | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer; [local voices and language packs](speech.md#android) | AVSpeechSynthesizer and one-utterance SFSpeechRecognizer; [purpose strings and local assets](speech.md#uikit) |
 | Background refresh | `ServiceRequest.Refresh` | Periodic JobScheduler job; see [background refresh](background-refresh.md) | BGAppRefreshTask |
 
 On Windows, the Win32 and GPU renderers support `text-to-speech/v1` (`speak`)
