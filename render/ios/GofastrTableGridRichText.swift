@@ -267,7 +267,6 @@ final class MobileSortableTableView: UIView, UITableViewDataSource, UITableViewD
             columns: model.columns,
             selectable: model.selection != nil,
             selected: isSelected,
-            busy: busy,
             accessibilityRowLabel: state.rowAccessibilityLabel(for: row, columns: model.columns),
             isAccessibilitySize: traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
             onToggleSelect: { [weak self] in
@@ -336,7 +335,6 @@ private final class MobileTableRowCell: UITableViewCell {
         columns: [MobileTableColumn],
         selectable: Bool,
         selected: Bool,
-        busy: Bool,
         accessibilityRowLabel: String,
         isAccessibilitySize: Bool,
         onToggleSelect: @escaping () -> Void
@@ -345,7 +343,7 @@ private final class MobileTableRowCell: UITableViewCell {
         selectButton.isHidden = !selectable
         selectButton.setImage(UIImage(systemName: selected ? "checkmark.circle.fill" : "circle"), for: .normal)
         selectButton.tintColor = selected ? MobileAppearance.accent : .tertiaryLabel
-        selectButton.isEnabled = !row.isDisabled && !busy
+        selectButton.isEnabled = !row.isDisabled
         selectButton.accessibilityIdentifier = "native.table.select.\(row.id)"
         selectButton.accessibilityLabel = "Select \(row.cells.first ?? row.id)"
         selectButton.accessibilityValue = selected ? "Selected" : "Not selected"
@@ -624,7 +622,6 @@ final class MobileCollectionGridView: UIView, UICollectionViewDataSource, UIColl
             selectable: selectable,
             selectionMode: selectionMode,
             selected: isSelected,
-            busy: busy,
             onToggleSelect: { [weak self] in
                 self?.onToggleSelection?(row.id)
             }
@@ -824,7 +821,6 @@ private final class MobileGridTileCell: UICollectionViewCell {
         selectable: Bool,
         selectionMode: Bool,
         selected: Bool,
-        busy: Bool,
         onToggleSelect: @escaping () -> Void
     ) {
         toggleAction = onToggleSelect
@@ -850,7 +846,7 @@ private final class MobileGridTileCell: UICollectionViewCell {
         selectButton.isHidden = !showSelectIndicator
         selectButton.setImage(UIImage(systemName: selected ? "checkmark.circle.fill" : "circle"), for: .normal)
         selectButton.tintColor = selected ? MobileAppearance.accent : .tertiaryLabel
-        selectButton.isEnabled = !disabled && !busy
+        selectButton.isEnabled = !disabled
         selectButton.accessibilityIdentifier = "native.select.\(row.id)"
         selectButton.accessibilityLabel = "Select \(row.title)"
         selectButton.accessibilityValue = selected ? "Selected" : "Not selected"

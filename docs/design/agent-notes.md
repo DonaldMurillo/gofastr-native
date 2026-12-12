@@ -32,8 +32,9 @@
 - Scope: [mounted navigation checks](../../render/ios/docs/presentation.md#validation).
 - Trigger: a clean Save briefly installed Leave and rewrote Back visibility even though the final navigation item looked correct.
 - Approach: lock the top bar and pop gestures independently of Back visibility. Reuse menus, unchanged rows and sort buttons instead of rebuilding them for a busy transition.
-- Evidence: `TestNavigationAndSheetsUIKitMounted` observes item writes across the request and checks control identity in compact and standard layouts.
-- Next time: assert the in-flight state before yielding the main thread, then check it again after completion and after a different controller takes the bar.
+- Reuse: derive selection and reorder controls from row data and negotiated capabilities. Guard activation separately; a title-only reply will not reconfigure cells created during a request. Track the loading footer by read revision, independently of row equality.
+- Evidence: `TestNavigationAndSheetsUIKitMounted` observes item writes and checks control identity, Dynamic Type during Save, row reuse during refresh and stale cancellation in compact and standard layouts.
+- Next time: force a layout or mode change before yielding to a fast reply. Check the controls after settlement and after a different controller takes the bar.
 
 ## 2026-12-11 - UIKit reorder toolbar identity
 - Scope: [UIKit list controls](../../render/ios/docs/components.md).
