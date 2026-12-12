@@ -110,6 +110,36 @@ stale extension dispatch. Both adapter sources compile against the Android SDK
 Android emulator runs, physical USB OTG / serial accessory transfers, OS
 permission dialogs, physical detach events, and TalkBack checks are **NOT RUN**.
 
+## Android nearby peer discovery extension
+
+`extension/nearby` adds an opt-in compiled service extension
+(`gofastr.nearby/v1`, adapter API 2) for bounded foreground local-network
+DNS-SD / mDNS peer discovery (`discover`), announcement (`advertise`), and
+explicit teardown (`stop-advertise`) backed by Android `NsdManager` (API 24+,
+using `registerServiceInfoCallback` on API 34+ with a serialized
+`resolveService` fallback on API 24 through 33). Capability discovery checks
+`NsdManager` availability without starting network discovery or advertising.
+Peers use opaque process-scoped `peer-...` identifiers without exposing raw
+MAC addresses or unvalidated hostnames, TXT attributes are bounded and
+sanitized. Explicit actions on the current foreground screen own discovery and
+advertising. Screen departure and foreground loss trigger teardown. An
+advertisement stop reports success after Android confirms unregistration.
+If Android reports an asynchronous unregistration failure, the stop fails and
+the adapter releases the unusable listener so later screens can advertise. See
+[nearby peer discovery](../nearby-peers.md).
+
+Go tests verify `extensiontest.Check`, `extensionlint`, request and result
+bounds, cross-operation field rejection, duplicate peer rejection, and
+end-to-end `nativeui.NewWithExtensions` admission. JVM checks exercise the
+policy and Android adapter with controlled callbacks, including stale dialog
+cancellation, screen departure, late registration, unregistration retry,
+recovery after Android removes a teardown listener, and service loss before
+teardown. `GofastrNearby.java` and `NearbyPolicy.java`
+compile against the Android SDK (`android.jar`) and renderer via `javac --release 11` and pass
+`gofastr-native extension check --pkg ./extension/nearby --java`. Android
+emulator runtime checks, physical-device Wi-Fi/LAN mDNS discovery and
+advertising between two devices, and TalkBack and VoiceOver checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

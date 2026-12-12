@@ -248,6 +248,11 @@ public final class USBAdapterTest {
         final List<JSONObject> deferredResults = new ArrayList<>();
         final long foregroundGeneration = 2;
         boolean foreground = true;
+        boolean disposed;
+        final Frame owner = current;
+        Extensions.ForegroundScope foregroundExtensionScope(Object owner) {
+            throw new AssertionError("USB must use foreground admission, not a screen scope");
+        }
         Consumer<JSONObject> result;
         Runnable delayed;
         Consumer<Runnable> background = Runnable::run;

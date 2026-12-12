@@ -150,17 +150,20 @@ starting with a letter and containing only letters, digits and hyphens. Keep
 permission checks in the service request flow. The default method reports no
 details.
 
-An Android `ServiceFactory` that launches a permission prompt can override
-`perform(host, request, boolean admittedAction, result)`. The renderer passes
-`true` when it dispatches an extension service from a current foreground user
-action. Check this flag and start the prompt synchronously within that call.
-The default overload delegates to the three-argument method.
-
 Android service factories can override
 `perform(host, request, boolean admittedAction, result)` for operations that
-require a current foreground screen action. The renderer supplies admission
-for generic extension service requests. By default, the overload calls the
-three-argument method. Core capability replacements keep using that method.
+require a current foreground screen action. Check this flag and start any
+permission prompt synchronously within that call. The default overload calls
+the three-argument method. Core capability replacements keep using that method.
+
+Named services that need screen ownership implement `Extensions.ScopedServiceFactory`
+and its `perform(host, request, scope, result)` method with an `Extensions.ForegroundScope`.
+The renderer supplies an active scope for an explicit action that still belongs
+to the current foreground screen. Other calls receive `null`. Use
+`scope.onLost(cleanup)` to end work when the screen changes, the activity loses
+the foreground, or the activity is destroyed. The scope can outlive the service
+result and is shared by actions on the same screen while it stays foreground.
+The returned function removes the cleanup callback.
 
 `ExtensionHost` provides:
 
