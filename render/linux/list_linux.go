@@ -125,8 +125,8 @@ func (w *window) buildList(p *pane, c content) {
 		// The controller waits for typing to pause before it searches, so
 		// the entry reports every change rather than search-changed,
 		// which would wait as well.
-		connect(l.search, "changed", onQuery, queryData(p, queryTyped, 0))
-		connect(l.search, "stop-search", onQuery, queryData(p, queryStop, 0))
+		w.connect(l.search, "changed", onQuery, queryData(p, queryTyped, 0))
+		w.connect(l.search, "stop-search", onQuery, queryData(p, queryStop, 0))
 		gtkBoxAppend(p.box, l.search)
 	}
 	if len(c.Filters) > 0 {
@@ -135,7 +135,7 @@ func (w *window) buildList(p *pane, c content) {
 			f := &filterWidget{spec: spec}
 			if spec.Kind == "toggle" {
 				f.control = gtkToggleButtonNewWithLabel(spec.Label)
-				connect(f.control, "toggled", onQuery, queryData(p, queryFilter, i))
+				w.connect(f.control, "toggled", onQuery, queryData(p, queryFilter, i))
 				gtkBoxAppend(bar, f.control)
 			} else {
 				group := gtkBoxNew(orientationHorizontal, 6)
@@ -150,7 +150,7 @@ func (w *window) buildList(p *pane, c content) {
 				runtime.KeepAlive(array)
 				// The label names the drop-down (labelled-by).
 				gtkLabelSetMnemonicWidget(name, f.control)
-				connect(f.control, "notify::selected", onQueryNotify, queryData(p, queryFilter, i))
+				w.connect(f.control, "notify::selected", onQueryNotify, queryData(p, queryFilter, i))
 				gtkBoxAppend(group, name)
 				gtkBoxAppend(group, f.control)
 				gtkBoxAppend(bar, group)
@@ -170,16 +170,16 @@ func (w *window) buildList(p *pane, c content) {
 	if c.Multiple {
 		data |= itemChecks
 		l.selection = gtkMultiSelectionNew(l.sectionModel)
-		connect(l.selection, "selection-changed", onSelection, uintptr(p.index))
+		w.connect(l.selection, "selection-changed", onSelection, uintptr(p.index))
 	} else {
 		l.selection = gtkNoSelectionNew(l.sectionModel)
 	}
 	if c.Reorder {
 		data |= itemReorder
 	}
-	connect(factory, "setup", onItem, data)
-	connect(factory, "bind", onItem, data|itemBind)
-	connect(factory, "teardown", onItem, data|itemTeardown)
+	w.connect(factory, "setup", onItem, data)
+	w.connect(factory, "bind", onItem, data|itemBind)
+	w.connect(factory, "teardown", onItem, data|itemTeardown)
 	l.view = gtkListViewNew(l.selection, factory)
 	// A click opens a row, unless it selects one: in GTK a single-click
 	// list also selects the row under the pointer.
@@ -187,7 +187,7 @@ func (w *window) buildList(p *pane, c content) {
 	if c.Multiple {
 		gtkAccessibleUpdateFlag(l.view, accessibleMultiSelect, 1, -1)
 	}
-	connect(l.view, "activate", onRowOpened, uintptr(p.index))
+	w.connect(l.view, "activate", onRowOpened, uintptr(p.index))
 	l.scroller = gtkScrolledWindowNew()
 	gtkScrolledWindowSetPolicy(l.scroller, policyNever, policyAutomatic)
 	gtkScrolledWindowSetChild(l.scroller, l.view)
@@ -204,7 +204,7 @@ func (w *window) buildList(p *pane, c content) {
 
 	l.more = gtkButtonNewWithLabel("")
 	gtkWidgetSetHalign(l.more, alignCenter)
-	connect(l.more, "clicked", onQuery, queryData(p, queryMore, 0))
+	w.connect(l.more, "clicked", onQuery, queryData(p, queryMore, 0))
 	gtkBoxAppend(p.box, l.more)
 
 	l.footer = wrapped("")
@@ -577,8 +577,8 @@ func (w *window) item(item, data uintptr) {
 			check := gtkCheckButtonNew()
 			gtkWidgetSetFocusable(check, false)
 			gtkWidgetSetValign(check, alignCenter)
-			connect(check, "toggled", onRowCheck, uintptr(p.index))
-			connect(item, "notify::selected", onItemSelected, uintptr(p.index))
+			w.connect(check, "toggled", onRowCheck, uintptr(p.index))
+			w.connect(item, "notify::selected", onItemSelected, uintptr(p.index))
 			l.checks[check] = item
 			rw.check = check
 			gtkBoxAppend(rowBox, check)
@@ -610,7 +610,7 @@ func (w *window) item(item, data uintptr) {
 			up := gtkButtonNewFromIconName(IconMoveUp)
 			gtkWidgetAddCSSClass(up, "flat")
 			gtkWidgetSetValign(up, alignCenter)
-			connect(up, "clicked", onRowMove, moveData(p, moveDirUp))
+			w.connect(up, "clicked", onRowMove, moveData(p, moveDirUp))
 			l.moveUp[up] = item
 			rw.moveUp = up
 			gtkBoxAppend(rowBox, up)
@@ -618,7 +618,7 @@ func (w *window) item(item, data uintptr) {
 			down := gtkButtonNewFromIconName(IconMoveDown)
 			gtkWidgetAddCSSClass(down, "flat")
 			gtkWidgetSetValign(down, alignCenter)
-			connect(down, "clicked", onRowMove, moveData(p, moveDirDown))
+			w.connect(down, "clicked", onRowMove, moveData(p, moveDirDown))
 			l.moveDown[down] = item
 			rw.moveDown = down
 			gtkBoxAppend(rowBox, down)

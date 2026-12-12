@@ -282,7 +282,8 @@ func TestCameraNegotiation(t *testing.T) {
 	}{
 		{"android with controls", "android", true, allOps},
 		{"android without camera hardware", "android", false, nil},
-		{"uikit without adapter", "uikit", false, nil},
+		{"uikit with controls", "uikit", true, allOps},
+		{"uikit without camera hardware or purpose", "uikit", false, nil},
 		{"webview without adapter", "webview", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
