@@ -237,6 +237,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: passkey requests require a non-committing action")
 		}
 	}
+	if hasWidgetActions(result.Service) {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: widget actions require a non-committing action")
+		}
+	}
 	form := screen.Form
 	if previous != nil {
 		form = previous.Form
@@ -314,6 +320,19 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		}
 		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
+		}
+		if hasWidgetActions(result.Service) && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: widget actions require an action that preserves the editor")
+		}
+		if result.Service.Widget != nil && result.Service.Widget.Snapshot != nil {
+			if _, err := app.Resolve(result.Service.Widget.Snapshot.Route); err != nil {
+				return Response{}, err
+			}
+			for _, action := range result.Service.Widget.Snapshot.Actions {
+				if _, err := app.Resolve(action.Route); err != nil {
+					return Response{}, err
+				}
+			}
 		}
 		if result.Service.NFC != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: NFC tag reading requires an explicit action that preserves the screen and editor")

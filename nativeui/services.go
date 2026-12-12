@@ -200,6 +200,9 @@ func (request ServiceRequest) Validate() error {
 	case request.Calendar != nil:
 		return request.Calendar.Validate()
 	case request.Widget != nil:
+		if hasWidgetActions(&request) && request.Commit {
+			return errors.New("nativeui: widget actions cannot commit editor state")
+		}
 		return request.Widget.Validate()
 	case request.Location != nil:
 		if request.Location.IsGeofence() && request.Commit {
@@ -301,6 +304,9 @@ func (request ServiceRequest) capability() Capability {
 	case request.Calendar != nil:
 		return CapabilityCalendar
 	case request.Widget != nil:
+		if hasWidgetActions(&request) {
+			return CapabilityWidgetActions
+		}
 		return CapabilityWidgets
 	case request.Location != nil:
 		return CapabilityLocation
@@ -612,6 +618,10 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 		return errors.New("nativeui: only successful audio may return bytes or duration")
 	}
 	return nil
+}
+
+func hasWidgetActions(request *ServiceRequest) bool {
+	return request != nil && request.Widget != nil && request.Widget.Snapshot != nil && len(request.Widget.Snapshot.Actions) > 0
 }
 
 func cloneService(request *ServiceRequest) *ServiceRequest {

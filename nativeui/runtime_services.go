@@ -174,6 +174,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if hasWidgetActions(definition) {
+		if session.contract.Capabilities[CapabilityWidgets] != SupportAvailable ||
+			session.contract.Capabilities[CapabilityWidgetActions] != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot publish interactive widget actions.")
+			return
+		}
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to publish interactive widget actions.")
+			return
+		}
+	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
 		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			// Older hosts treat every clipboard request as a text write.
