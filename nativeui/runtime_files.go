@@ -274,15 +274,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			outcome.Handle.Close()
 		}
 	} else {
-		result.Announcement = map[EffectStatus]string{
-			EffectCancelled: "File task cancelled", EffectDenied: "File access was denied", EffectUnsupported: "File access is unavailable", EffectFailed: "File access failed",
-		}[outcome.Status]
+		result.Announcement = fileOutcomeAnnouncement(outcome.Status, definition.StreamExport != nil)
 		if definition.DocumentScan != nil {
 			result.Announcement = map[EffectStatus]string{
 				EffectCancelled: "Scan cancelled", EffectDenied: "Camera access was denied", EffectUnsupported: "No camera app is available for scanning", EffectFailed: "Could not create the scanned PDF",
 			}[outcome.Status]
-		} else if definition.StreamExport != nil && outcome.Status == EffectCompleted {
-			result.Announcement = "File saved"
 		}
 	}
 	session.mu.Lock()
@@ -312,6 +308,24 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	reply.Response, reply.Error, reply.Editor = &record.response, record.failure, runtime.editorState(session)
 	return reply
+}
+
+func fileOutcomeAnnouncement(status EffectStatus, streamedExport bool) string {
+	switch status {
+	case EffectCompleted:
+		if streamedExport {
+			return "File saved"
+		}
+	case EffectCancelled:
+		return "File task cancelled"
+	case EffectDenied:
+		return "File access was denied"
+	case EffectUnsupported:
+		return "File access is unavailable"
+	case EffectFailed:
+		return "File access failed"
+	}
+	return ""
 }
 
 func validScannedPDF(handle *filebridge.Handle) bool {

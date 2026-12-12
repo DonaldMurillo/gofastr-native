@@ -32,6 +32,11 @@ final class MobileForegroundCoordinator {
         (active as? MobileFileTask)?.suspendForBackground()
     }
 
+    func isPublishingExport(ownedBy source: UIViewController) -> Bool {
+        guard owner === source, let task = active as? MobileFileTask else { return false }
+        return task.isPublishingExport
+    }
+
     func cancelFileStream(ownedBy source: UIViewController) {
         guard let task = active as? MobileFileTask, task.isStreamOwned(by: source) else { return }
         task.cancelStream()

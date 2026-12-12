@@ -18,6 +18,14 @@ func (runtime *Runtime) lockConnection(connection string) {
 		// OnLock revokes application-wide grants, so every protected session
 		// using those grants must lose its cached replies too.
 		if (session.connection == connection || runtime.options.OnLock != nil) && session.screen.Protection != nil {
+			// A UIKit export may already be publishing its staged file. Retain
+			// only its identity for a status-only reply after revoking access.
+			if pending := session.files; session.contract.Renderer == "uikit" && pending != nil &&
+				!pending.resolved && pending.definition.StreamExport != nil && pending.transfer != nil &&
+				pending.transfer.ExportReady() {
+				session.lockedExportID = pending.id
+				session.used = runtime.options.Now()
+			}
 			session.privacyRevoked, session.closed = true, true
 			if !session.active {
 				runtime.scrubProtected(session)
@@ -52,4 +60,21 @@ func (runtime *Runtime) finishRevoked(session *runtimeSession, reply *Reply) boo
 	reply.Response, reply.Editor = nil, nil
 	reply.Error = commandFailure("expired", "This protected screen was locked. Open it again to authenticate.")
 	return true
+}
+
+func (runtime *Runtime) finishLockedExport(session *runtimeSession, command Command, reply Reply) Reply {
+	if command.RequestID == "" || len(command.RequestID) > 128 || len(command.Values) != 0 || command.FileResult == nil ||
+		command.FileResult.File != nil || command.FileResult.Handle != nil || len(command.FileResult.Handles) != 0 {
+		reply.Error = commandFailure("invalid_request", "Only the status of the locked export can be reported.")
+		return reply
+	}
+	status := command.FileResult.Status
+	switch status {
+	case EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed:
+		session.lockedExportID = ""
+		reply.Response = &Response{Version: 1, Announcement: fileOutcomeAnnouncement(status, true)}
+	default:
+		reply.Error = commandFailure("invalid_request", "Unknown file task outcome.")
+	}
+	return reply
 }

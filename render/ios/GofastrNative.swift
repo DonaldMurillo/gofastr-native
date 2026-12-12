@@ -721,6 +721,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
     private var privacyRevoked = false
+    private var lockedExportSource: (instance: String, revision: Int)?
+    private var exportResultSubmitted = false
     private var ownerClosed = false
     let protectionReturnRoute: String?
     var skipRefreshOnAppear = false
@@ -1424,7 +1426,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
-        host.foreground.cancel(ownedBy: self)
+        if !exportResultSubmitted, let instance, host.foreground.isPublishingExport(ownedBy: self) {
+            lockedExportSource = (instance, bufferRevision)
+        } else {
+            host.foreground.cancel(ownedBy: self)
+        }
         suspendReads()
         pendingCheckpoint?.cancel()
         pendingCheckpoint = nil
@@ -2065,6 +2071,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func streamExportResult(_ identifier: String, result: MobileFileResult) {
+        guard let source = lockedExportSource ?? instance.map({ (instance: $0, revision: bufferRevision) }) else { return }
+        lockedExportSource = nil
+        exportResultSubmitted = true
+        let request = UUID().uuidString
+        pendingCheckpoint?.cancel()
+        checkpointFence.invalidate()
+        if !privacyRevoked { setBusy(true) }
+        host.command(["kind": "file-result", "instance": source.instance, "revision": source.revision,
+                      "requestId": request, "fileId": identifier, "fileResult": result.wire]) { [self] _ in
+            if privacyRevoked {
+                finishForeground(identifier, restoreFocus: false) {}
+            } else {
+                complete(request, foregroundID: identifier)
+            }
+        }
+    }
+
     private func serviceResult(_ identifier: String, result: MobileServiceResult) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
@@ -2236,8 +2260,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             setBusy(true)
+            exportResultSubmitted = false
             if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams, respond: { [weak self] result in
-                self?.fileResult(fileID, result: result, streamed: files.isStream)
+                if files.streamExport != nil && self?.protectionReturnRoute != nil {
+                    self?.streamExportResult(fileID, result: result)
+                } else {
+                    self?.fileResult(fileID, result: result, streamed: files.isStream)
+                }
             }) {
                 fileResult(fileID, result: MobileFileResult(status: .failed), streamed: files.isStream)
             }

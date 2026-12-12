@@ -93,6 +93,9 @@ destination handle closes. An existing filename fails the export and is
 preserved. Cancellation before publication removes staging without publishing
 a file. Once publication begins, the worker reports whether the move succeeded,
 including if the scene suspends while the provider is finishing the move.
+If a protected screen locks during publication, Go revokes its access and accepts
+only the terminal status for that export ticket. This carries no editor values
+or file data and cannot reopen the screen or run a continuation.
 Cancelling the folder picker leaves the source unopened.
 
 ## Bounded inline handoff
