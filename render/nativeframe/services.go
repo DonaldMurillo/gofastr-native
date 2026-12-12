@@ -22,11 +22,18 @@ type ServiceSurface interface {
 // DesktopServices performs admitted device requests on the window thread.
 // A nil handler means the window cannot perform that operation.
 type DesktopServices struct {
-	ReadClipboard       func() nativeui.ServiceResult
+	ReadClipboard func() nativeui.ServiceResult
+	// ReadClipboardAsync reads clipboard text and answers once on the controller's thread.
+	ReadClipboardAsync  func(ctx context.Context, answer func(nativeui.ServiceResult))
 	WriteClipboard      func(text string) bool
+	WriteClipboardAsync func(ctx context.Context, text string, answer func(nativeui.ServiceResult))
 	ReadClipboardImage  func() nativeui.ServiceResult
 	WriteClipboardImage func(image sharing.ClipboardImage) nativeui.ServiceResult
 	OpenURL             func(url string) bool
+	// OpenURLAsync hands off a validated URL and answers once on the controller's thread.
+	OpenURLAsync func(ctx context.Context, url string, answer func(nativeui.ServiceResult))
+	// CancelPending cancels the active window-owned operation and settles it once.
+	CancelPending func()
 	// ShareText answers on the controller's thread. Completed means the system
 	// received the content for its chooser.
 	ShareText func(title, text string, answer func(nativeui.EffectStatus))
@@ -61,10 +68,10 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 		hello.Capabilities[capability] = nativeui.SupportAvailable
 		hello.Operations[capability] = append(hello.Operations[capability], operation)
 	}
-	if services.ReadClipboard != nil {
+	if services.ReadClipboard != nil || services.ReadClipboardAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardRead)
 	}
-	if services.WriteClipboard != nil {
+	if services.WriteClipboard != nil || services.WriteClipboardAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWrite)
 	}
 	if services.ReadClipboardImage != nil {
@@ -73,7 +80,7 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.WriteClipboardImage != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWriteImage)
 	}
-	if services.OpenURL != nil {
+	if services.OpenURL != nil || services.OpenURLAsync != nil {
 		add(nativeui.CapabilityOpenURL, links.OpenOperation)
 	}
 	if services.ShareText != nil {
@@ -108,7 +115,27 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 }
 
+// runsAsync reports whether the handler uses the operation's context.
+func (services DesktopServices) runsAsync(request nativeui.ServiceRequest) bool {
+	switch {
+	case request.OpenURL != nil:
+		return services.OpenURLAsync != nil
+	case request.Clipboard != nil:
+		switch request.Clipboard.Operation {
+		case sharing.ClipboardRead:
+			return services.ReadClipboardAsync != nil
+		case "", sharing.ClipboardWrite:
+			return services.WriteClipboardAsync != nil
+		}
+	}
+	return false
+}
+
 func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
+	services.performContext(context.Background(), request, answer)
+}
+
+func (services DesktopServices) performContext(ctx context.Context, request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
 	if err := request.Validate(); err != nil {
 		answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device service request is invalid."})
 		return
@@ -123,7 +150,7 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 	case request.DeviceInfo != nil:
 		answer(services.deviceInfo(*request.DeviceInfo))
 	case request.Clipboard != nil:
-		answer(services.clipboard(*request.Clipboard))
+		services.performClipboard(ctx, *request.Clipboard, answer)
 	case request.Share != nil:
 		share := request.Share
 		withFiles := len(share.Files) != 0
@@ -138,6 +165,10 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		default:
 			services.ShareText(share.Title, share.Text, settle)
 		}
+	case request.OpenURL != nil && services.OpenURLAsync != nil:
+		services.OpenURLAsync(ctx, request.OpenURL.URL, func(outcome nativeui.ServiceResult) {
+			answer(openURLResult(outcome))
+		})
 	case request.OpenURL != nil && services.OpenURL != nil:
 		if !services.OpenURL(request.OpenURL.URL) {
 			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand off the link."})
@@ -162,6 +193,27 @@ func printResult(status nativeui.EffectStatus) nativeui.ServiceResult {
 	default:
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not confirm print submission."}
 	}
+}
+
+func (services DesktopServices) performClipboard(ctx context.Context, request sharing.Clipboard, answer func(nativeui.ServiceResult)) {
+	switch request.Operation {
+	case sharing.ClipboardRead:
+		if services.ReadClipboardAsync != nil {
+			services.ReadClipboardAsync(ctx, func(outcome nativeui.ServiceResult) {
+				answer(clipboardReadResult(request, outcome, "The clipboard returned invalid text."))
+			})
+			return
+		}
+	case "", sharing.ClipboardWrite:
+		if services.WriteClipboardAsync != nil {
+			services.WriteClipboardAsync(ctx, request.Text, func(outcome nativeui.ServiceResult) {
+				outcome.Clipboard = nil
+				answer(outcome)
+			})
+			return
+		}
+	}
+	answer(services.clipboard(request))
 }
 
 func (services DesktopServices) clipboard(request sharing.Clipboard) nativeui.ServiceResult {
@@ -202,6 +254,21 @@ func clipboardReadResult(request sharing.Clipboard, outcome nativeui.ServiceResu
 		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: invalid}
 	}
 	return outcome
+}
+
+func openURLResult(outcome nativeui.ServiceResult) nativeui.ServiceResult {
+	switch outcome.Status {
+	case nativeui.EffectCompleted:
+		return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: firstNonEmpty(outcome.Message, "Link handed to the system.")}
+	case nativeui.EffectCancelled:
+		return nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: firstNonEmpty(outcome.Message, "Opening the link was cancelled.")}
+	case nativeui.EffectUnsupported:
+		return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: firstNonEmpty(outcome.Message, "Opening external links is unavailable in this window.")}
+	case nativeui.EffectDenied:
+		return nativeui.ServiceResult{Status: nativeui.EffectDenied, Message: firstNonEmpty(outcome.Message, "Opening external links was denied.")}
+	default:
+		return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: firstNonEmpty(outcome.Message, "Could not hand off the link.")}
+	}
 }
 
 func (services DesktopServices) deviceInfo(request deviceinfo.Request) nativeui.ServiceResult {
@@ -249,6 +316,15 @@ func shareResult(status nativeui.EffectStatus, withFiles bool) nativeui.ServiceR
 
 const serviceUnconfirmed = "The app could not confirm the service result."
 
+func (c *Controller) cancelService() {
+	if c.serviceCancel != nil {
+		c.serviceCancel()
+		c.serviceCancel = nil
+		c.serviceAsync = false
+	}
+	c.serviceOwner = nil
+}
+
 func (c *Controller) service(s *session, values map[string]string, id string, service nativeui.ServiceRequest) {
 	if s.services[id] {
 		c.servicePending = false
@@ -259,20 +335,44 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 		s.services = make(map[string]bool)
 	}
 	s.services[id] = true
+	c.cancelService()
+	serviceCtx, cancel := context.WithCancel(context.Background())
+	c.serviceCancel = cancel
+	c.serviceAsync = c.services.runsAsync(service)
+	c.serviceOwner = s
 	c.filePending, c.servicePending = false, true
 	c.busy = true
 	answered := false
-	answer := func(outcome nativeui.ServiceResult) {
+	claimAnswer := func() bool {
 		if answered {
-			return
+			return false
 		}
 		answered = true
+		if c.serviceOwner == s {
+			c.cancelService()
+		} else {
+			cancel()
+		}
+		if c.shutdown {
+			c.servicePending = false
+			return false
+		}
 		if s.closed {
 			c.servicePending = false
 			c.finish("")
+			return false
+		}
+		return true
+	}
+	answer := func(outcome nativeui.ServiceResult) {
+		if !claimAnswer() {
 			return
 		}
 		c.settleService(s, values, id, outcome, service.Print != nil)
+	}
+	if c.closeAfterService != nil {
+		answer(nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: "The window is closing."})
+		return
 	}
 	if service.OCR != nil {
 		c.recognizeText(s, id, answer)
@@ -288,13 +388,7 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	}
 	if service.Speech != nil {
 		c.speakText(s, id, *service.Speech, func(outcome nativeui.ServiceResult, stale bool) {
-			if answered {
-				return
-			}
-			answered = true
-			if s.closed {
-				c.servicePending = false
-				c.finish("")
+			if !claimAnswer() {
 				return
 			}
 			if stale {
@@ -305,7 +399,7 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 		})
 		return
 	}
-	c.services.perform(service, answer)
+	c.services.performContext(serviceCtx, service, answer)
 }
 
 func (c *Controller) settleStaleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult) {
@@ -350,9 +444,11 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 		maps.Copy(submitted, s.values)
 	}
 	sent := s.revision
+	closing := c.closeAfterService != nil
 	request := requestID()
 	c.send(s, "service-result", func(command *nativeui.Command) {
 		command.RequestID, command.ServiceID, command.ServiceResult, command.Values = request, id, &outcome, submitted
+		command.ServiceClosing = closing
 	}, func(reply nativeui.Reply, err error) {
 		if s.closed {
 			c.servicePending = false
@@ -360,11 +456,11 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 			return
 		}
 		if err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code != "pending" {
-			if s.isForm() && reply.Error.Code == "validation" && len(reply.Error.Fields) != 0 {
+			if !closing && s.isForm() && reply.Error.Code == "validation" && len(reply.Error.Fields) != 0 {
 				// Go rejected the editor values before running the continuation.
-				// Keep the OS outcome and retry settlement after the next edit.
+				// Keep the OS outcome and retry after an edit or on close.
 				retry := func() { c.settleService(s, values, id, outcome, keepScreen) }
-				if s.revision != sent {
+				if s.revision != sent || c.closeAfterService != nil {
 					retry()
 					return
 				}

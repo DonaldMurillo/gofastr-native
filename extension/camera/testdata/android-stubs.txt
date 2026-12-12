@@ -1,0 +1,535 @@
+Controlled Android classes for the Camera2 adapter JVM tests.
+--- android/Manifest.java
+package android;
+public final class Manifest {
+    public static final class permission { public static final String CAMERA = "android.permission.CAMERA"; }
+}
+--- android/content/Context.java
+package android.content;
+import android.content.pm.PackageManager;
+import android.hardware.camera2.CameraManager;
+public class Context {
+    public static final String CAMERA_SERVICE = "camera";
+    public final CameraManager cameras = new CameraManager();
+    public Object getSystemService(String name) { return cameras; }
+    public PackageManager getPackageManager() { return new PackageManager(); }
+    public int checkSelfPermission(String name) { return PackageManager.PERMISSION_GRANTED; }
+}
+--- android/content/pm/PackageManager.java
+package android.content.pm;
+public class PackageManager {
+    public static final String FEATURE_CAMERA_ANY = "android.hardware.camera.any";
+    public static final int PERMISSION_GRANTED = 0;
+    public boolean hasSystemFeature(String name) { return true; }
+}
+--- android/graphics/Color.java
+package android.graphics;
+public final class Color { public static final int BLACK = 0, WHITE = -1; }
+--- android/graphics/Rect.java
+package android.graphics;
+public final class Rect {
+    public final int left, top, right, bottom;
+    public Rect(int left, int top, int right, int bottom) {
+        this.left = left;
+        this.top = top;
+        this.right = right;
+        this.bottom = bottom;
+    }
+    public int width() { return right - left; }
+    public int height() { return bottom - top; }
+}
+--- android/graphics/SurfaceTexture.java
+package android.graphics;
+public class SurfaceTexture {
+    public final float[] transform = new float[16];
+    public void setDefaultBufferSize(int width, int height) {}
+    public void getTransformMatrix(float[] out) { System.arraycopy(transform, 0, out, 0, out.length); }
+}
+--- android/os/Build.java
+package android.os;
+public final class Build {
+    public static final class VERSION { public static int SDK_INT = 28; }
+}
+--- android/os/Looper.java
+package android.os;
+import java.util.ArrayDeque;
+public final class Looper {
+    public final ArrayDeque<Runnable> queue = new ArrayDeque<>();
+    public boolean quit;
+}
+--- android/os/HandlerThread.java
+package android.os;
+import java.util.ArrayList;
+import java.util.List;
+public class HandlerThread {
+    public static final List<Looper> loops = new ArrayList<>();
+    private final Looper looper = new Looper();
+    public HandlerThread(String name) { loops.add(looper); }
+    public void start() {}
+    public Looper getLooper() { return looper; }
+    public boolean quitSafely() { looper.quit = true; return true; }
+}
+--- android/os/Handler.java
+package android.os;
+public class Handler {
+    private final Looper looper;
+    public Handler(Looper looper) { this.looper = looper; }
+    public boolean post(Runnable work) {
+        if (looper.quit) return false;
+        looper.queue.add(work);
+        return true;
+    }
+}
+--- android/util/Range.java
+package android.util;
+public class Range<T> {
+    private final T lower, upper;
+    public Range(T lower, T upper) { this.lower = lower; this.upper = upper; }
+    public T getLower() { return lower; }
+    public T getUpper() { return upper; }
+}
+--- android/util/Rational.java
+package android.util;
+public class Rational {
+    public int getDenominator() { return 2; }
+    public float floatValue() { return 0.5f; }
+}
+--- android/util/Size.java
+package android.util;
+public class Size {
+    private final int width, height;
+    public Size(int width, int height) { this.width = width; this.height = height; }
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+}
+--- android/view/Gravity.java
+package android.view;
+public final class Gravity { public static final int CENTER = 0, CENTER_VERTICAL = 1; }
+--- android/view/MotionEvent.java
+package android.view;
+public class MotionEvent {
+    public static final int ACTION_DOWN = 0, ACTION_UP = 1;
+    private final float x, y;
+    public MotionEvent(float x, float y) { this.x = x; this.y = y; }
+    public int getAction() { return ACTION_UP; }
+    public float getX() { return x; }
+    public float getY() { return y; }
+}
+--- android/view/Surface.java
+package android.view;
+import android.graphics.SurfaceTexture;
+public class Surface {
+    public boolean released;
+    public Surface(SurfaceTexture texture) {}
+    public void release() { released = true; }
+}
+--- android/view/View.java
+package android.view;
+import android.content.Context;
+public class View {
+    public static final int GONE = 8, VISIBLE = 0, ACCESSIBILITY_LIVE_REGION_POLITE = 1;
+    public interface OnAttachStateChangeListener {
+        void onViewAttachedToWindow(View view);
+        void onViewDetachedFromWindow(View view);
+    }
+    public interface OnTouchListener { boolean onTouch(View view, MotionEvent event); }
+    public interface OnClickListener { void onClick(View view); }
+    public void addOnAttachStateChangeListener(OnAttachStateChangeListener listener) {}
+    public void removeOnAttachStateChangeListener(OnAttachStateChangeListener listener) {}
+    public void setContentDescription(CharSequence description) {}
+    private OnTouchListener touchListener;
+    public void setOnTouchListener(OnTouchListener listener) { touchListener = listener; }
+    public void tap(float x, float y) { touchListener.onTouch(this, new MotionEvent(x, y)); }
+    public void setOnClickListener(OnClickListener listener) {}
+    public void setAccessibilityLiveRegion(int mode) {}
+    public boolean performClick() { return true; }
+    public void setVisibility(int visibility) {}
+    public int getWidth() { return 100; }
+    public int getHeight() { return 100; }
+    public void setEnabled(boolean enabled) {}
+    public void setPadding(int left, int top, int right, int bottom) {}
+    private ViewGroup.LayoutParams params;
+    public void setLayoutParams(ViewGroup.LayoutParams params) { this.params = params; }
+    public ViewGroup.LayoutParams getLayoutParams() { return params; }
+}
+--- android/view/ViewGroup.java
+package android.view;
+import java.util.ArrayList;
+import java.util.List;
+public class ViewGroup extends View {
+    public static class LayoutParams {
+        public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+        public int height;
+        public LayoutParams(int width, int height) { this.height = height; }
+    }
+    private final List<View> children = new ArrayList<>();
+    public void addView(View view) { children.add(view); }
+    public void addView(View view, LayoutParams params) {
+        view.setLayoutParams(params);
+        addView(view);
+    }
+    public int getChildCount() { return children.size(); }
+    public View getChildAt(int index) { return children.get(index); }
+    public void removeAllViews() { children.clear(); }
+}
+--- android/view/TextureView.java
+package android.view;
+import android.content.Context;
+import android.graphics.SurfaceTexture;
+public class TextureView extends View {
+    public final SurfaceTexture texture = new SurfaceTexture();
+    public SurfaceTextureListener listener;
+    public TextureView(Context context) {}
+    public interface SurfaceTextureListener {
+        void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height);
+        void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height);
+        boolean onSurfaceTextureDestroyed(SurfaceTexture texture);
+        void onSurfaceTextureUpdated(SurfaceTexture texture);
+    }
+    public void setSurfaceTextureListener(SurfaceTextureListener listener) { this.listener = listener; }
+}
+--- android/widget/FrameLayout.java
+package android.widget;
+import android.content.Context;
+import android.view.ViewGroup;
+public class FrameLayout extends ViewGroup {
+    public FrameLayout(Context context) {}
+    public void setBackgroundColor(int color) {}
+}
+--- android/widget/LinearLayout.java
+package android.widget;
+import android.content.Context;
+import android.view.ViewGroup;
+public class LinearLayout extends ViewGroup {
+    public static final int VERTICAL = 1, HORIZONTAL = 0;
+    public static class LayoutParams extends ViewGroup.LayoutParams {
+        public int topMargin;
+        public LayoutParams(int width, int height) { super(width, height); }
+    }
+    public LinearLayout(Context context) {}
+    public void setGravity(int gravity) {}
+    public void setOrientation(int orientation) {}
+}
+--- android/widget/TextView.java
+package android.widget;
+import android.content.Context;
+import android.view.View;
+public class TextView extends View {
+    public CharSequence text = "";
+    public TextView(Context context) {}
+    public void setText(CharSequence text) { this.text = text; }
+    public void setTextColor(int color) {}
+    public void setBackgroundColor(int color) {}
+    public void setTextSize(float size) {}
+    public void setGravity(int gravity) {}
+}
+--- android/widget/Button.java
+package android.widget;
+import android.content.Context;
+public class Button extends TextView {
+    public Button(Context context) { super(context); }
+    public void setAllCaps(boolean enabled) {}
+    public void setMinimumHeight(int height) {}
+}
+--- android/hardware/camera2/CameraAccessException.java
+package android.hardware.camera2;
+public class CameraAccessException extends Exception {}
+--- android/hardware/camera2/CameraCharacteristics.java
+package android.hardware.camera2;
+import android.graphics.Rect;
+import android.util.Range;
+import android.util.Rational;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import java.util.HashMap;
+import java.util.Map;
+public class CameraCharacteristics {
+    public static final class Key<T> {}
+    public static final int LENS_FACING_FRONT = 0, LENS_FACING_BACK = 1, LENS_FACING_EXTERNAL = 2;
+    public static final Key<Integer> LENS_FACING = new Key<>(), SENSOR_ORIENTATION = new Key<>(),
+            CONTROL_MAX_REGIONS_AF = new Key<>();
+    public static final Key<int[]> CONTROL_AF_AVAILABLE_MODES = new Key<>();
+    public static final Key<Range<Float>> CONTROL_ZOOM_RATIO_RANGE = new Key<>();
+    public static final Key<Float> SCALER_AVAILABLE_MAX_DIGITAL_ZOOM = new Key<>();
+    public static final Key<Boolean> FLASH_INFO_AVAILABLE = new Key<>(), CONTROL_AE_LOCK_AVAILABLE = new Key<>();
+    public static final Key<Rect> SENSOR_INFO_ACTIVE_ARRAY_SIZE = new Key<>();
+    public static final Key<Range<Integer>> CONTROL_AE_COMPENSATION_RANGE = new Key<>();
+    public static final Key<Rational> CONTROL_AE_COMPENSATION_STEP = new Key<>();
+    public static final Key<StreamConfigurationMap> SCALER_STREAM_CONFIGURATION_MAP = new Key<>();
+
+    private final Map<Key<?>, Object> values = new HashMap<>();
+    public <T> void set(Key<T> key, T value) { values.put(key, value); }
+    @SuppressWarnings("unchecked")
+    public <T> T get(Key<T> key) { return (T) values.get(key); }
+}
+--- android/hardware/camera2/CameraManager.java
+package android.hardware.camera2;
+import android.os.Handler;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+public class CameraManager {
+    public final Map<String, CameraCharacteristics> cameras = new LinkedHashMap<>();
+    public final List<Opening> opens = new ArrayList<>();
+    public String[] getCameraIdList() throws CameraAccessException { return cameras.keySet().toArray(new String[0]); }
+    public CameraCharacteristics getCameraCharacteristics(String id) throws CameraAccessException { return cameras.get(id); }
+    public void openCamera(String id, CameraDevice.StateCallback callback, Handler handler)
+            throws CameraAccessException {
+        opens.add(new Opening(id, callback, handler));
+    }
+    public static final class Opening {
+        public final CameraDevice device = new CameraDevice();
+        public final String id;
+        private final CameraDevice.StateCallback callback;
+        private final Handler handler;
+        Opening(String id, CameraDevice.StateCallback callback, Handler handler) {
+            this.id = id;
+            this.callback = callback;
+            this.handler = handler;
+        }
+        public boolean opened() { return handler.post(() -> callback.onOpened(device)); }
+        public boolean disconnected() { return handler.post(() -> callback.onDisconnected(device)); }
+        public boolean error() { return handler.post(() -> callback.onError(device, 4)); }
+    }
+}
+--- android/hardware/camera2/CameraDevice.java
+package android.hardware.camera2;
+import android.os.Handler;
+import android.view.Surface;
+import java.util.List;
+public class CameraDevice {
+    public static final int TEMPLATE_PREVIEW = 1;
+    public boolean closed;
+    public CameraCaptureSession session;
+    public Surface surface;
+    private CameraCaptureSession.StateCallback callback;
+    private Handler handler;
+    public abstract static class StateCallback {
+        public abstract void onOpened(CameraDevice device);
+        public abstract void onDisconnected(CameraDevice device);
+        public abstract void onError(CameraDevice device, int error);
+    }
+    public void createCaptureSession(List<Surface> surfaces, CameraCaptureSession.StateCallback callback,
+            Handler handler) throws CameraAccessException {
+        this.callback = callback;
+        this.handler = handler;
+        this.surface = surfaces.get(0);
+        this.session = new CameraCaptureSession();
+    }
+    public void configured() { handler.post(() -> callback.onConfigured(session)); }
+    public void configureFailed() { handler.post(() -> callback.onConfigureFailed(session)); }
+    public void close() { closed = true; }
+    public CaptureRequest.Builder createCaptureRequest(int template) throws CameraAccessException {
+        if (closed) throw new IllegalStateException("Camera was closed");
+        return new CaptureRequest.Builder();
+    }
+}
+--- android/hardware/camera2/CameraCaptureSession.java
+package android.hardware.camera2;
+import android.os.Handler;
+import java.util.ArrayList;
+import java.util.List;
+public class CameraCaptureSession {
+    public boolean closed;
+    public boolean rejectFocusStart;
+    public CaptureRequest repeating;
+    public final List<CaptureRequest> captures = new ArrayList<>();
+    private CaptureCallback repeatingCallback;
+    private int repeatingSequence;
+    private CaptureRequest focusStart;
+    private CaptureCallback focusStartCallback;
+    private int focusStartSequence;
+    private int nextSequence;
+    private long frame;
+    public abstract static class StateCallback {
+        public abstract void onConfigured(CameraCaptureSession session);
+        public abstract void onConfigureFailed(CameraCaptureSession session);
+    }
+    public abstract static class CaptureCallback {
+        public void onCaptureStarted(CameraCaptureSession session, CaptureRequest request, long timestamp, long frame) {}
+        public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {}
+        public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {}
+        public void onCaptureSequenceAborted(CameraCaptureSession session, int sequenceId) {}
+    }
+    public int capture(CaptureRequest request, CaptureCallback callback, Handler handler) throws CameraAccessException {
+        if (closed) throw new IllegalStateException("Session was closed");
+        boolean startsFocus = Integer.valueOf(CaptureRequest.CONTROL_AF_TRIGGER_START)
+                .equals(request.get(CaptureRequest.CONTROL_AF_TRIGGER));
+        if (startsFocus && rejectFocusStart) throw new IllegalArgumentException("AF START rejected");
+        captures.add(request);
+        int sequence = ++nextSequence;
+        if (startsFocus) {
+            focusStart = request;
+            focusStartCallback = callback;
+            focusStartSequence = sequence;
+        }
+        return sequence;
+    }
+    public int setRepeatingRequest(CaptureRequest request, CaptureCallback callback, Handler handler)
+            throws CameraAccessException {
+        if (closed) throw new IllegalStateException("Session was closed");
+        repeating = request;
+        repeatingCallback = callback;
+        return repeatingSequence = ++nextSequence;
+    }
+    public void focusResult(int af) {
+        if (focusStartCallback != null) {
+            focusStartCallback.onCaptureStarted(this, focusStart, 0, ++frame);
+            focusStartCallback.onCaptureCompleted(this, focusStart,
+                    new TotalCaptureResult(frame, CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN));
+            focusStartCallback = null;
+        }
+        if (repeatingCallback != null)
+            repeatingCallback.onCaptureCompleted(this, repeating, new TotalCaptureResult(++frame, af));
+    }
+    public void failFocusStart() {
+        focusStartCallback.onCaptureStarted(this, focusStart, 0, ++frame);
+        focusStartCallback.onCaptureFailed(this, focusStart, new CaptureFailure());
+        focusStartCallback = null;
+    }
+    public void abortFocusStart() {
+        focusStartCallback.onCaptureSequenceAborted(this, focusStartSequence);
+        focusStartCallback = null;
+    }
+    public void failRepeating() {
+        repeatingCallback.onCaptureFailed(this, repeating, new CaptureFailure());
+    }
+    public Runnable repeatingAbort() {
+        CaptureCallback callback = repeatingCallback;
+        int sequence = repeatingSequence;
+        return () -> callback.onCaptureSequenceAborted(this, sequence);
+    }
+    public void stopRepeating() throws CameraAccessException {}
+    public void close() { closed = true; }
+}
+--- android/hardware/camera2/CaptureFailure.java
+package android.hardware.camera2;
+public class CaptureFailure {}
+--- android/hardware/camera2/CaptureRequest.java
+package android.hardware.camera2;
+import android.graphics.Rect;
+import android.hardware.camera2.params.MeteringRectangle;
+import android.view.Surface;
+import java.util.HashMap;
+import java.util.Map;
+public class CaptureRequest {
+    public static final class Key<T> {}
+    public static final Key<Integer> CONTROL_MODE = new Key<>(), CONTROL_AE_MODE = new Key<>(), FLASH_MODE = new Key<>(),
+            CONTROL_AF_MODE = new Key<>(), CONTROL_AF_TRIGGER = new Key<>(), CONTROL_AE_EXPOSURE_COMPENSATION = new Key<>();
+    public static final Key<Boolean> CONTROL_AE_LOCK = new Key<>();
+    public static final Key<MeteringRectangle[]> CONTROL_AF_REGIONS = new Key<>();
+    public static final Key<Rect> SCALER_CROP_REGION = new Key<>();
+    public static final Key<Float> CONTROL_ZOOM_RATIO = new Key<>();
+    public static final int CONTROL_MODE_AUTO = 1, CONTROL_AE_MODE_ON = 1, CONTROL_AE_MODE_ON_AUTO_FLASH = 2,
+            FLASH_MODE_OFF = 0, FLASH_MODE_TORCH = 2, CONTROL_AF_MODE_OFF = 0, CONTROL_AF_MODE_AUTO = 1,
+            CONTROL_AF_MODE_CONTINUOUS_PICTURE = 4, CONTROL_AF_TRIGGER_IDLE = 0,
+            CONTROL_AF_TRIGGER_START = 1, CONTROL_AF_TRIGGER_CANCEL = 2;
+    private final Map<Key<?>, Object> values;
+    private CaptureRequest(Map<Key<?>, Object> values) { this.values = new HashMap<>(values); }
+    @SuppressWarnings("unchecked")
+    public <T> T get(Key<T> key) { return (T) values.get(key); }
+
+    public static class Builder {
+        private final Map<Key<?>, Object> values = new HashMap<>();
+        public void addTarget(Surface surface) {}
+        public <T> void set(Key<T> key, T value) { values.put(key, value); }
+        public CaptureRequest build() { return new CaptureRequest(values); }
+    }
+}
+--- android/hardware/camera2/CaptureResult.java
+package android.hardware.camera2;
+public class CaptureResult {
+    public static final class Key<T> {}
+    public static final Key<Integer> CONTROL_AF_STATE = new Key<>();
+    public static final int CONTROL_AF_STATE_INACTIVE = 0, CONTROL_AF_STATE_ACTIVE_SCAN = 3,
+            CONTROL_AF_STATE_FOCUSED_LOCKED = 4, CONTROL_AF_STATE_NOT_FOCUSED_LOCKED = 5;
+}
+--- android/hardware/camera2/TotalCaptureResult.java
+package android.hardware.camera2;
+public class TotalCaptureResult extends CaptureResult {
+    private final long frame;
+    private final Integer af;
+    TotalCaptureResult(long frame, int af) { this.frame = frame; this.af = af; }
+    public long getFrameNumber() { return frame; }
+    @SuppressWarnings("unchecked")
+    public <T> T get(Key<T> key) { return (T) af; }
+}
+--- android/hardware/camera2/params/MeteringRectangle.java
+package android.hardware.camera2.params;
+import android.graphics.Rect;
+public class MeteringRectangle {
+    private final Rect rect;
+    public MeteringRectangle(int x, int y, int width, int height, int weight) {
+        rect = new Rect(x, y, x + width, y + height);
+    }
+    public Rect getRect() { return rect; }
+}
+--- android/hardware/camera2/params/StreamConfigurationMap.java
+package android.hardware.camera2.params;
+import android.util.Size;
+public class StreamConfigurationMap {
+    public <T> Size[] getOutputSizes(Class<T> type) { return new Size[]{new Size(1280, 720)}; }
+}
+--- org/json/JSONException.java
+package org.json;
+public class JSONException extends Exception {}
+--- org/json/JSONArray.java
+package org.json;
+public class JSONArray {
+    public int length() { return 0; }
+    public JSONObject getJSONObject(int index) throws JSONException { throw new JSONException(); }
+}
+--- org/json/JSONObject.java
+package org.json;
+import java.util.HashMap;
+import java.util.Map;
+public class JSONObject {
+    private final Map<String, Object> values = new HashMap<>();
+    public JSONObject put(String key, Object value) { values.put(key, value); return this; }
+    public String getString(String key) throws JSONException { return (String) values.get(key); }
+    public String optString(String key, String fallback) { return (String) values.getOrDefault(key, fallback); }
+    public boolean optBoolean(String key, boolean fallback) { return (Boolean) values.getOrDefault(key, fallback); }
+    public int optInt(String key, int fallback) { return (Integer) values.getOrDefault(key, fallback); }
+    public double getDouble(String key) throws JSONException { return ((Number) values.get(key)).doubleValue(); }
+    public JSONObject getJSONObject(String key) throws JSONException { return (JSONObject) values.get(key); }
+    public JSONArray optJSONArray(String key) { return (JSONArray) values.get(key); }
+    public boolean has(String key) { return values.containsKey(key); }
+    public boolean isNull(String key) { return values.get(key) == null; }
+}
+--- dev/gofastr/nativeui/ExtensionHost.java
+package dev.gofastr.nativeui;
+import android.content.Context;
+import android.view.View;
+import android.widget.TextView;
+import java.util.Map;
+import java.util.function.Consumer;
+interface ExtensionHost {
+    Context activity();
+    int dp(int size);
+    int muted();
+    TextView text(String value, int size);
+    void identifyView(View view, String id);
+    void post(Runnable work);
+    void requestExtensionPermissions(String[] names, Consumer<Map<String, Boolean>> done);
+}
+--- dev/gofastr/nativeui/Extensions.java
+package dev.gofastr.nativeui;
+import android.view.View;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import org.json.JSONObject;
+final class Extensions {
+    interface ComponentFactory {
+        Map<String, String> capabilities(ExtensionHost host);
+        List<String> operations(ExtensionHost host);
+        Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws Exception;
+    }
+    interface Component {
+        View view();
+        void update(JSONObject payload, Consumer<String> emit) throws Exception;
+        void resume();
+        void suspend();
+        void dispose();
+    }
+}

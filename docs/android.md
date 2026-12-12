@@ -2,8 +2,9 @@
 
 `--platform android-emu --renderer native` builds the shared Go screens with
 Android controls. `notesnative` is the native binding on both platforms.
-Applications supply Go definitions, actions, and typed services. They do not
-supply Java screens or a Gradle project.
+Applications supply Go definitions, actions, and typed services. The build
+generates the Android host without a Gradle project. Health Connect builds
+also take an [app-owned privacy policy activity](health.md#android-privacy-policy-activity).
 
 ```powershell
 go run ./cmd/gofastr-native doctor --platform android-emu

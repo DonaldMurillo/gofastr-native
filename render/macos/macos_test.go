@@ -2,6 +2,7 @@ package macos
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -10,15 +11,63 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 // checkProgram drives renderer decisions and controlled AppKit windows.
-// It prints "ok" when every check passes.
+// It emits the print result commands for Go to verify when its checks pass.
 const checkProgram = `
 import AppKit
+import PDFKit
+import ImageIO
+import UniformTypeIdentifiers
+
+switch CommandLine.arguments.dropFirst().first {
+case "sectioned-refresh":
+    _ = NSApplication.shared
+    try checkSectionedRefreshSelection()
+    print("ok")
+    exit(0)
+case "stale-move-menu":
+    _ = NSApplication.shared
+    try checkStaleMoveMenu()
+    print("ok")
+    exit(0)
+default:
+    break
+}
 
 func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
+}
+
+if CommandLine.arguments.count == 3, !CommandLine.arguments[1].hasPrefix("/") {
+    _ = NSApplication.shared
+    let dir = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    switch CommandLine.arguments[1] {
+    case "--app-menu":
+        try checkMenuLogic()
+        try checkMenuWiring(in: dir)
+    case "status-action": try checkStatusItemMenuSyncAndGating(in: dir)
+    case "status-close": try checkStatusItemCloseGuardsDrafts(in: dir)
+    case "status-stop": try checkStatusItemLifecycle(in: dir)
+    default: expect(false, "unknown renderer check")
+    }
+    print("ok")
+    exit(0)
+}
+
+switch CommandLine.arguments.dropFirst().first {
+case "secure-editor":
+    try checkSecureFieldEditor()
+    print("ok")
+    exit(0)
+case "secure-navigation":
+    try checkSecureNavigation()
+    exit(0)
+default:
+    break
 }
 
 func response(_ json: String) throws -> MacResponse {
@@ -201,18 +250,58 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
-try checkFileStreams(in: filesTemp)
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + secondaryWindowChecks + dropChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
+checkPDFWorkerPendingPayload()
+try checkPDFBoundsAndRasterizer()
+try checkPDFWiring()
+try checkPDFMultiPreviewCoordination()
+try checkPDFCancellationAndCleanup()
+try checkFileStreams(in: filesTemp, helloFile: URL(fileURLWithPath: CommandLine.arguments[1]))
+try checkMultiFileImports(in: filesTemp)
+try checkFileDropPolicy(in: filesTemp)
+try checkFileDropWiring(in: filesTemp)
+try checkFileDropLegacyDowngrade(in: filesTemp)
 try checkDesktopServices()
+try checkClipboardImageServices()
 try checkServiceWiring(in: filesTemp)
+try checkClipboardImageWiring(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
-print("ok")
+checkSecondaryWindowRouteValidation()
+for acceptsSecondaryWindows in [false, true] {
+    for quit in [false, true] {
+        try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: acceptsSecondaryWindows, quit: quit)
+    }
+}
+try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: true, quit: true, multiple: true)
+try checkSecondaryWindowsLifecycle(in: filesTemp)
+try checkSecondaryWindowsIndependentToolbars(in: filesTemp)
+try checkSecondaryWindowsShouldTerminate(in: filesTemp)
+try checkStatusItemProjection()
+try checkStatusItemDynamicReplaceAndStale(in: filesTemp)
+let sectionedFixtureDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["GOFASTR_SECTIONED_FIXTURE_DIR"]!, isDirectory: true)
+try checkSectionedLists(in: sectionedFixtureDir)
+try checkListReordering(in: sectionedFixtureDir)
+try checkSectionedAndReorderRendererWiring(in: filesTemp)
+try checkGridAndRichText(fixturesPath: CommandLine.arguments[2], in: filesTemp)
+let collectionFixtures = try JSONDecoder().decode(GalleryGridRichTextFixtures.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))).collection
+checkOrdinarySheetSelection(collectionFixtures, in: filesTemp)
+try checkGridQuery(collectionFixtures, in: filesTemp)
+try checkRejectedGridActions(collectionFixtures)
+try checkEmptyGrid(collectionFixtures)
+let formFixturesPath = ProcessInfo.processInfo.environment["GOFASTR_FORM_FIXTURES"]!
+try checkGalleryDecodingAndControls(fixturesPath: formFixturesPath)
+try checkFormControlsRendererWiring(in: filesTemp, fixturesPath: formFixturesPath)
+try checkTables(in: URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent())
+try checkPrintAdapter()
+let printResults = try checkPrintWiring(in: filesTemp)
+print(String(decoding: printResults, as: UTF8.self))
 `
 
-func TestRendererCompilesAndDecides(t *testing.T) {
+func compileMacSwift(t *testing.T, mainSource string) string {
+	t.Helper()
 	if runtime.GOOS != "darwin" {
 		t.Skip("the AppKit renderer builds only on macOS")
 	}
@@ -236,8 +325,9 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		}
 		files = append(files, path)
 	}
+	writeTableFixtures(t, dir)
 	main := filepath.Join(dir, "main.swift")
-	if err := os.WriteFile(main, []byte(checkProgram), 0o600); err != nil {
+	if err := os.WriteFile(main, []byte(mainSource), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "check")
@@ -247,10 +337,136 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	return exe
+}
+
+func TestRendererCompilesAndDecides(t *testing.T) {
+	exe := compileMacSwift(t, checkProgram)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dir := filepath.Dir(exe)
+	for _, check := range []string{"status-action", "status-close", "status-stop"} {
+		t.Run(check, func(t *testing.T) {
+			out, err := exec.CommandContext(ctx, exe, check, t.TempDir()).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "ok" {
+				t.Fatalf("check: %v\n%s", err, out)
+			}
+		})
 	}
+	fixtureDir := filepath.Join(dir, "sectioned-fixtures")
+	if err := os.MkdirAll(fixtureDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rt, conn, reorderInstance := prepareSectionedListFixtures(t, fixtureDir)
+	fixturesPath := writeFormControlFixtures(t, dir)
+	run := func(t *testing.T, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, exe, args...)
+		cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath, "GOFASTR_SECTIONED_FIXTURE_DIR="+fixtureDir)
+		out, err := cmd.Output()
+		if err != nil {
+			if failure, ok := err.(*exec.ExitError); ok {
+				t.Fatalf("check: %v\n%s\n%s", err, out, failure.Stderr)
+			}
+			t.Fatalf("check: %v", err)
+		}
+		return out
+	}
+	helloFile := filepath.Join(dir, "stream-hello.json")
+	t.Run("app-menu", func(t *testing.T) {
+		out, err := exec.CommandContext(ctx, exe, "--app-menu", dir).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("check: %v\n%s", err, out)
+		}
+	})
+	t.Run("sectioned-refresh", func(t *testing.T) {
+		if out := run(t, "sectioned-refresh"); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	t.Run("stale-move-menu", func(t *testing.T) {
+		if out := run(t, "stale-move-menu"); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	stdout := run(t, helloFile, writeGalleryGridRichTextFixtures(t, dir))
+	verifyEmittedReorders(t, fixtureDir, rt, conn, reorderInstance)
+	var commands []nativeui.Command
+	if err := json.Unmarshal(stdout, &commands); err != nil {
+		t.Fatalf("decode print result commands: %v\nstdout:\n%s", err, stdout)
+	}
+	wantOutcomes := []nativeui.ServiceResult{
+		{Status: nativeui.EffectCancelled, Message: "Printing cancelled."},
+		{Status: nativeui.EffectFailed, Message: "Could not confirm print submission."},
+	}
+	if len(commands) != len(wantOutcomes) {
+		t.Fatalf("got %d print commands, want %d", len(commands), len(wantOutcomes))
+	}
+	for i, want := range wantOutcomes {
+		t.Run(string(want.Status), func(t *testing.T) {
+			command := commands[i]
+			got := command.ServiceResult
+			if command.Kind != "service-result" || got == nil {
+				t.Fatalf("got command %q with result present = %t, want service-result with an outcome", command.Kind, got != nil)
+			}
+			if got.Status != want.Status || got.Message != want.Message {
+				t.Fatalf("print result = (%q, %q), want (%q, %q)", got.Status, got.Message, want.Status, want.Message)
+			}
+		})
+	}
+	t.Run("legacy stream hello in Go", func(t *testing.T) {
+		raw, err := os.ReadFile(helloFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var command nativeui.Command
+		if err := json.Unmarshal(raw, &command); err != nil {
+			t.Fatal(err)
+		}
+		if command.Kind != "hello" || command.Hello == nil {
+			t.Fatalf("expected a renderer hello, got %s", raw)
+		}
+		contract, err := nativeui.Negotiate(*command.Hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation); got != nativeui.SupportAvailable {
+			t.Errorf("stream support = %q, want available", got)
+		}
+		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation); got != nativeui.SupportAvailable {
+			t.Errorf("drop support = %q, want available", got)
+		}
+		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileMultiImportOperation); got != nativeui.SupportUnavailable {
+			t.Errorf("multi-import support = %q, want unavailable for the legacy initializer", got)
+		}
+	})
+	t.Run("secure-editor", func(t *testing.T) {
+		if out := run(t, "secure-editor"); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	t.Run("secure-navigation", func(t *testing.T) {
+		var actions []nativeui.Command
+		if err := json.Unmarshal(run(t, "secure-navigation"), &actions); err != nil {
+			t.Fatalf("decode submitted actions: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Instance != actions[1].Instance {
+			t.Fatal("expected two explicit actions on the same form instance")
+		}
+		t.Run("exact-UTF8", func(t *testing.T) {
+			if got := actions[0].Values["secret"]; got != "cafe\u0301" {
+				t.Errorf("action submitted UTF-8 %x, want %x", got, "cafe\u0301")
+			}
+		})
+		t.Run("back", func(t *testing.T) {
+			if _, ok := actions[1].Values["secret"]; ok {
+				t.Error("Back restored a blank secure control but the next action sent a secret")
+			}
+			if got := actions[1].Values["note"]; got != "ordinary draft" {
+				t.Errorf("Back action sent note %q, want ordinary draft", got)
+			}
+		})
+	})
 }
 
 func targetTriple() string {

@@ -85,6 +85,9 @@ unsuccessful read has no clipboard content.
    `cancelled`, `denied`, `unsupported`, `failed`, reach Go for honest feedback.
    Application continuations must check `Status == EffectCompleted` before
    writing attachments. Unsuccessful results cannot clear/save editor state.
+   On GTK window or sheet close, `serviceClosing` lets clipboard and URL
+   continuations use the admitted fields if the current draft is invalid.
+   The current draft stays available for the leave prompt.
 5. `complete` with the service-result request ID settles effects and releases
    the foreground owner. Replayed old completion cannot reissue a settled
    service. Foreign/closed/resolved opaque IDs never run the continuation.
@@ -107,8 +110,8 @@ and every action route must be registered on the Go app. See
 
 ### Reading clipboard text
 
-AppKit, Win32, Windows GPU, and native Android advertise `read` and `write` for
-`clipboard/v1` when the clipboard service is available. Check
+AppKit, macOS GPU, Win32, Windows GPU, and native Android advertise `read` and
+`write` for `clipboard/v1` when the clipboard service is available. Check
 `contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
 using the contract from `nativeui.RendererContract(ctx)` when building an
 action that needs to read text. The runtime refuses a read before sending it
@@ -156,9 +159,9 @@ when the renderer advertises it.
 
 ### Reading and copying clipboard images
 
-Win32 and Windows GPU advertise `read-image` and `write-image` for
-`clipboard/v1` when they can register the Windows PNG format. Check each
-operation with `contract.OperationSupport` from
+AppKit, Win32, and Windows GPU advertise `read-image` and `write-image` for
+`clipboard/v1` (Windows when it can register the Windows PNG format). Check
+each operation with `contract.OperationSupport` from
 `nativeui.RendererContract(ctx)`. The runtime refuses either image operation
 before admission if the renderer has not advertised it.
 
@@ -170,20 +173,33 @@ use `sharing.ClipboardWriteImage` and pass a
 in the request's `Image` field. The completed write returns a status and
 message. Writing an image replaces the clipboard contents.
 
-Both operations use the registered Windows format `PNG`, also used by
+On AppKit, a successful explicit image read can return a write of the same
+PNG bytes from its service continuation. This does not authorize a different
+image, a text operation, a file-drop action, or another read.
+
+On Windows, both operations use the registered Windows format `PNG`, also used by
 [Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
+On macOS AppKit, both operations are PNG-only (`public.png`): writes validate
+the PNG before clearing `NSPasteboard`, and reads accept only `public.png`
+(trimming trailing bytes after `IEND` and returning the PNG bytes including
+ancillary chunks, matching Windows).
 The encoded PNG can be at most 1 MiB, and each side can be at most 2048 pixels.
-The host decodes the PNG to verify its content before transfer. A read copies
-at most 1 MiB from native memory and excludes bytes after the PNG end so
-Windows allocation padding stays local. A clipboard with only bitmap, DIB,
-file or text formats returns `unsupported`.
+The host decodes the PNG to verify its content before transfer. On Windows, a
+read copies at most 1 MiB from native memory and excludes bytes after the PNG
+end so Windows allocation padding stays local, and a clipboard with only
+bitmap, DIB, file or text formats returns `unsupported`. On AppKit,
+`NSPasteboard.data(forType: .png)` loads the pasteboard item before checking
+the 1 MiB bound, and a pasteboard holding only TIFF, JPEG, file URLs, text, or
+no items returns `unsupported`.
 
 The action runs on the originating window's thread while its window or
-Win32 sheet is in the foreground. A background window returns `denied`, and
-a missing owner returns `unsupported`. Clipboard contention, unreadable
-memory and invalid or oversized PNGs return `failed`. Recovery uses the
-observed outcome and current draft without reopening the clipboard. Keep
-image bytes out of status messages, diagnostic logs and automatic saves.
+sheet is in the foreground. A background window returns `denied`, and
+a missing owner returns `unsupported` on Windows or `cancelled` on AppKit.
+Clipboard contention, unreadable memory and invalid or oversized images return
+`failed`. Recovery uses the observed outcome and current draft without
+reopening the clipboard. The runtime keeps binary image bytes out of raw action
+replies, traces, errors, and retained post-settlement replay state; keep image
+bytes out of status messages, diagnostic logs and automatic saves.
 
 ### Sharing files on Windows
 
@@ -220,6 +236,23 @@ operation. A plain-text entry containing an empty string is a valid read.
 Missing, unreadable, invalid UTF-8, NUL-containing or oversized text yields
 `EffectFailed` without clipboard content.
 
+For PNG images, check `contract.OperationSupport` for
+`sharing.ClipboardReadImage` (`read-image`) or `sharing.ClipboardWriteImage`
+(`write-image`) under `clipboard/v1`. Image writes decode strict base64 and
+validate PNG signature, chunk CRCs, pixel dimensions (up to 2048 pixels per
+side), byte ceiling (1 MiB), trailing-byte absence, and full image decode before
+calling `clearContents()` on `NSPasteboard`, so invalid writes never alter the
+existing pasteboard. Image reads are PNG-only (`public.png`, returning exact
+PNG bytes up to `IEND`, including ancillary chunks); `NSPasteboard.data(forType: .png)`
+loads the pasteboard item before checking the 1 MiB bound. Empty, text-only,
+TIFF-only, JPEG-only, file-URL, or other non-PNG pasteboards return
+`EffectUnsupported` without a payload; corrupt or oversized PNGs return
+`EffectFailed`; non-foreground windows return `EffectDenied`.
+
+AppKit allows a successful `read-image` continuation to write back the exact
+PNG bytes it received. A different image, a text operation, or a clipboard
+request from a file drop requires a separate screen action.
+
 For an external URL, return `OpenURL: &links.Open{URL: "https://example.org/help"}`.
 Check `contract.OperationSupport(nativeui.CapabilityOpenURL, links.OpenOperation)`
 when offering the action. The `device/links` contract validates absolute
@@ -233,6 +266,28 @@ The continuation receives the original action target and the latest editor
 values. Keep clipboard text in the typed result and use a plain announcement
 for status. An outcome-only continuation keeps the mounted controls and their
 selection. The standard Edit menu continues to use AppKit's responder chain.
+
+The macOS GPU renderer (`render/desktop`) advertises the same `clipboard/v1`
+(`read`, `write`) and `open-url/v1` (`open`) operations over the shared
+`render/nativeframe` controller. Clipboard reads, writes and clears and
+external URL opens require a direct screen action. Continuations and file
+drops cannot admit these requests. The GPU window must be active, key and
+visible to start an operation.
+
+Clipboard operations use the system pasteboard's `public.utf8-plain-text`
+representation. Reads require an original plain-text representation and
+reject missing, unfulfilled promised, system-translated, oversized,
+NUL-containing or invalid UTF-8 text without returning a payload.
+Reads cancel if focus is lost before
+delivery. Writes validate up to 64 KiB of UTF-8 without NUL and publish that
+type regardless of text prefixes. An empty write clears the pasteboard.
+
+External links validate through `device/links` and invoke
+`/usr/bin/open -- <url>` off the UI thread with a timeout and redacted errors.
+A close request cancels the pending operation and settles the result before
+running the usual keep-or-discard draft checks. Clipboard workers check
+cancellation around synchronous pasteboard calls and suppress a result
+after owner loss.
 
 ### AppKit text sharing
 

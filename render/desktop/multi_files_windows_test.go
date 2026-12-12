@@ -90,7 +90,7 @@ func TestGPUWindowMultiFileImport(t *testing.T) {
 		}
 		work()()
 	}
-	dialogs := platformFileDialogs()
+	dialogs := platformFileDialogs(context.Background())
 	if dialogs.choose == nil || dialogs.chooseMultiple == nil {
 		t.Fatal("native Windows file pickers are unavailable")
 	}

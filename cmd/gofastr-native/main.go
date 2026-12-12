@@ -91,6 +91,7 @@ Flags (build, run):
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS
   --android-map-config  HTTPS raster tile provider JSON for the native Android map adapter
+  --android-health-rationale  Java activity source for the app's Health Connect privacy policy
   --android-document-scan  enable multi-page camera scans on native Android
   --android-background-audio  enable background audio playback and lock-screen media controls on native Android
   --widgets     package a home-screen widget; requires --url-scheme

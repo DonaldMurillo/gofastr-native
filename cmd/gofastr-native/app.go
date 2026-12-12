@@ -108,10 +108,12 @@ type app struct {
 	PlayBilling            playBillingConfig
 	ARCoreAAR              string
 	AndroidMapConfig       string
+	HealthRationale        string
 	AndroidDocumentScan    bool
 	OAuthRedirect          androidOAuthRedirect
 	AndroidPasskeysRPIDs   []string
 	androidMapConfig       string
+	healthRationaleJava    []byte
 	ARCoreComponents       string
 	AppGroup               string
 	AndroidBackgroundAudio bool

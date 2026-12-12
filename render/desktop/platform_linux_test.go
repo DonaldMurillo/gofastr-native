@@ -64,3 +64,17 @@ func TestScreensDataDirFollowsXDG(t *testing.T) {
 		t.Fatalf("ScreensDataDir = %q, want %q", dir, want)
 	}
 }
+
+func TestLinuxPlatformServicesWiring(t *testing.T) {
+	if got := platformServices(nil); got.ReadClipboardAsync != nil || got.WriteClipboardAsync != nil || got.OpenURLAsync != nil {
+		t.Fatal("platformServices(nil) installed async services without a post callback")
+	}
+	host := defaultLinuxServiceHost()
+	if host.getenv == nil || host.lookPath == nil || host.foreground == nil || host.run == nil {
+		t.Fatal("defaultLinuxServiceHost left a required callback nil")
+	}
+	// Outside a running GPU window loop, linuxWindowForeground must fail closed.
+	if linuxWindowForeground() {
+		t.Fatal("linuxWindowForeground reported true without a running focused window")
+	}
+}

@@ -71,8 +71,8 @@ func TestAndroidStatusBarMasksAndReset(t *testing.T) {
 // admission and lifecycle code against the real StatusBar and a fake window.
 // The top-resumed callback, endForegroundScreen and onPause run whole; mutate
 // contributes its action-generation statements and apply its admission check;
-// show and onDestroy run their statements up to the status-bar call; Services
-// runs its status-bar branch.
+// show and onDestroy run their foreground cleanup statements. Services runs
+// its status-bar branch.
 func TestAndroidStatusBarActivityAdmission(t *testing.T) {
 	read := func(name string) string {
 		t.Helper()
@@ -105,7 +105,7 @@ func TestAndroidStatusBarActivityAdmission(t *testing.T) {
 	production := androidJavaSection(t, activity, "    String statusBarAppearance(", "    @Override public void onWindowFocusChanged") +
 		androidJavaSection(t, activity, "    @Override public void onTopResumedActivityChanged", "    @Override protected void onSaveInstanceState(") +
 		through("    private void show(Frame frame) {", "    private void toolbar()", "endForegroundScreen();\n") +
-		through("    @Override protected void onDestroy() {", "    JSONObject command(", "statusBar.clearOverride();\n") +
+		through("    @Override protected void onDestroy() {", "    JSONObject command(", "endExtensionScope();\n") +
 		"    long actionGeneration(String kind) {\n" +
 		statements(mutate, "        boolean activeWindow", "foregroundGeneration : -1;\n") +
 		"        return actionGeneration;\n    }\n" +
@@ -115,7 +115,8 @@ func TestAndroidStatusBarActivityAdmission(t *testing.T) {
 	dispatch := androidJavaSection(t, services, `            else if(request.has("statusBar")) {`, `            else if(request.has("deviceInfo"))`)
 	fixture := strings.NewReplacer("    // Production activity status bar\n", production,
 		"            // Production status-bar dispatch\n", dispatch).Replace(androidStatusBarActivityChecks)
-	runAndroidAppEventChecks(t, "StatusBarActivityChecks", []string{"StatusBar.java"}, map[string]string{
+	runAndroidAppEventChecks(t, "StatusBarActivityChecks", []string{"StatusBar.java", "Extensions.java"}, map[string]string{
+		"ExtensionHost.java": "package dev.gofastr.nativeui; interface ExtensionHost {}",
 		"Activity.java": `package android.app;
 public class Activity {
     public int pauses, destroys, topResumedChanges;
@@ -189,8 +190,10 @@ public class StatusBarActivityChecks extends Activity {
         final StatusBarActivityChecks host = StatusBarActivityChecks.this;
         final Brightness brightness = new Brightness();
         boolean foreground = true;
+        int foregroundLosses;
         JSONObject finished;
         void pause() { foreground = false; }
+        void foregroundScreenLost() { foregroundLosses++; }
         void finish(JSONObject outcome) { finished = outcome; }
         void run(JSONObject request, boolean admittedAction) {
             finished = null;
@@ -202,6 +205,7 @@ public class StatusBarActivityChecks extends Activity {
 
     private boolean destroyed, foreground, topResumed;
     private long foregroundGeneration, clipboardGeneration;
+    private Extensions.ForegroundScope extensionScope;
     private Frame current;
     private Events events = new Events();
     final KeepAwake keepAwake = new KeepAwake();
@@ -270,7 +274,9 @@ public class StatusBarActivityChecks extends Activity {
         check(request(screen, generation, "reset").equals("completed") && !lightIcons(), "reset did not restore the app theme");
 
         generation = hold(screen);
+        Extensions.ForegroundScope scope = foregroundExtensionScope(screen);
         onTopResumedActivityChanged(false);
+        check(!scope.isActive() && foregroundExtensionScope(screen) == null, "losing top-resumed state kept the extension scope");
         ended(generation, screen, "losing top-resumed state");
         refused(screen, actionGeneration("action"), "an action from a resumed activity that is not top-resumed");
         foreground = false;
@@ -287,22 +293,34 @@ public class StatusBarActivityChecks extends Activity {
         onTopResumedActivityChanged(true);
 
         generation = hold(screen);
+        scope = foregroundExtensionScope(screen);
+        int losses = services.foregroundLosses;
         onPause();
+        check(!scope.isActive(), "onPause kept the extension scope");
         check(pauses == 1 && !foreground, "onPause did not finish");
+        check(services.foregroundLosses == losses + 1, "pausing must revoke compiled service authority");
         ended(generation, screen, "pausing the activity");
         foreground = true;
         services.foreground = true;
 
         generation = hold(screen);
+        scope = foregroundExtensionScope(screen);
+        losses = services.foregroundLosses;
         show(screen);
+        check(scope == foregroundExtensionScope(screen) && scope.isActive(), "showing the same screen replaced its extension scope");
+        check(services.foregroundLosses == losses, "showing the same screen must keep compiled service authority");
         check(lightIcons() && request(screen, generation, "reset").equals("completed"), "showing the same screen ended its override");
         generation = hold(screen);
         show(other);
+        check(services.foregroundLosses == losses + 1, "changing screens must revoke compiled service authority");
         current = other;
+        check(!scope.isActive() && foregroundExtensionScope(screen) == null, "showing another screen kept the old scope");
         ended(generation, other, "showing another screen");
 
         hold(other);
+        scope = foregroundExtensionScope(other);
         onDestroy();
+        check(!scope.isActive(), "onDestroy kept the extension scope");
         check(destroyed && !lightIcons(), "destroying the activity did not restore the app theme");
     }
 }`

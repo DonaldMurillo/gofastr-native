@@ -113,7 +113,7 @@ func checkMediaWiring() throws {
         }
     })
 
-    let renderer = GofastrMacRenderer(backend: backend)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), statusBarHost: FakeStatusBarHost())
     renderer.start(directory: filesTemp.path, title: "Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer {

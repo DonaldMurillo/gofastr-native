@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -227,15 +228,26 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
-	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
-		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
-			// Older hosts treat every clipboard request as a text write.
+	if definition.OpenURL != nil && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Choose a screen action to open an external URL.")
+		return
+	}
+	if clipboard := definition.Clipboard; clipboard != nil {
+		if record.dropRevision != nil || record.resolves != "" && !record.appKitImageCopy {
+			record.response.Service = nil
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to use the clipboard.")
+			return
+		}
+		// Legacy hosts support text writes without advertising the operation.
+		if (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) &&
+			session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			message := "This window cannot read the clipboard."
 			switch clipboard.Operation {
 			case sharing.ClipboardReadImage:
 				message = "This window cannot read clipboard images."
 			case sharing.ClipboardWriteImage:
 				message = "This window cannot copy images to the clipboard."
+				clipboard.Image = nil
 			}
 			reply.Error = commandFailure("unsupported", message)
 			return
@@ -252,6 +264,12 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
 		return
+	}
+	if ext := definition.Extension; ext != nil && runtime.app.extensions != nil && runtime.app.extensions.RequiresExplicitAction(*ext) {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "This service operation requires an explicit screen action.")
+			return
+		}
 	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
 		if definition.Passkey != nil {
@@ -315,8 +333,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || definition.Passkey != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
-		// The active task owns the sensitive request or document bytes until it settles.
+	if definition.Print != nil || definition.Passkey != nil ||
+		definition.Clipboard != nil && definition.Clipboard.Image != nil ||
+		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
+		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil
 	}
 }
@@ -373,7 +393,8 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		ServiceID string
 		Revision  uint64
 		Result    *ServiceResult
-	}{command.ServiceID, command.Revision, command.ServiceResult})
+		Closing   bool `json:",omitempty"`
+	}{command.ServiceID, command.Revision, command.ServiceResult, command.ServiceClosing})
 	digest := sha256.Sum256(encoded)
 	fingerprint := "service-result:" + hex.EncodeToString(digest[:])
 	if previous := session.actions[command.RequestID]; previous != nil {
@@ -417,14 +438,18 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	live := values
 	if err != nil {
 		var invalid *ActionError
-		if session.contract.Renderer != "appkit" || pending.definition.Share == nil || session.screen.Form == nil ||
+		appKitShare := session.contract.Renderer == "appkit" && pending.definition.Share != nil
+		cancelledGPUService := session.contract.Renderer == "gpu" && outcome.Status == EffectCancelled &&
+			(pending.definition.Clipboard != nil || pending.definition.OpenURL != nil)
+		gtkClosing := command.ServiceClosing && (pending.definition.Clipboard != nil || pending.definition.OpenURL != nil)
+		gtkSettlement := session.contract.Renderer == "gtk" && (outcome.Status == EffectCancelled || gtkClosing)
+		if !(appKitShare || cancelledGPUService || gtkSettlement) || session.screen.Form == nil ||
 			!errors.As(err, &invalid) || invalid.Code != "validation" {
 			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
 			return reply
 		}
-		// The host has already observed the outcome. Settle it against the
-		// admitted action if the current form is invalid, keeping the newer draft.
-		// The live non-form target must still match the admitted one.
+		// Use the admitted form values for the continuation. The live draft
+		// stays in the editor, and its non-form target must still match.
 		live = maps.Clone(pending.values)
 		maps.Copy(live, command.Values)
 		values = maps.Clone(pending.values)
@@ -482,6 +507,14 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		pending.definition.Passkey = nil
 	}
 	session.active, record.finished, record.response = false, true, response
+	if err == nil && session.contract.Renderer == "appkit" && outcome.Status == EffectCompleted &&
+		definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardReadImage &&
+		response.Service != nil && response.Service.Clipboard != nil {
+		copyRequest := response.Service.Clipboard
+		read := command.ServiceResult.Clipboard
+		record.appKitImageCopy = copyRequest.Operation == sharing.ClipboardWriteImage && copyRequest.Image != nil &&
+			read != nil && read.Image != nil && bytes.Equal(read.Image.Data, copyRequest.Image.Data)
+	}
 	if err == nil && response.Saved != nil && session.editor != nil {
 		begin := session.editor.Begin(editorValues(screen, pending.values))
 		if !begin.Admitted {
