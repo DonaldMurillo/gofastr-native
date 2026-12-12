@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -154,25 +155,26 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 		return
 	}
-	if definition.OpenURL != nil {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "External link handoffs require an explicit screen action.")
-			return
-		}
+	if definition.OpenURL != nil && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Choose a screen action to open an external URL.")
+		return
 	}
-	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
-		if clipboard.IsRead() && (record.resolves != "" || record.dropRevision != nil) {
-			reply.Error = commandFailure("invalid_request", "Clipboard reads require an explicit screen action.")
+	if clipboard := definition.Clipboard; clipboard != nil {
+		if record.dropRevision != nil || record.resolves != "" && !record.appKitImageCopy {
+			record.response.Service = nil
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to use the clipboard.")
 			return
 		}
-		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
-			// Older hosts treat every clipboard request as a text write.
+		// Legacy hosts support text writes without advertising the operation.
+		if (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) &&
+			session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			message := "This window cannot read the clipboard."
 			switch clipboard.Operation {
 			case sharing.ClipboardReadImage:
 				message = "This window cannot read clipboard images."
 			case sharing.ClipboardWriteImage:
 				message = "This window cannot copy images to the clipboard."
+				clipboard.Image = nil
 			}
 			reply.Error = commandFailure("unsupported", message)
 			return
@@ -233,8 +235,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
-		// The active task owns the document bytes until it settles.
+	if definition.Print != nil ||
+		definition.Clipboard != nil && definition.Clipboard.Image != nil ||
+		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
+		// The active task owns the document or image bytes until it settles.
 		record.response.Service = nil
 	}
 }
@@ -284,7 +288,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			reply.Error = commandFailure("pending", "This service result is already running.")
 		} else {
 			response := previous.response
-			response.Service = cloneService(response.Service)
+			response.Service = actionService(response.Service, session.contract.Renderer)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -318,10 +322,12 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	live := values
 	if err != nil {
 		var invalid *ActionError
-		observedAppKitShare := session.contract.Renderer == "appkit" && pending.definition.Share != nil
+		appKitShare := session.contract.Renderer == "appkit" && pending.definition.Share != nil
+		cancelledGPUService := session.contract.Renderer == "gpu" && outcome.Status == EffectCancelled &&
+			(pending.definition.Clipboard != nil || pending.definition.OpenURL != nil)
 		gtkClosing := command.ServiceClosing && (pending.definition.Clipboard != nil || pending.definition.OpenURL != nil)
 		gtkSettlement := session.contract.Renderer == "gtk" && (outcome.Status == EffectCancelled || gtkClosing)
-		if !(observedAppKitShare || gtkSettlement) || session.screen.Form == nil ||
+		if !(appKitShare || cancelledGPUService || gtkSettlement) || session.screen.Form == nil ||
 			!errors.As(err, &invalid) || invalid.Code != "validation" {
 			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
 			return reply
@@ -379,6 +385,14 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	session.mu.Lock()
 	session.active, record.finished, record.response = false, true, response
+	if err == nil && session.contract.Renderer == "appkit" && outcome.Status == EffectCompleted &&
+		definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardReadImage &&
+		response.Service != nil && response.Service.Clipboard != nil {
+		copyRequest := response.Service.Clipboard
+		read := command.ServiceResult.Clipboard
+		record.appKitImageCopy = copyRequest.Operation == sharing.ClipboardWriteImage && copyRequest.Image != nil &&
+			read != nil && read.Image != nil && bytes.Equal(read.Image.Data, copyRequest.Image.Data)
+	}
 	if err == nil && response.Saved != nil && session.editor != nil {
 		begin := session.editor.Begin(editorValues(screen, pending.values))
 		if !begin.Admitted {
@@ -399,7 +413,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		return reply
 	}
 	result := record.response
-	result.Service = cloneService(result.Service)
+	result.Service = actionService(result.Service, session.contract.Renderer)
 	reply.Response, reply.Error, reply.Editor = &result, record.failure, runtime.editorState(session)
 	return reply
 }

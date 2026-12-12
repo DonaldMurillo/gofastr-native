@@ -762,7 +762,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	opened := 0
 	webviewScreens := map[string]inspectScreen{}
 	for _, result := range report.Results {
-		var number, secure, slider, progress, sections, reorder, table, richText inspectScreen
+		var number, secureText, slider, progress, reorder, table, richText, grid, sections inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				webviewScreens[screen.Pattern] = screen
@@ -776,13 +776,11 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			case "/gallery/number":
 				number = screen
 			case "/gallery/secure-text":
-				secure = screen
+				secureText = screen
 			case "/gallery/slider":
 				slider = screen
 			case "/gallery/progress":
 				progress = screen
-			case "/lists/sections":
-				sections = screen
 			case "/lists/reorder":
 				reorder = screen
 			}
@@ -792,50 +790,71 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/gallery/rich-text" {
 				richText = screen
 			}
+			if screen.Pattern == "/lists/grid" {
+				grid = screen
+			}
+			if screen.Pattern == "/lists/sections" {
+				sections = screen
+			}
 		}
-		if result.Profile == "gtk" {
-			if table.Status != "ok" || table.Outline == nil {
-				t.Errorf("%s did not open the Gallery table screen: %+v", result.Profile, table)
-			}
-			if richText.Status != "ok" || richText.Outline == nil || richText.Outline.Content != "rich-text" {
-				t.Errorf("%s did not open the Gallery rich-text screen: %+v", result.Profile, richText)
-			}
+		if inspectSupportsSharedControls(result.Profile) {
 			if number.Status != "ok" || number.Outline == nil || number.Outline.Fields["number"] != 2 {
 				t.Errorf("%s did not open the Gallery number form: %+v", result.Profile, number)
 			}
-			if secure.Status != "ok" || secure.Outline == nil || secure.Outline.Fields["secure-text"] != 1 {
-				t.Errorf("%s did not open the Gallery secure-text form: %+v", result.Profile, secure)
+			if secureText.Status != "ok" || secureText.Outline == nil || secureText.Outline.Fields["secure-text"] != 1 {
+				t.Errorf("%s did not open the Gallery secure-text form: %+v", result.Profile, secureText)
+			}
+			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
+				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
 			}
 			if progress.Status != "ok" || progress.Outline == nil || !progress.Outline.Progress {
 				t.Errorf("%s did not open the Gallery progress screen: %+v", result.Profile, progress)
 			}
+		} else {
+			if number.Status != "refused" || number.Capability != "number-field/v1" {
+				t.Errorf("%s did not refuse the Gallery number form: %+v", result.Profile, number)
+			}
+			if secureText.Status != "refused" || secureText.Capability != "secure-text-field/v1" {
+				t.Errorf("%s did not refuse the Gallery secure-text form: %+v", result.Profile, secureText)
+			}
+			if slider.Status != "refused" || slider.Capability != "slider/v1" {
+				t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
+			}
+			if progress.Status != "refused" || progress.Capability != "progress/v1" {
+				t.Errorf("%s did not refuse the Gallery progress screen: %+v", result.Profile, progress)
+			}
 		}
 		if inspectSupportsSharedControls(result.Profile) {
-			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
-				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
-			}
-		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
-			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
-		}
-		if inspectSupportsSharedControls(result.Profile) {
-			if sections.Status != "ok" || sections.Outline == nil {
-				t.Errorf("%s did not open the Gallery sectioned list: %+v", result.Profile, sections)
-			}
 			if reorder.Status != "ok" || reorder.Outline == nil {
 				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
 			}
-		} else {
-			if sections.Status != "refused" || sections.Capability != "sectioned-list/v1" {
-				t.Errorf("%s did not refuse the Gallery sectioned list: %+v", result.Profile, sections)
+			if sections.Status != "ok" || sections.Outline == nil {
+				t.Errorf("%s did not open the Gallery sectioned list: %+v", result.Profile, sections)
 			}
+		} else {
 			if reorder.Status != "refused" || reorder.Capability != "list-reorder/v1" {
 				t.Errorf("%s did not refuse the Gallery reorder list: %+v", result.Profile, reorder)
 			}
-		}
-		if result.Profile == "webview" || result.Profile == "android-webview" {
-			if table.Status != "ok" || table.Outline == nil {
-				t.Errorf("%s did not open the Gallery table screen: %+v", result.Profile, table)
+			if sections.Status != "refused" || sections.Capability != "sectioned-list/v1" {
+				t.Errorf("%s did not refuse the Gallery sectioned list: %+v", result.Profile, sections)
 			}
+		}
+		if inspectSupportsSharedControls(result.Profile) {
+			if table.Status != "ok" || table.Outline == nil {
+				t.Errorf("%s did not open the Gallery sortable table: %+v", result.Profile, table)
+			}
+		} else if table.Status != "refused" || table.Capability != "table/v1" {
+			t.Errorf("%s did not refuse the Gallery sortable table: %+v", result.Profile, table)
+		}
+		if inspectSupportsSharedControls(result.Profile) {
+			if richText.Status != "ok" || richText.Outline == nil || richText.Outline.Content != "rich-text" {
+				t.Errorf("%s did not open the Gallery rich text screen: %+v", result.Profile, richText)
+			}
+			if grid.Status != "ok" || grid.Outline == nil || grid.Outline.Content != "list" || grid.Outline.Rows != 6 {
+				t.Errorf("%s did not open the Gallery grid screen: %+v", result.Profile, grid)
+			}
+		} else if richText.Status != "refused" || richText.Capability != "rich-text/v1" {
+			t.Errorf("%s did not refuse the Gallery rich text screen: %+v", result.Profile, richText)
 		}
 	}
 	for _, pattern := range []string{"/gallery/number", "/gallery/progress", "/gallery/secure-text", "/gallery/slider", "/gallery/rich-text"} {
@@ -900,19 +919,19 @@ func TestInspectRichTextProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectSectionedListAndReorderProfiles(t *testing.T) {
+func TestInspectAppKitListCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		want := inspectSupportsSharedControls(profile.Name)
+		expected := inspectSupportsSharedControls(profile.Name)
 		for _, capability := range []string{"sectioned-list/v1", "list-reorder/v1"} {
-			if available := profile.Caps[capability] == "available"; available != want {
-				t.Errorf("%s: %s available=%v, want %v", profile.Name, capability, available, want)
+			if available := profile.Caps[capability] == "available"; available != expected {
+				t.Errorf("%s: unexpected %s support (%q)", profile.Name, capability, profile.Caps[capability])
 			}
 		}
 	}
 }
 
 func inspectSupportsSharedControls(profile string) bool {
-	return profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
+	return profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
 }
 
 func TestInspectOCRProfiles(t *testing.T) {
@@ -933,23 +952,49 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 				profile.Caps["share/v1"] == "available" {
 				t.Fatalf("AppKit should advertise typed text and file sharing: %+v", profile)
 			}
+			if profile.Caps["secondary-windows/v1"] != "available" {
+				t.Fatalf("AppKit should advertise secondary-windows/v1: %+v", profile)
+			}
 			return
 		}
 	}
 	t.Fatal("missing AppKit profile")
 }
 
-func TestInspectGTKClipboardAndOpenURLProfile(t *testing.T) {
+func TestInspectAppKitClipboardProfile(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if profile.Name == "gtk" {
-			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], []string{"read", "write"}) ||
-				profile.Caps["open-url/v1"] != "available" || !slices.Equal(profile.Operations["open-url/v1"], []string{"open"}) {
-				t.Fatalf("GTK should advertise clipboard read/write and open-url open: %+v", profile)
+		if profile.Name == "appkit" {
+			want := []string{"read", "write", "read-image", "write-image"}
+			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], want) {
+				t.Fatalf("AppKit should advertise text and PNG image clipboard operations %v: %+v", want, profile)
 			}
 			return
 		}
 	}
-	t.Fatal("missing GTK profile")
+	t.Fatal("missing AppKit profile")
+}
+
+func TestPrintInspectProfiles(t *testing.T) {
+	seenAppKit := false
+	for _, profile := range inspectProfiles() {
+		want := profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		if profile.Name == "appkit" {
+			seenAppKit = true
+		}
+		got := profile.Caps["print/v1"] == "available"
+		if got != want {
+			t.Errorf("%s: print/v1 available = %v, want %v", profile.Name, got, want)
+		}
+		if want && !slices.Equal(profile.Operations["print/v1"], []string{"pdf"}) {
+			t.Errorf("%s: print/v1 operations = %v, want [pdf]", profile.Name, profile.Operations["print/v1"])
+		}
+		if !want && len(profile.Operations["print/v1"]) != 0 {
+			t.Errorf("%s: unexpected print/v1 operations %v", profile.Name, profile.Operations["print/v1"])
+		}
+	}
+	if !seenAppKit {
+		t.Fatal("missing AppKit profile")
+	}
 }
 
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
@@ -977,6 +1022,30 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, capability := range []string{"deviceinfo/v1", "network/v1", "text-to-speech/v1", "speech-recognition/v1"} {
 		if !slices.Contains(inspectCapabilities, capability) {
 			t.Errorf("%s missing from report capabilities", capability)
+		}
+	}
+}
+
+func TestInspectGTKClipboardAndOpenURLProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "gtk" {
+			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], []string{"read", "write"}) ||
+				profile.Caps["open-url/v1"] != "available" || !slices.Equal(profile.Operations["open-url/v1"], []string{"open"}) {
+				t.Fatalf("GTK should advertise clipboard read/write and open-url open: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing GTK profile")
+}
+
+func TestInspectSectionedListAndReorderProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		want := inspectSupportsSharedControls(profile.Name)
+		for _, capability := range []string{"sectioned-list/v1", "list-reorder/v1"} {
+			if available := profile.Caps[capability] == "available"; available != want {
+				t.Errorf("%s: %s available=%v, want %v", profile.Name, capability, available, want)
+			}
 		}
 	}
 }

@@ -167,10 +167,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 
 	appkit := read("render/macos/GofastrMac.swift")
 	appkitOperations := make(map[string][]string)
-	for _, match := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(block(appkit, "var operations = [", "let hello:"), -1) {
+	appkitHelloOperations := block(appkit, "var operations = [", "let hello:")
+	for _, match := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(appkitHelloOperations, -1) {
 		for _, operation := range quoted.FindAllStringSubmatch(match[2], -1) {
 			appkitOperations[match[1]] = append(appkitOperations[match[1]], operation[1])
 		}
+	}
+	// The AppKit profile describes the generated host with its batch finalizer.
+	for _, match := range regexp.MustCompile(`operations\["([a-z-]+/v1)"\]\?\.append\("([a-z-]+)"\)`).FindAllStringSubmatch(appkitHelloOperations, -1) {
+		appkitOperations[match[1]] = append(appkitOperations[match[1]], match[2])
 	}
 	declarations := map[string]map[string]string{
 		"android": android, "uikit": ios, "webview": webview, "android-webview": androidWebView,
