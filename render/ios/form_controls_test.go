@@ -252,13 +252,13 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`var progress: MobileProgress?`,
 			`retainedScreens.forEach { $0.remaskSecureFields() }`,
 			`clearSecureFields()`, `remaskSecureFields()`, `clearAcceptedSecureFields(secureSnapshot)`,
-			`for field in fields where !field.isSecureText`, `result[field.key] = number.wireValue()`,
+			`for field in fields where !field.isSecureText`, `let canonical = number.wireValue()`,
 			`secureStore.stripSecure(from:`,
 			`let secureSnapshot = secureStore.snapshotForAction()`,
-			`let submissionValues = secureStore.actionValues(merging: values, snapshot: secureSnapshot)`,
+			`let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)`,
 			`send("action", extra: ["requestId": request, "action": action, "values": submissionValues])`,
 			`if reply.acceptsSecureSubmission`,
-			`self.complete(request, secureSnapshot: secureSnapshot)`,
+			`self.complete(request, secureSnapshot: secureSnapshot, numbers: numbers)`,
 			`if let secureSnapshot, reply.acceptsSecureSubmission`,
 			`MobileNumberTextField(field`, `MobileSecureTextControl(field)`, `MobileSliderControl(field)`, `MobileProgressView()`,
 			`slider.configure(field, enabled: field.disabled != true && !modalOrBusy)`,
@@ -379,7 +379,11 @@ enum FormControlsChecks {
         precondition(MobileNumberRange.wireValue("-1,5", locale: french) == "-1.5")
         precondition(MobileNumberRange.wireValue("1.5", locale: french) == "1.5")
         precondition(MobileNumberRange.wireValue("1,5", locale: english) == "1,5")
-        precondition(MobileNumberRange.wireValue("1.234,5", locale: french) == "1.234.5")
+        precondition(MobileNumberRange.wireValue("1.234,5", locale: french) == "1.234,5")
+        precondition(MobileNumberRange.wireValue("1,", locale: french) == "1,")
+        precondition(MobileNumberRange.wireValue("1,5,9", locale: french) == "1,5,9")
+        precondition(MobileNumberRange.wireValue("1,50", locale: french) == "1.50")
+        precondition(MobileNumberRange.wireValue("1,5\n", locale: french) == "1,5\n")
 
         let fracStepRange = try decoder.decode(MobileNumberRange.self, from: Data(#"{"min":0,"max":10,"step":0.5}"#.utf8))
         precondition(fracStepRange.keyboardStyle == .decimalPad)
@@ -625,6 +629,61 @@ private final class FormBackend {
     }
 }
 
+private final class ProgressBackend {
+    private let lock = NSLock()
+    private var watching: [String] = []
+    private var opened = false
+    private var closed = false
+    let deliverOldWatch = DispatchSemaphore(value: 0)
+    let deliverNewInstance = DispatchSemaphore(value: 0)
+
+    var watchedInstances: [String] { lock.withLock { watching } }
+    var isOpening: Bool { lock.withLock { opened } }
+    var retiredOldInstance: Bool { lock.withLock { closed } }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        switch request["kind"] as? String {
+        case "watch":
+            let instance = request["instance"] as! String
+            let first = lock.withLock {
+                watching.append(instance)
+                return watching.count == 1
+            }
+            if first {
+                precondition(deliverOldWatch.wait(timeout: .now() + 10) == .success)
+                return #"{"version":1,"changed":true,"dataVersion":"stale"}"#
+            }
+            throw URLError(.networkConnectionLost)
+        case "action", "complete":
+            return #"{"version":1,"response":{"version":1}}"#
+        case "open":
+            lock.withLock { opened = true }
+            precondition(deliverNewInstance.wait(timeout: .now() + 10) == .success)
+            return #"{"version":1,"instance":"new","screen":{"route":"/progress","title":"New progress","progress":{"label":"Copy","value":2,"max":4},"live":{"version":"two"}}}"#
+        case "close":
+            lock.withLock { closed = request["instance"] as? String == "old" }
+            fallthrough
+        default:
+            return #"{"version":1}"#
+        }
+    }
+}
+
+private final class NumberBackend {
+    private let lock = NSLock()
+    private var stored: [String: String] = [:]
+
+    func amount(for command: String) -> String? { lock.withLock { stored[command] } }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        let kind = request["kind"] as! String
+        lock.withLock { stored[kind] = (request["values"] as? [String: String])?["amount"] }
+        return #"{"version":1,"error":{"code":"validation","message":"Enter a decimal number."}}"#
+    }
+}
+
 @main
 enum FormSettlementChecks {
     static func wait(_ message: String, for ready: () -> Bool) {
@@ -646,7 +705,63 @@ enum FormSettlementChecks {
         _ = control.perform(NSSelectorFromString(action))
     }
 
+    static func numberControl(in view: UIView) -> MobileNumberTextField? {
+        if let match = view as? MobileNumberTextField { return match }
+        return view.subviews.lazy.compactMap { numberControl(in: $0) }.first
+    }
+
+    static func checkNumberDraft() throws {
+        let wire = NumberBackend()
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/number" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: wire.command))
+        let reply = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"number","screen":{"route":"/number","title":"Amount",
+             "form":{"fields":[{"key":"amount","label":"Amount","kind":"number","value":"","number":{"min":0,"max":5}}]},
+             "actions":[{"id":"save","label":"Save","primary":true,"commit":true}]}}
+            """#.utf8))
+        let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+        controller.loadViewIfNeeded()
+        let control = numberControl(in: controller.view)!
+        control.text = "1,5"
+        controller.checkpointForBackground { _ in }
+        wait("Checkpoint did not keep the entered decimal separator") { wire.amount(for: "checkpoint") == "1,5" }
+        control.text = "1.234,5"
+        controller.perform("save")
+        wait("Malformed text did not reach Go unchanged") { wire.amount(for: "action") == "1.234,5" }
+    }
+
+    static func checkProgressWatchReplacement() throws {
+        let wire = ProgressBackend()
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/progress" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: wire.command))
+        let reply = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"old","screen":{"route":"/progress","title":"Old progress",
+             "progress":{"label":"Copy","value":1,"max":4},"live":{"version":"one"},
+             "actions":[{"id":"advance","label":"Advance","primary":true}]}}
+            """#.utf8))
+        let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+        controller.loadViewIfNeeded()
+        controller.viewDidAppear(false)
+        controller.startProgressWatch(applicationActive: true)
+        wait("Original watch did not start") { wire.watchedInstances == ["old"] }
+        controller.perform("advance")
+        wait("Action did not open replacement progress") { wire.isOpening }
+        controller.startProgressWatch(applicationActive: true)
+        wire.deliverNewInstance.signal()
+        wait("The replacement was not installed") {
+            wire.retiredOldInstance && controller.title == "New progress"
+        }
+        controller.startProgressWatch(applicationActive: true)
+        wire.deliverOldWatch.signal()
+        wait("A late old watch prevented watching the replacement") { wire.watchedInstances.count >= 2 }
+        precondition(wire.watchedInstances == ["old", "new"], "A watch restarted on the retiring instance")
+    }
+
     static func main() throws {
+        try checkNumberDraft()
+        try checkProgressWatchReplacement()
         for outcome in FormBackend.Outcome.allCases {
             let wire = FormBackend(outcome)
             let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/editor" },

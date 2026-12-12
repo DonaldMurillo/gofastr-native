@@ -1858,14 +1858,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func refreshProgress() {
         guard !privacyRevoked, screen.progress != nil else { return }
         let current = revision
-        if screen.form == nil, instance != nil {
-            host.open(screen.route, values: [:]) { [weak self] result in
-                guard let self else { return }
-                guard current == self.revision else {
-                    self.host.closeStale(result)
+        if screen.form == nil, let currentInstance = instance {
+            guard !listLoading else { return }
+            listLoading = true
+            cancelWatch()
+            host.open(screen.route, values: [:]) { [weak self, host] result in
+                guard let self, current == self.revision, self.instance == currentInstance else {
+                    host.closeStale(result)
                     return
                 }
-                guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { return }
+                self.listLoading = false
+                defer { self.startProgressWatch() }
+                guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else {
+                    host.closeStale(result)
+                    return
+                }
                 self.send("close") { _ in }
                 self.instance = reply.instance
                 self.screen = model
@@ -1881,7 +1888,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.attachmentList?.update(model.attachments ?? [])
                 self.componentViews?.reconcile(model.components ?? [])
                 self.applyChrome()
-                self.startProgressWatch()
             }
             return
         }
@@ -1899,8 +1905,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func startProgressWatch() {
-        guard liveVisible, host.active, UIApplication.shared.applicationState == .active, !watchPaused, !readFailed,
+    func startProgressWatch(applicationActive: Bool = UIApplication.shared.applicationState == .active) {
+        guard liveVisible, host.active, applicationActive, !watchPaused, !readFailed,
               !busy, !listLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
               screen.form == nil, screen.list == nil, screen.progress != nil, screen.live != nil,
               let instance, let version = liveVersion, !version.isEmpty, watchOperation == nil else { return }
@@ -2037,7 +2043,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             else if field.readOnly == true { result[field.key] = field.value }
             else if let typed = input as? MobileTypedControl { result[field.key] = typed.value }
             else if let slider = input as? MobileSliderControl { result[field.key] = slider.value }
-            else if let number = input as? MobileNumberTextField { result[field.key] = number.wireValue() }
             else if let text = input as? UITextField { result[field.key] = text.text ?? "" }
             else { result[field.key] = (input as? UITextView)?.text ?? field.value }
         }
@@ -2051,6 +2056,22 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if let definition = screen.list?.selection { values[definition.key] = selection.wire }
         values.merge(actionValues) { _, new in new }
         return secureStore.stripSecure(from: values)
+    }
+
+    private typealias NumberSubmission = [String: (raw: String, canonical: String)]
+
+    private func formSubmission() -> (values: [String: String], numbers: NumberSubmission) {
+        var submitted = values
+        var numbers: NumberSubmission = [:]
+        for field in fields where field.disabled != true && field.readOnly != true && actionValues[field.key] == nil {
+            guard let number = inputs[field.key] as? MobileNumberTextField, let raw = submitted[field.key] else { continue }
+            let canonical = number.wireValue()
+            if raw != canonical {
+                numbers[field.key] = (raw, canonical)
+                submitted[field.key] = canonical
+            }
+        }
+        return (submitted, numbers)
     }
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
@@ -2182,15 +2203,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingSearch?.cancel()
         revision += 1
         setBusy(true)
+        let (submitted, numbers) = formSubmission()
         let secureSnapshot = secureStore.snapshotForAction()
-        let submissionValues = secureStore.actionValues(merging: values, snapshot: secureSnapshot)
+        let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)
         if instance != nil {
             pendingCheckpoint?.cancel()
             let request = UUID().uuidString
             send("action", extra: ["requestId": request, "action": action, "values": submissionValues]) { [weak self] result in
                 guard let self else { return }
                 guard case .success(let reply) = result else {
-                    self.complete(request, secureSnapshot: secureSnapshot)
+                    self.complete(request, secureSnapshot: secureSnapshot, numbers: numbers)
                     return
                 }
                 if let error = reply.error, reply.response == nil {
@@ -2198,12 +2220,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.setBusy(false)
                     self.actionValues = [:]
                     self.report(error, editor: reply.editor)
+                    if !numbers.isEmpty { self.checkpointEditor { _ in } }
                     return
                 }
                 if reply.acceptsSecureSubmission {
                     self.clearAcceptedSecureFields(secureSnapshot)
                 }
-                self.complete(request)
+                self.complete(request, numbers: numbers)
             }
             return
         }
@@ -2271,14 +2294,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
-        send("respond", extra: ["requestId": request, "presentationId": presentationID, "choice": choice, "selected": selected]) { [weak self] result in
+        let (submitted, numbers) = formSubmission()
+        send("respond", extra: ["requestId": request, "presentationId": presentationID, "choice": choice, "selected": selected, "values": submitted]) { [weak self] result in
             guard let self else { return }
             if case .success(let reply) = result, let error = reply.error, reply.response == nil {
                 self.editor = reply.editor ?? self.editor
                 if error.code == "validation" || error.code == "stale" {
                     self.host.foreground.reject(presentationID, message: self.failureMessage(error, editor: reply.editor))
                 } else if error.code == "unknown" || error.code == "internal" || error.code == "pending" {
-                    self.complete(request, foregroundID: presentationID)
+                    self.complete(request, foregroundID: presentationID, numbers: numbers)
                 } else {
                     self.finishForeground(presentationID) {
                         self.setBusy(false)
@@ -2287,7 +2311,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
-            self.complete(request, foregroundID: presentationID)
+            self.complete(request, foregroundID: presentationID, numbers: numbers)
         }
     }
 
@@ -2295,8 +2319,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
-        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire]) { [weak self] _ in
-            self?.complete(request, foregroundID: identifier)
+        let (submitted, numbers) = formSubmission()
+        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted]) { [weak self] _ in
+            self?.complete(request, foregroundID: identifier, numbers: numbers)
         }
     }
 
@@ -2304,8 +2329,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         setBusy(true)
-        send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire]) { [weak self] _ in
-            self?.complete(request, foregroundID: identifier)
+        let (submitted, numbers) = formSubmission()
+        send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted]) { [weak self] _ in
+            self?.complete(request, foregroundID: identifier, numbers: numbers)
         }
     }
 
@@ -2331,9 +2357,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func complete(_ request: String, foregroundID: String? = nil,
-                          secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil, remainingReads: Int = 1) {
+                          secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil,
+                          numbers: NumberSubmission = [:], remainingReads: Int = 1) {
         checkpointDeferral.begin()
-        send("complete", extra: ["requestId": request]) { [weak self] result in
+        var current = values
+        // Match the admitted number if the control still contains the same input.
+        // A later edit remains raw so Go can retain the newer draft.
+        for (key, number) in numbers where current[key] == number.raw {
+            current[key] = number.canonical
+        }
+        send("complete", extra: ["requestId": request, "values": current]) { [weak self] result in
             guard let self else { return }
             guard case .success(let reply) = result else {
                 self.finishForeground(foregroundID) {
@@ -2352,7 +2385,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     }
                     return
                 }
-                self.complete(request, foregroundID: foregroundID, secureSnapshot: secureSnapshot, remainingReads: remainingReads - 1)
+                self.complete(request, foregroundID: foregroundID, secureSnapshot: secureSnapshot,
+                              numbers: numbers, remainingReads: remainingReads - 1)
                 return
             }
             if let secureSnapshot, reply.acceptsSecureSubmission {
@@ -2366,7 +2400,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 defer { self.finishCheckpointDeferral() }
                 self.setBusy(false)
                 if !chained { self.actionValues = [:] }
-                if let error = reply.error { self.report(error, editor: reply.editor); return }
+                if let error = reply.error {
+                    self.report(error, editor: reply.editor)
+                    if !numbers.isEmpty { self.checkpointEditor { _ in } }
+                    return
+                }
                 guard let response = reply.response else { return }
                 if let saved = response.saved {
                     self.screen.route = saved.route
