@@ -2,10 +2,10 @@
 
 ## 2026-12-11 - UIKit PDF preview ownership
 - Scope: UIKit PDF attachment controls, foreground reads, and route admission.
-- Trigger: a CoreGraphics draw can outlive a closed preview, and an unscoped render can drop negotiated attachment payloads.
-- Approach: keep the viewer and its serial worker on the window. Refresh with `render-media` on the existing screen instance and compare the refreshed PDF before resuming.
-- Evidence: [mounted UIKit PDF checks](../../render/ios/docs/files.md#pdf-previews-and-system-printing) exercise window ownership, a retained controller, and local links after downgrade.
-- Next time: mount lifecycle tests in an application with a window scene so UIKit and the notification APIs have an application bundle.
+- Trigger: a draw can outlive its preview, an older runtime can lack `render-media`, and Go can change capability support during `hello`.
+- Approach: keep the viewer and worker on the window. Refresh on the screen instance and compare PDF snapshots before resuming. Use a route render on an explicit unknown-command reply and read link capabilities from the returned contract.
+- Evidence: [mounted UIKit PDF checks](../../render/ios/docs/files.md#pdf-previews-and-system-printing) cover ownership, retained snapshots, a legacy attachment refresh, and a Go contract with drafts disabled.
+- Next time: mount lifecycle tests in an app with a window scene and generate contract fixtures through Go's runtime.
 - Status: active.
 
 ## 2026-12-10 - AppKit clipboard and URL settlement

@@ -105,6 +105,9 @@ until it returns, including after cancellation or timeout.
 On back navigation or foreground resume, negotiated screens refresh media
 with `render-media` on their current instance. This read retains the
 renderer contract used to create PDF payloads and keeps the editor mounted.
+An older runtime that replies with `invalid_request` and “Unknown mobile
+command.” uses the legacy route render with current screen values. Other
+command failures report a refresh error.
 A direct viewer resumes its previous page only when the refreshed attachment
 ID, PDF metadata, and bytes still match. Changed documents start at page one
 and missing attachments close the viewer. Disposed media components close
@@ -120,8 +123,10 @@ through the injectable `MobilePrintPresenter` seam, sanitizes the job name to
 task and single settlement, and cancels/dismisses cleanly on owning screen
 departure, sheet close, or app backgrounding. `MobileHelloNegotiation` strips
 `pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations` cleanly when
-connecting to older Go runtimes. Route preflight uses the successful
-`hello` capability set. Before `hello` succeeds, cold link preflight only
+connecting to older Go runtimes. Route preflight uses the capability support
+returned in the `hello` contract and honors requirements that allow fallback.
+If a legacy reply omits the contract, preflight uses the capabilities from
+the successful request. Before `hello` succeeds, cold link preflight only
 admits requirements that survive downgrade.
 
 The macOS Swift fixtures cover CoreGraphics rendering and bounds, worker
@@ -129,8 +134,9 @@ cancellation and timeout, and controlled print results. Run the mounted UIKit
 regressions on a selected simulator using
 `GOWORK=off GOFASTR_PDF_UIKIT_DEVICE=<simulator-id> go test ./render/ios -run '^TestPDFPreviewUIKitMounted$' -count=1`.
 They check direct and media preview activation, window ownership, refresh and
-page retention on a mounted controller, and local route rejection after a
-downgrade. The test app provides a window scene and application bundle for the
+page retention on a mounted controller, ordinary attachment updates after a
+downgrade, and link admission against a Go-generated contract without draft
+support. The test app provides a window scene and application bundle for the
 renderer and notification APIs. Interactive iOS Simulator PDF preview and
 system print sheet, physical iOS device PDF preview and AirPrint, and
 VoiceOver checks are **NOT RUN**.

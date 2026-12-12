@@ -125,6 +125,67 @@ final class PDFUIKitTests: XCTestCase {
     }
 
     @MainActor
+    func testDowngradedConnectionRefreshesOrdinaryAttachments() async throws {
+        let fixture = PDFBackend(rejectPDF: true, mediaError: "Unknown mobile command.")
+        let (renderer, window, controller) = try await mount(fixture)
+        defer { renderer.stop() }
+
+        XCTAssertGreaterThan(fixture.helloCount, 1)
+        let attachment = try XCTUnwrap(descendants(controller.view).first {
+            $0.accessibilityIdentifier == "native.attachment.report"
+        })
+        XCTAssertEqual(attachment.accessibilityLabel, "original.txt")
+        let navigation = try XCTUnwrap(controller.navigationController)
+        let destination = UIViewController()
+        navigation.pushViewController(destination, animated: false)
+        await expect("the source screen is covered") { destination.viewIfLoaded?.window === window }
+        fixture.renameAttachment("updated.txt")
+        XCTAssertTrue(navigation.popViewController(animated: false) === destination)
+        await expect("return refreshes the retained attachment card") { attachment.accessibilityLabel == "updated.txt" }
+
+        controller.suspendReads()
+        fixture.renameAttachment("resumed.txt")
+        controller.resumeVisibleReads()
+        await expect("resume refreshes the same attachment card") { attachment.accessibilityLabel == "resumed.txt" }
+        XCTAssertEqual(fixture.mediaReads, ["root-instance", "root-instance"])
+        XCTAssertEqual(fixture.rawRootReads, 3)
+        XCTAssertEqual(fixture.openedRoutes, ["/"])
+    }
+
+    @MainActor
+    func testOtherInvalidRequestKeepsTheAttachmentRefreshError() async throws {
+        let fixture = PDFBackend(mediaError: "Invalid field values.")
+        let (renderer, _, controller) = try await mount(fixture)
+        defer { renderer.stop() }
+
+        controller.suspendReads()
+        controller.resumeVisibleReads()
+        await expect("the refresh reports the error") {
+            self.descendants(controller.view).contains {
+                $0.accessibilityIdentifier == "native.status" &&
+                    ($0 as? UILabel)?.text == "Attachments could not be refreshed. Your text is still here."
+            }
+        }
+        XCTAssertEqual(fixture.mediaReads, ["root-instance"])
+        XCTAssertEqual(fixture.rawRootReads, 1)
+    }
+
+    @MainActor
+    func testLinkPreflightUsesTheContractReturnedByGo() async throws {
+        let fixture = PDFBackend(useNegotiatedContract: true)
+        let (renderer, _, _) = try await mount(fixture)
+        defer { renderer.stop() }
+
+        XCTAssertFalse(renderer.openURL(try XCTUnwrap(URL(string: "/requires-drafts"))))
+        XCTAssertFalse(renderer.openURL(try XCTUnwrap(URL(string: "/requires-haptics"))))
+        XCTAssertTrue(renderer.openURL(try XCTUnwrap(URL(string: "/allows-haptic-fallback"))))
+        await expect("the route that permits fallback opens") {
+            fixture.openedRoutes.contains("/allows-haptic-fallback")
+        }
+        XCTAssertEqual(fixture.openedRoutes, ["/", "/allows-haptic-fallback"])
+    }
+
+    @MainActor
     private func mount(_ fixture: PDFBackend) async throws -> (GofastrNativeRenderer, UIWindow, NativeScreenController) {
         MobileComponentExtensions.install([GofastrMediaComponent.self])
         let renderer = GofastrNativeRenderer(backend: fixture.backend)
@@ -174,26 +235,45 @@ final class PDFUIKitTests: XCTestCase {
 private final class PDFBackend {
     private let lock = NSLock()
     private let rejectPDF: Bool
+    private let mediaError: String?
+    private let useNegotiatedContract: Bool
     private let media = PDFBackend.preview(pages: 1)
     private var direct: [String: Any]? = PDFBackend.preview(pages: 2)
+    private var attachmentName = "original.txt"
     private var reads: [String] = []
     private var routes: [String] = []
     private var hellos = 0
+    private var rawReads = 0
     var mediaReads: [String] { lock.withLock { reads } }
     var openedRoutes: [String] { lock.withLock { routes } }
     var helloCount: Int { lock.withLock { hellos } }
+    var rawRootReads: Int { lock.withLock { rawReads } }
 
-    init(rejectPDF: Bool = false) { self.rejectPDF = rejectPDF }
+    init(rejectPDF: Bool = false, mediaError: String? = nil, useNegotiatedContract: Bool = false) {
+        self.rejectPDF = rejectPDF
+        self.mediaError = mediaError
+        self.useNegotiatedContract = useNegotiatedContract
+    }
 
     var backend: GofastrNativeBackend {
         GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
-            render: { route, _ in try self.lock.withLock { try Self.encode(["version": 1, "screen": self.screen(route, negotiated: false)]) } },
+            render: { route, _ in try self.lock.withLock { try self.render(route) } },
             dispatch: { _, _, _ in XCTFail("Unexpected dispatch"); return "{}" },
             command: { input in try self.lock.withLock { try self.command(input) } })
     }
 
     func replaceDirectPDF(pages: Int?) {
         lock.withLock { direct = pages.map(Self.preview) }
+    }
+
+    func renameAttachment(_ name: String) {
+        lock.withLock { attachmentName = name }
+    }
+
+    private func render(_ route: String) throws -> String {
+        if route == "/" { rawReads += 1 }
+        if route == "/requires-drafts" { return PDFUIKitRouteFixture.draftRoute }
+        return try Self.encode(["version": 1, "screen": screen(route, negotiated: false)])
     }
 
     private func command(_ input: String) throws -> String {
@@ -204,6 +284,10 @@ private final class PDFBackend {
             hellos += 1
             let hello = command["hello"] as? [String: Any]
             let caps = hello?["capabilities"] as? [String: String]
+            if useNegotiatedContract {
+                XCTAssertEqual(caps?["drafts/v1"], "available")
+                return PDFUIKitRouteFixture.hello
+            }
             if rejectPDF, let rejected = ["pdf-preview/v1", "print/v1"].first(where: { caps?[$0] != nil }) {
                 reply["error"] = ["code": "unsupported", "message": "nativeui: invalid capability \"\(rejected)\""]
             } else {
@@ -212,11 +296,19 @@ private final class PDFBackend {
         case "open":
             let route = try XCTUnwrap(command["route"] as? String)
             routes.append(route)
-            reply["instance"] = route == "/" ? "root-instance" : "destination-instance"
-            reply["screen"] = try screen(route, negotiated: true)
+            if route == "/requires-drafts" || route == "/requires-haptics" {
+                reply["error"] = ["code": "unsupported", "message": "Required capability unavailable."]
+            } else {
+                reply["instance"] = route == "/" ? "root-instance" : "destination-instance"
+                reply["screen"] = try screen(route, negotiated: true)
+            }
         case "render-media":
             reads.append(try XCTUnwrap(command["instance"] as? String))
-            reply["screen"] = try screen("/", negotiated: true)
+            if let mediaError {
+                reply["error"] = ["code": "invalid_request", "message": mediaError]
+            } else {
+                reply["screen"] = try screen("/", negotiated: true)
+            }
         case "close": break
         default: XCTFail("Unexpected command: \(command["kind"] ?? "")")
         }
@@ -226,7 +318,18 @@ private final class PDFBackend {
     private func screen(_ route: String, negotiated: Bool) throws -> [String: Any] {
         var result: [String: Any] = ["route": route, "title": route == "/" ? "Attachment" : "Destination"]
         if route == "/requires-pdf" { result["requires"] = [["capability": "pdf-preview/v1"]] }
+        if route == "/text" { result["requires"] = [["capability": "navigation/v1"]] }
+        if route == "/requires-haptics" || route == "/allows-haptic-fallback" {
+            result["requires"] = [["capability": "haptics/v1", "allowFallback": route == "/allows-haptic-fallback"]]
+        }
         guard route == "/" else { result["text"] = "A destination."; return result }
+        if rejectPDF {
+            result["text"] = "Report"
+            result["attachments"] = [[
+                "id": "report", "name": attachmentName, "mediaType": "text/plain", "size": 12, "destination": "/text"
+            ]]
+            return result
+        }
         if let direct { result["filePreview"] = direct } else { result["text"] = "Attachment removed." }
         if negotiated {
             result["components"] = [[
