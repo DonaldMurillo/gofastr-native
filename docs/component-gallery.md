@@ -52,9 +52,9 @@ On Win32, run `gofastr-native run --platform windows --renderer native
 draft in new window**. Enter text in the second window and close it with
 **Keep draft**. Use the same button to reopen the draft.
 
-Open **Device → Text recognition** in Windows GPU and choose **Recognize text**
-to read the bundled image with the local Windows recognizer. The action appears
-when Windows has a recognizer for a profile language.
+Open **Device → Text recognition** in Win32 or Windows GPU and choose
+**Recognize text** to read the bundled image with the local Windows recognizer.
+The action appears when Windows has a recognizer for a profile language.
 
 On native Android built with `--android-document-scan`, open **Device → Scan
 document** and choose **Scan first page** to capture up to four camera pages
@@ -75,26 +75,26 @@ The root has four tabs.
 | Route | Shows | Requires |
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
-| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (AppKit, Win32 and Windows GPU) |
-| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (AppKit, Win32 and Windows GPU) |
-| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (AppKit, Win32 and Windows GPU) |
-| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (AppKit, Win32 and Windows GPU) |
+| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (AppKit, Win32, Windows GPU, and WebView) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (AppKit, Win32, Windows GPU, and WebView) |
+| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (AppKit, Win32, Windows GPU, and WebView) |
+| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (AppKit, Win32, Windows GPU, and WebView) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
-| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (AppKit, Win32 and Windows GPU) |
-| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (AppKit, Win32 and Windows GPU) |
+| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (AppKit, Win32, Windows GPU, and WebView) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (AppKit, Win32, Windows GPU, and WebView) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
 | `/lists/browse` | 60 rows with search, a parity filter, refresh and paging by 20; row 7 is disabled | none |
-| `/lists/grid` | Fruit tiles with selection and Reverse order; resize the window or use the arrow keys | grid when advertised (AppKit, Win32 and Windows GPU), ordinary list otherwise |
+| `/lists/grid` | Fruit tiles with selection and Reverse order; resize the window or use the arrow keys | grid when advertised (AppKit, Win32, Windows GPU, and WebView), ordinary list otherwise |
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
-| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (AppKit, Win32 and Windows GPU) |
+| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (AppKit, Win32, Windows GPU, and WebView) |
 | `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
-| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (AppKit, Win32 and Windows GPU) |
+| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (AppKit, Win32, Windows GPU, and WebView) |
 | `/feedback/present/{kind}` | alert, confirmation, menu, dialog, sheet, single and multiple choice | presentation |
 | `/feedback/effects/{effect}` | haptic, announcement and share effects | haptics or share fallback; announcement |
 | `/feedback/navigation` | Push and pop | navigation |
@@ -127,11 +127,12 @@ to move enabled steps while preserving focus on the moved row.
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
-`/device/protected`, `/device/clipboard`, `/device/share-text`, `/gallery/number`,
-`/gallery/slider`, `/lists/sections`, `/gallery/progress`, `/lists/reorder` and
-`/gallery/table` are refused for privacy, clipboard, sharing, number fields,
-sliders, sectioned lists, progress, list reordering and tables.
-`TestInspectGalleryUnderSyntheticProfiles` checks this.
+`/device/protected`, `/device/clipboard`, `/device/share-text`, `/lists/sections`,
+`/lists/reorder` and `/gallery/table` are refused for privacy, clipboard,
+sharing, sectioned lists, list reordering and tables, while `/gallery/number`,
+`/gallery/slider`, `/gallery/secure-text`, `/gallery/progress` and
+`/gallery/rich-text` open. `TestInspectGalleryUnderSyntheticProfiles` checks
+this.
 
 ## Tests
 

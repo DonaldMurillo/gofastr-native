@@ -369,3 +369,38 @@ func TestHandleReaderAfterClose(t *testing.T) {
 		t.Fatalf("closed reader returned %d, %v", n, err)
 	}
 }
+
+func TestAbortImportReleasesEarlierSnapshotsWithoutCancelling(t *testing.T) {
+	id, dir := t.Name(), t.TempDir()
+	task := ClaimMultiImport(id, 3, 16, 32, func(string, string) error { return nil })
+	defer Release(id)
+	if err := BeginImport(id, dir, "first.txt", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteImport(id, []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishImport(id); err != nil {
+		t.Fatal(err)
+	}
+	firstScratch := task.multi.finished[0].blob.file
+	if err := BeginImport(id, dir, "second.txt", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	secondScratch := task.imported.blob.file
+	AbortImport(id)
+	if Check(id) != nil {
+		t.Fatalf("AbortImport cancelled transfer context: %v", Check(id))
+	}
+	if err := FinishMultiImport(id); err == nil || task.BorrowMultiImport() != nil {
+		t.Fatalf("aborted transfer still settled: %v", err)
+	}
+	for i, f := range []*os.File{firstScratch, secondScratch} {
+		if _, err := f.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("scratch descriptor %d survived AbortImport: %v", i, err)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("scratch files survived AbortImport: %v, %v", entries, err)
+	}
+}

@@ -28,12 +28,17 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Network status | `ServiceRequest.Network`, `AppEvents.SubscribeNetwork` | ConnectivityManager snapshots and foreground changes with `--network-status` | One-shot snapshot (`network/v1`) |
 | Calendar events | `ServiceRequest.Calendar` | System editor with an unknown save outcome | EventKitUI editor and EventKit store operations (`--calendar`), see [calendar events](calendar-events.md) |
 | Remote push | `ServiceRequest.Push` | Firebase Cloud Messaging and a private inbox (`--push-config`, `--push-libraries`) | APNs registration and tap routing (`--push`); no inbox |
-| Speech | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer (`text-to-speech/v1`, `speech-recognition/v1`); see [speech](android.md#speech) | Not implemented; the runtime refuses the request |
+| Speech | `ServiceRequest.Speech` | TextToSpeech and one-utterance SpeechRecognizer (`text-to-speech/v1`, `speech-recognition/v1`); see [speech](android.md#speech) | Unavailable through the screen runtime |
 | Background refresh | `ServiceRequest.Refresh` | Periodic JobScheduler job; see [background refresh](background-refresh.md) | BGAppRefreshTask |
 
+On Windows, the Win32 and GPU renderers support `text-to-speech/v1` (`speak`)
+when a SAPI5 voice is available. See [Windows speech](speech.md#windows-win32-and-gpu).
+
 [Device and battery information](deviceinfo.md) requires no opt-in or permission
-on Android. The demo offers Device info and Battery snapshot actions. WebView
-reports `deviceinfo/v1` as unsupported.
+on Android, UIKit, Win32, or Windows GPU. The demo offers Device info and
+Battery snapshot actions, plus Locale and Keep-awake where advertised. WebView
+reports `deviceinfo/v1` as unsupported unless the generated Android WebView host
+supplies native snapshots.
 
 [Location](location.md) is an additional opt-in service on iOS and Android.
 Build the demo with `--location --location-usage "Show nearby places in the foreground."`

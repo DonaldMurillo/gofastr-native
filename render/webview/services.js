@@ -24,12 +24,27 @@
   const snapshotChannel = window === window.top ? window.__gofastrAndroidSnapshots : null;
   const snapshotKinds = {
     network: { capability: 'network/v1', operations: { status: 'network-status' }, label: 'Network status' },
-    deviceInfo: { capability: 'deviceinfo/v1', operations: { info: 'device-info', battery: 'battery' }, label: 'Device snapshot' },
+    deviceInfo: { capability: 'deviceinfo/v1', operations: { info: 'device-info', battery: 'battery', locale: 'locale', thermal: 'thermal' }, label: 'Device snapshot' },
   };
   const contactPicker = { capability: 'contacts/v1', operations: { 'single-phone': 'contact-phone' } };
   const reminders = { capability: 'notifications/v1', operations: {
     status: 'reminder-status', schedule: 'reminder-schedule', cancel: 'reminder-cancel',
   } };
+  const androidClipboard = { capability: 'clipboard/v1', operations: { read: 'clipboard-read', write: 'clipboard-write' } };
+  const androidSharing = { capability: 'sharing/v1', operations: { text: 'share-text' } };
+  const androidOpenURL = { capability: 'open-url/v1', operations: { open: 'open-url' } };
+  const androidBrowser = { capability: 'browser/v1', operations: { open: 'browser-open' } };
+  const androidAppSettings = { capability: 'app-settings/v1', operations: { 'open-app': 'app-settings-open' } };
+  const androidBridged = [
+    ...Object.values(snapshotKinds),
+    contactPicker,
+    reminders,
+    androidClipboard,
+    androidSharing,
+    androidOpenURL,
+    androidBrowser,
+    androidAppSettings,
+  ];
   const reminderLabels = { status: 'Check reminder status', schedule: 'Schedule reminder', cancel: 'Cancel reminder' };
   const calendarLabels = {
     status: 'Check calendar access', add: 'Add calendar event', read: 'Read calendar events',
@@ -62,7 +77,10 @@
       const id = ++snapshotSequence;
       const readyEvent = 'gofastr-android-snapshot-ready';
       const reminderPermission = operation === reminders.operations.schedule;
-      const interactive = reminderPermission || operation === contactPicker.operations['single-phone'];
+      const interactive = reminderPermission ||
+        operation === contactPicker.operations['single-phone'] ||
+        operation === androidSharing.operations.text ||
+        operation === androidBrowser.operations.open;
       let acknowledged = false;
       const pending = { id, serviceId, interactive, started: () => {
         if (acknowledged) return;
@@ -109,22 +127,25 @@
       pending.finish(reply.result);
     } catch (_) {}
   };
-  const snapshotOperations = () => {
+  const snapshotDiscoveryInfo = () => {
     if (snapshotCommitMissing && typeof window.__gofastrAndroidSnapshotDocument === 'string') {
       snapshotDiscovery = undefined;
       snapshotCommitMissing = false;
     }
     return snapshotDiscovery ||= snapshotRequest('capabilities').then(facts => {
       snapshotCommitMissing = !!snapshotChannel && !facts && typeof window.__gofastrAndroidSnapshotDocument !== 'string';
-      const result = {};
-      for (const { capability, operations } of [...Object.values(snapshotKinds), contactPicker, reminders]) {
+      const operations = {};
+      const known = new Set();
+      for (const { capability, operations: catalog } of androidBridged) {
         if (!Array.isArray(facts?.[capability])) continue;
-        const supported = Object.keys(operations).filter(operation => facts[capability].includes(operation));
-        if (supported.length) result[capability] = supported;
+        known.add(capability);
+        const supported = Object.keys(catalog).filter(operation => facts[capability].includes(operation));
+        if (supported.length) operations[capability] = supported;
       }
-      return result;
+      return { operations, known };
     });
   };
+  const snapshotOperations = () => snapshotDiscoveryInfo().then(info => info.operations);
   const scannerCapability = 'scanner/v1';
   const barcodeFormats = new Map(Object.entries({
     qr_code: 'qr', ean_13: 'ean13', upc_a: 'ean13', ean_8: 'ean8', upc_e: 'upce',
@@ -208,14 +229,18 @@
     return facts;
   };
   const negotiate = async () => {
-    const [host, snapshots, scanner] = await Promise.all([discoverHost(), snapshotOperations(), discoverScanner()]);
-    const discoveredOperations = { ...host.operations, ...snapshots };
+    const [host, snapshots, scanner] = await Promise.all([discoverHost(), snapshotDiscoveryInfo(), discoverScanner()]);
+    const discoveredOperations = { ...host.operations, ...snapshots.operations };
     if (scanner) discoveredOperations[scannerCapability] = [...scanner.modes];
     const result = { ...extensionCapabilities(), ...host.capabilities, [scannerCapability]: 'unavailable' };
     for (const { capability } of Object.values(snapshotKinds)) delete result[capability];
-    if (snapshotChannel) result[reminders.capability] = 'unavailable';
+    if (snapshotChannel) {
+      result[reminders.capability] = 'unavailable';
+      for (const capability of snapshots.known) result[capability] = 'unavailable';
+    }
     for (const capability of Object.keys(discoveredOperations)) {
-      result[capability] = host.capabilities[capability] === 'fallback' ? 'fallback' : 'available';
+      result[capability] = Object.hasOwn(snapshots.operations, capability) ? 'available' :
+        (host.capabilities[capability] === 'fallback' ? 'fallback' : 'available');
     }
     return { capabilities: result, operations: discoveredOperations };
   };
@@ -264,7 +289,7 @@
     return discoveredValue;
   })();
   const kindOf = request => {
-    const kinds = ['browser', 'notification', 'share', 'clipboard', 'audio', 'contacts', 'iap', 'calendar', 'location', 'deviceInfo', 'network', 'scan', 'extension'].filter(key => request?.[key] != null);
+    const kinds = ['browser', 'notification', 'share', 'clipboard', 'openURL', 'appSettings', 'audio', 'contacts', 'iap', 'calendar', 'location', 'deviceInfo', 'network', 'scan', 'extension'].filter(key => request?.[key] != null);
     if (kinds.includes('extension') && (typeof request.extension.name !== 'string' || typeof request.extension.payload !== 'string')) throw new Error('Invalid service extension request.');
     for (const kind of kinds) {
       if (Object.hasOwn(snapshotKinds, kind) && (!Object.hasOwn(snapshotKinds[kind].operations, request[kind].operation) ||
@@ -407,6 +432,28 @@
     }
     if (view.kind === 'location' && result.status === 'completed' && !outcome.location) {
       throw new Error('The device host returned an invalid location result.');
+    }
+    if (result.clipboard != null) {
+      if (view.kind !== 'clipboard' || view.request.clipboard?.operation !== 'read' || result.status !== 'completed' ||
+          typeof result.clipboard !== 'object' || Array.isArray(result.clipboard) || typeof result.clipboard.text !== 'string' ||
+          result.clipboard.image != null) {
+        throw new Error('Unexpected clipboard payload.');
+      }
+      outcome.clipboard = { text: result.clipboard.text };
+    }
+    if (view.kind === 'clipboard' && view.request.clipboard?.operation === 'read' && result.status === 'completed' && !outcome.clipboard) {
+      throw new Error('The device host returned an invalid clipboard result.');
+    }
+    if (result.appSettings != null) {
+      if (view.kind !== 'appSettings' || result.status !== 'completed' ||
+          typeof result.appSettings !== 'object' || Array.isArray(result.appSettings) || result.appSettings.handedOff !== true) {
+        throw new Error('Unexpected app settings payload.');
+      }
+      outcome.appSettings = { handedOff: true };
+    }
+    if (view.kind === 'appSettings') {
+      if (outcome.permission) throw new Error('App settings cannot report a permission state.');
+      if (result.status === 'completed' && !outcome.appSettings) throw new Error('The device host returned an invalid app settings result.');
     }
     for (const kind of Object.keys(snapshotKinds)) {
       if (result[kind] != null) {
@@ -829,7 +876,8 @@
     const prefix = 'gfw-service-' + ++sequence;
     const dialog = element('dialog', '', { 'data-gfw-service': kind, 'data-gfw-service-id': serviceId, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': prefix + '-title', 'aria-describedby': prefix + '-status' });
     const snapshot = Object.hasOwn(snapshotKinds, kind) ? snapshotKinds[kind] : null;
-    const heading = element('h2', request[kind].title || snapshot?.label || { extension: 'Device service', browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: 'Copy text', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', calendar: 'Calendar', location: 'Location', scan: 'Scan barcode' }[kind], { id: prefix + '-title', tabindex: '-1' });
+    const clipboardHeading = request.clipboard?.operation === 'read' ? 'Read clipboard' : 'Copy text';
+    const heading = element('h2', request[kind].title || snapshot?.label || { extension: 'Device service', browser: 'Browser', notification: 'Reminder', share: 'Share', clipboard: clipboardHeading, openURL: 'Open link', appSettings: 'App settings', contacts: 'Pick contact', audio: 'Record audio', iap: 'In-app purchases', calendar: 'Calendar', location: 'Location', scan: 'Scan barcode' }[kind], { id: prefix + '-title', tabindex: '-1' });
     const view = { root, request: JSON.parse(JSON.stringify(request)), kind, dialog, heading, opener, respond, serviceId, host: bridge(), downloadURLs: new Set(), chunks: [] };
     window.__gofastr_foreground?.claim(view);
     issued.add(serviceId);
@@ -932,17 +980,19 @@
         const unavailable = 'The in-app browser is unavailable in this renderer. No page was opened.';
         const unsupportedMessage = 'The in-app browser requires a supported native renderer. No page was opened.';
         const nativeHost = view.host;
-        if (!nativeHost) {
+        if (!nativeHost && !snapshotChannel) {
           feedback(view, unavailable);
           button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: unsupportedMessage }));
         } else {
-          const supported = async () => (await discoverHost()).operations['browser/v1']?.includes('open') === true;
+          const supported = async () => (await operations())['browser/v1']?.includes('open') === true;
+          if (snapshotChannel && !nativeHost) view.androidService = true;
           view.host = { perform: async () => {
             if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
             if (current !== view || document.hidden) return { status: 'cancelled' };
-            return nativeHost.perform(view.request, serviceId);
+            if (nativeHost && (await discoverHost()).operations['browser/v1']?.includes('open')) return nativeHost.perform(view.request, serviceId);
+            return snapshotRequest(androidBrowser.operations.open, serviceId);
           } };
-          const knownUnavailable = !!discoveredValue && !discoveredValue.operations['browser/v1']?.includes('open');
+          const knownUnavailable = !!discoveredValue && !snapshotChannel && !discoveredValue.operations['browser/v1']?.includes('open');
           if (knownUnavailable) feedback(view, unavailable);
           const control = button(view, knownUnavailable ? 'Continue' : 'Open browser…', 'data-gfw-service-perform', () => void performHost(view));
           if (!knownUnavailable) {
@@ -953,6 +1003,50 @@
               }
             });
           }
+        }
+      } else if (kind === 'openURL') {
+        const unavailable = 'Opening external web links is unavailable in this renderer. No page was opened.';
+        if (!snapshotChannel) {
+          feedback(view, unavailable);
+          button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: unavailable }));
+        } else {
+          const supported = async () => (await snapshotOperations())[androidOpenURL.capability]?.includes('open') === true;
+          view.androidService = true;
+          view.host = { perform: async () => {
+            if (!await supported()) return { status: 'unsupported', message: unavailable };
+            if (current !== view || document.hidden) return { status: 'cancelled' };
+            return snapshotRequest(androidOpenURL.operations.open, serviceId);
+          } };
+          const control = button(view, 'Open link…', 'data-gfw-service-perform', () => void performHost(view));
+          void supported().then(available => {
+            if (!available && current === view) {
+              feedback(view, unavailable);
+              control.textContent = 'Continue';
+            }
+          });
+        }
+      } else if (kind === 'appSettings') {
+        const operation = request.appSettings?.operation;
+        const unavailable = 'App settings are unavailable in this renderer.';
+        if (!snapshotChannel) {
+          feedback(view, unavailable);
+          button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: unavailable }));
+        } else {
+          const supported = async () => typeof operation === 'string' && Object.hasOwn(androidAppSettings.operations, operation) &&
+            (await snapshotOperations())[androidAppSettings.capability]?.includes(operation) === true;
+          view.androidService = true;
+          view.host = { perform: async () => {
+            if (!await supported()) return { status: 'unsupported', message: unavailable };
+            if (current !== view || document.hidden) return { status: 'cancelled' };
+            return snapshotRequest(androidAppSettings.operations[operation], serviceId);
+          } };
+          const control = button(view, 'Open app settings…', 'data-gfw-service-perform', () => void performHost(view));
+          void supported().then(available => {
+            if (!available && current === view) {
+              feedback(view, unavailable);
+              control.textContent = 'Continue';
+            }
+          });
         }
       } else if (kind === 'notification' && snapshotChannel) {
         const operation = request.notification.operation;
@@ -1019,22 +1113,78 @@
       } else if (kind === 'notification') {
         feedback(view, 'Scheduled reminders are unavailable in a plain browser. No timer or notification was created.');
         button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message: 'Scheduled reminders require a native device host. No reminder was scheduled.' }));
+      } else if (kind === 'clipboard' && snapshotChannel && !view.host) {
+        const rawOp = request.clipboard?.operation;
+        const operation = !rawOp ? 'write' : rawOp;
+        const wireOp = Object.hasOwn(androidClipboard.operations, operation) ? androidClipboard.operations[operation] : '';
+        const unsupportedMessage = wireOp
+          ? 'Clipboard access is unavailable on this device.'
+          : 'Android WebView supports explicit clipboard text reads and writes only.';
+        const supported = async () => !!wireOp && (await snapshotOperations())[androidClipboard.capability]?.includes(operation) === true;
+        view.androidService = true;
+        view.host = { perform: async () => {
+          if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
+          if (current !== view || document.hidden) return { status: 'cancelled' };
+          return snapshotRequest(wireOp, serviceId);
+        } };
+        const label = operation === 'read' ? 'Read clipboard' : operation === 'write' ? 'Copy text' : 'Continue';
+        const control = button(view, label, 'data-gfw-service-perform', () => void performHost(view));
+        if (!wireOp) {
+          feedback(view, unsupportedMessage);
+        } else {
+          void supported().then(available => {
+            if (!available && current === view) {
+              feedback(view, unsupportedMessage);
+              control.textContent = 'Continue';
+            }
+          });
+        }
+      } else if (kind === 'share' && snapshotChannel && !view.host) {
+        const hasFiles = Array.isArray(request.share?.files) && request.share.files.length > 0;
+        const plainTextOnly = !hasFiles && typeof request.share?.text === 'string' && request.share.text.length > 0;
+        const unsupportedMessage = hasFiles
+          ? 'Android WebView supports sharing plain text only.'
+          : 'Text sharing is unavailable on this device.';
+        const supported = async () => plainTextOnly && (await snapshotOperations())[androidSharing.capability]?.includes('text') === true;
+        view.androidService = true;
+        view.host = { perform: async () => {
+          if (!await supported()) return { status: 'unsupported', message: unsupportedMessage };
+          if (current !== view || document.hidden) return { status: 'cancelled' };
+          return snapshotRequest(androidSharing.operations.text, serviceId);
+        } };
+        const control = button(view, plainTextOnly ? 'Share…' : 'Continue', 'data-gfw-service-perform', () => void performHost(view));
+        if (!plainTextOnly) {
+          feedback(view, unsupportedMessage);
+        } else {
+          void supported().then(available => {
+            if (!available && current === view) {
+              feedback(view, unsupportedMessage);
+              control.textContent = 'Continue';
+            }
+          });
+        }
       } else if (kind === 'clipboard') {
-        if (new TextEncoder().encode(request.clipboard.text || '').length > 65536) throw new Error('Clipboard text exceeds 64 KiB.');
-        const text = element('textarea', '', { readonly: '', 'aria-label': 'Text to copy', 'data-gfw-service-text': '' });
-        text.value = request.clipboard.text || '';
-        dialog.append(text);
-        const supported = window.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
-        feedback(view, supported ? 'Press Copy text to write to the clipboard.' : 'Clipboard access is unavailable. Select and copy the text manually.');
-        button(view, supported ? 'Copy text' : 'Continue', 'data-gfw-service-perform', async () => {
-          if (view.started) return;
-          view.started = true;
-          lock(view, true);
-          try {
-            if (supported) await navigator.clipboard.writeText(request.clipboard.text || '');
-            await settle(view, { status: supported ? 'completed' : 'unsupported', message: supported ? 'Text copied.' : 'Automatic clipboard access is unavailable. Manual copying was offered.' });
-          } catch (_) { await settle(view, { status: 'denied', permission: 'clipboard', message: 'Clipboard access was denied. Nothing was copied automatically.' }); }
-        });
+        if (request.clipboard?.operation && request.clipboard.operation !== 'write') {
+          const message = 'This WebView supports explicit clipboard text writes only.';
+          feedback(view, message);
+          button(view, 'Continue', 'data-gfw-service-perform', () => void settle(view, { status: 'unsupported', message }));
+        } else {
+          if (new TextEncoder().encode(request.clipboard.text || '').length > 65536) throw new Error('Clipboard text exceeds 64 KiB.');
+          const text = element('textarea', '', { readonly: '', 'aria-label': 'Text to copy', 'data-gfw-service-text': '' });
+          text.value = request.clipboard.text || '';
+          dialog.append(text);
+          const supported = window.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
+          feedback(view, supported ? 'Press Copy text to write to the clipboard.' : 'Clipboard access is unavailable. Select and copy the text manually.');
+          button(view, supported ? 'Copy text' : 'Continue', 'data-gfw-service-perform', async () => {
+            if (view.started) return;
+            view.started = true;
+            lock(view, true);
+            try {
+              if (supported) await navigator.clipboard.writeText(request.clipboard.text || '');
+              await settle(view, { status: supported ? 'completed' : 'unsupported', message: supported ? 'Text copied.' : 'Automatic clipboard access is unavailable. Manual copying was offered.' });
+            } catch (_) { await settle(view, { status: 'denied', permission: 'clipboard', message: 'Clipboard access was denied. Nothing was copied automatically.' }); }
+          });
+        }
       } else if (kind === 'share') fallbackShare(view);
       else fallbackAudio(view);
     } catch (error) {
