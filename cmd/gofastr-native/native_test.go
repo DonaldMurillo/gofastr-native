@@ -68,7 +68,7 @@ func TestBundledGoNativeRenderer(t *testing.T) {
 		"UserDefaults.standard.set(fieldValues, forKey: draft.key)",
 		"UserDefaults.standard.removeObject(forKey: draft.key)",
 		"current == self.revision", "pendingSearch?.cancel()",
-		"interactivePopGestureRecognizer?.isEnabled = !dirty && !busy",
+		"interactivePopGestureRecognizer?.isEnabled = !preventPop",
 		"baseline = fieldValues", "setBusy(true)", "private var bufferRevision = 0", `send("checkpoint")`, `send("complete"`, `self.screen.route = saved.route`,
 		"button.accessibilityLabel = action.label", `"native.action.\(action.id)"`,
 		`"native.row.\(row.id)"`, `"native.field.\(field.key)"`,
