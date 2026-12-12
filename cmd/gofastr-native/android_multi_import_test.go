@@ -40,7 +40,7 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	}
 	services := string(rawServices)
 	lifecycle := androidJavaSection(t, services, "    void resume(){", "    void stopped(){")
-	lost := androidJavaSection(t, services, "    void ownerLost(", "    void save(")
+	lost := androidJavaSection(t, services, "    void foregroundScreenLost()", "    void save(")
 	dispatch := androidJavaSection(t, services, "    void activityResult(", "        if(code!=activityCode")
 	fixtureSource := strings.Replace(string(fixture), "        // SERVICES_LIFECYCLE", lifecycle+lost+dispatch+"    }", 1)
 	files[filepath.Join("dev", "gofastr", "nativeui", "AndroidMultiImportFixture.java")] = fixtureSource
