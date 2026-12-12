@@ -37,6 +37,14 @@ This repository holds two Go modules, tagged separately:
   callback. Pause closes established sessions and defers newly granted opens
   until the requesting Activity resumes. See
   [USB and serial accessories](docs/usb-accessories.md).
+- Added the compiled `extension/nearby` (`gofastr.nearby/v1`) bounded
+  local-network peer discovery and advertisement service extension with a
+  native Android `NsdManager` (DNS-SD / mDNS) adapter (`GofastrNearby.java` and
+  `NearbyPolicy.java`). Supports foreground-only `discover` (1 to 15 s, up to
+  32 opaque `peer-...` IDs, bounded TXT attributes), `advertise` (opaque
+  `adv-...` registration ID with OS-deduplicated name), and `stop-advertise`,
+  with automatic teardown on pause, stop, owner loss, or disposal. See
+  [nearby peer discovery](docs/nearby-peers.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

@@ -2,11 +2,14 @@ package dev.gofastr.nativeui;
 
 import android.view.View;
 import org.json.JSONObject;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Compiled libraries implement these seams (adapter API 2); the generated
@@ -67,6 +70,44 @@ public final class Extensions {
         default void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
                              Consumer<JSONObject> result) throws Exception {
             perform(host, request, result);
+        }
+    }
+
+    /** A named service that can keep work running for the lifetime of the current screen. */
+    public interface ScopedServiceFactory extends ServiceFactory {
+        void perform(ExtensionHost host, JSONObject request, ForegroundScope scope,
+                     Consumer<JSONObject> result) throws Exception;
+    }
+
+    /** Foreground ownership of one screen. All methods run on main. */
+    public static final class ForegroundScope {
+        private final List<Runnable> listeners = new ArrayList<>();
+        private boolean active = true;
+
+        ForegroundScope() {}
+
+        public boolean isActive() { return active; }
+
+        /** Runs on screen departure or backgrounding. Returns a function that removes the listener. */
+        public Runnable onLost(Runnable listener) {
+            if (!active) {
+                listener.run();
+                return () -> {};
+            }
+            listeners.add(listener);
+            return () -> listeners.remove(listener);
+        }
+
+        void end() {
+            active = false;
+            List<Runnable> pending = new ArrayList<>(listeners);
+            listeners.clear();
+            for (Runnable listener : pending) {
+                try { listener.run(); }
+                catch (RuntimeException error) {
+                    Logger.getLogger("gofastr-native").log(Level.WARNING, "Extension foreground cleanup failed", error);
+                }
+            }
         }
     }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
