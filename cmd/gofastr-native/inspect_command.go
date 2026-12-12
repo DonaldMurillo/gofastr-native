@@ -37,6 +37,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
+	"github.com/DonaldMurillo/gofastr-native/device/storereview"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -104,7 +105,7 @@ func inspectProfiles() []inspectProfile {
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
 	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
 		"table", "grid", "rich-text", "sectioned-list", "list-reorder",
-		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print")
+		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print", "store-review")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
 	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings")
@@ -125,6 +126,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityDeviceInfo):   {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
 			string(nativeui.CapabilityPrint):        {nativeui.PrintPDFOperation},
 			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
+			string(nativeui.CapabilityStoreReview):  {storereview.RequestReview},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},

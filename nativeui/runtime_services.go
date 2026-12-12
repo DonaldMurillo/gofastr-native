@@ -52,7 +52,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
 			return
 		}
-		if session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "uikit") ||
+			session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "Store review is unavailable in this window.")
 			return
 		}

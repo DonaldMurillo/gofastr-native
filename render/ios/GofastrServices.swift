@@ -103,12 +103,13 @@ struct MobileServiceRequest: Codable {
     let commit: Bool?
     var scan: MobileScanRequest? = nil
     var ar: MobileARRequest? = nil
+    var storeReview: MobileStoreReviewRequest? = nil
     /// A service extension operation. The key is "extension" on the wire.
     var `extension`: MobileServiceExtensionOperation? = nil
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -135,6 +136,7 @@ struct MobileServiceRequest: Codable {
         try refresh?.validate()
         try push?.validate()
         try iap?.validate()
+        try storeReview?.validate()
         try `extension`?.validate()
     }
 }
@@ -502,6 +504,7 @@ struct MobileServiceResult: Codable {
     var iap: MobileIAPResult?
     var network: MobileNetworkResult?
     var deviceInfo: MobileDeviceInfoResult?
+    var storeReview: MobileStoreReviewResult?
     var transcript: String?
     /// A completed service extension's JSON result, sent as "extension".
     var extensionResult: String?
@@ -534,6 +537,7 @@ struct MobileServiceResult: Codable {
             if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
             if let clipboard, let encoded = clipboard.wire { value["clipboard"] = encoded }
+            if let storeReview { value["storeReview"] = ["handedOff": storeReview.handedOff] }
         }
         return value
     }
