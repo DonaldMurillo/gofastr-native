@@ -44,11 +44,29 @@ It does not require the unrelated `files/v1` capability to acquire a photo.
 
 ## Capabilities, permission, and settlement
 
-- `photos/v1` describes library selection; `camera/v1` describes capture.
-  Their availability is independent. A camera-less simulator can select a
-  library photo without pretending it can capture one.
+- `photos/v1` covers photo-library operations: library selection
+  (`photos.PickLibrary` / `"library"`) and explicit saving (`photos.Save` /
+  `"save"`). `camera/v1` describes capture independently. A camera-less
+  simulator can select a library photo without pretending it can capture one.
   UIKit simulator builds explicitly disable capture, even if the simulated
   platform advertises camera availability.
+- When a renderer advertises `operations["photos/v1"]` (for example, base
+  native Android 10+ advertises `["save"]` without the compiled photo
+  extension, and `["library", "save"]` with `extension/photos`), Go refuses
+  photo-library selection (`FileRequest.Photo` or `extension/photos` library
+  requests) up front with `unsupported` unless `photos.PickLibrary`
+  (`"library"`) is listed. Renderers that advertise `photos/v1` without an
+  operations list (such as UIKit and WebView) continue to admit library
+  selection for backward compatibility. Check
+  `contract.OperationSupport(nativeui.CapabilityPhotos, photos.PickLibrary)`
+  when `len(contract.Operations[nativeui.CapabilityPhotos]) > 0` (and
+  `contract.Capabilities[nativeui.CapabilityPhotos]` otherwise) before offering
+  a **Choose photo** action. Note that `Requirement{Capability:
+  nativeui.CapabilityPhotos}` checks only capability presence (`available`),
+  not a specific operation; on base Android 10+ (and in `inspect`'s synthetic
+  `android` profile), `photos/v1` is `available` with operations `["save"]`,
+  so saving is available while library selection requires the compiled photo
+  extension.
 - A capability is not a permission grant. Camera authorization is checked and,
   if needed, requested only after the user invokes capture. There is no prompt
   at startup. The library picker does not request broad photo-library access.
@@ -93,6 +111,50 @@ It does not require the unrelated `files/v1` capability to acquire a photo.
 - No video, audio, live camera stream, batch selection, original/RAW retention,
   image editing/cropping UI, inline rich-text image placement, or background capture
   is supplied by this slice. Large media needs a separate handle/stream design.
+
+## Saving to the photo library
+
+Renderers that support explicit photo-library writes advertise `photos.Save`
+(`"save"`) under `nativeui.CapabilityPhotos` (`photos/v1`). Check
+`contract.OperationSupport(nativeui.CapabilityPhotos, photos.Save)` for
+`nativeui.SupportAvailable` before offering a save action. Renderers that do not
+advertise `save` (UIKit, WebView, desktop renderers, and Android API 28 or
+older) refuse the request with `unsupported`.
+
+Return a `nativeui.ServiceRequest` with `SavePhoto` from an explicit,
+non-committing screen action and register its ID in the route's `Services` map:
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "save-photo",
+    SavePhoto: &photos.SaveRequest{
+        Name:      "export.jpg",
+        MediaType: "image/jpeg",
+        Data:      jpegBytes,
+    },
+}}, nil
+```
+
+- `SaveRequest` accepts one app-owned JPEG (`image/jpeg`, `.jpg`/`.jpeg`) or
+  PNG (`image/png`, `.png`) image of at most **1 MiB** (`files.MaxBytes`) and
+  **2048 pixels on either edge** (`photos.MaxDimension`), with a plain filename
+  (no path separators, traversal sequences, colons, NUL bytes, or control
+  characters). Go verifies decoded bounds and performs a full JPEG or PNG
+  decode before admitting the transfer; arbitrary file paths and non-image
+  bytes are rejected.
+- Admission requires an explicit, non-committing screen action (`!Action.Commit`)
+  that preserves the current screen and editor draft. Service, file, and
+  presentation continuations cannot initiate a photo-library save
+  (`invalid_request`).
+- A completed outcome carries a typed `photos.SaveResult{Saved: true}`
+  confirming only that the OS media store accepted the item. No filesystem path
+  or gallery URI is returned to Go, and raw image bytes are never retained on
+  settled action records or echoed in traces or settlement errors.
+- On native Android 10+ (API 29+), the renderer writes atomically through
+  scoped `MediaStore` (`IS_PENDING = 1` -> stream -> `IS_PENDING = 0`) off the
+  UI thread without requesting broad storage permission, and deletes the
+  pending entry on any write, publish, cancellation, or teardown failure. See
+  [Android photo-library save](android.md#saving-to-the-photo-library).
 
 ## Packaging
 

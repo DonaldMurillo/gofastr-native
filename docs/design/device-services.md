@@ -154,11 +154,13 @@ when the renderer advertises it.
 
 ### Reading and copying clipboard images
 
-AppKit, Win32, and Windows GPU advertise `read-image` and `write-image` for
-`clipboard/v1` (Windows when it can register the Windows PNG format). Check
-each operation with `contract.OperationSupport` from
+AppKit, Win32, Windows GPU, and native Android advertise `read-image` and `write-image`
+for `clipboard/v1` when clipboard support is available (on Windows, when the
+host can register the `PNG` format; on Android, when `ClipboardManager` is
+available). Check each operation with `contract.OperationSupport` from
 `nativeui.RendererContract(ctx)`. The runtime refuses either image operation
-before admission if the renderer has not advertised it.
+before admission if the renderer has not advertised it, and omits raw image
+bytes from pre-admission action replies and settled replay state.
 
 Use `sharing.Clipboard{Operation: sharing.ClipboardReadImage}` in a service
 request returned from a user-chosen action. A successful read delivers
@@ -187,11 +189,26 @@ bitmap, DIB, file or text formats returns `unsupported`. On AppKit,
 the 1 MiB bound, and a pasteboard holding only TIFF, JPEG, file URLs, text, or
 no items returns `unsupported`.
 
-The action runs on the originating window's thread while its window or
+On Windows and AppKit, the action runs on the originating window's thread while its window or
 sheet is in the foreground. A background window returns `denied`, and
 a missing owner returns `unsupported` on Windows or `cancelled` on AppKit.
 Clipboard contention, unreadable memory and invalid or oversized images return
-`failed`. Recovery uses the observed outcome and current draft without
+`failed`.
+
+On native Android, both `read-image` and `write-image` require an explicit
+action from the current, resumed screen in a focused window. Losing focus or
+ownership cancels the operation (`cancelled`). A queued read checks ownership
+before querying the provider and again before opening its stream. The main
+thread checks ownership before delivering image bytes or setting the clipboard.
+Writes validate the PNG before staging a read-only `content://` URI through
+`TransferProvider` and clean up the previous staged file on overwrite, text
+write/clear or disposal.
+Reads accept one `content://` image item: valid bounded static PNGs pass
+through, bounded static JPEG and WebP images transcode to a bounded PNG, empty
+or non-image or animated clipboards return `unsupported`, corrupt or oversized
+images return `failed`, and OS security refusals return `denied`.
+
+Recovery uses the observed outcome and current draft without
 reopening the clipboard. The runtime keeps binary image bytes out of raw action
 replies, traces, errors, and retained post-settlement replay state; keep image
 bytes out of status messages, diagnostic logs and automatic saves.

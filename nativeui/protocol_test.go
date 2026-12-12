@@ -113,6 +113,7 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		CapabilityStatusBar,
 		CapabilityStoreReview,
 		CapabilityTextToSpeech,
+		CapabilityVideo,
 		CapabilityWidgets,
 	} {
 		if !knownCapability(capability) {

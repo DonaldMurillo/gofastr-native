@@ -5,6 +5,7 @@ package nativeui
 import (
 	"context"
 
+	"github.com/DonaldMurillo/gofastr-native/device/video"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -22,6 +23,7 @@ type Screen struct {
 	Text        string                `json:"text,omitempty"`
 	RichText    RichText              `json:"richText,omitempty"`
 	Progress    *Progress             `json:"progress,omitempty"`
+	Video       *video.Player         `json:"video,omitempty"`
 	FilePreview *FilePreview          `json:"filePreview,omitempty"`
 	Images      []Image               `json:"images,omitempty"`
 	Attachments []Attachment          `json:"attachments,omitempty"`

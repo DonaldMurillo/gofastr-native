@@ -374,6 +374,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = runtime.fail(ctx, err)
 		} else if err := connection.contract.Check(screen.Requires); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
+		} else if err := checkScreenOperations(connection.contract, screen); err != nil {
+			reply.Error = commandFailure("unsupported", err.Error())
 		} else if command.Kind == "render-screen" {
 			// A refresh can discover a new editor without opening it or
 			// exposing its fields before the renderer navigates.
@@ -383,7 +385,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				reply.Screen = &screen
 			}
 		} else {
-			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Images: screen.Images, Attachments: screen.Attachments,
+			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Video: screen.Video, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}
 		}
 		return reply
@@ -474,6 +476,11 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	}
 	if err := contract.Check(screen.Requires); err != nil {
 		runtime.noteRefused(ctx, contract, screen.Requires)
+		reply.Error = commandFailure("unsupported", err.Error())
+		return reply
+	}
+	if err := checkScreenOperations(contract, screen); err != nil {
+		runtime.noteRefusedCapability(ctx, CapabilityVideo)
 		reply.Error = commandFailure("unsupported", err.Error())
 		return reply
 	}
@@ -689,12 +696,12 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	return reply
 }
 
-// Give the host the print document, orientation request, clipboard image or
-// AppKit share only after complete admits it.
+// Give the host the print document, photo save payload, orientation request,
+// AppKit share or clipboard image only after complete admits it.
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
-	if request != nil && (request.Print != nil || request.Orientation != nil ||
-		request.Clipboard != nil && request.Clipboard.Image != nil ||
-		renderer == "appkit" && request.Share != nil) {
+	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil ||
+		renderer == "appkit" && request.Share != nil ||
+		request.Clipboard != nil && request.Clipboard.Image != nil) {
 		return nil
 	}
 	return cloneService(request)

@@ -12,6 +12,76 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android 10+ (API 29+) screens can save one bounded JPEG or PNG image
+  (at most 1 MiB and 2048 pixels per edge) into the device photo library
+  through `photos/v1` operation `save` (`device/photos.SaveRequest` and
+  `nativeui.ServiceRequest.SavePhoto`), using scoped `MediaStore` with
+  `IS_PENDING` and no broad storage permission. When a renderer lists
+  operations under `photos/v1`, photo-library selection (`FileRequest.Photo`
+  or `extension/photos`) also requires the `library` operation. See
+  [saving to the photo library](docs/photos-services.md#saving-to-the-photo-library)
+  and [Android photo-library save](docs/android.md#saving-to-the-photo-library).
+- Native Android renders shared sortable tables (`table/v1`, `nativeui.Screen.Table`)
+  with sortable column headers, local text and signed 64-bit integer sorting,
+  single-row selection bound to screen actions, destination navigation, horizontal
+  scrolling for wide tables, and empty-state rendering while preserving sort order,
+  selection, scroll position, and focus across refreshes. See
+  [sortable tables on Android](docs/android.md#sortable-tables).
+- Native Android renders shared collection grids (`grid/v1`, `List.Grid`) with
+  responsive column counts, single/multi selection, tile activation, empty
+  states, and focus/selection preservation across refreshes and width reflows.
+  See [collection grids](docs/android.md#collection-grids).
+- Foreground video playback (`device/video`, `video/v1`) adds `Screen.Video`
+  with `play-local`, `play-stream`, and `seek` operations, strict local-path
+  and HTTPS-stream validation, and a native Android `VideoPlayer` adapter with
+  transient audio focus, TalkBack descriptions, and deterministic fenced
+  release. See [foreground video playback](docs/video.md).
+- Native Android advertises `rich-text/v1` and renders read-only `Screen.RichText`
+  literal spans with optional bold emphasis in a selectable `TextView` that
+  updates in place on refresh. See the
+  [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
+- Native Android renders the shared form and status controls:
+  `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and `progress/v1`.
+  Numeric fields select signed or decimal keyboard input from field bounds.
+  Secure text fields mask accessibility text even during visual reveal, re-mask
+  on pause or navigation, and keep values out of drafts and checkpoints.
+  Sliders move one bounded step per arrow key press. Screen progress displays
+  a horizontal determinate indicator.
+  See [form and status controls](docs/android.md#form-and-status-controls).
+- Native Android advertises `sectioned-list/v1` and `list-reorder/v1`.
+  Sectioned lists group rows under declared headers in order, omit empty
+  sections, mark headers as accessibility headings on API 28+ (with a safe
+  no-op on API 24–27), and preserve row selection and focus by stable ID while
+  pruning removed or disabled IDs. Reorderable lists expose accessible
+  **Move up** and **Move down** buttons with boundary and disabled-neighbor
+  disabling, busy/navigation/modal gating, and focus return on the moved row.
+  See [sectioned lists](docs/design/component-contracts.md#sectioned-lists),
+  [list reordering](docs/design/component-contracts.md#list-reordering), and
+  [native Android](docs/android.md#renderer-and-services).
+- Native Android supports opaque persistent document bookmarks under `files/v1`
+  (`bookmarks`, requiring `stream`) using Storage Access Framework read-only
+  persistable URI grants (`PickBookmark`, `ReopenBookmark`, `ListBookmarks`, and
+  `ForgetBookmark`). Bookmarked documents reopen as bounded streamed snapshots
+  across app restarts with explicit `revoked` and `expired` grant reporting,
+  capped at 32 entries without exposing raw `content://` URIs to Go. See
+  [persistent document bookmarks](docs/files-services.md#persistent-document-bookmarks).
+- Native Android advertises `multi-import` alongside `stream` under `files/v1`
+  when Storage Access Framework document selection is available, allowing
+  `FileRequest.MultiPick` to stream multiple selected files in picker order
+  with bounded per-file and combined byte limits. See
+  [import multiple files](docs/files-services.md#import-multiple-files).
+- Native Android now supports bounded PDF attachment previews (`pdf-preview/v1`)
+  and system PDF printing (`print/v1`, operation `pdf`). PDF previews require
+  explicit user activation (**Preview PDF**), keep at most one preview open per
+  activity at a time, enforce the shared Go bounds (1 MiB, `%PDF-`, `/Encrypt`
+  refusal, 1–1,000 pages, 16,384 pt source edge, 2,048 px render edge), and use
+  a 10-second UI deadline. Each activity waits for a retired native render to
+  release its resources before starting the next preview. System PDF printing
+  requires an explicit foreground screen action, validates the 1 MiB and 64-page
+  limits before presenting Android's `PrintManager`, and handles spooler retries
+  with worker writes from a private cache file. See
+  [Android PDF previews and printing](docs/android.md#pdf-previews-and-printing)
+  and [file services](docs/files-services.md#pdf-previews-on-android).
 - The macOS GPU renderer (`render/desktop`) advertises `clipboard/v1` (`read`
   and `write`, including clearing with empty text) and `open-url/v1` (`open`)
   for explicit screen actions. Foreground operations use the system
@@ -353,8 +423,13 @@ This repository holds two Go modules, tagged separately:
   row focus and selection when sections reorder. The Gallery's **Sectioned
   list** shows how a row action can move a task between sections.
 - Native Android supports explicit plain-text clipboard reads up to 64 KiB
-  from a focused screen. Gallery's **Device → Clipboard** demonstrates the
-  typed result. See [Android clipboard access](docs/android.md#clipboard).
+  and bounded PNG image clipboard reads and writes (`read-image` and
+  `write-image` under `clipboard/v1`, up to 1 MiB and 2048 pixels per side)
+  from a focused screen. Image writes stage a private `content://` URI through
+  `TransferProvider`; image reads validate PNG bytes directly or transcode
+  bounded static JPEG and WebP images to PNG. Gallery's **Device → Clipboard**
+  demonstrates the typed text result. See
+  [Android clipboard access](docs/android.md#clipboard).
 - Native Android screens can request portrait, landscape, or restoration of the
   previous [app orientation preference](docs/android.md#app-orientation).
 - Native Android screens can set light or dark status-bar icons and restore

@@ -26,6 +26,7 @@ public final class MainActivity extends GofastrActivity {
                     }
                     public void writeImport(String id, byte[] bytes, int count) throws Exception { Streambind.writeImport(id, bytes, count); }
                     public void finishImport(String id) throws Exception { Streambind.finishImport(id); }
+                    public void finishMultiImport(String id) throws Exception { Streambind.finishMultiImport(id); }
                     public int readExport(String id, byte[] bytes) throws Exception { return (int) Streambind.readExport(id, bytes); }
                     public void cancel(String id) { Streambind.cancel(id); }
                     public void release(String id) { Streambind.release(id); }

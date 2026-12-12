@@ -13,6 +13,8 @@ import android.graphics.drawable.RippleDrawable;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.CheckBox;
+import android.widget.ProgressBar;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.util.Map;
@@ -61,6 +63,13 @@ final class Appearance {
         if (view instanceof Switch) {
             ((Switch) view).setThumbTintList(checked);
             ((Switch) view).setTrackTintList(checked.withAlpha(80));
+        }
+        if (view instanceof SeekBar) {
+            ColorStateList tint = ColorStateList.valueOf(host.accent());
+            ((SeekBar) view).setThumbTintList(tint);
+            ((SeekBar) view).setProgressTintList(tint);
+        } else if (view instanceof ProgressBar) {
+            ((ProgressBar) view).setProgressTintList(ColorStateList.valueOf(host.accent()));
         }
         switch (tone) {
             case SURFACE: case INPUT:
