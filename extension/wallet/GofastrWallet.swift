@@ -147,7 +147,9 @@ struct WalletRequest {
 // Foundation accepts trailing commas. Check the original UTF-8 bytes outside
 // strings before asking Foundation to validate the complete object grammar.
 private func validWalletToken(_ data: Data) -> Bool {
-    guard data.count <= 32_768, let raw = String(data: data, encoding: .utf8) else { return false }
+    // Some Foundation versions strip a leading BOM when decoding UTF-8.
+    guard data.count <= 32_768, !data.starts(with: [0xEF, 0xBB, 0xBF]),
+          let raw = String(data: data, encoding: .utf8) else { return false }
     var quoted = false
     var escaped = false
     var previous: Unicode.Scalar?
