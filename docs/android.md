@@ -68,7 +68,11 @@ independent one-shot or periodic Go handlers. Declare their names with
   once, followed by read-only completion. Uncertain writes are not replayed.
 - Files use Android's Storage Access Framework. Only the selected URI is read.
   Small documents stay within 1 MiB. [Streamed files](files-services.md#stream-a-file)
-  use bounded binary chunks with a separate application-set import limit.
+  use bounded binary chunks with a separate application-set import limit, and
+  [multi-file import](files-services.md#import-multiple-files) advertises
+  `multi-import` under `files/v1` when `ACTION_OPEN_DOCUMENT` resolves to stream
+  multiple selected files sequentially in picker order with per-file and
+  combined byte limits.
   [Persistent document bookmarks](#document-bookmarks) (`files/v1` `bookmarks`)
   retain read-only persistable URI grants behind opaque IDs so a document can be
   reopened after an app restart with explicit revocation and expiry reporting.

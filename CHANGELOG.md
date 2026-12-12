@@ -65,6 +65,11 @@ This repository holds two Go modules, tagged separately:
   across app restarts with explicit `revoked` and `expired` grant reporting,
   capped at 32 entries without exposing raw `content://` URIs to Go. See
   [persistent document bookmarks](docs/files-services.md#persistent-document-bookmarks).
+- Native Android advertises `multi-import` alongside `stream` under `files/v1`
+  when Storage Access Framework document selection is available, allowing
+  `FileRequest.MultiPick` to stream multiple selected files in picker order
+  with bounded per-file and combined byte limits. See
+  [import multiple files](docs/files-services.md#import-multiple-files).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

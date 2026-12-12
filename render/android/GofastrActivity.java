@@ -249,6 +249,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     fileOps.add("stream");
                     if (services.supportsDocumentScan()) fileOps.add("scan-document");
                     if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);
+                    if (services.supportsMultiImport()) fileOps.add(MultiImport.OPERATION);
                     operations.put("files/v1", fileOps);
                 }
                 JSONObject reply = connect(caps, operations);
@@ -360,6 +361,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     private boolean orientationForeground(Frame frame) {
         return frame == current && foreground && (android.os.Build.VERSION.SDK_INT < 29 || topResumed);
+    }
+
+    boolean ownsForegroundFileTask(Object owner) {
+        return foreground && !destroyed && !isFinishing() && current != null && current == owner && !current.retired;
     }
 
     String requestOrientation(String operation, long lease) {
@@ -506,7 +511,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject advertised = new JSONObject(capabilities);
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
-        boolean droppedBookmarks = false;
+        List<String> fileOps = operations.get("files/v1");
         try {
             for (;;) {
                 JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
@@ -514,10 +519,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (error == null) return result;
                 String message = error.optString("message");
                 // Older Go runtimes reject unknown capabilities before opening a connection.
-                if (!droppedBookmarks && "nativeui: invalid operation for capability \"files/v1\"".equals(message) &&
-                        omitBookmarks(hello, operations)) {
-                    droppedBookmarks = true;
-                    continue;
+                if (fileOps != null) {
+                    boolean invalid = "nativeui: invalid operation for capability \"files/v1\"".equals(message)
+                            || "nativeui: invalid operations for capability \"files/v1\"".equals(message);
+                    if (invalid && fileOps.contains("bookmarks")) {
+                        fileOps = omitFileOperation(hello, fileOps, "bookmarks");
+                        continue;
+                    }
+                    if ((invalid || "nativeui: multi-file import requires streamed files".equals(message))
+                            && fileOps.contains("multi-import")) {
+                        fileOps = omitFileOperation(hello, fileOps, "multi-import");
+                        continue;
+                    }
                 }
                 if ("nativeui: invalid capability \"motion/v1\"".equals(message) && advertised.has(MotionSensors.CAPABILITY)) {
                     omitMotion(hello);
@@ -560,7 +573,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
-                    if (!droppedBookmarks && omitBookmarks(hello, operations)) droppedBookmarks = true;
+                    fileOps = omitFileOperation(hello, fileOps, "bookmarks");
+                    fileOps = omitFileOperation(hello, fileOps, "multi-import");
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -600,15 +614,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         hello.getJSONObject("operations").remove(capability);
         return hello.getJSONObject("capabilities").remove(capability) != null;
     }
-    private static boolean omitBookmarks(JSONObject hello, Map<String,List<String>> operations) throws Exception {
-        List<String> fileOps = operations.get("files/v1");
-        if (fileOps == null || !fileOps.contains("bookmarks")) return false;
-        List<String> kept = new ArrayList<>();
-        for (String op : fileOps) {
-            if (!"bookmarks".equals(op)) kept.add(op);
-        }
-        hello.getJSONObject("operations").put("files/v1", new JSONArray(kept));
-        return true;
+    private static List<String> omitFileOperation(JSONObject hello, List<String> fileOps, String operation) throws Exception {
+        if (fileOps == null || !fileOps.contains(operation)) return fileOps;
+        List<String> kept = new ArrayList<>(fileOps);
+        kept.remove(operation);
+        if (kept.isEmpty()) hello.getJSONObject("operations").remove("files/v1");
+        else hello.getJSONObject("operations").put("files/v1", new JSONArray(kept));
+        return kept;
     }
     private static void omitMotion(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
@@ -1025,6 +1037,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             settleService(f,reply.optString("serviceId"),ClipboardAccess.cancelled(service));
             return;
         }
+        JSONObject files = response.optJSONObject("files");
+        if (!foreground && files != null && files.has("multiPick")) {
+            String id = reply.optString("fileId");
+            services.files(id, files, false, null, result -> mutate(f, "file-result", JSON.object("fileId", id, "fileResult", result), null, null, null));
+            return;
+        }
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
@@ -1047,7 +1065,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         boolean admittedAction = f==current && actionGeneration==foregroundGeneration;
         if(response.has("files")) {
             String id=reply.optString("fileId");
-            services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,null,null));
+            services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,
+                result -> mutate(f,"file-result",JSON.object("fileId",id,"fileResult",result),null,
+                    ()->services.fileSettled(id),()->services.fileSettled(id)));
         }
         if(service!=null) {
             JSONObject brightness = service.optJSONObject("brightness");

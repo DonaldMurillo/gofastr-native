@@ -160,7 +160,6 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if len(bookmarkOp) != 2 || !strings.Contains(activity, `fileOps.add("stream");`) || !strings.Contains(activity, `if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);`) {
 		t.Fatal("could not find the Android files/v1 bookmarks operation declaration")
 	}
-	androidFilesOps := []string{"stream", bookmarkOp[1]}
 	var providerOps []string
 	for _, match := range quoted.FindAllStringSubmatch(androidCalendar[1], -1) {
 		providerOps = append(providerOps, match[1])
@@ -168,6 +167,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if want := []string{"edit", "status", "read", "calendars", "add", "update", "delete"}; !slices.Equal(providerOps, want) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
 	}
+	multiImportSource := read("render/android/MultiImport.java")
+	fileStreamOp := regexp.MustCompile(`\bSTREAM_OPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
+	fileMultiOp := regexp.MustCompile(`\bOPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
+	if len(fileStreamOp) != 2 || len(fileMultiOp) != 2 ||
+		!strings.Contains(activity, `if (services.supportsMultiImport()) fileOps.add(MultiImport.OPERATION);`) ||
+		!strings.Contains(activity, `operations.put("files/v1", fileOps)`) {
+		t.Fatal("could not find the Android files operation declaration")
+	}
+	androidFilesOps := []string{fileStreamOp[1], bookmarkOp[1], fileMultiOp[1]}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
 	maps.Copy(webview, dictionaryFacts(block(read("render/webview/services.js"), "const fallbackCapabilities =", "const serviceDefinitions =")))

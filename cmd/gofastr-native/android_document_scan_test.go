@@ -238,9 +238,13 @@ public class DocumentScanHostChecks {
             void startActivityForResult(Intent i, int c) {}
         }
         static class Base64 { static final int DEFAULT = 0; static byte[] decode(String s, int f) { return new byte[0]; } }
+        static class MultiImport {
+            void start(String id, JSONObject pick, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
+        }
         static final int EXPORT = 402;
         final DocumentBookmarks bookmarks = new DocumentBookmarks();
         final DocumentScan documentScan = new DocumentScan();
+        final MultiImport multiImport = new MultiImport();
         final Host host = new Host();
         boolean foreground = true;
         boolean fileTask;
