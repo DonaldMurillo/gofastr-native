@@ -363,6 +363,7 @@ class StoreReviewHelloChecks {
     static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static class NfcReader { static final String CAPABILITY = "nfc/v1"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }

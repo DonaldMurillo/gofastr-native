@@ -47,6 +47,19 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
 		return
 	}
+	if passkey := definition.Passkey; passkey != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			record.response.Service = nil
+			reply.Error = commandFailure("invalid_request", "Passkey requests require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityPasskeys, string(passkey.Operation)) != SupportAvailable {
+			record.response.Service = nil
+			reply.Error = commandFailure("unsupported", "Passkeys are unavailable in this window.")
+			return
+		}
+	}
 	if review := definition.StoreReview; review != nil {
 		if record.resolves != "" || record.dropRevision != nil {
 			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
@@ -169,15 +182,24 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("pending", "This service source is no longer available.")
 		return
 	}
 	values, err := continuationValues(session, record.sourceAction, record.inputValues, command.Values)
 	if err != nil {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = runtime.fail(ctx, err)
 		return
 	}
 	if !maps.Equal(values, record.inputValues) {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("conflict", "Service inputs changed before admission. Choose the action again.")
 		return
 	}
@@ -188,16 +210,25 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.mu.Lock()
 	session.active = false
 	if err != nil {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = runtime.fail(ctx, err)
 		return
 	}
 	if command.Revision != session.revision || session.closed || !runtime.ownsDraft(session) {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("stale", "The service source changed before admission.")
 		return
 	}
 	runtime.presentationMu.Lock()
 	defer runtime.presentationMu.Unlock()
 	if runtime.presentationOwners[session.connection] != "" {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("pending", "Another task is already presented in this app window.")
 		return
 	}
@@ -212,8 +243,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
-		// The active task owns the document bytes until it settles.
+	if definition.Print != nil || definition.Passkey != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
+		// The active task owns the sensitive request or document bytes until it settles.
 		record.response.Service = nil
 	}
 }
@@ -254,6 +285,12 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			return reply
 		}
 	}
+	if content := command.ServiceResult.Passkey; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
 	encoded, _ := json.Marshal(struct {
 		ServiceID string
 		Revision  uint64
@@ -268,7 +305,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			reply.Error = commandFailure("pending", "This service result is already running.")
 		} else {
 			response := previous.response
-			response.Service = cloneService(response.Service)
+			response.Service = actionService(response.Service, session.contract.Renderer)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -360,6 +397,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		runtime.mutations.Unlock()
 	}
 	session.mu.Lock()
+	if definition.Passkey != nil && session.service == pending {
+		pending.definition.Passkey = nil
+	}
 	session.active, record.finished, record.response = false, true, response
 	if err == nil && response.Saved != nil && session.editor != nil {
 		begin := session.editor.Begin(editorValues(screen, pending.values))
@@ -381,7 +421,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		return reply
 	}
 	result := record.response
-	result.Service = cloneService(result.Service)
+	result.Service = actionService(result.Service, session.contract.Renderer)
 	reply.Response, reply.Error, reply.Editor = &result, record.failure, runtime.editorState(session)
 	return reply
 }

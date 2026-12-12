@@ -12,6 +12,13 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Shared `device/passkeys` contract (`passkeys/v1`, operations `create` and
+  `sign-in`) and opt-in native Android 14+ `android.credentials.CredentialManager`
+  adapter enabled with `--android-passkeys-rp-id`. Challenges and WebAuthn
+  verification stay with the Go app, Java enforces the build-time relying party
+  ID(s), requests require an explicit non-committing screen action, and
+  sensitive request and response payloads are stripped from traces, error
+  messages, and post-settlement replay records. See [passkeys](docs/passkeys.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

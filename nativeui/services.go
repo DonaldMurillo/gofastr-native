@@ -28,6 +28,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
+	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -76,6 +77,7 @@ type ServiceRequest struct {
 	OCR            *ocr.Request            `json:"ocr,omitempty"`
 	AR             *ar.Request             `json:"ar,omitempty"`
 	Authentication *authentication.Request `json:"authentication,omitempty"`
+	Passkey        *passkeys.Request       `json:"passkey,omitempty"`
 	Refresh        *refresh.Request        `json:"refresh,omitempty"`
 	BackgroundJob  *jobs.Request           `json:"backgroundJob,omitempty"`
 	IAP            *iap.Request            `json:"iap,omitempty"`
@@ -110,6 +112,7 @@ type ServiceResult struct {
 	OCR            *ocr.Result            `json:"ocr,omitempty"`
 	AR             *ar.Result             `json:"ar,omitempty"`
 	Authentication *authentication.Result `json:"authentication,omitempty"`
+	Passkey        *passkeys.Result       `json:"passkey,omitempty"`
 	Refresh        *refresh.State         `json:"refresh,omitempty"`
 	BackgroundJob  *jobs.State            `json:"backgroundJob,omitempty"`
 	IAP            *iap.Result            `json:"iap,omitempty"`
@@ -131,7 +134,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -202,6 +205,11 @@ func (request ServiceRequest) Validate() error {
 		return request.Location.Validate()
 	case request.Authentication != nil:
 		return request.Authentication.Validate()
+	case request.Passkey != nil:
+		if request.Commit {
+			return errors.New("nativeui: passkey requests cannot commit editor state")
+		}
+		return request.Passkey.Validate()
 	case request.Refresh != nil:
 		return request.Refresh.Validate()
 	case request.BackgroundJob != nil:
@@ -298,6 +306,8 @@ func (request ServiceRequest) capability() Capability {
 			return CapabilitySignInWithApple
 		}
 		return CapabilityOAuthWebLogin
+	case request.Passkey != nil:
+		return CapabilityPasskeys
 	case request.Refresh != nil:
 		return CapabilityBackgroundRefresh
 	case request.BackgroundJob != nil:
@@ -326,6 +336,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if request.Brightness != nil && outcome.Permission != "" {
 		return errors.New("nativeui: window brightness has no permission result")
+	}
+	if request.Passkey != nil && outcome.Permission != "" {
+		return errors.New("nativeui: passkey outcomes cannot report permission")
 	}
 	if request.StoreReview != nil && outcome.Permission != "" {
 		return errors.New("nativeui: store review outcomes cannot report permission")
@@ -391,10 +404,10 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.Push != nil && outcome.Status != EffectCompleted {
 		return errors.New("nativeui: unsuccessful service cannot return device content")
 	}
-	if (outcome.Calendar != nil && request.Calendar == nil) || (outcome.Contacts != nil && request.Contacts == nil) || (outcome.IncomingShare != nil && request.IncomingShare == nil) || (outcome.SecureStorage != nil && request.SecureStorage == nil) || (outcome.Widget != nil && request.Widget == nil) || (outcome.Authentication != nil && request.Authentication == nil) || (outcome.Refresh != nil && request.Refresh == nil) || (outcome.IAP != nil && request.IAP == nil) {
+	if (outcome.Calendar != nil && request.Calendar == nil) || (outcome.Contacts != nil && request.Contacts == nil) || (outcome.IncomingShare != nil && request.IncomingShare == nil) || (outcome.SecureStorage != nil && request.SecureStorage == nil) || (outcome.Widget != nil && request.Widget == nil) || (outcome.Authentication != nil && request.Authentication == nil) || (outcome.Passkey != nil && request.Passkey == nil) || (outcome.Refresh != nil && request.Refresh == nil) || (outcome.IAP != nil && request.IAP == nil) {
 		return errors.New("nativeui: service result contains unrelated device content")
 	}
-	if outcome.Status != EffectCompleted && (outcome.Contacts != nil || outcome.IncomingShare != nil || outcome.SecureStorage != nil || outcome.Widget != nil || outcome.Authentication != nil || outcome.Calendar != nil || outcome.Refresh != nil || outcome.IAP != nil) {
+	if outcome.Status != EffectCompleted && (outcome.Contacts != nil || outcome.IncomingShare != nil || outcome.SecureStorage != nil || outcome.Widget != nil || outcome.Authentication != nil || outcome.Passkey != nil || outcome.Calendar != nil || outcome.Refresh != nil || outcome.IAP != nil) {
 		return errors.New("nativeui: unsuccessful service cannot return device content")
 	}
 	for _, text := range []string{outcome.Message, outcome.Permission, outcome.Identifier} {
@@ -537,6 +550,11 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 		}
 		if request.Authentication != nil {
 			if err := request.Authentication.Accept(outcome.Authentication); err != nil {
+				return err
+			}
+		}
+		if request.Passkey != nil {
+			if err := request.Passkey.Accept(outcome.Passkey); err != nil {
 				return err
 			}
 		}
