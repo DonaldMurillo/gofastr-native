@@ -99,11 +99,47 @@ dependencies.
   device or an error. Only the current camera open can update the view or
   submit controls.
 
-UIKit and WebView adapters are not included in this package; renderers without a
-compiled adapter report `gofastr.camera/v1` unavailable and refuse screens that
-require it.
+## UIKit and AVFoundation
+
+The generated UIKit host sets `NSCameraUsageDescription` from
+`-camera-usage`. Give it a purpose that describes the preview and stills.
+An empty purpose, the iOS Simulator, or a device without a supported camera
+makes the component unavailable. Discovery checks for a built-in wide-angle
+camera without opening a session or requesting access. WebView has no adapter.
+
+Tap **Enable camera** to request access. Denied and restricted access have
+separate messages. Updating `Lens` switches the session to the exact facing
+requested. The preview reports a missing lens without substituting another.
+
+Zoom and exposure buttons step by 0.5 within the intersection of the Go and
+device ranges. The adapter checks torch availability and mode support before
+switching the light. It applies supported focus and exposure locks. Configured
+points and taps use the preview layer's device coordinate conversion. VoiceOver
+activation of a focusable preview targets the center. The four `Allow` flags
+control interaction. Configured settings still apply when buttons are hidden.
+
+On cameras supporting JPEG capture, **Take temporary photo** shows a local
+review image. The adapter re-encodes the oriented raster to a JPEG of at most
+2048 pixels on its longest side and 1 MiB in the app's protected temporary
+storage. **Discard photo**, a lens change, deactivation, and disposal clear the
+review and remove the file. The component never writes to Photos. Only declared
+`action.<id>` keys reach Go. For a photo result in Go, use the
+[photo file extension](photos-services.md).
+
+Session startup, configuration, capture processing, and shutdown run on a
+serial queue. Removing the preview, leaving the screen, or locking the device
+retires the session and turns off the torch. Late callbacks cannot update a
+replacement preview.
 
 ## Verification
+
+- `GOWORK=off go test -count=1 ./extension/camera -run '^TestIOSCamera'`
+  compares the Swift fixture to a Go snapshot. With Swift installed, it also
+  exercises decoding, control limits, allow flags, and temporary file cleanup.
+  With Xcode on macOS, it compiles and links the embedded camera sources with
+  the UIKit renderer against the iOS SDK.
+- **NOT RUN** for iOS Simulator execution, physical iPhone preview, permission
+  prompts, controls, still capture, background and lock behavior, and VoiceOver.
 
 - `GOWORK=off go test -count=1 ./extension/camera/... ./extension/extensionlint ./extension/extensiontest ./internal/repocheck`:
   covers manifest and adapter API 2 checks (`extensiontest.Check` and
