@@ -188,5 +188,7 @@ state, checks the rendered result, and resets battery simulation in a finally
 block. Screenshots, XML and results go to the selected `--out` directory.
 Android 14 x86-64 emulator acceptance matched model/API to system properties and
 displayed the injected 42% AC-charging result. The Swift check exercises unknown
-iOS battery fields and validates the serialized result in Go. iOS simulator
-and physical-device acceptance are NOT RUN.
+iOS battery fields and validates the serialized result in Go. The
+[mounted WKWebView tests](webview-hosting.md#ios-simulator-verification)
+returned device and battery snapshots to JavaScript on iOS 26.5 Simulator.
+Physical-device acceptance is NOT RUN.

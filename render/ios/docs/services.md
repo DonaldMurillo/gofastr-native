@@ -435,6 +435,10 @@ acceptance must verify those, plus cold launch, VoiceOver, IME and real playback
 
 ### Next-time lessons
 
+- Scope: `ios/webview`. A failed provisional load can leave the same URL and
+  JavaScript context alive after the service generation changes. Next time,
+  hold a form reply across that failure and check rejection in the surviving
+  page, not just the final URL. Run the [mounted WebView tests](../../../docs/webview-hosting.md#ios-simulator-verification).
 - Scope: `ios/services`. Go omits false `ServiceRequest.commit`; decode it as
   optional while leaving required legacy wire flags strict. Next time, generate
   Swift fixtures from Go instead of assuming optional JSON flags are serialized.

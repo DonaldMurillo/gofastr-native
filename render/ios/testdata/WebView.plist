@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>GofastrCalendar</key><true/>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Check calendar status.</string>
+    <key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>Check calendar status.</string>
+    <key>NSCalendarsUsageDescription</key><string>Check calendar status.</string>
+    <key>GofastrLocation</key><true/>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Check location status.</string>
+</dict>
+</plist>
