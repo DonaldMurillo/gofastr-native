@@ -656,7 +656,7 @@ private final class ProgressBackend {
             }
             throw URLError(.networkConnectionLost)
         case "action", "complete":
-            return #"{"version":1,"response":{"version":1}}"#
+            return #"{"version":1,"revision":0,"response":{"version":1}}"#
         case "open":
             lock.withLock { opened = true }
             precondition(deliverNewInstance.wait(timeout: .now() + 10) == .success)
