@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -162,6 +163,52 @@ func TestClipboardFilesRejectReparsePoints(t *testing.T) {
 		if doc, err := readDropFile(link, sharing.MaxBytes); err == nil || doc.Data != nil {
 			t.Fatal("followed a clipboard symlink")
 		}
+	}
+}
+
+func TestClipboardFileWriteRejectsLinkedStaging(t *testing.T) {
+	for _, component := range []string{"gofastr-native-outgoing", "temp"} {
+		t.Run(component, func(t *testing.T) {
+			temp, target := t.TempDir(), t.TempDir()
+			link := filepath.Join(temp, component)
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("OS symlinks unavailable: %v", err)
+			}
+			if component == "temp" {
+				temp = link
+			}
+			expired := filepath.Join(target, "share-expired")
+			if err := os.Mkdir(expired, 0700); err != nil {
+				t.Fatal(err)
+			}
+			sentinel := filepath.Join(expired, "keep.txt")
+			if err := os.WriteFile(sentinel, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			then := time.Now().Add(-2 * shareFileLifetime)
+			if err := os.Chtimes(expired, then, then); err != nil {
+				t.Fatal(err)
+			}
+			touched := false
+			clipboard := binaryClipboard{
+				checkOwner: func(uintptr) error { return nil },
+				open:       func(uintptr) bool { touched = true; return true },
+				close:      func() {},
+				empty:      func() bool { touched = true; return true },
+				set:        func(block uintptr) bool { touched = true; globalFree.Call(block); return true },
+			}
+			doc := files.Document{Name: "note.txt", MediaType: "text/plain", Data: []byte("private")}
+			got := clipboard.writeFiles(1, temp, []files.Document{doc})
+			if got.Status != nativeui.EffectFailed && got.Status != nativeui.EffectDenied || got.Clipboard != nil || touched {
+				t.Errorf("linked staging result %+v, clipboard touched = %t", got, touched)
+			}
+			if entries, err := os.ReadDir(target); err != nil || len(entries) != 1 || entries[0].Name() != "share-expired" {
+				t.Errorf("linked target changed: %v, %v", entries, err)
+			}
+			if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+				t.Errorf("expired file in linked target changed: %q, %v", data, err)
+			}
+		})
 	}
 }
 

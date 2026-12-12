@@ -1,6 +1,10 @@
 package winhost
 
 import (
+	"crypto/rand"
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -45,61 +49,181 @@ func validShareFilename(name string) bool {
 	return true
 }
 
-// Each file gets its own directory so repeated or case-equivalent names keep
-// their original spelling without overwriting another document.
-func stageShareFiles(temp string, documents []files.Document) (string, []string, error) {
-	root := filepath.Join(temp, "gofastr-native-outgoing")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", nil, err
+// Keep the verified path and files pinned until the clipboard or share
+// package has taken ownership. Only the outgoing root survives for expiry.
+type stagedShare struct {
+	pins []io.Closer
+	root *os.Root
+	name string
+	info os.FileInfo
+}
+
+func (s *stagedShare) unpin() {
+	for i := len(s.pins) - 1; i >= 0; i-- {
+		s.pins[i].Close()
 	}
-	pruneStagedShares(root, time.Now())
-	dir, err := os.MkdirTemp(root, "share-")
+	s.pins = nil
+}
+
+// Open a single component without following reparse points. The Windows
+// directory handles exclude renames until publication.
+func (s *stagedShare) pin(dir *folderDir, err error) (*folderDir, error) {
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	var paths []string
-	for i, document := range documents {
-		folder := filepath.Join(dir, strconv.Itoa(i))
-		path := filepath.Join(folder, document.Name)
-		err := os.Mkdir(folder, 0700)
-		if err == nil {
-			err = os.WriteFile(path, document.Data, 0600)
+	s.pins = append(s.pins, dir)
+	if _, err := checkedFolderInfo(dir, defaultFolderFS()); err != nil {
+		return nil, err
+	}
+	return dir, nil
+}
+
+// The root used for pruning and delayed removal must identify the same
+// directory as the no-follow handle used to create the copies.
+func (dir *folderDir) shareRoot(root *os.Root, err error) (*os.Root, error) {
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err == nil {
+		err = verifyFolderDir(dir, info, defaultFolderFS())
+	}
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func stageShareFiles(temp string, documents []files.Document) (*stagedShare, []string, error) {
+	s := &stagedShare{}
+	ready := false
+	defer func() {
+		if !ready {
+			retireStagedShare(s, false)
 		}
+	}()
+	parent, err := s.pinTemp(temp)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, err := parent.shareRoot(os.OpenRoot(temp))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer base.Close()
+	const outgoingName = "gofastr-native-outgoing"
+	outgoing, err := s.pin(parent.makeShareDir(outgoingName, true))
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err := outgoing.shareRoot(base.OpenRoot(outgoingName))
+	if err != nil {
+		return nil, nil, err
+	}
+	s.root = root
+	pruneStagedShares(root, time.Now())
+	s.name = "share-" + rand.Text()
+	batch, err := s.pin(outgoing.makeShareDir(s.name, false))
+	if err != nil {
+		return nil, nil, err
+	}
+	s.info, err = batch.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	// Separate directories preserve repeated and case-equivalent names.
+	var paths []string
+	for i, doc := range documents {
+		path, err := s.write(batch, strconv.Itoa(i), doc)
 		if err != nil {
-			retireStagedShare(dir, false)
-			return "", nil, err
+			return nil, nil, err
 		}
 		paths = append(paths, path)
 	}
-	return dir, paths, nil
+	ready = true
+	return s, paths, nil
 }
 
-func retireStagedShare(dir string, keep bool) {
-	if dir == "" {
+func (s *stagedShare) write(batch *folderDir, index string, doc files.Document) (string, error) {
+	if !validShareFilename(doc.Name) {
+		return "", os.ErrInvalid
+	}
+	dir, err := s.pin(batch.makeShareDir(index, false))
+	if err != nil {
+		return "", err
+	}
+	f, err := dir.createShareFile(doc.Name)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(doc.Data)
+	info, statErr := f.Stat()
+	if err := errors.Join(err, statErr, f.Close()); err != nil {
+		return "", err
+	}
+	// Reopen without following links and hold the original file in place.
+	file, err := dir.openSource(doc.Name)
+	if err != nil {
+		return "", err
+	}
+	s.pins = append(s.pins, file)
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || isReparsePoint(opened) || !os.SameFile(info, opened) {
+		return "", errInputChanged
+	}
+	path := filepath.Join(dir.Name(), doc.Name)
+	published, err := os.Lstat(path)
+	if err != nil || isReparsePoint(published) || !os.SameFile(opened, published) {
+		return "", errInputChanged
+	}
+	return path, nil
+}
+
+func retireStagedShare(s *stagedShare, keep bool) {
+	if s == nil {
+		return
+	}
+	if keep {
+		now := time.Now()
+		_ = s.root.Chtimes(s.name, now, now)
+	}
+	s.unpin()
+	if s.root == nil {
 		return
 	}
 	delay := shareFileLifetime
 	if !keep {
-		if os.RemoveAll(dir) == nil {
+		if s.info == nil || s.remove() == nil {
+			s.root.Close()
 			return
 		}
 		delay = time.Second // Give a cancelled lookup time to release its file handle.
 	}
-	// A chooser action such as Copy can leave a later reader with the files. The
-	// next file share also prunes expired copies if this process exits first.
-	now := time.Now()
-	_ = os.Chtimes(dir, now, now)
-	time.AfterFunc(delay, func() { _ = os.RemoveAll(dir) })
+	// A chooser action such as Copy can leave a later reader with the files.
+	time.AfterFunc(delay, func() {
+		defer s.root.Close()
+		_ = s.remove()
+	})
 }
 
-func pruneStagedShares(root string, now time.Time) {
-	entries, _ := os.ReadDir(root)
+func (s *stagedShare) remove() error {
+	info, err := s.root.Lstat(s.name)
+	if err != nil || isReparsePoint(info) || !os.SameFile(s.info, info) {
+		return err
+	}
+	return s.root.RemoveAll(s.name)
+}
+
+func pruneStagedShares(root *os.Root, now time.Time) {
+	entries, _ := fs.ReadDir(root.FS(), ".")
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "share-") {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) >= shareFileLifetime {
-			_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+		info, err := root.Lstat(entry.Name())
+		if err == nil && info.IsDir() && !isReparsePoint(info) && now.Sub(info.ModTime()) >= shareFileLifetime {
+			_ = root.RemoveAll(entry.Name())
 		}
 	}
 }

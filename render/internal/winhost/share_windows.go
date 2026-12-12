@@ -48,7 +48,7 @@ type windowShare struct {
 	canceled    shareSubscription
 	completed   shareSubscription
 	offer       *shareFileOffer
-	offeredDir  string
+	offeredDir  *stagedShare
 }
 
 var (
@@ -243,7 +243,7 @@ func (s *windowShare) close() bool {
 	s.answer = nil
 	offer, offeredDir := s.offer, s.offeredDir
 	keepOfferedFiles := s.result == "" || s.result == nativeui.EffectCompleted
-	s.offer, s.offeredDir = nil, ""
+	s.offer, s.offeredDir = nil, nil
 	canceled, completed := s.canceled, s.completed
 	s.canceled, s.completed = shareSubscription{}, shareSubscription{}
 	s.mu.Unlock()
@@ -321,14 +321,14 @@ func (s *windowShare) provide(args *shareCOM) {
 		completed.close()
 		if offer != nil {
 			retireStagedShare(offer.dir, true)
-			offer.dir = ""
+			offer.dir = nil
 		}
 		return
 	}
 	s.canceled, s.completed = canceled, completed
 	s.handedOff, s.hasCancelEvent = true, canceled.source != nil
 	if offer != nil {
-		s.offeredDir, offer.dir = offer.dir, ""
+		s.offeredDir, offer.dir = offer.dir, nil
 	}
 	s.mu.Unlock()
 }

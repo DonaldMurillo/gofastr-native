@@ -2,20 +2,22 @@ package winhost
 
 import (
 	"os"
+	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"golang.org/x/sys/windows"
 )
 
 // fileSharePreparation owns WinRT operations on the HWND's STA. The window
 // keeps pumping messages while Windows resolves each staged file.
 type fileSharePreparation struct {
-	dir string
+	dir *stagedShare
 	ops []*shareCOM
 }
 
 type shareFileOffer struct {
-	dir   string
+	dir   *stagedShare
 	items *storageCollection
 }
 
@@ -77,13 +79,13 @@ func (p *fileSharePreparation) poll() (*shareFileOffer, nativeui.EffectStatus) {
 		items = append(items, item)
 	}
 	offer := &shareFileOffer{dir: p.dir, items: newStorageCollection(&storageIterableSlots, iidStorageIterable, items)}
-	p.dir = ""
+	p.dir = nil
 	return offer, ""
 }
 
 func (p *fileSharePreparation) close() {
 	for _, op := range p.ops {
-		if p.dir != "" {
+		if p.dir != nil {
 			if info := op.query(&iidAsyncInfo); info != nil {
 				info.call(asyncCancel)
 				info.release()
@@ -92,4 +94,39 @@ func (p *fileSharePreparation) close() {
 		op.release()
 	}
 	retireStagedShare(p.dir, false)
+}
+
+func (s *stagedShare) pinTemp(temp string) (*folderDir, error) {
+	if !fixedDropDrive(temp) {
+		return nil, os.ErrInvalid
+	}
+	dir, err := s.pin(openFolderRoot(temp[:3]))
+	if err != nil {
+		return nil, err
+	}
+	for _, part := range strings.Split(temp[3:], "\\") {
+		dir, err = s.pin(dir.openDir(part))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return dir, nil
+}
+
+// Acquire the handle in the same operation that creates the directory.
+// Only the shared outgoing directory may already exist.
+func (dir *folderDir) makeShareDir(name string, allowExisting bool) (*folderDir, error) {
+	disposition := uint32(windows.FILE_CREATE)
+	if allowExisting {
+		disposition = windows.FILE_OPEN_IF
+	}
+	file, err := dir.child(name, windows.FILE_GENERIC_READ, windows.FILE_SHARE_READ, disposition, windows.FILE_DIRECTORY_FILE)
+	if err != nil {
+		return nil, err
+	}
+	return &folderDir{file}, nil
+}
+
+func (dir *folderDir) createShareFile(name string) (*os.File, error) {
+	return dir.child(name, windows.FILE_GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, 0, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE)
 }
