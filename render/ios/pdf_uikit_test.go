@@ -19,6 +19,24 @@ func TestPDFPreviewUIKitMounted(t *testing.T) {
 	if device == "" {
 		t.Skip("set GOFASTR_PDF_UIKIT_DEVICE to an iOS Simulator ID")
 	}
+	runMountedUIKitTests(t, device, "NO", writePDFUIKitRouteFixture, "testdata/PDFUIKitTests.swift", "../../extension/media/GofastrMedia.swift")
+}
+
+func TestNavigationAndSheetsUIKitMounted(t *testing.T) {
+	device := os.Getenv("GOFASTR_UIKIT_DEVICE")
+	if device == "" {
+		t.Skip("set GOFASTR_UIKIT_DEVICE to an iOS Simulator ID")
+	}
+	t.Run("compact", func(t *testing.T) {
+		runMountedUIKitTests(t, device, "NO", nil, "testdata/NavigationAndSheetsTests.swift")
+	})
+	t.Run("standard", func(t *testing.T) {
+		runMountedUIKitTests(t, device, "YES", nil, "testdata/NavigationAndSheetsTests.swift")
+	})
+}
+
+func runMountedUIKitTests(t *testing.T, device, launchScreen string, prepare func(*testing.T, string), files ...string) {
+	t.Helper()
 	requireSwift(t)
 	directory := t.TempDir()
 	sources := filepath.Join(directory, "Sources")
@@ -30,8 +48,10 @@ func TestPDFPreviewUIKitMounted(t *testing.T) {
 		}
 	}
 	swiftDirectorySources(t, sources, Sources)
-	writePDFUIKitRouteFixture(t, sources)
-	for _, path := range []string{"testdata/PDFUIKitTests.swift", "../../extension/media/GofastrMedia.swift"} {
+	if prepare != nil {
+		prepare(t, sources)
+	}
+	for _, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -52,9 +72,10 @@ func TestPDFPreviewUIKitMounted(t *testing.T) {
 	}
 	output, err := exec.Command("xcodebuild", "test", "-project", project, "-scheme", "PDFUIKit",
 		"-destination", "platform=iOS Simulator,id="+device, "-derivedDataPath", filepath.Join(directory, "build"),
-		"-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never", "CODE_SIGNING_ALLOWED=NO").CombinedOutput()
+		"-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never", "CODE_SIGNING_ALLOWED=NO",
+		"INFOPLIST_KEY_UILaunchScreen_Generation="+launchScreen).CombinedOutput()
 	if err != nil {
-		t.Fatalf("mounted UIKit PDF tests: %v\n%s", err, output)
+		t.Fatalf("mounted UIKit tests: %v\n%s", err, output)
 	}
 	for line := range strings.SplitSeq(string(output), "\n") {
 		if strings.HasPrefix(line, "Test Case ") && strings.Contains(line, " passed ") {
