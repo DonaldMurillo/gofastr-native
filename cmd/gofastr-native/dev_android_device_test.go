@@ -292,3 +292,45 @@ func TestDevAndroidDeviceScreenshotDoesNotTriggerReload(t *testing.T) {
 		t.Fatal("a sibling file change did not trigger a rebuild")
 	}
 }
+
+func TestDevAndroidDeviceScreenshotThroughDirectoryAlias(t *testing.T) {
+	fixture := newEmbedFixture(t)
+	deviceRoot, _ := fakeAndroidSDK(t)
+	fakeADB(t, deviceRoot, "", nil, "", 0)
+	sdk := androidSDK{adb: filepath.Join(deviceRoot, "platform-tools", "adb")}
+	alias := filepath.Join(t.TempDir(), "shots")
+	if err := os.Symlink(fixture.dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(alias, "phone.png")
+	var err error
+	fixture.exclude, err = appendScreenshotExclusions(fixture.exclude, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := fixture.set()
+	var output bytes.Buffer
+	iterations := 0
+	stop := errors.New("watch test finished")
+	loop := &devLoop{
+		now: time.Now, scan: set.fingerprint, out: &output,
+		sleep: func(context.Context, time.Duration) error { return stop },
+		build: func(ctx context.Context) error {
+			iterations++
+			if iterations > 1 {
+				t.Fatal("screenshot through directory alias triggered a rebuild")
+			}
+			r := &runner{ctx: ctx, out: &output}
+			if err := screenshotAndroid(r, sdk, devUSB, name, 0); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		},
+	}
+	if err := loop.Run(t.Context()); !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.dir, "phone.png")); err != nil {
+		t.Fatal(err)
+	}
+}
