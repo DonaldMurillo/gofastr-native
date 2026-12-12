@@ -385,7 +385,7 @@ row after refresh. See the [Go contract](component-contracts.md#list-reordering)
 
 ### Keyboard shortcuts for screen actions
 
-The AppKit, Win32, Windows GPU, and Linux GTK 4 renderers run named screen actions from an
+The AppKit, Win32, Linux GTK 4 and desktop GPU renderers run named screen actions from an
 optional `nativeui.Action.Shortcut`. Notes binds `Ctrl+S` to its Done action.
 
 ```go
@@ -393,8 +393,8 @@ nativeui.Action{ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut
 ```
 
 Use `Ctrl+S` or `Ctrl+Shift+S` with one uppercase ASCII letter in place
-of S. On macOS AppKit, `Ctrl+` maps to Command (`⌘`) and `Ctrl+Shift+` maps to
-Command+Shift (`⇧⌘`); macOS also reserves `Cmd+Q`, `Cmd+Shift+Q`, and `Cmd+W`
+of S. On macOS, both AppKit and GPU map `Ctrl+` to Command (`⌘`) and
+`Ctrl+Shift+` to Command+Shift (`⇧⌘`). Both reserve `Cmd+Q`, `Cmd+Shift+Q`, and `Cmd+W`
 alongside standard host menu bindings. Either form reserves A, C, H, I, J, M,
 V, X, Y and Z for editing and control input. Screen validation rejects
 unsupported spelling and duplicate chords within one screen. Different screens
