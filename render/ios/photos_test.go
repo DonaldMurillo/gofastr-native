@@ -87,15 +87,18 @@ func TestPhotosAcquisitionContract(t *testing.T) {
 	requireTokens(t, foreground, "photos must reuse the existing foreground factory",
 		"private var active: MobileForegroundTask?", "if let operation = model.operation", "MobileFileExtensions.make(", "present(MobileFileTask(", "active = task")
 	native := read("GofastrNative.swift")
+	capStart := strings.Index(native, "private var advertisedCapabilities:")
 	start := strings.Index(native, "func connect(")
 	end := strings.Index(native, "func open(")
-	if start < 0 || end <= start {
+	if capStart < 0 || start <= capStart || end <= start {
 		t.Fatal("missing hello boundary")
 	}
+	caps := native[capStart:start]
 	hello := native[start:end]
+	requireTokens(t, caps, "missing photo capability negotiation", "MobileFileExtensions.capabilities()")
 	requireTokens(t, hello, "missing main-thread photo capability negotiation",
-		"MobileFileExtensions.capabilities()", "guard Thread.isMainThread else", "DispatchQueue.main.async")
-	if strings.Contains(hello, "requestAccess") || strings.Contains(hello, "MobilePhotoPlatform") || strings.Index(hello, "guard Thread.isMainThread") > strings.Index(hello, "MobileFileExtensions.capabilities()") {
+		"let capabilities = advertisedCapabilities", "guard Thread.isMainThread else", "DispatchQueue.main.async")
+	if strings.Contains(caps+hello, "requestAccess") || strings.Contains(caps+hello, "MobilePhotoPlatform") || strings.Index(hello, "guard Thread.isMainThread") > strings.Index(hello, "let capabilities = advertisedCapabilities") {
 		t.Error("hello must check hardware/purpose on main without requesting permission")
 	}
 }
