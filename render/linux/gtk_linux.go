@@ -368,6 +368,28 @@ var (
 	gtkURILauncherLaunchFinish func(launcher, result, err uintptr) bool
 	gtkDialogErrorQuark        func() uint32
 
+	// Copy-only file drops and bounded URI list decoding.
+	gtkDropTargetNew                 func(gtype uintptr, actions uint32) uintptr
+	gtkDropTargetAsyncNew            func(formats uintptr, actions uint32) uintptr
+	gdkDropGetFormats                func(drop uintptr) uintptr
+	gdkDropGetActions                func(drop uintptr) uint32
+	gdkDropGetDrag                   func(drop uintptr) uintptr
+	gdkDragGetContent                func(drag uintptr) uintptr
+	gdkContentProviderRefFormats     func(provider uintptr) uintptr
+	gdkContentFormatsContainGType    func(formats, gtype uintptr) bool
+	gdkContentFormatsContainMimeType func(formats uintptr, mime string) bool
+	gdkContentFormatsNew             func(mimeTypes uintptr, count uint32) uintptr
+	gdkContentFormatsUnref           func(formats uintptr)
+	gdkDropReadAsync                 func(drop, mimeTypes uintptr, priority int32, cancellable, callback, data uintptr)
+	gdkDropReadFinish                func(drop, result uintptr, mimeType, failure *uintptr) uintptr
+	gdkDropFinish                    func(drop uintptr, action uint32)
+	gdkFileListGetType               func() uintptr
+	gdkFileListGetFiles              func(list unsafe.Pointer) *gSList
+	gSListFree                       func(list *gSList)
+	gFileIsNative                    func(file uintptr) bool
+	gFileGetURI                      func(file uintptr) unsafe.Pointer
+	gValueGetBoxed                   func(value *gValue) unsafe.Pointer
+
 	// File dialogs and filters. On supported GTK versions, use
 	// GtkFileChooserNative when the GtkFileDialog symbols are missing.
 	gFileGetPath                  func(file uintptr) unsafe.Pointer
@@ -718,6 +740,26 @@ func loadGTK() error {
 		{&gBytesGetData, "g_bytes_get_data"},
 		{&gBytesUnref, "g_bytes_unref"},
 		{&gFileGetPath, "g_file_get_path"},
+		{&gtkDropTargetNew, "gtk_drop_target_new"},
+		{&gtkDropTargetAsyncNew, "gtk_drop_target_async_new"},
+		{&gdkDropGetFormats, "gdk_drop_get_formats"},
+		{&gdkDropGetActions, "gdk_drop_get_actions"},
+		{&gdkDropGetDrag, "gdk_drop_get_drag"},
+		{&gdkDragGetContent, "gdk_drag_get_content"},
+		{&gdkContentProviderRefFormats, "gdk_content_provider_ref_formats"},
+		{&gdkContentFormatsContainGType, "gdk_content_formats_contain_gtype"},
+		{&gdkContentFormatsContainMimeType, "gdk_content_formats_contain_mime_type"},
+		{&gdkContentFormatsNew, "gdk_content_formats_new"},
+		{&gdkContentFormatsUnref, "gdk_content_formats_unref"},
+		{&gdkDropReadAsync, "gdk_drop_read_async"},
+		{&gdkDropReadFinish, "gdk_drop_read_finish"},
+		{&gdkDropFinish, "gdk_drop_finish"},
+		{&gdkFileListGetType, "gdk_file_list_get_type"},
+		{&gdkFileListGetFiles, "gdk_file_list_get_files"},
+		{&gSListFree, "g_slist_free"},
+		{&gFileIsNative, "g_file_is_native"},
+		{&gFileGetURI, "g_file_get_uri"},
+		{&gValueGetBoxed, "g_value_get_boxed"},
 		{&gListStoreNew, "g_list_store_new"},
 		{&gListStoreAppend, "g_list_store_append"},
 		{&gtkFileFilterGetType, "gtk_file_filter_get_type"},

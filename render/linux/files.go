@@ -153,15 +153,15 @@ func newFileManager(host fileHost) *fileManager {
 
 // File handles bounded Pick and Export requests (nativeframe.FileSurface).
 func (m *fileManager) File(request nativeui.FileRequest, answer func(nativeui.FileResult)) {
-	m.start("", request, false, answer)
+	m.start("", request, false, nil, answer)
 }
 
 // StreamFile handles streamed Open and Save requests (nativeframe.StreamFileSurface).
 func (m *fileManager) StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
-	m.start(id, request, true, answer)
+	m.start(id, request, true, nil, answer)
 }
 
-func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool, answer func(nativeui.FileResult)) {
+func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool, drop *fileDrop, answer func(nativeui.FileResult)) {
 	fail := func(status nativeui.EffectStatus) {
 		if stream && id != "" {
 			filebridge.Release(id)
@@ -179,12 +179,16 @@ func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool
 		fail(nativeui.EffectFailed)
 		return
 	}
-	if m.host.openDialog == nil || m.host.activeOwner == nil {
+	if drop != nil && (!stream || request.StreamPick == nil || drop.path == "") {
+		fail(nativeui.EffectFailed)
+		return
+	}
+	if (drop == nil && m.host.openDialog == nil) || m.host.activeOwner == nil {
 		fail(nativeui.EffectUnsupported)
 		return
 	}
 	owner, ok := m.host.activeOwner()
-	if !ok {
+	if !ok || (drop != nil && drop.owner != owner) {
 		fail(nativeui.EffectCancelled)
 		return
 	}
@@ -205,6 +209,10 @@ func (m *fileManager) start(id string, request nativeui.FileRequest, stream bool
 		answer:   answer,
 	}
 	m.active = task
+	if drop != nil {
+		m.onDialogResult(task, request, progressTitle, drop.path, nativeui.EffectCompleted)
+		return
+	}
 
 	handle := m.host.openDialog(owner, spec, func(path string, dialogStatus nativeui.EffectStatus) {
 		m.onDialogResult(task, request, progressTitle, path, dialogStatus)
