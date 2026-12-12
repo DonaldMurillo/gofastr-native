@@ -27,6 +27,10 @@ This repository holds two Go modules, tagged separately:
   scrolling for wide tables, and empty-state rendering while preserving sort order,
   selection, scroll position, and focus across refreshes. See
   [sortable tables on Android](docs/android.md#sortable-tables).
+- Native Android renders shared collection grids (`grid/v1`, `List.Grid`) with
+  responsive column counts, single/multi selection, tile activation, empty
+  states, and focus/selection preservation across refreshes and width reflows.
+  See [collection grids](docs/android.md#collection-grids).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

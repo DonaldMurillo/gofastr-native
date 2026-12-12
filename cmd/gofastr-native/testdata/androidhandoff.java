@@ -168,6 +168,7 @@ final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
 final class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
 final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
 final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+final class Grids { static final String CAPABILITY = "grid/v1"; }
 final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
 final class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
 final class KeepAwake { static final class Scope {} }

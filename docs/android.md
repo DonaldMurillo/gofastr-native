@@ -31,7 +31,8 @@ independent one-shot or periodic Go handlers. Declare their names with
 `--android-background-jobs`.
 
 - Native lists, search, collapsed filters, refresh, accumulated paging,
-  stable-ID selection, row action menus, and declared swipe actions.
+  stable-ID selection, row action menus, declared swipe actions, and
+  [collection grids](#collection-grids) (`grid/v1`, `List.Grid`).
   Horizontal drags reveal action rails and follow the pointer. Full swipe runs
   only a declared non-destructive action; destructive actions require a button.
   One row stays open at a time, with the action menu available as a fallback.
@@ -799,6 +800,36 @@ retain private file modes and directory sync. Windows tests also caught two
 non-Android assumptions: timestamp ties in undo eviction and teardown running
 after temporary-directory removal. Undo now uses insertion order; lifecycle test
 teardown runs before directory cleanup.
+
+## Collection grids
+
+Native Android advertises `grid/v1` and renders `List.Grid` collections using
+standard Android SDK views with no external dependencies (minimum API 24).
+Older Go runtimes that reject `grid/v1` during `hello` downgrade cleanly and
+continue without advertising grids.
+
+- **Responsive columns**: `List.Grid.Columns` (1–6) caps the column count to
+  what fits the available width at a 144 dp minimum tile width with 8 dp gaps,
+  reflowing automatically when width or orientation changes.
+- **Tiles and states**: Up to 128 tiles render in row-major order with equal
+  column widths, titles, subtitles, metadata badges, semantic icons, headers,
+  footers, and `list.empty` states. Tile content descriptions include the
+  title, detail, metadata, and selected or unavailable state for TalkBack.
+  Tiles do not expose `CollectionInfo` or `CollectionItemInfo`, so TalkBack
+  does not announce grid dimensions or tile coordinates.
+- **Selection, activation, and gating**: Single and multi selection sync to
+  screen values, prune removed or disabled IDs on refresh, and preserve focus
+  and selection by stable tile ID across refreshes and reflows. Disabled tiles
+  refuse activation and selection. Tile interactions, the grid `Select` toggle,
+  and grid paging are gated while commands, navigation, or modal presentations
+  are active.
+
+Controlled JVM fixture tests cover grid rendering, reflow, selection, focus
+preservation, activity interaction gating, and legacy `hello` downgrade.
+Android SDK compilation verifies source compilation against generated Go
+bindings where an SDK is available (not in CI). Android emulator,
+physical-device layout/rotation, keyboard/D-pad focus traversal, and TalkBack
+checks are **NOT RUN**.
 
 ## Release builds
 

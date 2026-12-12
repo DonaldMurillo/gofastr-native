@@ -103,6 +103,12 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android status-bar capability declaration")
 	}
 	android[statusBarCapability[1]] = "available"
+	grids := read("render/android/Grids.java")
+	gridCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(grids)
+	if len(gridCapability) != 2 || !strings.Contains(androidHello, `caps.put(Grids.CAPABILITY, "available")`) {
+		t.Fatal("could not find the Android grid capability declaration")
+	}
+	android[gridCapability[1]] = "available"
 	var statusBarOps []string
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])

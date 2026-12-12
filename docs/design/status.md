@@ -796,7 +796,9 @@ CLI builds passed.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
 queries against a running GPU window and screen reader checks are NOT RUN.
 
-Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
+Win32, Windows GPU, and native Android support opt-in collection grids
+([desktop](desktop-renderers.md#opt-in-collection-grids),
+[Android](../android.md#collection-grids))
 with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
 Windows fixtures checked tile activation and kept focus and selection on the
 same tile through data reorder and layout changes. The Win32 fixture queried
@@ -3510,6 +3512,35 @@ queries and absence of call and SMS permissions. The renderer compiles against
 the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
 because the Android 14 emulator exited before coming online. Installed
 provider, physical-device, and accessibility acceptance are NOT RUN.
+
+## Android collection grids
+
+Native Android advertises `grid/v1` and renders `List.Grid` collections with up
+to 128 tiles in row-major order using standard Android SDK views. Responsive
+column calculation caps `List.Grid.Columns` (1–6) to the available width and
+reflows when container width or configuration changes. Queued reflows use the
+grid's width when they run. Single and multi selection sync to screen values,
+prune removed or disabled IDs on refresh, and preserve focus and selection by
+stable tile ID across refreshes and reflows.
+Tile activation, selection, the grid `Select` toggle, and grid paging refuse
+disabled tiles and are gated while commands, navigation, or modal presentations
+are active. `GofastrActivity.connect` downgrades cleanly when an older Go
+runtime rejects `grid/v1`. Tiles do not expose `CollectionInfo` or
+`CollectionItemInfo`, so TalkBack does not announce row/column counts or tile
+positions.
+
+Controlled JDK fixture tests compile unmodified `render/android/Grids.java`
+against stubbed Android views and round-trip real Go-marshaled `nativeui.Screen`
+JSON including Gallery's `/lists/grid` screen, covering responsive columns,
+row-major ordering, TalkBack descriptions, empty state, selection toggling
+(including default unset maximum) and pruning, focus preservation, queued reflow
+after rapid width changes and grid replacement, tile activation,
+busy/modal/uncertain/settling gating via extracted `GofastrActivity` guards, and
+legacy `hello` downgrade. Android SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`) runs outside CI
+where an Android SDK is installed. Android emulator runs, physical-device
+layout and rotation checks, keyboard/D-pad traversal, and TalkBack acceptance
+are **NOT RUN**.
 
 ## Android WebView reminders
 
