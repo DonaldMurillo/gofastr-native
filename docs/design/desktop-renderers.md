@@ -241,6 +241,13 @@ A failed recovery write leaves the text open and reports that the draft could
 not be restored.
 The Go menu's Back shortcut (`Cmd-[`) targets whichever window is currently key.
 
+Calling `stop()` on the primary renderer disconnects every window that
+negotiated `secondary-windows/v1` before stopping the backend. A worker can
+finish shutdown while the main thread waits. The backend tracks connections
+as `hello` replies arrive, before AppKit processes them. Shutdown waits for
+pending commands and window disconnects, then disconnects the remaining IDs.
+Only AppKit cleanup waits for the main thread.
+
 ## Windows: Win32 controls
 
 `render/windows` is written in Go and calls the app package directly in

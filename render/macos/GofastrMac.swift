@@ -23,6 +23,12 @@ public struct GofastrMacBackend {
         self.command = command
         self.fileStreams = fileStreams
     }
+
+    fileprivate func disconnect(_ connection: String) {
+        let payload: [String: Any] = ["version": 1, "connection": connection, "kind": "disconnect"]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        _ = try? command(String(decoding: data, as: UTF8.self))
+    }
 }
 
 // MARK: - Wire format
@@ -49,6 +55,10 @@ struct MacReply: Decodable {
     let presentationId: String?
     let fileId: String?
     let serviceId: String?
+
+    var acceptsSecondaryWindows: Bool {
+        (contract?.capabilities?["secondary-windows/v1"] ?? "available") == "available"
+    }
 }
 
 struct MacEditor: Decodable {
@@ -695,6 +705,27 @@ final class MacBackendLifetime {
     var stopped = false
     var settling = false
     var streams: [Ticket: MacFileStream] = [:]
+    private var connections: [String] = []
+
+    func registerConnection(_ connection: String) {
+        lock.withLock { connections.append(connection) }
+    }
+
+    func beginDisconnect(_ connection: String) -> Bool {
+        lock.withLock {
+            guard !stopped || settling, let index = connections.firstIndex(of: connection) else { return false }
+            commands.enter()
+            connections.remove(at: index)
+            return true
+        }
+    }
+
+    func takeRemainingConnections() -> [String] {
+        lock.withLock {
+            defer { connections.removeAll() }
+            return connections.reversed()
+        }
+    }
 }
 
 /// GofastrMacRenderer owns the app's window: a sidebar with the app's tabs,
@@ -943,7 +974,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
             switch result {
             case .success(let reply) where reply.error == nil:
-                let negotiated = advertisedSecondary && (reply.contract?.capabilities?["secondary-windows/v1"] ?? "available") == "available"
+                let negotiated = advertisedSecondary && reply.acceptsSecondaryWindows
                 self.connection = reply.connection ?? ""
                 self.recoverableCloseDiscard = reply.recoverableCloseDiscard == true
                 self.secondaryWindowsEnabled = negotiated
@@ -1080,10 +1111,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         } else {
             DispatchQueue.main.async(execute: tearDown)
         }
-        ownedCoordinator?.waitForPendingDisconnects()
         lifetime.commands.wait()
 
         queue.sync {
+            for connection in lifetime.takeRemainingConnections() {
+                backend.disconnect(connection)
+            }
             let remaining = lifetime.lock.withLock {
                 let streams = Array(lifetime.streams.values)
                 lifetime.streams.removeAll()
@@ -1138,7 +1171,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
         func negotiate(_ payload: [String: Any], secondary: Bool, drop: Bool) {
-            command(["kind": "hello", "hello": payload]) { result in
+            command(["kind": "hello", "hello": payload], advertisesSecondaryWindows: secondary) { result in
                 var fallback = payload
                 if secondary, case .success(let reply) = result,
                    reply.error?.message == "nativeui: invalid capability \"secondary-windows/v1\"" {
@@ -1169,8 +1202,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             case .success(let reply) where reply.error == nil:
                 self.connection = reply.connection ?? ""
                 self.recoverableCloseDiscard = reply.recoverableCloseDiscard == true
-                self.secondaryWindowsEnabled = advertisedSecondary &&
-                    (reply.contract?.capabilities?["secondary-windows/v1"] ?? "available") == "available"
+                self.secondaryWindowsEnabled = advertisedSecondary && reply.acceptsSecondaryWindows
                 self.open(root, failed: { self.content.placeholder($0) }) {
                     self.started = true
                     self.showContent($0)
@@ -1356,6 +1388,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Sends one runtime command and hands the reply to done on the main thread.
     private func command(_ fields: [String: Any], retryTransport: Bool = false,
+                         advertisesSecondaryWindows: Bool = false,
                          done: @escaping (Result<MacReply, Error>) -> Void) {
         let settling = lifetime.settling && fields["kind"] as? String == "service-result"
         guard !isStopped || settling else { return }
@@ -1375,6 +1408,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     // keeps a later editor checkpoint behind this exact payload.
                     return try decodeReply(backend.command(wire))
                 }
+            }
+            if advertisesSecondaryWindows, case .success(let reply) = result, reply.error == nil,
+               reply.acceptsSecondaryWindows, let connection = reply.connection, !connection.isEmpty {
+                self.lifetime.registerConnection(connection)
             }
             if case .success(let reply) = result, reply.error == nil, reply.response?.files?.isStream == true,
                let id = reply.fileId, !id.isEmpty, let bridge = backend.fileStreams {
@@ -3265,12 +3302,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func disconnectConnection(sync: Bool) {
-        guard !isStopped || lifetime.settling, secondaryWindowsEnabled, !connection.isEmpty else {
-            connection = ""
-            return
-        }
         let conn = connection
         connection = ""
+        guard lifetime.beginDisconnect(conn) else { return }
         let sessions = [contentSession].compactMap { $0 } + detailStack + sheets.flatMap(\.stack)
         var payloads: [[String: Any]] = []
         for session in sessions {
@@ -3287,17 +3321,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 ])
             }
         }
-        payloads.append(["version": 1, "connection": conn, "kind": "disconnect"])
-        let sendAll = { [backend] in
+        let sendAll = { [backend, lifetime] in
+            defer { lifetime.commands.leave() }
             for payload in payloads {
                 guard let data = try? JSONSerialization.data(withJSONObject: payload) else { continue }
                 _ = try? backend.command(String(decoding: data, as: UTF8.self))
             }
+            backend.disconnect(conn)
         }
         if sync {
             queue.sync(execute: sendAll)
-        } else if let coordinator {
-            coordinator.trackPendingDisconnect(on: queue, work: sendAll)
         } else {
             queue.async(execute: sendAll)
         }

@@ -52,6 +52,8 @@ if CommandLine.arguments.count == 3, !CommandLine.arguments[1].hasPrefix("/") {
     case "status-action": try checkStatusItemMenuSyncAndGating(in: dir)
     case "status-close": try checkStatusItemCloseGuardsDrafts(in: dir)
     case "status-stop": try checkStatusItemLifecycle(in: dir)
+    case "window-stop-main", "window-stop-worker":
+        checkSecondaryWindowStop(in: dir, worker: CommandLine.arguments[1] == "window-stop-worker")
     default: expect(false, "unknown renderer check")
     }
     print("ok")
@@ -345,7 +347,7 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	dir := filepath.Dir(exe)
-	for _, check := range []string{"status-action", "status-close", "status-stop"} {
+	for _, check := range []string{"status-action", "status-close", "status-stop", "window-stop-main", "window-stop-worker"} {
 		t.Run(check, func(t *testing.T) {
 			out, err := exec.CommandContext(ctx, exe, check, t.TempDir()).CombinedOutput()
 			if err != nil || strings.TrimSpace(string(out)) != "ok" {
