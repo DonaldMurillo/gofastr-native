@@ -94,6 +94,16 @@ This repository holds two Go modules, tagged separately:
   credential-free URLs, a 13-header forbidden-header denylist, and start-time
   metered-network checks via `ConnectivityManager`. See
   [resumable transfers](docs/resumable-transfers.md).
+- Added the `extension/geocoding` compiled service extension
+  (`gofastr.geocoding/v1`) for bounded forward and reverse geocoding with a
+  zero-dependency native Android `android.location.Geocoder` adapter
+  (`GofastrGeocoding.java` and `GeocodingPolicy.java`, API 33+ async
+  `GeocodeListener` with API 24–32 background-executor fallback). Discovery
+  checks `Geocoder.isPresent()` without network lookups and declares only
+  `android.permission.INTERNET` (no location permissions; forward queries and
+  reverse coordinates are sent to the platform geocoder backend). On API 24–32,
+  lookups that settle while queued are skipped. See
+  [geocoding](docs/geocoding.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
