@@ -8,6 +8,42 @@ struct MobileFileExtension: Codable {
     var isValid: Bool { !name.isEmpty && name.utf8.count <= 85 && !payload.isEmpty && payload.utf8.count <= 8192 }
 }
 
+struct MobileStreamPick: Decodable {
+    let title: String
+    let extensions: [String]?
+    let maxBytes: Int64
+
+    var isValid: Bool {
+        !title.isEmpty && title.utf8.count <= 200 && maxBytes >= 1 &&
+            (try? MobileFileAccess.streamExtensions(extensions)) != nil
+    }
+}
+
+struct MobileMultiPick: Decodable {
+    static let maxPickedFiles = 32
+    let title: String
+    let extensions: [String]?
+    let maxFiles: Int
+    let maxBytes: Int64
+    let maxTotalBytes: Int64
+
+    var isValid: Bool {
+        !title.isEmpty && title.utf8.count <= 200 &&
+            (1...Self.maxPickedFiles).contains(maxFiles) &&
+            maxBytes >= 1 && maxTotalBytes >= 1 &&
+            (try? MobileFileAccess.streamExtensions(extensions)) != nil
+    }
+}
+
+struct MobileStreamExport: Decodable {
+    let name: String
+    let mediaType: String
+
+    var isValid: Bool {
+        MobileFileAccess.isLeafName(name) && !mediaType.isEmpty && mediaType.utf8.count <= 128 &&
+            !mediaType.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+    }
+}
 
 struct MobileFiles: Decodable {
     let id: String
@@ -15,6 +51,31 @@ struct MobileFiles: Decodable {
     let export: MobileFileExport?
     let photo: MobilePhoto?
     let `extension`: MobileFileExtension?
+    let streamPick: MobileStreamPick?
+    let multiPick: MobileMultiPick?
+    let streamExport: MobileStreamExport?
+
+    init(
+        id: String,
+        pick: MobileFilePick? = nil,
+        export: MobileFileExport? = nil,
+        photo: MobilePhoto? = nil,
+        `extension`: MobileFileExtension? = nil,
+        streamPick: MobileStreamPick? = nil,
+        multiPick: MobileMultiPick? = nil,
+        streamExport: MobileStreamExport? = nil
+    ) {
+        self.id = id
+        self.pick = pick
+        self.export = export
+        self.photo = photo
+        self.extension = `extension`
+        self.streamPick = streamPick
+        self.multiPick = multiPick
+        self.streamExport = streamExport
+    }
+
+    var isStream: Bool { streamPick != nil || multiPick != nil || streamExport != nil }
 
     var operation: MobileFileExtension? {
         if let operation = self.extension { return operation }
@@ -23,9 +84,13 @@ struct MobileFiles: Decodable {
     }
 
     var isValid: Bool {
-        !id.isEmpty && [pick != nil, export != nil, photo != nil, self.extension != nil].filter { $0 }.count == 1 &&
+        !id.isEmpty && [
+            pick != nil, export != nil, photo != nil, self.extension != nil,
+            streamPick != nil, multiPick != nil, streamExport != nil
+        ].filter { $0 }.count == 1 &&
             (pick.map { (0...MobileFileAccess.maximumBytes).contains($0.maxBytes) } ?? true) &&
-            (photo?.isValid ?? true) && (self.extension?.isValid ?? true)
+            (photo?.isValid ?? true) && (self.extension?.isValid ?? true) &&
+            (streamPick?.isValid ?? true) && (multiPick?.isValid ?? true) && (streamExport?.isValid ?? true)
     }
 }
 
@@ -106,6 +171,18 @@ enum MobileFileAccess {
 
     enum Failure: Error { case invalid, unsupported, tooLarge }
 
+    typealias SecurityScopeAccess = (URL) -> (() -> Void)
+
+    static func defaultSecurityScopeAccess(_ url: URL) -> (() -> Void) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        return { if scoped { url.stopAccessingSecurityScopedResource() } }
+    }
+
+    static func isLeafName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 200 && name != "." && name != ".." &&
+            name.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) && $0 != "/" && $0 != "\\" }
+    }
+
     static func sanitizedName(_ value: String) -> String {
         let component = (value.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
         let cleaned = component.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != ":" }
@@ -130,13 +207,87 @@ enum MobileFileAccess {
         }
     }
 
+    static func streamExtensions(_ raw: [String]?) throws -> [String] {
+        let values = raw ?? []
+        guard values.count <= 16 else { throw Failure.invalid }
+        return try values.map { value in
+            guard value.hasPrefix("."), (2...16).contains(value.utf8.count) else { throw Failure.invalid }
+            let suffix = String(value.dropFirst())
+            guard suffix.unicodeScalars.allSatisfy({
+                !CharacterSet.controlCharacters.contains($0) && !"./\\,; :".unicodeScalars.contains($0)
+            }) else { throw Failure.invalid }
+            return suffix.lowercased()
+        }
+    }
+
     static func contentTypes(_ pick: MobileFilePick) throws -> [UTType] {
-        let extensions = try extensions(pick)
+        try contentTypes(fromNormalized: try extensions(pick))
+    }
+
+    static func contentTypes(forExtensions raw: [String]?) throws -> [UTType] {
+        try contentTypes(fromNormalized: try streamExtensions(raw))
+    }
+
+    private static func contentTypes(fromNormalized extensions: [String]) throws -> [UTType] {
         if extensions.isEmpty { return [.data] }
         return try extensions.map {
             guard let type = UTType(filenameExtension: $0) else { throw Failure.unsupported }
             return type
         }
+    }
+
+    static func mediaType(of url: URL, contentType: UTType? = nil) -> String {
+        contentType?.preferredMIMEType ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+    }
+
+    static func withStreamInput<T>(
+        _ url: URL,
+        allowedExtensions: [String],
+        limit: Int64,
+        coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
+        scopeAccess: SecurityScopeAccess = defaultSecurityScopeAccess,
+        read: (FileHandle, Int64, String, String) throws -> T
+    ) throws -> T {
+        precondition(!Thread.isMainThread)
+        guard url.isFileURL, limit >= 0 else { throw Failure.invalid }
+        let stopScope = scopeAccess(url)
+        defer { stopScope() }
+        let name = url.lastPathComponent
+        let lowerName = name.lowercased()
+        guard isLeafName(name),
+              allowedExtensions.isEmpty || allowedExtensions.contains(where: { lowerName.hasSuffix(".\($0)") }) else {
+            throw Failure.unsupported
+        }
+        let metadata = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey])
+        guard metadata.isRegularFile == true, metadata.isSymbolicLink != true else { throw Failure.unsupported }
+        var coordinationError: NSError?
+        var result: Result<T, Error>?
+        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { coordinated in
+            result = Result {
+                // Inspect the opened descriptor so a substituted symlink or FIFO
+                // cannot disclose another file or block the worker.
+                let descriptor = Darwin.open(coordinated.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+                guard descriptor >= 0 else {
+                    let code = errno
+                    if code == ELOOP { throw Failure.unsupported }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+                }
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                var info = stat()
+                guard fstat(descriptor, &info) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                guard info.st_mode & S_IFMT == S_IFREG else { throw Failure.unsupported }
+                guard info.st_size >= 0, info.st_size <= limit else { throw Failure.tooLarge }
+                let type = mediaType(of: url, contentType: metadata.contentType)
+                let value = try read(handle, info.st_size, name, type)
+                try handle.close()
+                return value
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw Failure.invalid }
+        return try result.get()
     }
 
     static func read(_ url: URL, pick: MobileFilePick) throws -> MobileFilePayload {
@@ -190,7 +341,10 @@ enum MobileFileAccess {
         if case Failure.unsupported = error { return .unsupported }
         var underlying = error as NSError
         for _ in 0..<8 {
-            if underlying.domain == NSCocoaErrorDomain && [CocoaError.fileReadNoPermission.rawValue, CocoaError.fileWriteNoPermission.rawValue].contains(underlying.code) { return .denied }
+            if underlying.domain == NSCocoaErrorDomain {
+                if underlying.code == CocoaError.userCancelled.rawValue { return .cancelled }
+                if [CocoaError.fileReadNoPermission.rawValue, CocoaError.fileWriteNoPermission.rawValue].contains(underlying.code) { return .denied }
+            }
             if underlying.domain == NSPOSIXErrorDomain && [1, 13].contains(underlying.code) { return .denied }
             guard let next = underlying.userInfo[NSUnderlyingErrorKey] as? NSError else { break }
             underlying = next

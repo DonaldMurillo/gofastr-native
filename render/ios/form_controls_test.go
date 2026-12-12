@@ -243,7 +243,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 		"GofastrNative.swift": {
 			`"number-field/v1": "available"`, `"secure-text-field/v1": "available"`, `"slider/v1": "available"`, `"progress/v1": "available"`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
-			`negotiation.retry(transportError: error.localizedDescription)`, `negotiation.retry(protocolError: reply.error?.message)`,
+			`retry(transportError: error.localizedDescription)`, `retry(protocolError: reply.error?.message)`,
 			`reply.acceptedCapabilities(negotiation)`, `routeCapabilities = capabilities`,
 			`guard capabilities != nil || duringStartup`,
 			`MobileResponse.routeScreen(from: encoded, capabilities: capabilities)`,

@@ -67,7 +67,7 @@ func TestCaptureUIKitRendererWiring(t *testing.T) {
         else { componentViews?.dispose() }`,
 		`var operations = MobileComponentExtensions.operations()`,
 		`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
-		`command(["kind": "hello", "hello": negotiation.helloPayload()])`,
+		`send(["kind": "hello", "hello": helloPayload()])`,
 	)
 	if strings.Count(native, "suspend(preservePermissionPrompts: true)") != 1 {
 		t.Error("only willResignActive should suspend while retaining permission prompts")

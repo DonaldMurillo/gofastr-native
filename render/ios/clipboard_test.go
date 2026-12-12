@@ -72,7 +72,7 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 		"GofastrNative.swift": {
 			`operations["clipboard/v1"] = ["write", "read-image", "write-image"]`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
-			`negotiation.retry(`,
+			`retry(`,
 		},
 		"GofastrServiceRunner.swift": {
 			`private let admittedAction: Bool`,

@@ -22,6 +22,13 @@
 - Evidence: [mounted UIKit PDF checks](../../render/ios/docs/files.md#pdf-previews-and-system-printing) cover ownership, retained snapshots, a legacy attachment refresh after checkpoints, and a Go contract with drafts disabled.
 - Next time: checkpoint edited text before exercising legacy media fallback in a mounted controller.
 - Status: active.
+## 2026-12-11 - UIKit streamed file ownership
+Backgrounding or screen removal can race a queued result or its read-only
+completion. Preserve submitted tickets across suspension and retire a removed
+owner after command settlement. A revoked queued success settles as cancellation.
+Deliver picker callbacks before admitting the Go result, then verify another
+screen can acquire the foreground slot. Count source reads before the export
+folder picker returns. See [UIKit file verification](../../render/ios/docs/files.md#verification-and-next-time).
 
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.

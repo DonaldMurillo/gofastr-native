@@ -115,6 +115,11 @@ func TestNativeBindingBootstrap(t *testing.T) {
 					t.Errorf("bootstrap lacks binding call %s%s", application.Prefix, function)
 				}
 			}
+			for _, symbol := range []string{"IosfilebindChunkSize", "IosfilebindBeginImport(", "IosfilebindWriteImport(", "IosfilebindFinishImport(", "IosfilebindFinishMultiImport(", "IosfilebindReadExport(", "IosfilebindCheck(", "IosfilebindCancel(", "IosfilebindRelease("} {
+				if !bytes.Contains(swift, []byte(symbol)) {
+					t.Errorf("bootstrap lacks file-stream binding %s", symbol)
+				}
+			}
 			for _, forbidden := range []string{"{{", "WebKit", "WKWebView", "UINavigationController", "UITextView", "Decodable", "JSONDecoder", "UserDefaults", "/notes"} {
 				if bytes.Contains(swift, []byte(forbidden)) {
 					t.Errorf("bootstrap contains renderer or application behavior: %s", forbidden)
@@ -141,6 +146,19 @@ func TestNativeBootstrapMatchesGeneratedObjC(t *testing.T) {
 		}
 		if !bytes.Contains(swift, []byte(application.Prefix+function+"(")) {
 			t.Errorf("the bootstrap never calls %s%s", application.Prefix, function)
+		}
+	}
+	fileBindOut := gobindPackageOut(t, iosFileBinding)
+	fileBindHeader, err := os.ReadFile(filepath.Join(fileBindOut, "src", "gobind", "Iosfilebind.objc.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, function := range []string{"BeginImport", "WriteImport", "FinishImport", "FinishMultiImport", "ReadExport", "Check", "Cancel", "Release"} {
+		if !bytes.Contains(fileBindHeader, []byte(" Iosfilebind"+function+"(")) {
+			t.Errorf("gomobile no longer exports Iosfilebind%s", function)
+		}
+		if !bytes.Contains(swift, []byte("Iosfilebind"+function+"(")) {
+			t.Errorf("the bootstrap never calls Iosfilebind%s", function)
 		}
 	}
 }

@@ -15,12 +15,13 @@ import (
 )
 
 type runtimeFiles struct {
-	id         string
-	definition FileRequest
-	resolved   bool
-	action     string
-	values     map[string]string
-	transfer   *filebridge.Transfer
+	id           string
+	definition   FileRequest
+	resolved     bool
+	action       string
+	values       map[string]string
+	transfer     *filebridge.Transfer
+	exportResult exportResult
 	// A drop imports only against the revision that admitted its action.
 	dropRevision *uint64
 }
@@ -156,7 +157,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 				reply.Error = commandFailure("invalid_request", "A stream cannot return a document.")
 				return reply
 			}
-			if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
+			// A worker can revoke the ticket after queuing success but before
+			// the runtime takes ownership. Settle it like any cancellation.
+			if filebridge.Check(pending.id) != nil {
+				outcome.Status = EffectCancelled
+			} else if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
 				reply.Error = commandFailure("validation", "The export did not finish reading the file.")
 				return reply
 			}
@@ -203,10 +208,12 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		if pending.definition.singleStreamImport() {
 			outcome.Handle = pending.transfer.TakeImport()
 			if outcome.Handle == nil {
-				reply.Error = commandFailure("validation", "The import did not finish reading the file.")
-				return reply
-			}
-			if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
+				if filebridge.Check(pending.id) == nil {
+					reply.Error = commandFailure("validation", "The import did not finish reading the file.")
+					return reply
+				}
+				outcome.Status = EffectCancelled
+			} else if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
 				outcome.Handle.Close()
 				reply.Error = commandFailure("validation", "The scanned document is not a valid PDF.")
 				return reply
@@ -215,8 +222,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		if pending.definition.MultiPick != nil {
 			outcome.Handles = pending.transfer.BorrowMultiImport()
 			if len(outcome.Handles) == 0 {
-				reply.Error = commandFailure("validation", "The import did not finish reading the selected files.")
-				return reply
+				if filebridge.Check(pending.id) == nil {
+					reply.Error = commandFailure("validation", "The import did not finish reading the selected files.")
+					return reply
+				}
+				outcome.Status = EffectCancelled
 			}
 		}
 	}
@@ -226,6 +236,9 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
 		sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
+	if pending.definition.StreamExport != nil {
+		pending.exportResult = exportResult{requestID: command.RequestID, status: outcome.Status}
+	}
 	definition, routeName := pending.definition, session.screen.Route
 	screen := runtime.actionScreen(session)
 	session.mu.Unlock()
@@ -266,15 +279,11 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			outcome.Handle.Close()
 		}
 	} else {
-		result.Announcement = map[EffectStatus]string{
-			EffectCancelled: "File task cancelled", EffectDenied: "File access was denied", EffectUnsupported: "File access is unavailable", EffectFailed: "File access failed",
-		}[outcome.Status]
+		result.Announcement = fileOutcomeAnnouncement(outcome.Status, definition.StreamExport != nil)
 		if definition.DocumentScan != nil {
 			result.Announcement = map[EffectStatus]string{
 				EffectCancelled: "Scan cancelled", EffectDenied: "Camera access was denied", EffectUnsupported: "No camera app is available for scanning", EffectFailed: "Could not create the scanned PDF",
 			}[outcome.Status]
-		} else if definition.StreamExport != nil && outcome.Status == EffectCompleted {
-			result.Announcement = "File saved"
 		}
 	}
 	session.mu.Lock()
@@ -304,6 +313,24 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	reply.Response, reply.Error, reply.Editor = &record.response, record.failure, runtime.editorState(session)
 	return reply
+}
+
+func fileOutcomeAnnouncement(status EffectStatus, streamedExport bool) string {
+	switch status {
+	case EffectCompleted:
+		if streamedExport {
+			return "File saved"
+		}
+	case EffectCancelled:
+		return "File task cancelled"
+	case EffectDenied:
+		return "File access was denied"
+	case EffectUnsupported:
+		return "File access is unavailable"
+	case EffectFailed:
+		return "File access failed"
+	}
+	return ""
 }
 
 func validScannedPDF(handle *filebridge.Handle) bool {

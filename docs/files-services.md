@@ -52,7 +52,7 @@ Attachment storage is separate from the Notes repository.
 
 ## Stream a file
 
-AppKit, Win32, Windows GPU and native Android advertise the `stream` operation under
+UIKit, AppKit, Win32, Windows GPU and native Android advertise the `stream` operation under
 `files/v1`. Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
 for `nativeui.SupportAvailable` before offering a stream action.
@@ -98,6 +98,11 @@ The factory must honor cancellation. The renderer closes the source, and its
 the foreground slot with other pickers and presentations. The adapters move
 bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
 through the command JSON. The app never receives a selected path or provider URI.
+
+UIKit uses a Files folder picker for streamed exports. Dismissing it leaves
+the source unopened. After selection, UIKit stages the copy in the chosen
+folder and publishes it under `Name` after a clean copy and close. An existing
+file with the same name is preserved and the export fails.
 
 AppKit and Windows write to a temporary file beside the destination and
 replace it after a clean copy and close. In AppKit and Win32, the active
@@ -148,7 +153,27 @@ application owns every handle after successful settlement and must close
 each one. The runtime revokes the whole set if the continuation or its
 result fails, or if the owner disappears before settlement.
 
-Folder selection, multi-file selection on other renderers, restart-persistent
+### Import multiple files on UIKit
+
+Native iOS UIKit advertises `multi-import` alongside `stream` under `files/v1`
+when the generated host binds `render/ios/iosfilebind`, and selectively
+downgrades back to `stream` if an older Go runtime rejects `multi-import`.
+`MultiPick` opens `UIDocumentPickerViewController` with
+`allowsMultipleSelection = true` and `UTType` allowlists derived from
+`Extensions`. The adapter preserves picker selection order, pairs
+`startAccessingSecurityScopedResource()` and
+`stopAccessingSecurityScopedResource()` for every selected URL, revalidates
+leaf names, lowercase extensions, regular-file status (`O_NOFOLLOW`,
+`S_IFREG`), file count (`1..MaxFiles`), per-file `MaxBytes`, and combined
+`MaxTotalBytes` before and during chunked streaming, and rejects invalid,
+oversized, symlink, non-regular, or unreadable batches whole by releasing
+the transfer and cleaning up all scratch files without calling
+`FinishMultiImport`. Backgrounding stops in-progress transfers. A completed
+batch awaiting admission can settle successfully if the ticket remains live,
+or as cancelled if revocation wins. Selected paths stay in UIKit.
+See [UIKit typed files adapter](../render/ios/docs/files.md).
+
+Folder imports, multi-file selection on remaining renderers, restart-persistent
 grants and their expiration or revocation, outgoing shares, byte progress
 reporting, and recovery after process death remain in
 [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).

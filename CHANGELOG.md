@@ -59,6 +59,15 @@ This repository holds two Go modules, tagged separately:
   UIKit and iOS WKWebView hosts remain text-write-only. See
   [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images)
   and [UIKit services](render/ios/docs/services.md#sharing-and-clipboard).
+- Native iOS UIKit supports bounded multi-file streamed import (`files/v1`,
+  operation `multi-import`, `FileRequest.MultiPick`) alongside single-file
+  `stream` transfers through `render/ios/iosfilebind` and
+  `UIDocumentPickerViewController` (`allowsMultipleSelection = true`), with
+  selective legacy `hello` downgrade back to `stream`, security-scoped resource
+  pairing, ordered chunked streaming, whole-batch limit and regular-file
+  enforcement, and cancellation cleanup on user cancel, backgrounding, owner
+  loss, and disposal. See
+  [typed file services](docs/files-services.md#import-multiple-files-on-uikit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

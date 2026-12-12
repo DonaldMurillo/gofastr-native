@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -140,5 +141,47 @@ func TestLockFencesProtectedScreenStillOpening(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("opening screen did not settle")
+	}
+}
+
+func TestRevokedExportReserveReclaimsSettledReceiptFirst(t *testing.T) {
+	now := time.Unix(0, 0)
+	runtime := &Runtime{
+		options:        RuntimeOptions{Now: func() time.Time { return now }},
+		revokedExports: make(map[string]*revokedExport),
+	}
+	retain := func(instance string) {
+		now = now.Add(time.Millisecond)
+		runtime.retainRevokedExport(&runtimeSession{instance: instance, connection: "renderer"}, &runtimeFiles{id: instance})
+	}
+	report := func(instance string) Reply {
+		return runtime.settleRevokedExport(Command{Kind: "file-result", Connection: "renderer", Instance: instance,
+			FileID: instance, RequestID: "result", FileResult: &FileResult{Status: EffectCompleted}}, Reply{}, "Expired")
+	}
+
+	for i := range maxRevokedExports {
+		retain(strconv.Itoa(i))
+	}
+	settled := strconv.Itoa(maxRevokedExports - 1)
+	if reply := report(settled); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	if reply := runtime.settleRevokedExport(Command{Kind: "complete", Connection: "renderer", Instance: settled,
+		RequestID: "result"}, Reply{}, "Expired"); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+
+	retain("new")
+	if got := len(runtime.revokedExports); got != maxRevokedExports {
+		t.Fatalf("retained %d receipts, want %d", got, maxRevokedExports)
+	}
+	if reply := report("0"); reply.Error != nil {
+		t.Fatalf("a settled receipt displaced the oldest pending result: %v", reply.Error)
+	}
+	if reply := report(settled); reply.Error == nil || reply.Error.Code != "expired" {
+		t.Fatalf("settled receipt was not reclaimed: %+v", reply)
+	}
+	if reply := report("new"); reply.Error != nil {
+		t.Fatalf("new result could not settle: %v", reply.Error)
 	}
 }
