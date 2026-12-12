@@ -311,13 +311,16 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 	c.sendHello(hello, root, failed, ready)
 }
 
-// legacyDowngradableCapabilities are additive control capabilities that an
+// legacyDowngradableCapabilities are additive capabilities that an
 // older Go runtime may reject during hello negotiation.
 var legacyDowngradableCapabilities = []nativeui.Capability{
 	nativeui.CapabilityNumberField,
 	nativeui.CapabilitySecureTextField,
 	nativeui.CapabilitySlider,
 	nativeui.CapabilityProgress,
+	nativeui.CapabilityTable,
+	nativeui.CapabilityGrid,
+	nativeui.CapabilityRichText,
 }
 
 func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
