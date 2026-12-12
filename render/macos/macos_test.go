@@ -2,6 +2,7 @@ package macos
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 // checkProgram drives renderer decisions and controlled AppKit windows.
@@ -210,7 +213,8 @@ expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
 ` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + menuChecks + `
-try checkFileStreams(in: filesTemp)
+try checkFileStreams(in: filesTemp, helloFile: URL(fileURLWithPath: CommandLine.arguments[1]))
+try checkMultiFileImports(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
@@ -255,11 +259,12 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
+	helloFile := filepath.Join(dir, "stream-hello.json")
 	for _, fixture := range []struct {
 		name string
 		args []string
 	}{
-		{name: "renderer"},
+		{name: "renderer", args: []string{helloFile}},
 		{name: "app-menu", args: []string{"--app-menu", dir}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
@@ -269,6 +274,29 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 			}
 		})
 	}
+	t.Run("stream-only hello in Go", func(t *testing.T) {
+		raw, err := os.ReadFile(helloFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var command nativeui.Command
+		if err := json.Unmarshal(raw, &command); err != nil {
+			t.Fatal(err)
+		}
+		if command.Kind != "hello" || command.Hello == nil {
+			t.Fatalf("expected a renderer hello, got %s", raw)
+		}
+		contract, err := nativeui.Negotiate(*command.Hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation); got != nativeui.SupportAvailable {
+			t.Errorf("stream support = %q, want available", got)
+		}
+		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileMultiImportOperation); got != nativeui.SupportUnavailable {
+			t.Errorf("multi-import support = %q, want unavailable for the legacy initializer", got)
+		}
+	})
 }
 
 func targetTriple() string {

@@ -22,6 +22,22 @@ enum MacFiles: Decodable {
         }
     }
 
+    struct MultiPick: Decodable {
+        static let maxPickedFiles = 32
+        let title: String
+        let extensions: [String]?
+        let maxFiles: Int
+        let maxBytes: Int64
+        let maxTotalBytes: Int64
+
+        func suffixes() throws -> [String] {
+            guard (1...Self.maxPickedFiles).contains(maxFiles), maxBytes > 0, maxTotalBytes > 0 else {
+                throw MacFileAccess.Failure.invalid
+            }
+            return try Pick(title: title, extensions: extensions, maxBytes: maxBytes).suffixes(upTo: Int64.max)
+        }
+    }
+
     struct Export: Decodable {
         let name: String
         let data: String
@@ -29,17 +45,17 @@ enum MacFiles: Decodable {
 
     struct StreamExport: Decodable { let name: String }
 
-    case pick(Pick), export(Export), streamPick(Pick), streamExport(StreamExport), unsupported, invalid
+    case pick(Pick), export(Export), streamPick(Pick), multiPick(MultiPick), streamExport(StreamExport), unsupported, invalid
 
     var isStream: Bool {
         switch self {
-        case .streamPick, .streamExport: return true
+        case .streamPick, .multiPick, .streamExport: return true
         default: return false
         }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case pick, export, photo, `extension`, streamPick, streamExport
+        case pick, export, photo, `extension`, streamPick, multiPick, streamExport
     }
 
     init(from decoder: Decoder) throws {
@@ -52,6 +68,7 @@ enum MacFiles: Decodable {
         case .pick: self = (try? values.decode(Pick.self, forKey: .pick)).map(Self.pick) ?? .invalid
         case .export: self = (try? values.decode(Export.self, forKey: .export)).map(Self.export) ?? .invalid
         case .streamPick: self = (try? values.decode(Pick.self, forKey: .streamPick)).map(Self.streamPick) ?? .invalid
+        case .multiPick: self = (try? values.decode(MultiPick.self, forKey: .multiPick)).map(Self.multiPick) ?? .invalid
         case .streamExport: self = (try? values.decode(StreamExport.self, forKey: .streamExport)).map(Self.streamExport) ?? .invalid
         default: self = .unsupported
         }
@@ -111,7 +128,7 @@ enum MacFileAccess {
     static func withInput<T>(_ url: URL, suffixes: [String], limit: Int64,
                              coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
                              read: (FileHandle, Int64) throws -> T) throws -> T {
-        guard url.isFileURL, limit > 0 else { throw Failure.invalid }
+        guard url.isFileURL, limit >= 0 else { throw Failure.invalid }
         let name = url.lastPathComponent
         guard isLeafName(name), suffixes.isEmpty || suffixes.contains(where: {
             name.lowercased().hasSuffix($0.lowercased())
@@ -139,7 +156,7 @@ enum MacFileAccess {
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                 }
                 guard info.st_mode & S_IFMT == S_IFREG else { throw Failure.unsupported }
-                guard info.st_size <= limit else { throw Failure.tooLarge }
+                guard info.st_size >= 0, info.st_size <= limit else { throw Failure.tooLarge }
                 let value = try read(handle, info.st_size)
                 try handle.close()
                 return value
@@ -193,63 +210,115 @@ enum MacFileAccess {
 
 final class MacFilePanel {
     typealias Selection = (NSApplication.ModalResponse, URL?) -> Void
+    typealias MultiSelection = (NSApplication.ModalResponse, [URL]) -> Void
     typealias Present = (NSSavePanel, NSWindow, @escaping Selection) -> Void
-    private let present: Present
+    typealias PresentMultiple = (NSSavePanel, NSWindow, @escaping MultiSelection) -> Void
+    private let present: PresentMultiple
     private let worker = DispatchQueue(label: "dev.gofastr.macos.files", qos: .userInitiated)
     private var streamTask: MacFileStreamTask?
+    private var settling: MacFileSettlement?
 
-    init(present: @escaping Present = { panel, owner, done in
-        panel.beginSheetModal(for: owner) { done($0, panel.url) }
+    init(presentMultiple: @escaping PresentMultiple = { panel, owner, done in
+        panel.beginSheetModal(for: owner) { response in
+            if let picker = panel as? NSOpenPanel, picker.allowsMultipleSelection {
+                done(response, picker.urls)
+            } else {
+                done(response, panel.url.map { [$0] } ?? [])
+            }
+        }
     }) {
-        self.present = present
+        self.present = presentMultiple
     }
 
-    func ownerLost(_ owner: NSWindow) { streamTask?.ownerLost(owner) }
+    convenience init(present: @escaping Present) {
+        self.init(presentMultiple: { panel, owner, done in
+            present(panel, owner) { response, url in
+                done(response, url.map { [$0] } ?? [])
+            }
+        })
+    }
+
+    func ownerLost(_ owner: NSWindow) {
+        streamTask?.ownerLost(owner)
+        settling?.ownerLost(owner)
+    }
+
+    func endSettlement(for stream: MacFileStream) {
+        guard settling?.stream === stream else { return }
+        settling?.end()
+        settling = nil
+    }
 
     func show(_ request: MacFiles, on owner: NSWindow?, stream: MacFileStream? = nil,
-              done: @escaping (MacFileOutcome) -> Void) {
-        guard let owner, owner.attachedSheet == nil, streamTask == nil else { return done(.failed) }
+              onEndSheet: (() -> Void)? = nil, done: @escaping (MacFileOutcome) -> Void) {
+        guard let owner, owner.attachedSheet == nil, streamTask == nil, settling == nil else { return done(.failed) }
         if request.isStream && stream == nil { return done(.unsupported) }
         let panel: NSSavePanel
-        let transfer: (URL) throws -> MacFileOutcome
+        let transfer: ([URL]) throws -> MacFileOutcome
+        let maxSelection: Int
+        let copyTitle: String
         switch request {
         case .pick(let pick), .streamPick(let pick):
             let limit = request.isStream ? Int64.max : Int64(MacFileAccess.maximumBytes)
             guard let suffixes = try? pick.suffixes(upTo: limit) else { return done(.failed) }
             let types = suffixes.compactMap { UTType(filenameExtension: String($0.dropFirst())) }
             guard types.count == suffixes.count else { return done(.unsupported) }
-            let picker = NSOpenPanel()
-            picker.title = pick.title
-            picker.canChooseFiles = true
-            picker.canChooseDirectories = false
-            picker.allowsMultipleSelection = false
-            picker.resolvesAliases = false
-            picker.allowedContentTypes = types
-            panel = picker
-            transfer = { url in
-                if let stream { return try stream.read(url, suffixes: suffixes, limit: pick.maxBytes) }
-                return try MacFileAccess.read(url, suffixes: suffixes, limit: Int(pick.maxBytes))
+            panel = openPanel(title: pick.title, types: types, multiple: false)
+            maxSelection = 1
+            copyTitle = "Importing File…"
+            transfer = { urls in
+                guard urls.count == 1 else { throw MacFileAccess.Failure.invalid }
+                if let stream { return try stream.read(urls[0], suffixes: suffixes, limit: pick.maxBytes) }
+                return try MacFileAccess.read(urls[0], suffixes: suffixes, limit: Int(pick.maxBytes))
+            }
+        case .multiPick(let pick):
+            guard let stream, let suffixes = try? pick.suffixes() else { return done(.failed) }
+            let types = suffixes.compactMap { UTType(filenameExtension: String($0.dropFirst())) }
+            guard types.count == suffixes.count else { return done(.unsupported) }
+            panel = openPanel(title: pick.title, types: types, multiple: true)
+            maxSelection = pick.maxFiles
+            copyTitle = "Importing Files…"
+            transfer = { urls in
+                try stream.readMultiple(urls, suffixes: suffixes, maxFiles: pick.maxFiles,
+                                        maxBytes: pick.maxBytes, maxTotalBytes: pick.maxTotalBytes)
             }
         case .export(let export):
             guard MacFileAccess.isLeafName(export.name) else { return done(.failed) }
             panel = savePanel(export.name)
-            transfer = {
-                try MacFileAccess.write(export, to: $0)
+            maxSelection = 1
+            copyTitle = "Exporting File…"
+            transfer = { urls in
+                guard urls.count == 1 else { throw MacFileAccess.Failure.invalid }
+                try MacFileAccess.write(export, to: urls[0])
                 return .saved
             }
         case .streamExport(let export):
             guard MacFileAccess.isLeafName(export.name), let stream else { return done(.failed) }
             panel = savePanel(export.name)
-            transfer = { try stream.write(to: $0) }
+            maxSelection = 1
+            copyTitle = "Exporting File…"
+            transfer = { urls in
+                guard urls.count == 1 else { throw MacFileAccess.Failure.invalid }
+                return try stream.write(to: urls[0])
+            }
         case .unsupported: return done(.unsupported)
         case .invalid: return done(.failed)
         }
 
         if let stream {
             let task = MacFileStreamTask(stream: stream, picker: panel, owner: owner, worker: worker,
-                                         title: panel is NSOpenPanel ? "Importing File…" : "Exporting File…",
-                                         transfer: transfer) { [weak self] outcome in
+                                         title: copyTitle, maxSelection: maxSelection,
+                                         onEndSheet: onEndSheet, transfer: transfer) { [weak self, weak owner] outcome in
                 self?.streamTask = nil
+                if outcome == .imported {
+                    guard let owner else {
+                        stream.discard()
+                        return done(.cancelled)
+                    }
+                    self?.settling = MacFileSettlement(stream: stream, owner: owner)
+                } else {
+                    stream.discard()
+                }
                 done(outcome)
             }
             streamTask = task
@@ -258,18 +327,29 @@ final class MacFilePanel {
         }
 
         var answered = false
-        present(panel, owner) { [worker] answer, url in
+        present(panel, owner) { [worker] answer, urls in
             guard !answered else { return }
             answered = true
             guard answer == .OK else { return done(.cancelled) }
-            guard let url else { return done(.failed) }
+            guard urls.count == 1 else { return done(.failed) }
             worker.async {
                 let outcome: MacFileOutcome
-                do { outcome = try transfer(url) }
+                do { outcome = try transfer(urls) }
                 catch { outcome = MacFileAccess.outcome(for: error) }
                 DispatchQueue.main.async { done(outcome) }
             }
         }
+    }
+
+    private func openPanel(title: String, types: [UTType], multiple: Bool) -> NSOpenPanel {
+        let picker = NSOpenPanel()
+        picker.title = title
+        picker.canChooseFiles = true
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = multiple
+        picker.resolvesAliases = false
+        picker.allowedContentTypes = types
+        return picker
     }
 
     private func savePanel(_ name: String) -> NSSavePanel {

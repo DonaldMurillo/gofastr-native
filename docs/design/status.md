@@ -1428,15 +1428,19 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
-The generated AppKit host advertises bounded documents and single-file
-streams under `files/v1`. Actions open an Open or Save As panel on the
-initiating window or app sheet. File I/O runs off the UI thread and paths
-stay inside the host. Small documents retain the 1 MiB ceiling, while
-streams use bounded chunks and enforce the application's import limit.
-An import yields a process-owned Go handle. Save As keeps the draft open
-and replaces the destination after the streamed copy closes successfully.
-The owning window or app sheet holds the cancellable copy sheet. See
-[typed file services](../files-services.md).
+The generated AppKit host advertises bounded documents, single-file streams
+(`stream`) and multi-file imports (`multi-import`) under `files/v1`. A custom
+AppKit host can omit the batch finalizer to advertise `stream` alone. Actions
+open an Open or Save As panel on the initiating window or app sheet. File I/O
+runs off the UI thread and paths stay inside the host. Small documents retain
+the 1 MiB ceiling, while streams use bounded chunks and enforce the
+application's import limits. A single-file import yields a process-owned Go
+handle, and `FileRequest.MultiPick` streams up to 32 selected files in picker
+order under per-file and combined byte limits, rejecting invalid or over-limit
+selections whole and releasing all snapshots on cancellation, error or owner
+loss. Save As keeps the draft open and replaces the destination after the
+streamed copy closes successfully. The owning window or app sheet holds the
+cancellable copy sheet. See [typed file services](../files-services.md).
 
 AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
 and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
@@ -1586,7 +1590,23 @@ native CLI built and signed Gallery. A fixture linked to that Go framework
 exported 2,097,152 bytes and matched the saved file's SHA-256 to Gallery's
 Go import continuation.
 
-NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
+For multi-file import, the AppKit executable fixture on Apple silicon with
+macOS 27.2.1 and the macOS 27.2 SDK exercised `multi-import` advertisement
+alongside `stream`, multi-selection `NSOpenPanel` configuration on an owning
+app sheet, ordered copying (including empty files within the combined budget),
+path-free `file-result` payloads, whole-batch rejection for over-count, empty,
+per-file, combined-total, missing, disallowed-extension, directory, symlink
+and FIFO selections, copy cancellation, owner-sheet revocation during Open,
+during copy, and after copy before settlement, and preservation of the unsaved
+form draft, first responder and text selection. Go end-to-end tests through
+`macfilebind` and `nativeui.Runtime` verified ordered snapshot bytes after
+removing originals, scratch cleanup after handle close, limit cleanup and
+pre-settlement revocation. The stream-only Swift fixture checks that a host
+using the legacy initializer advertises only `stream`. Go negotiates that
+same hello and checks both file operations.
+
+NOT RUN for streams and multi-file import: live interactive `NSOpenPanel`
+multi-selection by hand, manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
 

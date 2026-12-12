@@ -8,6 +8,14 @@
 - Next time: send a chord displayed in the installed menu through `NSApp.sendEvent` with another pane focused.
 - Status: active.
 
+## 2026-12-11 - AppKit file operation negotiation
+- Scope: AppKit file streams and the Go renderer contract.
+- Trigger: a custom host can use the stream bridge without a batch finalizer.
+- Approach: advertise `multi-import` only when the bridge has a batch finalizer.
+- Evidence: `GOWORK=off go test ./render/macos -run TestRendererCompilesAndDecides` checks the legacy and batch-capable Swift hellos and negotiates the legacy hello in Go.
+- Next time: test optional host callbacks through the emitted hello.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.
