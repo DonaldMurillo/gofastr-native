@@ -629,7 +629,11 @@ Platform pieces, against what macOS and Windows have:
   cgo. Startup queries the `FileChooser` version on the D-Bus session bus
   without opening a dialog. A running or activatable
   `org.freedesktop.portal.Desktop` frontend must return version 1 or higher
-  before the renderer advertises `files/v1`.
+  before the renderer advertises `files/v1`. Version 3 or later also enables
+  [bounded folder import](../files-services.md#import-a-folder) through
+  `OpenFile` with `directory=true`. The host walks one selected directory
+  using descriptor-relative opens with `O_NOFOLLOW` and copies accepted
+  regular files to private snapshots in sorted relative-path order.
   Portal requests run off the Ebitengine UI thread, subscribe to
   `org.freedesktop.portal.Request.Response` before invoking `OpenFile`
   or `SaveFile`, decode only local `file://` URIs while keeping host

@@ -9,13 +9,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"github.com/godbus/dbus/v5"
@@ -42,7 +45,7 @@ func TestPortalWindowShutdownCancelsStalledHello(t *testing.T) {
 	listener := listenPortalTestBus(t)
 	window, closeWindow := context.WithCancel(context.Background())
 	defer closeWindow()
-	dialogs := buildPortalFileDialogs(context.Background(), true, connectDBusPortalRequest)
+	dialogs := buildPortalFileDialogs(context.Background(), 1, connectDBusPortalRequest)
 	w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), nil, nil, dialogs, nil)
 	var result nativeui.FileResult
 	done := make(chan error, 1)
@@ -274,5 +277,161 @@ func TestDecodeDBusPortalResponse(t *testing.T) {
 
 	if _, ok := decodeDBusPortalResponse(&dbus.Signal{Name: "other.Signal"}); ok {
 		t.Fatal("unrelated signal was decoded")
+	}
+}
+
+func TestPortalDirectoryDBusOption(t *testing.T) {
+	listener := listenPortalTestBus(t)
+	done := make(chan error, 1)
+	go func() {
+		client, err := connectDBusPortalRequest(t.Context())
+		if err == nil {
+			defer client.Close()
+			for _, directory := range []bool{true, false} {
+				_, err = client.OpenFile(t.Context(), "", "Open", portalOpenOptions{HandleToken: "tok", Modal: true, Directory: directory})
+				if err != nil {
+					break
+				}
+			}
+		}
+		done <- err
+	}()
+	peer, reader := acceptPortalTestBus(t, listener)
+	replyPortalTestBus(t, peer, readPortalTestHello(t, peer, reader), ":1.42")
+	for _, directory := range []bool{true, false} {
+		call, err := dbus.DecodeMessage(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if call.Headers[dbus.FieldMember].Value() != "OpenFile" || len(call.Body) != 3 {
+			t.Fatalf("unexpected call %v", call)
+		}
+		options := call.Body[2].(map[string]dbus.Variant)
+		value, present := options["directory"]
+		if present != directory || (present && (value.Signature().String() != "b" || value.Value() != true)) || options["multiple"].Value() != false {
+			t.Fatalf("directory = %t, options = %v", directory, options)
+		}
+		replyPortalTestBus(t, peer, call, dbus.ObjectPath(portalRequestPathPrefix+"1_42/tok"))
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLinuxPortalFolderRollback(t *testing.T) {
+	for _, reason := range []string{
+		"root link", "ancestor link", "regular root", "directory link", "file link", "cycle",
+		"fifo", "socket", "unsafe name", "depth", "count", "per file", "total",
+		"growth", "cancel", "swap directory",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			root, scratch, outside := t.TempDir(), t.TempDir(), t.TempDir()
+			pick := &files.FolderPick{Title: "Choose folder", Extensions: []string{".txt"}, Recursive: true, MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(name, body string) {
+				t.Helper()
+				check(os.MkdirAll(filepath.Dir(name), 0700))
+				check(os.WriteFile(name, []byte(body), 0600))
+			}
+			first := filepath.Join(root, "a.txt")
+			second := filepath.Join(root, "sub", "b.txt")
+			write(first, "abc")
+			write(second, "def")
+			selected := root
+			switch reason {
+			case "root link", "ancestor link":
+				selected = filepath.Join(outside, "link")
+				check(os.Symlink(root, selected))
+				if reason == "ancestor link" {
+					selected = filepath.Join(selected, "sub")
+				}
+			case "regular root":
+				selected = first
+			case "directory link":
+				check(os.Symlink(outside, filepath.Join(root, "linked")))
+			case "file link":
+				write(filepath.Join(outside, "target"), "x")
+				check(os.Symlink(filepath.Join(outside, "target"), filepath.Join(root, "link.bin")))
+			case "cycle":
+				check(os.Symlink(root, filepath.Join(root, "sub", "loop")))
+			case "fifo":
+				check(unix.Mkfifo(filepath.Join(root, "pipe.bin"), 0600))
+			case "socket":
+				listener, err := net.Listen("unix", filepath.Join(root, "socket"))
+				check(err)
+				defer listener.Close()
+			case "unsafe name":
+				write(filepath.Join(root, `..\escape.bin`), "")
+			case "depth":
+				check(os.MkdirAll(filepath.Join(root, strings.Repeat("dir/", files.MaxFolderDepth+1)), 0700))
+			case "count":
+				write(filepath.Join(root, "c.txt"), "")
+			case "per file":
+				write(first, "12345")
+			case "total":
+				write(first, "1234")
+			}
+			id := t.Name()
+			var changed bool
+			transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, func(name, mediaType string) error {
+				// BeginImport runs after the source identity and size checks.
+				if name == "sub/b.txt" {
+					switch reason {
+					case "growth":
+						write(second, "12345")
+						changed = true
+					case "cancel":
+						filebridge.Cancel(id)
+						changed = true
+					}
+				}
+				if reason == "swap directory" && name == "a.txt" {
+					check(os.Rename(filepath.Join(root, "sub"), filepath.Join(outside, "original")))
+					check(os.Symlink(filepath.Join(outside, "original"), filepath.Join(root, "sub")))
+					changed = true
+				}
+				return pick.Accept(name, mediaType)
+			})
+			defer filebridge.Release(id)
+			fake := newFakePortalRequest(":1.88")
+			fake.onOpen = func(req *fakePortalRequest, expected string) {
+				uri := url.URL{Scheme: "file", Path: selected}
+				req.responses <- portalResponse{Path: expected, HasURIs: true, URIs: []string{uri.String()}}
+			}
+			dialogs := buildPortalFileDialogs(t.Context(), 3, func(context.Context) (portalRequestClient, error) { return fake, nil })
+			defer dialogs.close()
+			w := newScreensWithFileDialogs(nativeframe.App{}, scratch, func(work func() func()) { work()() }, nil, dialogs, nil)
+			var result nativeui.FileResult
+			w.StreamFile(id, nativeui.FileRequest{FolderPick: pick}, func(r nativeui.FileResult) { result = r })
+			w.fileWorkers.Wait()
+			w.drain()
+			want := nativeui.EffectFailed
+			if reason == "cancel" {
+				want = nativeui.EffectCancelled
+			}
+			if result.Status != want || transfer.BorrowMultiImport() != nil || filebridge.Check(id) == nil || w.presenting != nil {
+				t.Fatalf("folder result = %+v, want %s with no handles or pending transfer", result, want)
+			}
+			if (reason == "cancel" || reason == "growth" || reason == "swap directory") && !changed {
+				t.Fatal("did not reach copy")
+			}
+			if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+				t.Fatalf("scratch entries = %v, %v", entries, err)
+			}
+			// Linux unlinks each snapshot on creation. Check open descriptors too.
+			fds, err := os.ReadDir("/proc/self/fd")
+			check(err)
+			for _, fd := range fds {
+				target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+				if strings.HasPrefix(target, scratch+"/") {
+					t.Fatal("snapshot descriptor survived rollback")
+				}
+			}
+		})
 	}
 }

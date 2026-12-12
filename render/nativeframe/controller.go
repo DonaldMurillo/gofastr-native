@@ -1078,7 +1078,8 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 		response := reply.Response
 		issuedService := reply.Error == nil && response != nil && response.Service != nil && reply.ServiceID != ""
 		outdated := (reply.Error != nil && reply.Error.Code == "stale") || (reply.Error == nil && s.revision != sent)
-		if outdated && drop != nil && reply.FileID != "" {
+		folder := response != nil && response.Files != nil && response.Files.FolderPick != nil
+		if outdated && (drop != nil || folder) && reply.FileID != "" {
 			// The admission created a transfer for a revision the editor
 			// has since left. Close the task without reading from disk.
 			c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
@@ -1158,7 +1159,13 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil || file.FolderPick != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
-						surface.StreamFile(reply.FileID, *file, answer)
+						surface.StreamFile(reply.FileID, *file, func(result nativeui.FileResult) {
+							// A folder snapshot belongs to the revision that opened the picker.
+							if folder && (s.closed || s.revision != sent) {
+								result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+							}
+							answer(result)
+						})
 					})
 					return
 				}
