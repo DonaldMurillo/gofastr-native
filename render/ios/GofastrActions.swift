@@ -6,6 +6,7 @@ struct MobileAction: Decodable, Equatable {
     let icon: String?
     let leading: Bool?
     let primary: Bool?
+    let commit: Bool?
 }
 
 struct MobileToolbarPlan {
