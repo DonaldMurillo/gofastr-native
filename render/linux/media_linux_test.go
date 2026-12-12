@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	"github.com/ebitengine/purego"
@@ -33,6 +34,7 @@ func TestGTKAttachmentPreviews(t *testing.T) {
 	var width func(texture uintptr) int32
 	var text, alt func(widget uintptr) string
 	var selectable, sensitive func(widget uintptr) bool
+	var checkProperty func(widget uintptr, property int32, expected string) unsafe.Pointer
 	purego.RegisterLibFunc(&register, lib, "g_application_register")
 	purego.RegisterLibFunc(&iterate, lib, "g_main_context_iteration")
 	purego.RegisterLibFunc(&emit, lib, "g_signal_emit_by_name")
@@ -43,6 +45,7 @@ func TestGTKAttachmentPreviews(t *testing.T) {
 	purego.RegisterLibFunc(&selectable, lib, "gtk_label_get_selectable")
 	purego.RegisterLibFunc(&sensitive, lib, "gtk_widget_get_sensitive")
 	purego.RegisterLibFunc(&findSource, lib, "g_main_context_find_source_by_id")
+	purego.RegisterLibFunc(&checkProperty, lib, "gtk_test_accessible_check_property")
 	app, _ := mediaTestApp(t)
 	w := &window{app: app, dir: t.TempDir(), wantTab: -1, gapp: gtkApplicationNew(nil, 0),
 		timers: map[uintptr]uint32{}, afterRuns: map[uintptr]func(){}, dialogs: map[uintptr]func(int){}}
@@ -89,6 +92,9 @@ func TestGTKAttachmentPreviews(t *testing.T) {
 	}
 	p := w.main
 	checkImage(p.media, 128)
+	checkSheetActions(t, lib, w, func() {
+		emit(button(p, "component/files/file/agenda"), "clicked")
+	}, iterate)
 	file := button(p, "component/files/file/agenda")
 	gObjectRef(file)
 	defer gObjectUnref(file)
@@ -146,14 +152,60 @@ func TestGTKAttachmentPreviews(t *testing.T) {
 	bad := mediaPhoto(t)
 	bad.Data = bad.Data[:len(bad.Data)-100]
 	next := p.shown
-	next.Media = []nativeframe.MediaView{{Images: []nativeframe.MediaImageView{{Picture: bad}, {Picture: mediaPhoto(t)}}}}
+	next.Media = []nativeframe.MediaView{{Images: []nativeframe.MediaImageView{
+		{Picture: bad, Key: "truncated", Linked: true},
+		{Picture: bad},
+		{Picture: mediaPhoto(t)},
+	}}}
 	w.drawPane(p, next, w.win, 0)
-	first := p.media.pending[0].picture
-	for deadline := time.Now().Add(3 * time.Second); len(p.media.pending) == 2 && time.Now().Before(deadline); {
+	failed := p.media.pending[:2]
+	for deadline := time.Now().Add(3 * time.Second); len(p.media.pending) > 1 && time.Now().Before(deadline); {
 		iterate(0, false)
 	}
-	if gtkWidgetGetVisible(first) || paintable(first) != 0 || text(gtkWidgetGetNextSibling(first)) != "Red sky (preview unavailable)" {
-		t.Fatal("truncated JPEG did not fall back to its alternative text")
+	const fallback = "Red sky (preview unavailable)"
+	for _, item := range failed {
+		picture := item.picture
+		if gtkWidgetGetVisible(picture) || paintable(picture) != 0 || text(gtkWidgetGetNextSibling(picture)) != fallback {
+			t.Fatal("truncated JPEG did not fall back to its alternative text")
+		}
+	}
+	if mismatch := checkProperty(button(p, "truncated"), accessibleLabel, fallback); mismatch != nil {
+		t.Errorf("truncated JPEG button accessible label = %q, want %q", takeString(mismatch), fallback)
 	}
 	checkImage(p.media, 128)
+}
+
+func checkSheetActions(t *testing.T, lib uintptr, w *window, open func(), iterate func(uintptr, bool) bool) {
+	t.Helper()
+	var weakRef func(object, notify, data uintptr)
+	purego.RegisterLibFunc(&weakRef, lib, "g_object_weak_ref")
+	var finalized int
+	notify := purego.NewCallback(func(data, object uintptr) { finalized++ })
+	// Observe the real actions without keeping them alive beyond the sheet.
+	newAction := gSimpleActionNew
+	defer func() { gSimpleActionNew = newAction }()
+	gSimpleActionNew = func(name string, parameterType uintptr) uintptr {
+		action := newAction(name, parameterType)
+		weakRef(action, notify, 0)
+		return action
+	}
+	const cycles = 10
+	for i := range cycles {
+		open()
+		ws := w.sheet
+		if ws == nil || ws.backAction == 0 {
+			t.Fatal("missing sheet or Back action")
+		}
+		w.controller.CloseSheet()
+		if w.sheet != nil || ws.backAction != 0 {
+			t.Fatalf("sheet or borrowed Back action still set after close %d", i+1)
+		}
+	}
+	const want = 3 * cycles // back, run and row-action
+	for deadline := time.Now().Add(3 * time.Second); finalized < want && time.Now().Before(deadline); {
+		iterate(0, false)
+	}
+	if finalized != want {
+		t.Errorf("%d of %d sheet actions finalized", finalized, want)
+	}
 }
