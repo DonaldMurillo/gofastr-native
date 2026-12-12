@@ -164,6 +164,7 @@ struct MacScreen: Decodable {
     let actions: [MacAction]?
     let appMenu: [MacMenuGroup]?
     let list: MacList?
+    let table: MacTable?
     let form: MacForm?
     let tabs: [MacTab]?
     let activeTab: String?
@@ -519,6 +520,10 @@ final class MacSession {
     /// values only as the reopened screen's own values, so a failed read
     /// leaves the list, its Filter menu and its actions as they were.
     var pendingQuery: [String: String] = [:]
+    /// Local table state kept while another screen is pushed over this session
+    /// in the detail column or an app sheet, so Back restores order, selection
+    /// and scroll position.
+    var tableState: MacTableState?
 
     init(instance: String, screen: MacScreen, editor: MacEditor?) {
         self.instance = instance
@@ -714,6 +719,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         content.onFieldChange = { [weak self] key, value in self?.edit(key, value, in: .content) }
         connectMedia(content)
         connectMedia(detail)
+        connectTable(content)
+        connectTable(detail)
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
@@ -766,7 +773,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "pdf-preview/v1": "available", "clipboard/v1": "available",
-                            "open-url/v1": "available", "sharing/v1": "available", "print/v1": "available"]
+                            "open-url/v1": "available", "sharing/v1": "available", "print/v1": "available", "table/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"],
                           "print/v1": ["pdf"]]
         if let streams = backend.fileStreams {
@@ -1237,6 +1244,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             active()?.perform(action.id, extra: ["row": row.id ?? ""], from: .sheet)
         }
         controller.pane.onFieldChange = { key, value in active()?.edit(key, value, in: .sheet) }
+        controller.pane.canInteractTable = { active()?.allowsTableInteraction(in: .sheet) == true }
+        controller.pane.onOpenTableRow = { destination in active()?.openTableDestination(destination, from: .sheet) }
+        controller.pane.onTableSelectionChange = { ids in
+            guard let renderer = active(), let session = renderer.session(.sheet),
+                  let key = session.screen.table?.selection?.key, !key.isEmpty else { return }
+            session.values[key] = macSelectionValue(ids)
+        }
         connectMedia(controller.pane)
         let sheetWindow = MacHostWindow(contentViewController: controller)
         sheetWindow.styleMask = [.titled, .resizable]
@@ -1336,6 +1350,38 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         guard !mediaOpening else { return false }
         if column == .sheet { return sheetWindow?.attachedSheet == nil && sheetWindow != nil }
         return sheetWindow == nil && window.attachedSheet == nil
+    }
+
+    private func allowsTableInteraction(in column: MacColumn) -> Bool {
+        !busy && !windowClosed && allowsInteraction(in: column)
+    }
+
+    private func connectTable(_ pane: MacPaneController) {
+        let column = pane.column
+        pane.canInteractTable = { [weak self] in self?.allowsTableInteraction(in: column) == true }
+        pane.onOpenTableRow = { [weak self] destination in self?.openTableDestination(destination, from: column) }
+        pane.onTableSelectionChange = { [weak self] ids in
+            guard let self, let session = self.session(column),
+                  let key = session.screen.table?.selection?.key, !key.isEmpty else { return }
+            session.values[key] = macSelectionValue(ids)
+        }
+    }
+
+    private func openTableDestination(_ destination: String, from column: MacColumn) {
+        guard allowsTableInteraction(in: column), !destination.isEmpty else { return }
+        switch column {
+        case .content:
+            guard !(detailStack.count == 1 && detailStack.first?.screen.route == destination) else { return }
+            leaveDetail { self.show(destination) }
+        case .detail:
+            open(destination, failed: { self.fail(MacFailure(message: $0)) }) { self.setDetail(self.detailStack + [$0]) }
+        case .sheet:
+            open(destination, failed: { self.fail(MacFailure(message: $0)) }) { session in
+                guard self.sheetWindow != nil else { return self.close(session) }
+                self.sheetStack.append(session)
+                self.showSheet()
+            }
+        }
     }
 
     private func connectMedia(_ pane: MacPaneController) {
@@ -1576,9 +1622,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             return renewActionSession(session, in: column) { self.perform(action, extra: extra, from: column) }
         }
         var extra = extra
-        // An action on the list acts on its selected rows.
+        // An action on the list or table acts on its selected rows.
         if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
             extra[key] = macSelectionValue(content.selectedRows.compactMap(\.id))
+        }
+        if let key = session.screen.table?.selection?.key, !key.isEmpty, let pane = pane(session) {
+            extra[key] = macSelectionValue(pane.selectedTableRowIDs)
         }
         busy = true
         session.checkpoint?.cancel()
@@ -2055,7 +2104,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 reloadContent {
                     guard let top = rest.last, self.detailStack.last === top else { return }
                     if top.isForm { return self.refreshMedia(top) }
-                    guard top.screen.list != nil else { return }
+                    guard top.screen.list != nil || top.screen.table != nil else { return }
                     self.open(top.screen.route, values: { self.listQuery(top) }, failed: { _ in }) { fresh in
                         guard self.detailStack.last === top else { return self.close(fresh) }
                         self.setDetail(Array(self.detailStack.dropLast()) + [fresh])
@@ -2068,7 +2117,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             let reloadSheet = {
                 if session.isForm {
                     self.refreshMedia(session)
-                } else if session.screen.list != nil, self.sheetStack.last === session {
+                } else if (session.screen.list != nil || session.screen.table != nil), self.sheetStack.last === session {
                     self.open(session.screen.route, values: { self.listQuery(session) }, failed: { _ in }) { fresh in
                         guard self.sheetStack.last === session else { return self.close(fresh) }
                         self.sheetStack[self.sheetStack.count - 1] = fresh
