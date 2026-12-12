@@ -298,6 +298,7 @@ func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
 			`self.negotiatedCapabilities = negotiation.availableCapabilities`,
 			`func numberOfSections(in tableView: UITableView) -> Int`,
 			`func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView?`,
+			`let title = group.header, !title.isEmpty else { return nil }`,
 			`UIListContentConfiguration.groupedHeader()`,
 			`config.textProperties.transform = .none`,
 			`config.textProperties.adjustsFontForContentSizeCategory = true`,
@@ -396,7 +397,20 @@ enum ListSectionsReorderChecks {
         precondition(!alternatingList.hasMovableRows)
         precondition(alternatingList.rows.indices.allSatisfy { !alternatingList.canMoveRow(at: $0) })
 
-        var manySections: [[String: Any]] = [["id": "empty", "header": "Empty", "rows": []]]
+        let headerlessList = try decoder.decode(MobileList.self, from: JSONSerialization.data(withJSONObject: [
+            "sections": [
+                ["id": "missing-header", "rows": [alternating[0]]],
+                ["id": "null-header", "header": NSNull(), "rows": [alternating[1]]],
+            ],
+        ]))
+        precondition(headerlessList.displaySectionCount == 2)
+        for index in 0..<2 {
+            precondition(headerlessList.visibleSection(at: index)?.header == nil)
+            precondition(headerlessList.numberOfRows(inSection: index) == 1)
+            precondition(headerlessList.row(section: index, row: 0)?.id == "row-\(index)")
+        }
+
+        var manySections: [[String: Any]] = [["id": "empty", "rows": []]]
         for (index, row) in alternating.enumerated() {
             manySections.append(["id": "section-\(index)", "header": "Section \(index)", "rows": [row]])
         }
@@ -410,7 +424,10 @@ enum ListSectionsReorderChecks {
             precondition(largeSectionedList.visibleSection(at: index)?.id == "section-\(index)")
             precondition(largeSectionedList.row(section: index, row: 0)?.id == "row-\(index)")
         }
-        precondition(ProcessInfo.processInfo.systemUptime - layoutStart < 3, "Layout queries must index the decoded sections directly")
+        let layoutDuration = ProcessInfo.processInfo.systemUptime - layoutStart
+        if layoutDuration >= 3 {
+            fatalError("10,000 section layout queries took \(layoutDuration) seconds with a 3-second limit")
+        }
 
         // 2. Sectioned list decoding (raw Go RenderJSON with "rows":null), headers, empty sections, selection.
         let sectionedResp = try decoder.decode(MobileResponse.self, from: Data(fixture.sectioned.utf8))
