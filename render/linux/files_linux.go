@@ -107,7 +107,7 @@ func (w *window) newGTKFileHost() fileHost {
 }
 
 func (w *window) activeFileOwner() (fileOwner, bool) {
-	if w.closing || w.win == 0 || w.present != nil {
+	if w.closing || w.win == 0 || w.present != nil || len(w.dialogs) != 0 {
 		return fileOwner{}, false
 	}
 	if w.sheet != nil {

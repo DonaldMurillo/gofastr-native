@@ -38,7 +38,7 @@ const RendererName = "gtk"
 // and presentations modal dialogs. Screens can show progress bars, and
 // the controller watches a live list's data and reads it again when it
 // changes.
-var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", MediaComponent: media.Name, Capabilities: map[nativeui.Capability]nativeui.Support{
+var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", MediaComponent: media.Name, FileDrop: true, Capabilities: map[nativeui.Capability]nativeui.Support{
 	nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
 	nativeui.CapabilityEditor:          nativeui.SupportAvailable,
 	nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
@@ -64,6 +64,7 @@ func rendererFor(filesAvailable bool) nativeframe.Renderer {
 	r := renderer
 	r.Capabilities = maps.Clone(renderer.Capabilities)
 	if !filesAvailable {
+		r.FileDrop = false
 		delete(r.Capabilities, nativeui.CapabilityFiles)
 	}
 	return r

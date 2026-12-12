@@ -308,6 +308,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	gtkServices := block(read("render/linux/services_policy.go"), "func (m *serviceManager) desktopServices()", "\n}")
 	gtkServicesBlock := block(gtkServices, "nativeframe.DesktopServices{", "\n\t}")
 	gtkOperations := map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
+	if regexp.MustCompile(`\bFileDrop:\s*true\b`).MatchString(read("render/linux/linux.go")) {
+		gtkOperations[string(nativeui.CapabilityFiles)] = append(gtkOperations[string(nativeui.CapabilityFiles)], nativeui.FileDropOperation)
+	}
 	gtkFieldToOp := map[string][2]string{
 		"ReadClipboard":       {"clipboard/v1", "read"},
 		"ReadClipboardAsync":  {"clipboard/v1", "read"},
