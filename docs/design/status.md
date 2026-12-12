@@ -45,7 +45,8 @@ settlement. Streamed export starts reading only after folder selection.
 When a protected exporter locks during publication, its editor and ticket
 are revoked immediately, and its worker can still settle the move outcome.
 The retired export releases the screen slot and a new Files task can run
-while the old provider finishes.
+while the old provider finishes. The lock screen can open at `MaxSessions=1`,
+and the separate receipt reserve reclaims settled entries before pending ones.
 Selected paths stay in UIKit. See
 [typed file services](../files-services.md#import-multiple-files-on-uikit) and
 [UIKit typed files adapter](../../render/ios/docs/files.md).
@@ -61,10 +62,10 @@ checks cover `hello` advertisement and selective legacy downgrade of
 per-file and total byte caps, empty/over-count rejection, symlink/non-regular
 refusal, security-scoped start/stop pairing on success/failure/cancel,
 mid-stream cancellation cleanup, zero OS paths on the wire, delegate ordering
-for cancellation, owner loss, and locking the publishing export owner, and
-optimized UIKit simulator object compilation. Interactive iOS Simulator runs, physical
-iOS device Files app multi-selection, iCloud/File Provider security-scoped
-bookmarks, and VoiceOver checks are **NOT RUN**.
+for cancellation, owner loss, and a second picker importing while the locked
+owner's export move is blocked, and optimized UIKit simulator object
+compilation. Interactive Files picker checks on an iOS Simulator or physical
+device, iCloud and third-party file providers, and VoiceOver are **NOT RUN**.
 
 ## Android store review handoff
 

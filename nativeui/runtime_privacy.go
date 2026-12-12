@@ -24,14 +24,19 @@ func (runtime *Runtime) retainRevokedExport(session *runtimeSession, pending *ru
 	runtime.revokedExportsMu.Lock()
 	defer runtime.revokedExportsMu.Unlock()
 	if len(runtime.revokedExports) >= maxRevokedExports {
-		var oldestID string
+		var evictID string
 		var oldestTime time.Time
 		for id, export := range runtime.revokedExports {
-			if oldestID == "" || export.created.Before(oldestTime) {
-				oldestID, oldestTime = id, export.created
+			// A finished receipt can outlive its complete command until reaping.
+			if export.settled {
+				evictID = id
+				break
+			}
+			if evictID == "" || export.created.Before(oldestTime) {
+				evictID, oldestTime = id, export.created
 			}
 		}
-		delete(runtime.revokedExports, oldestID)
+		delete(runtime.revokedExports, evictID)
 	}
 	runtime.revokedExports[session.instance] = &revokedExport{
 		connection: session.connection, fileID: pending.id, result: pending.exportResult, created: runtime.options.Now(),
