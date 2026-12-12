@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package desktop
 
@@ -10,6 +10,10 @@ import (
 )
 
 func platformServices(func(func())) nativeframe.DesktopServices { return nativeframe.DesktopServices{} }
+
+func (*screens) platformServices(context.Context) nativeframe.DesktopServices {
+	return nativeframe.DesktopServices{}
+}
 
 func (*screens) platformPDFPrinter(context.Context) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
 	return nil

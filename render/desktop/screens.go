@@ -67,17 +67,27 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 		return err
 	}
 	w := newScreensWithFileDialogs(app, dir, nil, nil, platformFileDialogs(), platformPDFDecoder())
-	w.services = platformServices(w.post)
+	w.bindServices = func(serviceCtx context.Context) {
+		w.services = w.platformServices(serviceCtx)
+	}
 	return w.runWindow(ctx, Run)
 }
 
 func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
+	serviceContext, cancelServices := context.WithCancel(ctx)
+	defer cancelServices()
+	if w.bindServices != nil {
+		w.bindServices(serviceContext)
+	}
 	printContext, cancelPrint := context.WithCancel(ctx)
+	defer cancelPrint()
 	w.services.PrintPDF = w.platformPDFPrinter(printContext)
 	err := run(ctx, w.view, w.updates)
+	cancelServices()
 	cancelPrint()
 	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
+	w.serviceWorkers.Wait()
 	w.fileWorkers.Wait()
 	w.printWorkers.Wait()
 	return errors.Join(err, w.controller.Shutdown())
@@ -114,22 +124,24 @@ func ScreensDataDir(id string) (string, error) {
 // methods run on the window thread; work finished elsewhere is posted and
 // runs at the start of the next view.
 type screens struct {
-	app          nativeframe.App
-	dir          string
-	controller   *nativeframe.Controller
-	started      bool
-	updates      chan struct{}
-	after        func(time.Duration, func()) func() bool
-	run          nativeframe.Runner
-	fileDialogs  fileDialogs
-	fileDrops    bool
-	fileTransfer string
-	fileWorkers  sync.WaitGroup
-	printWorkers sync.WaitGroup
-	services     nativeframe.DesktopServices
-	decodePDF    pdfDecoder
-	pdf          *pdfPreview
-	pdfWorking   bool
+	app            nativeframe.App
+	dir            string
+	controller     *nativeframe.Controller
+	started        bool
+	updates        chan struct{}
+	after          func(time.Duration, func()) func() bool
+	run            nativeframe.Runner
+	fileDialogs    fileDialogs
+	fileDrops      bool
+	fileTransfer   string
+	fileWorkers    sync.WaitGroup
+	printWorkers   sync.WaitGroup
+	serviceWorkers sync.WaitGroup
+	bindServices   func(context.Context)
+	services       nativeframe.DesktopServices
+	decodePDF      pdfDecoder
+	pdf            *pdfPreview
+	pdfWorking     bool
 
 	mu     sync.Mutex
 	posted []func()

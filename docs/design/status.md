@@ -2235,8 +2235,12 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   service protocol as Win32. GPU screen tests with simulated handlers
   checked read, clear, handoff, rejection of an invalid URL and retention
   of the open draft. Live clipboard access, browser handoff, hardware
-  acceptance and screen-reader checks for these actions: NOT RUN. The
-  macOS and Linux GPU hosts leave these typed operations unavailable.
+  acceptance and screen-reader checks for these actions: NOT RUN. On Linux,
+  the GPU window advertises bounded UTF-8 `clipboard/v1` (`read`, `write`)
+  and `open-url/v1` (`open`) when host display tools resolve (see
+  [Linux GPU window](#linux-gpu-window)), while PNG clipboard images and
+  sharing remain unavailable. The macOS GPU host leaves these typed
+  operations unavailable.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
   the same Network List Manager adapter as Win32; portable GPU screen tests
   checked discovery, connected, disconnected, failure, draft preservation, and
@@ -2755,6 +2759,41 @@ NOT RUN: a Linux desktop, Wayland (XWayland included), a GPU driver
 (only Mesa's software OpenGL), linux/amd64 (it builds and vets, but
 only arm64 ran), a real input method (IBus or Fcitx over XIM), Orca,
 `wl-copy` and `xsel`, and a display scale other than 1.
+
+The Linux GPU host also implements typed `clipboard/v1` (`read`, `write`)
+and `open-url/v1` (`open`) services through `nativeframe.Controller`.
+Discovery checks `WAYLAND_DISPLAY` (`wl-paste`, `wl-copy`), `DISPLAY`
+(`xclip`, `xsel`), and `gio` without prompting, advertising only
+operations whose backing tools resolve. Helpers run asynchronously with
+a minimal allowlisted environment (`PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`,
+`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`,
+and `XDG_CURRENT_DESKTOP`),
+foreground window checks at start (plus delivery-time foreground and
+cancellation checks on clipboard reads), 64 KiB UTF-8 NUL-free bounds,
+validated HTTP(S) URLs passed as one argument to `gio open`, bounded timeouts,
+cancellation plus worker join on window close (`runWindow`), and cancellation
+on standalone `Controller.Shutdown`.
+URL handoff completes when `gio open` reports success. The five-second
+deadline covers dispatch.
+The shared `nativeui` runtime refuses `clipboard/v1` `read` and
+`open-url/v1` `open` from continuations and file-drop replies.
+
+Portable Go tests cover Wayland, X11, partial-tool, and headless
+discovery and advertisement; start-of-request and delivery-time
+foreground and cancellation gating; 64 KiB + 1 truncation, NUL, invalid
+UTF-8, non-HTTP(S) URL rejection, exact URL argument passing, environment
+sanitization, zero secret or URL leakage in errors, `runWindow` close
+cancellation and worker join, `Controller.Shutdown` cancellation, and
+`nativeui` explicit-action admission. The Linux integration test with
+installed GIO verifies that the configured handler receives the exact URL,
+the service reports completion once, and the handler stays open past the
+five-second dispatch deadline.
+`GOOS=linux CGO_ENABLED=0` vet and
+test-binary compilation passed. Interactive Linux GPU window runs, live
+Wayland/X11 clipboard round-trips (`wl-copy`/`wl-paste`/`xclip`/`xsel`),
+live browser handoff, and Orca screen-reader checks are
+**NOT RUN**.
 
 Known gaps on Linux: no dark title bar; copy and paste need one of the
 command-line clipboard tools; no packaging beyond the binary.
