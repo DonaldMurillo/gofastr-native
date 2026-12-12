@@ -33,7 +33,8 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	requireTokens(t, submission, "file results must write once then settle",
 		"let request = UUID().uuidString", `send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted],`,
 		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,",
-		"numbers: self.host.supportsDraftNumbers ? numbers : [:], fileRejection: rejection, exportInstance: exportInstance)",
+		"numbers: self.host.supportsDraftNumbers ? numbers : [:], fileRejection: rejection,",
+		"fileGeneration: fileGeneration, exportInstance: exportInstance)",
 		`response.response == nil, let error = response.error`,
 		`self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error,`)
 	if strings.Count(submission, `send("file-result"`) != 1 || strings.Contains(submission, "self.fileResult(identifier, result: result") {

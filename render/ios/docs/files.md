@@ -59,7 +59,9 @@ Neither path saves the note or discards newer text as a side effect.
   queued completion as cancellation without invoking the app continuation.
 - A picker refused by the foreground coordinator sends a failed result. A
   streamed picker reply that crosses a suspension or comes from an unattached
-  screen sends cancellation without presenting. A removed owner cancels its
+  screen sends cancellation without presenting. The suspension check starts
+  when the action or continuation is sent, including when the scene resumes
+  before the first reply or `complete` recovers a lost reply. A removed owner cancels its
   active file task and closes the Go screen after the in-flight command
   settles, including any file task admitted by a late `complete` reply.
 - Only the opaque `fileId` returned by read-only `complete` identifies a task.

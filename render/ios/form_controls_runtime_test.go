@@ -7,9 +7,42 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
+
+func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
+	route := nativeui.Route{
+		Path: "/controls",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Files", Text: "Import", Actions: []nativeui.Action{{ID: "pick", Label: "Pick"}}}, nil
+		},
+		Actions: map[string]nativeui.Handle{"pick": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Files: &nativeui.FileRequest{ID: "pick", StreamPick: &files.StreamPick{Title: "Open", MaxBytes: 16}}}, nil
+		}},
+		Files: map[string]nativeui.FileRespond{"pick": func(context.Context, nativeui.Request, nativeui.FileResult) (nativeui.Result, error) {
+			t.Error("cancelled picker invoked the import")
+			return nativeui.Result{}, nil
+		}},
+	}
+	var commands []string
+	command := formControlsRuntimeCommand(t, route, nativeui.RuntimeOptions{}, func(command nativeui.Command, reply nativeui.Reply) {
+		if reply.Error != nil {
+			t.Errorf("%s: %v", command.Kind, reply.Error)
+		}
+		if command.FileResult != nil {
+			commands = append(commands, string(command.FileResult.Status))
+		} else if command.Kind == "action" || command.Kind == "complete" {
+			commands = append(commands, command.Kind)
+		}
+	})
+	runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, command, "stream")
+	settlement := []string{"action", "complete", "cancelled", "complete"}
+	if !slices.Equal(commands, slices.Concat(settlement, settlement)) {
+		t.Fatalf("stream settlement after suspension = %v", commands)
+	}
+}
 
 func TestUIKitFormAndProgressRuntime(t *testing.T) {
 	requireSwift(t)
@@ -131,6 +164,23 @@ func formControlsRuntimeCommand(t *testing.T, route nativeui.Route, options nati
 const formControlsRuntimeChecks = `
 import UIKit
 
+final class StreamApplication: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = StreamScene.self
+        return configuration
+    }
+}
+
+final class StreamScene: UIResponder, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        RunLoop.main.perform {
+            FormControlsRuntimeChecks.run(window: UIWindow(windowScene: scene as! UIWindowScene))
+            exit(EXIT_SUCCESS)
+        }
+    }
+}
+
 @main
 enum FormControlsRuntimeChecks {
     static func expect(_ condition: Bool, _ message: String) {
@@ -246,28 +296,57 @@ enum FormControlsRuntimeChecks {
         expect(controller.title == "Copy", "The displayed progress screen was lost")
     }
 
+    static func checkStream(_ host: MobileHost, window: UIWindow) {
+        let controller = open(host)
+        window.addSubview(controller.view)
+        defer { controller.view.removeFromSuperview() }
+        expect(controller.view.window === window, "The picker source must be attached")
+        controller.perform("pick")
+        expect(controller.navigationBlocked, "The action was not dispatched")
+        host.active = false
+        host.active = true
+        wait("The stale stream did not settle") { !controller.navigationBlocked }
+        expect(controller.presentedViewController == nil && !host.foreground.isActive, "The picker remained active")
+    }
+
     static func main() {
+        if CommandLine.arguments[1] == "stream" {
+            UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(StreamApplication.self))
+        } else { run() }
+    }
+
+    static func run(window: UIWindow? = nil) {
         let pipe = NSLock()
         var failedOpens = 0
+        var dropActionReply = false
         let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/controls" },
             render: { _, _ in #"{"version":1}"# }, dispatch: { _, _, _ in preconditionFailure() },
             command: { wire in
                 try pipe.withLock {
                     FileHandle.standardOutput.write(Data((wire + "\n").utf8))
                     guard let reply = readLine() else { throw URLError(.networkConnectionLost) }
+                    if dropActionReply, let fields = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any], fields["kind"] as? String == "action" {
+                        throw URLError(.networkConnectionLost)
+                    }
                     if (try? JSONDecoder().decode(MobileReply.self, from: Data(reply.utf8)))?.error?.code == "busy" {
                         failedOpens += 1
                     }
                     return reply
                 }
             }))
-        let capabilities = ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
+        let capabilities = window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
+                                         : ["navigation/v1", "editor/v1", "files/v1"]
         let negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }),
-                                                 operations: [:])
+                                                 operations: window == nil ? [:] : ["files/v1": ["stream"]])
         var connected = false
         host.connect(negotiation) { connected = (try? $0.get().connection) != nil }
         wait("The runtime did not negotiate capabilities") { connected }
         if CommandLine.arguments[1] == "number" { checkNumber(host) }
+        else if let window {
+            checkStream(host, window: window)
+            pipe.withLock { dropActionReply = true }
+            checkStream(host, window: window)
+        }
         else { checkProgress(host) { pipe.withLock { failedOpens } } }
     }
 }
