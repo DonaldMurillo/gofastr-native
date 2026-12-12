@@ -146,6 +146,8 @@ private final class MobileSelectionController: UITableViewController {
     private var pending = false
     private var message: String?
     private var heading: UILabel?
+    private var choiceSection: Int { model.selection == nil ? 0 : 1 }
+    private var expandedForContent = false
 
     var selected: [String] { state.selected }
 
@@ -164,6 +166,7 @@ private final class MobileSelectionController: UITableViewController {
         view.backgroundColor = .systemGroupedBackground
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 56
+        if model.kind == "sheet" { tableView.contentInset.bottom = 12 }
         tableView.accessibilityIdentifier = "native.presentation.selection"
         if model.dismissible {
             let close = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.cancel() })
@@ -180,9 +183,10 @@ private final class MobileSelectionController: UITableViewController {
         heading = label
         let stack = UIStackView(arrangedSubviews: [label])
         stack.axis = .vertical
-        stack.spacing = 12
+        let sheet = model.kind == "sheet"
+        stack.spacing = sheet ? 8 : 12
         stack.isLayoutMarginsRelativeArrangement = true
-        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 20, bottom: 20, trailing: 20)
+        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: sheet ? 8 : 16, leading: 20, bottom: sheet ? 0 : 20, trailing: 20)
         if let message = model.message, !message.isEmpty {
             let detail = UILabel()
             detail.text = message
@@ -201,6 +205,14 @@ private final class MobileSelectionController: UITableViewController {
         let size = header.systemLayoutSizeFitting(CGSize(width: tableView.bounds.width, height: 0),
             withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
         if header.frame.size != size { header.frame.size = size; tableView.tableHeaderView = header }
+        guard model.kind == "sheet", !expandedForContent, !model.choices.isEmpty,
+              let sheet = navigationController?.sheetPresentationController else { return }
+        let available = tableView.bounds.inset(by: tableView.adjustedContentInset).height
+        let lastChoice = IndexPath(row: model.choices.count - 1, section: choiceSection)
+        if available > 0 && tableView.rectForRow(at: lastChoice).maxY > available {
+            expandedForContent = true
+            sheet.selectedDetentIdentifier = .large
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -216,10 +228,10 @@ private final class MobileSelectionController: UITableViewController {
         tableView.reloadData()
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    override func numberOfSections(in tableView: UITableView) -> Int { choiceSection + 1 }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? model.selection?.options.count ?? 0 : model.choices.count
+        section == choiceSection ? model.choices.count : model.selection?.options.count ?? 0
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -230,7 +242,7 @@ private final class MobileSelectionController: UITableViewController {
         content.secondaryTextProperties.numberOfLines = 0
         cell.accessibilityTraits = .button
         let disabled: Bool
-        if indexPath.section == 0, let option = model.selection?.options[indexPath.row] {
+        if indexPath.section != choiceSection, let option = model.selection?.options[indexPath.row] {
             content.text = option.label
             content.secondaryText = option.detail
             disabled = option.disabled || pending
@@ -259,14 +271,14 @@ private final class MobileSelectionController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
         guard !pending else { return nil }
-        if indexPath.section == 0 { return model.selection?.options[indexPath.row].disabled == false ? indexPath : nil }
+        if indexPath.section != choiceSection { return model.selection?.options[indexPath.row].disabled == false ? indexPath : nil }
         return model.choices[indexPath.row].disabled ? nil : indexPath
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         guard !pending else { return }
-        if indexPath.section == 0, let option = model.selection?.options[indexPath.row] {
+        if indexPath.section != choiceSection, let option = model.selection?.options[indexPath.row] {
             guard !option.disabled else { return }
             state.toggle(option)
             for visible in tableView.indexPathsForVisibleRows ?? [] where visible.section == 0 {
@@ -285,7 +297,7 @@ private final class MobileSelectionController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        section == 1 ? (pending ? "Working…" : message) : nil
+        section == choiceSection ? (pending ? "Working…" : message) : nil
     }
 
     override func accessibilityPerformEscape() -> Bool {

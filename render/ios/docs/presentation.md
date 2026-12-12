@@ -5,6 +5,10 @@ only local selection state. `GofastrPresentationController.swift` maps alerts an
 confirmations to UIKit alerts, menus to action sheets, and selection dialogs and
 sheets to accessible, Dynamic Type table controllers. Sheets use medium/large
 detents; dismissal and VoiceOver escape obey `dismissible` and pending state.
+Action-only sheets omit the empty options section. After sizing the header,
+UIKit compares the last choice's bottom edge with the table height minus its
+adjusted insets, including the bottom clearance. If the choices do not fit,
+the sheet expands to large once and remains scrollable for longer content.
 
 The host's `MobileForegroundCoordinator` owns one foreground presentation or file
 task per renderer connection (see `files.md`). The app's
@@ -27,6 +31,14 @@ still decode. A legacy backend without versioned commands gets an explicit
 `unsupported` error, never a local Swift continuation.
 
 ## Validation
+
+With a booted iPhone simulator, run
+`GOWORK=off GOFASTR_UIKIT_DEVICE="$SIMULATOR_ID" go test -count=1 -run '^TestNavigationAndSheetsUIKitMounted$' ./render/ios`.
+The mounted tests exercise compact and standard layouts, including a medium
+sheet and accessibility text sizes. Check the action row against both the
+table and navigation safe areas, not just the sheet bounds. The same suite
+checks grid Back navigation, navigation item writes during refresh, and
+service completion against current and superseded drafts.
 
 Run `go test ./cmd/gofastr-native ./render/ios`.
 On macOS, this typechecks all embedded UIKit sources without Go bindings and runs

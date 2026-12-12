@@ -83,12 +83,24 @@ Transient `pending`/`cancelled` watches retry at most three times, 150ms apart,
 without reopening the screen; repeated failure becomes visible. Success or
 explicit reactivation resets this separate read-only budget.
 
+A checkpoint completed while inactive disables Leave. Recompute Back on resume
+and in `viewDidAppear`: during an animated pop the editor can be attached before
+`resumeVisibleReads()` considers it visible. Once the pop settles, Leave must
+open the dirty draft prompt without another edit. A pending or unknown save
+must still block navigation.
+
 ## Verification and limits
 
 ```sh
+export GOWORK=off
 go test ./render/ios ./cmd/gofastr-native
 go vet ./render/ios ./cmd/gofastr-native
+GOFASTR_UIKIT_DEVICE="$SIMULATOR_ID" go test -count=1 -run '^TestNavigationAndSheetsUIKitMounted$' ./render/ios
 ```
+
+The mounted suite checks Leave in compact and standard layouts. Keep the
+navigation checkpoint successful so the child can open, then exercise each
+save state at suspension and resume before the pop finishes.
 
 `TestReliabilitySwiftCheckpointOrderingAndRestoration` executes the actual
 Foundation sequencing, fencing, deferral, one-shot expiration, and restoration
