@@ -1209,13 +1209,35 @@ fail without the fix:
 
 ### Sortable tables
 
-Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
+Win32, Windows GPU, and native Android advertise `table/v1` for the shared
+screen contract.
 Win32 uses a report list view and focusable header buttons. Windows GPU uses
 the virtual table and exposes sort buttons and single-row selection through
 its UI Automation provider. The active header shows an arrow and its
 accessible name spells out the direction. Tab reaches the sortable headers
 and the row list. Enter on a selected row opens its detail when declared.
-See the [table contract](component-contracts.md#sortable-tables) and the
+Native Android renders tables with a `TableLayout` inside a
+`HorizontalScrollView` so wide tables scroll horizontally while keeping
+column headers and row cells aligned. Sortable column headers are buttons
+with `↑` / `↓` direction indicators and TalkBack content descriptions
+(`"Sort by <Column>"`, `"Sort by <Column>, ascending"`,
+`"Sort by <Column>, descending"`). Sorting runs locally with case-sensitive
+UTF-8/code-point text order, signed 64-bit integer order, and stable
+source-order tie-breaking in both directions. Single-row selection updates
+the screen's selection value map for declared screen actions, tapping a row
+with a destination selects and opens it, disabled rows refuse selection and
+activation, and empty tables show the header row with the table's empty
+message. Refreshes keep the local sort while its column stays sortable, keep
+the selected row ID while that row remains enabled, prune removed or disabled
+selections, and preserve horizontal scroll position. The renderer restores
+keyboard focus by stable tag when the table owned focus at the start of a
+same-route update. Switching routes resets the table's scroll and focus state.
+Refresh passes screen values to Go with only the table selection key omitted.
+Table interactions are gated while commands, navigation, or modal presentations
+are active. Legacy-hello fallback omits `table/v1` when an older Go binding
+rejects it.
+See the [table contract](component-contracts.md#sortable-tables),
+[Android sortable tables](../android.md#sortable-tables), and the
 Gallery's **Sortable table**.
 
 Screen readers get a list, not a table, from Windows GPU. Its UI
@@ -1240,6 +1262,24 @@ Windows tests exercise Win32 control messages and the GPU provider
 callbacks; they run only on Windows, and CI has no Windows job. Both Windows
 Gallery CLI builds succeeded. Interactive Gallery runs, external UI
 Automation clients and screen-reader checks are **NOT RUN**.
+
+For native Android, controlled JDK 17 JVM fixture tests compile the unmodified
+`render/android/Tables.java` against stubbed Android views and round-trip
+Go-marshaled `nativeui.Screen` JSON (including the Gallery's `/gallery/table`
+screen opened through `nativeui.NewRuntime`), verifying column/row parsing,
+text and signed 64-bit integer sort cycling with stable ties, TalkBack content
+descriptions, single-row selection, destination navigation, disabled rows,
+empty states, busy/modal gating, and legacy-hello fallback when an older Go
+binding rejects `table/v1`. The fixture checks that a refresh preserves focus
+on a control outside the table and that a route change discards the previous
+horizontal scroll and focus. A Go runtime test reopens the screen using the
+Android refresh request and verifies that the screen handler receives the
+warehouse value without the stale row selection. On Windows,
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled the renderer
+against the Android SDK and generated Go bindings. `gofastr-native inspect`
+opened `/gallery/table` under the `android` profile and refused it under
+`webview`. Android emulator runtime and service smoke checks, physical-device
+keyboard focus, layout and scroll checks, and TalkBack are **NOT RUN**.
 
 ### Numeric form fields
 

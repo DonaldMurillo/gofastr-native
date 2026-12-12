@@ -21,6 +21,12 @@ This repository holds two Go modules, tagged separately:
   or `extension/photos`) also requires the `library` operation. See
   [saving to the photo library](docs/photos-services.md#saving-to-the-photo-library)
   and [Android photo-library save](docs/android.md#saving-to-the-photo-library).
+- Native Android renders shared sortable tables (`table/v1`, `nativeui.Screen.Table`)
+  with sortable column headers, local text and signed 64-bit integer sorting,
+  single-row selection bound to screen actions, destination navigation, horizontal
+  scrolling for wide tables, and empty-state rendering while preserving sort order,
+  selection, scroll position, and focus across refreshes. See
+  [sortable tables on Android](docs/android.md#sortable-tables).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
