@@ -41,6 +41,11 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		}
 		return
 	}
+	if len(session.actions) >= maxForegroundReceipts {
+		reply.Response.Files = nil
+		reply.Error = commandFailure("pending", "Reopen this screen before starting another file task.")
+		return
+	}
 	capability := definition.capability()
 	if definition.Extension != nil {
 		declared, err := runtime.app.extensions.Validate(*definition.Extension)
@@ -209,7 +214,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		return reply
 	}
 	pending := session.files
-	if pending == nil || pending.id != command.FileID || pending.resolved || session.active || session.uncertain || len(session.actions) >= 64 {
+	if pending == nil || pending.id != command.FileID || pending.resolved || session.active || session.uncertain {
 		reply.Error = commandFailure("invalid_request", "This file task is no longer available.")
 		return reply
 	}

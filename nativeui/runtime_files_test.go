@@ -3,11 +3,86 @@ package nativeui
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 )
+
+func TestForegroundSettlementAtActionLimit(t *testing.T) {
+	for _, outcome := range []string{"completed", "cancelled", "presentation"} {
+		t.Run(outcome, func(t *testing.T) {
+			calls := 0
+			app, err := New("/limit", Route{Path: "/limit", Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Limit", Text: "Choose", Actions: []Action{{ID: "choose", Label: "Choose"}}}, nil
+			}, Actions: map[string]Handle{"choose": func(context.Context, Request) (Result, error) {
+				if outcome == "presentation" {
+					return Result{Presentation: &Presentation{ID: "choose", Kind: PresentationSheet, Title: "Choose", Choices: []PresentationChoice{{ID: "accept", Label: "Accept"}}}}, nil
+				}
+				return Result{Files: &FileRequest{ID: "choose", Pick: &files.Pick{Title: "Open", MaxBytes: 16}}}, nil
+			}}, Files: map[string]FileRespond{"choose": func(context.Context, Request, FileResult) (Result, error) {
+				calls++
+				return Result{}, nil
+			}}, Presentations: map[string]Respond{"choose": func(context.Context, Request, PresentationResult) (Result, error) {
+				calls++
+				return Result{}, nil
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(command Command) Reply { return presentationCommand(t, runtime, command) }
+			connection := serviceConnection(t, runtime)
+			instance := send(Command{Kind: "open", Connection: connection, Route: "/limit"}).Instance
+			action := Command{Kind: "action", Action: "choose", Instance: instance, Connection: connection}
+			for index := 1; index <= 64; index++ {
+				action.RequestID = strconv.Itoa(index)
+				if reply := send(action); reply.Error != nil {
+					t.Fatalf("action %d: %v", index, reply.Error)
+				}
+			}
+			action.Kind = "complete"
+			issued := send(action)
+			if issued.Error != nil || issued.FileID == "" && issued.PresentationID == "" {
+				t.Fatalf("last action did not present: %+v", issued)
+			}
+			result := Command{Instance: instance, Connection: connection, RequestID: "result"}
+			if outcome == "presentation" {
+				result.Kind, result.PresentationID, result.Choice = "respond", issued.PresentationID, "accept"
+			} else {
+				result.Kind, result.FileID, result.FileResult = "file-result", issued.FileID, &FileResult{Status: EffectStatus(outcome)}
+				if outcome == "completed" {
+					result.FileResult.File = &files.Document{Name: "empty.txt", MediaType: "text/plain"}
+				}
+			}
+			for _, kind := range []string{result.Kind, "complete", result.Kind} {
+				result.Kind = kind
+				if reply := send(result); reply.Error != nil {
+					t.Fatalf("%s: %v", kind, reply.Error)
+				}
+			}
+			wantCalls := 1
+			if outcome == "cancelled" {
+				wantCalls = 0
+			}
+			if runtime.sessions[instance].presented() || runtime.presentationOwners[connection] != "" || calls != wantCalls {
+				t.Fatalf("foreground owner or continuation count after settlement: %q, %d", runtime.presentationOwners[connection], calls)
+			}
+			action.RequestID = "1"
+			if reply := send(action); reply.Error == nil || reply.Error.Code != "pending" || reply.FileID != "" || reply.PresentationID != "" {
+				t.Fatal("admitted another task without settlement capacity")
+			}
+			action.Kind, action.RequestID = "action", "overflow"
+			if reply := send(action); reply.Error == nil || reply.Error.Code != "pending" || len(runtime.sessions[instance].actions) != 65 {
+				t.Fatal("settlement must preserve the ledger without admitting more actions")
+			}
+		})
+	}
+}
 
 func TestFilesCapabilityAndUnknownMutationThroughCommands(t *testing.T) {
 	var calls atomic.Int32

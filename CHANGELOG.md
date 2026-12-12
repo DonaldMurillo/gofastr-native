@@ -53,6 +53,11 @@ This repository holds two Go modules, tagged separately:
 - `mobilehost.Host.Stop` waits for database connections to close before the
   data directory can be reused. The iOS and macOS web hosts cancel the Go
   request when WebKit stops a streamed response.
+- Privacy lock now scrubs protected editor replies across service reauthorization
+  and dismisses owned Android presentations immediately, UIKit binds streamed
+  file pickers to the action's dispatch generation, and the runtime budgets
+  foreground file, presentation, and service settlement before issuing a task so
+  terminal results settle cleanly at action-ledger capacity.
 
 ### Phone apps
 

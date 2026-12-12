@@ -70,6 +70,8 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   Sheets are bottom-aligned tasks. Selection bounds and continuations are
   validated in Go. A rejected result stays open for correction. Responses settle
   once, followed by read-only completion. Uncertain writes are not replayed.
+  Privacy lock dismisses the protected frame's dialog even when it forbids
+  user dismissal. Locking is not a choice and does not send `respond`.
 - Files use Android's Storage Access Framework. Only the selected URI is read.
   Small documents stay within 1 MiB. [Streamed files](files-services.md#stream-a-file)
   use bounded binary chunks with a separate application-set import limit, and
