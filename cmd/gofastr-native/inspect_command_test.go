@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var slider, reorder, table inspectScreen
+		var slider, reorder, table, richText inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -779,6 +779,16 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/gallery/table" {
 				table = screen
 			}
+			if screen.Pattern == "/gallery/rich-text" {
+				richText = screen
+			}
+		}
+		if result.Profile == "android" || result.Profile == "win32" || result.Profile == "windows-gpu" {
+			if richText.Status != "ok" || richText.Outline == nil || richText.Outline.Content != "rich-text" {
+				t.Errorf("%s did not open the Gallery rich-text screen: %+v", result.Profile, richText)
+			}
+		} else if richText.Status != "refused" || richText.Capability != "rich-text/v1" {
+			t.Errorf("%s did not refuse the Gallery rich-text screen: %+v", result.Profile, richText)
 		}
 		if result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
@@ -847,7 +857,7 @@ func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 
 func TestInspectRichTextProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "android" || profile.Name == "win32" || profile.Name == "windows-gpu") {
 			t.Errorf("%s: unexpected rich text support", profile.Name)
 		}
 	}
