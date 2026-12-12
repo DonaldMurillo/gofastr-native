@@ -641,7 +641,7 @@ private final class ColdLinkBackend {
 
 @main
 enum ReorderNavigationChecks {
-    static func checkColdLink(support: ColdLinkBackend.Support) {
+    private static func checkColdLink(support: ColdLinkBackend.Support) {
         let fixture = ColdLinkBackend(support)
         let renderer = GofastrNativeRenderer(backend: GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
             render: fixture.render, dispatch: { _, _, _ in preconditionFailure("Unexpected dispatch") },
