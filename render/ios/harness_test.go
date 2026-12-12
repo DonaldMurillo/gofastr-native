@@ -1,6 +1,8 @@
 package ios
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -167,6 +169,11 @@ func requireTokenMap(t *testing.T, checks map[string][]string, format string) {
 // runUIKitCatalystChecks executes UIKit on the macOS test host with a real application bundle.
 func runUIKitCatalystChecks(t *testing.T, program string) {
 	t.Helper()
+	runUIKitCatalystCommandChecks(t, program, nil)
+}
+
+func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(string) (string, error), arguments ...string) {
+	t.Helper()
 	requireSwift(t)
 	directory := t.TempDir()
 	sources := swiftDirectorySources(t, directory, Sources)
@@ -207,7 +214,42 @@ func runUIKitCatalystChecks(t *testing.T, program string) {
 	}
 	run, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
-	if output, err := exec.CommandContext(run, executable).CombinedOutput(); err != nil {
-		t.Fatalf("run UIKit check: %v\n%s", err, output)
+	process := exec.CommandContext(run, executable, arguments...)
+	if command == nil {
+		if output, err := process.CombinedOutput(); err != nil {
+			t.Fatalf("run UIKit check: %v\n%s", err, output)
+		}
+		return
+	}
+	input, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := process.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diagnostics bytes.Buffer
+	process.Stderr = &diagnostics
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(output)
+	for lines.Scan() {
+		reply, err := command(lines.Text())
+		if err == nil {
+			_, err = fmt.Fprintln(input, reply)
+		}
+		if err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	if err := lines.Err(); err != nil {
+		t.Error(err)
+	}
+	_ = input.Close()
+	if err := process.Wait(); err != nil {
+		t.Fatalf("run UIKit command check: %v\n%s", err, diagnostics.String())
 	}
 }

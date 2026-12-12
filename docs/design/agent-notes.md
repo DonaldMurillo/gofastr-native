@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - UIKit numeric drafts and progress recovery
+- Scope: UIKit form settlement and live progress.
+- Trigger: localized numeric submissions share a wire command with draft snapshots, and a failed progress reopen leaves the old live version in place.
+- Approach: send entered number text separately from normalized submission values. Pause progress watches when a reopen fails and keep the last rendered values.
+- Evidence: `TestUIKitFormAndProgressRuntime` uses file drafts and a full Go session table to exercise both transitions.
+- Next time: exercise checkpoint, action, complete, and reopen together. Test immediate change notifications against a runtime that repeatedly rejects opens.
+- Status: active.
+
 ## 2026-12-11 - UIKit form settlement and route preflight
 - Scope: UIKit secure fields, progress, and local URLs.
 - Trigger: Swift string equality can hide byte-distinct edits, and a runtime can accept a commit with an unknown outcome or downgrade capabilities during `hello`.

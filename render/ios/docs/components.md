@@ -24,7 +24,13 @@ accessibility value/hint), `slider/v1`
 increment/decrement by `step`, and disabled/busy/modal gating), and
 `progress/v1` (determinate `UIProgressView` for the shared zero-to-`Max` unit
 count, updated in place across refreshes while retaining unchanged navigation
-actions). Go requires a positive maximum.
+actions). Go requires a positive maximum. If reopening a live progress screen
+fails, UIKit retains the last snapshot and pauses automatic reads. Returning to
+the screen or foregrounding it allows another watch. A successful action
+refresh can also resume live reads.
+
+Numeric controls send Go a period for a complete localized decimal and
+retain the entered separator in checkpoints and non-committing drafts.
 
 Secure fields submit their exact UTF-8 bytes. An accepted action or an admitted
 commit with an unknown outcome clears and re-masks only the submitted revision.
@@ -201,8 +207,9 @@ physical devices, IME, and rotation remain unverified. For `number-field/v1`,
 exercises Go-marshaled Gallery screens in executable Foundation Swift checks.
 It also checks byte-distinct secure edits, validation and unknown action
 settlement, and preflight rejection of a route that Go refuses after a
-capability downgrade. The Mac Catalyst test exercises the UIKit controller and
-host preflight directly. The UIKit controls compile and link against the iOS
+capability downgrade. Mac Catalyst tests exercise the UIKit controller and
+host preflight, plus localized draft reopening and progress watch pausing
+against the Go runtime. The UIKit controls compile and link against the iOS
 Simulator SDK with optimization. Interactive iOS Simulator and physical device
 UI, VoiceOver, and hardware keyboard/IME checks are **NOT RUN**. Native Android
 is deferred.
