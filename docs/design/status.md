@@ -1815,6 +1815,32 @@ NOT RUN for Linux GTK 4 streamed files:
   lacks the `GtkFileDialog` symbols.
 - Orca screen-reader checks on the file dialogs and copy progress dialog.
 
+### GTK attachment cards and previews
+
+GTK advertises `gofastr.media/v1` in `hello.components` independently of
+the file chooser. Main panes and sheets render both the shared screen
+fields and registered media components. File rows show a category icon,
+name, type and size. Only linked rows and thumbnails become buttons.
+The controller checks the displayed pane and item key, checkpoints a
+dirty editor before opening a sheet, and keeps navigation inside an
+existing sheet. A media refresh leaves the editor widgets in place.
+
+Text previews are selectable plain text. GTK loads one bounded JPEG
+per idle callback and copies decoded pixels into a `GdkMemoryTexture`.
+Thumbnails fit within 128 pixels per edge and the first image of a
+detail preview fits within 640. Removing a panel disconnects its buttons
+and cancels pending image work. PDF rendering and audio playback remain
+unavailable.
+
+The full `render/linux` suite passed on linux/amd64 under Xvfb with
+an isolated D-Bus session, AT-SPI and `G_DEBUG=fatal-criticals` on Ubuntu
+24.04 (GTK 4.14.5) and Debian trixie (GTK 4.18.6). Neither run emitted
+GTK warnings or criticals. The attachment test checked texture dimensions,
+alternative text, literal selectable text, navigation inside a sheet,
+editor preservation and teardown with an image still queued.
+
+Live Wayland and X11 desktop sessions and Orca checks are **NOT RUN**.
+
 ### Number, secure-text, slider, and progress controls
 
 `render/linux` advertises `number-field/v1`, `secure-text-field/v1`,
