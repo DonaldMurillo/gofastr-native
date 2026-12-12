@@ -48,6 +48,9 @@ const (
 	gIOErrorCancelled       = 19
 	gtkDialogErrorCancelled = 1
 	gtkDialogErrorDismissed = 2
+	gtkFileChooserOpen      = 0  // GTK_FILE_CHOOSER_ACTION_OPEN
+	gtkFileChooserSave      = 1  // GTK_FILE_CHOOSER_ACTION_SAVE
+	gtkResponseAccept       = -3 // GTK_RESPONSE_ACCEPT
 )
 
 var (
@@ -123,6 +126,7 @@ var (
 	gtkScrolledWindowSetPolicy func(window uintptr, horizontal, vertical int32)
 
 	gtkWidgetSetVisible         func(widget uintptr, visible bool)
+	gtkWidgetGetVisible         func(widget uintptr) bool
 	gtkWidgetSetSensitive       func(widget uintptr, sensitive bool)
 	gtkWidgetSetHexpand         func(widget uintptr, expand bool)
 	gtkWidgetSetVexpand         func(widget uintptr, expand bool)
@@ -295,6 +299,40 @@ var (
 	gtkURILauncherLaunch       func(launcher, parent, cancellable, callback, data uintptr)
 	gtkURILauncherLaunchFinish func(launcher, result, err uintptr) bool
 	gtkDialogErrorQuark        func() uint32
+
+	// File dialogs and filters. On supported GTK versions, use
+	// GtkFileChooserNative when the GtkFileDialog symbols are missing.
+	gFileGetPath                  func(file uintptr) unsafe.Pointer
+	gListStoreNew                 func(itemType uintptr) uintptr
+	gListStoreAppend              func(store, item uintptr)
+	gtkFileFilterGetType          func() uintptr
+	gtkFileFilterNew              func() uintptr
+	gtkFileFilterSetName          func(filter uintptr, name string)
+	gtkFileFilterAddPattern       func(filter uintptr, pattern string)
+	gtkFileFilterAddSuffix        func(filter uintptr, suffix string)
+	gtkFileDialogNew              func() uintptr
+	gtkFileDialogSetTitle         func(dialog uintptr, title string)
+	gtkFileDialogSetModal         func(dialog uintptr, modal bool)
+	gtkFileDialogSetInitialName   func(dialog uintptr, name string)
+	gtkFileDialogSetFilters       func(dialog, filters uintptr)
+	gtkFileDialogSetDefaultFilter func(dialog, filter uintptr)
+	gtkFileDialogOpen             func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogOpenFinish       func(dialog, result, err uintptr) uintptr
+	gtkFileDialogSave             func(dialog, parent, cancellable, callback, data uintptr)
+	gtkFileDialogSaveFinish       func(dialog, result, err uintptr) uintptr
+	gtkFileChooserNativeNew       func(title string, parent uintptr, action int32, acceptLabel, cancelLabel *byte) uintptr
+	gtkNativeDialogSetModal       func(dialog uintptr, modal bool)
+	gtkNativeDialogShow           func(dialog uintptr)
+	gtkNativeDialogHide           func(dialog uintptr)
+	gtkNativeDialogDestroy        func(dialog uintptr)
+	gtkFileChooserSetMultiple     func(chooser uintptr, selectMultiple bool)
+	gtkFileChooserSetCurrentName  func(chooser uintptr, name string)
+	gtkFileChooserAddFilter       func(chooser, filter uintptr)
+	gtkFileChooserSetFilter       func(chooser, filter uintptr)
+	gtkFileChooserGetFile         func(chooser uintptr) uintptr
+
+	gtkFileDialogAvailable  bool
+	gtkFileChooserAvailable bool
 )
 
 // loadGTK opens GTK 4 and binds every function the window calls. It
@@ -373,6 +411,7 @@ func loadGTK() error {
 		{&gtkScrolledWindowSetChild, "gtk_scrolled_window_set_child"},
 		{&gtkScrolledWindowSetPolicy, "gtk_scrolled_window_set_policy"},
 		{&gtkWidgetSetVisible, "gtk_widget_set_visible"},
+		{&gtkWidgetGetVisible, "gtk_widget_get_visible"},
 		{&gtkWidgetSetSensitive, "gtk_widget_set_sensitive"},
 		{&gtkWidgetSetHexpand, "gtk_widget_set_hexpand"},
 		{&gtkWidgetSetVexpand, "gtk_widget_set_vexpand"},
@@ -530,6 +569,13 @@ func loadGTK() error {
 		{&gInputStreamReadBytesFinish, "g_input_stream_read_bytes_finish"},
 		{&gBytesGetData, "g_bytes_get_data"},
 		{&gBytesUnref, "g_bytes_unref"},
+		{&gFileGetPath, "g_file_get_path"},
+		{&gListStoreNew, "g_list_store_new"},
+		{&gListStoreAppend, "g_list_store_append"},
+		{&gtkFileFilterGetType, "gtk_file_filter_get_type"},
+		{&gtkFileFilterNew, "gtk_file_filter_new"},
+		{&gtkFileFilterSetName, "gtk_file_filter_set_name"},
+		{&gtkFileFilterAddPattern, "gtk_file_filter_add_pattern"},
 	}
 	// Check the version before binding the newer functions, so an old
 	// GTK gets a clear message rather than a missing symbol.
@@ -547,7 +593,51 @@ func loadGTK() error {
 		}
 	}
 	bindOptionalURILauncher(lib)
+	_ = bind(lib, &gtkFileFilterAddSuffix, "gtk_file_filter_add_suffix")
+	gtkFileDialogAvailable = tryBindGroup(lib, []gtkSymbol{
+		{&gtkFileDialogNew, "gtk_file_dialog_new"},
+		{&gtkFileDialogSetTitle, "gtk_file_dialog_set_title"},
+		{&gtkFileDialogSetModal, "gtk_file_dialog_set_modal"},
+		{&gtkFileDialogSetInitialName, "gtk_file_dialog_set_initial_name"},
+		{&gtkFileDialogSetFilters, "gtk_file_dialog_set_filters"},
+		{&gtkFileDialogSetDefaultFilter, "gtk_file_dialog_set_default_filter"},
+		{&gtkFileDialogOpen, "gtk_file_dialog_open"},
+		{&gtkFileDialogOpenFinish, "gtk_file_dialog_open_finish"},
+		{&gtkFileDialogSave, "gtk_file_dialog_save"},
+		{&gtkFileDialogSaveFinish, "gtk_file_dialog_save_finish"},
+		{&gtkDialogErrorQuark, "gtk_dialog_error_quark"},
+	})
+	gtkFileChooserAvailable = tryBindGroup(lib, []gtkSymbol{
+		{&gtkFileChooserNativeNew, "gtk_file_chooser_native_new"},
+		{&gtkNativeDialogSetModal, "gtk_native_dialog_set_modal"},
+		{&gtkNativeDialogShow, "gtk_native_dialog_show"},
+		{&gtkNativeDialogHide, "gtk_native_dialog_hide"},
+		{&gtkNativeDialogDestroy, "gtk_native_dialog_destroy"},
+		{&gtkFileChooserSetMultiple, "gtk_file_chooser_set_select_multiple"},
+		{&gtkFileChooserSetCurrentName, "gtk_file_chooser_set_current_name"},
+		{&gtkFileChooserAddFilter, "gtk_file_chooser_add_filter"},
+		{&gtkFileChooserSetFilter, "gtk_file_chooser_set_filter"},
+		{&gtkFileChooserGetFile, "gtk_file_chooser_get_file"},
+	})
 	return nil
+}
+
+type gtkSymbol struct {
+	fn   any
+	name string
+}
+
+func tryBindGroup(lib uintptr, symbols []gtkSymbol) bool {
+	for _, symbol := range symbols {
+		if err := bind(lib, symbol.fn, symbol.name); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func gtkFileDialogsAvailable() bool {
+	return gtkFileDialogAvailable || gtkFileChooserAvailable
 }
 
 func bind(lib uintptr, fn any, name string) error {

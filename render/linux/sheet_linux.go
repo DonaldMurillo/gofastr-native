@@ -19,6 +19,7 @@ import "reflect"
 
 // sheetWindow is the sheet on screen.
 type sheetWindow struct {
+	id                                  uint64
 	win, back, dismiss, actions, status uintptr
 	backAction                          uintptr
 	// primary is the suggested action's button, or 0.
@@ -35,6 +36,9 @@ func (w *window) updateSheet(s *sheet, status string) {
 			w.sheet = nil
 			if w.services != nil {
 				w.services.cancelOwner(ws.win)
+			}
+			if w.files != nil {
+				w.files.ownerLost(fileOwner{sheet: true, id: ws.id})
 			}
 			gtkWindowDestroy(ws.win)
 			gtkWindowPresent(w.win)
@@ -88,7 +92,8 @@ func (w *window) openSheet() bool {
 	gtkWindowSetDefaultSize(win, 560, 560)
 	connect(win, "close-request", onDialogClose, closeSheet)
 
-	ws := &sheetWindow{win: win}
+	w.nextSheetID++
+	ws := &sheetWindow{id: w.nextSheetID, win: win}
 	header := gtkHeaderBarNew()
 	// Dismiss and Escape close the sheet, so it has no close button.
 	gtkHeaderBarSetShowTitleButtons(header, false)

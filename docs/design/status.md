@@ -249,8 +249,9 @@ The window, following the GNOME HIG:
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
 announcements, sheets, presentations, live updates, `clipboard/v1`
-(`write`, plus `read` on Wayland), and `open-url/v1` (`open`). Alerts and the leave prompt use
-`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
+(`write`, plus `read` on Wayland), `open-url/v1` (`open`), and `files/v1`
+(with `stream` when a GTK file chooser is available). Alerts and the leave
+prompt use `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
 their own window (see below).
@@ -729,6 +730,48 @@ drop-down's included) still draws as a black square, and the next open
 draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
+
+### Streamed files (`files/v1`)
+
+`render/linux` implements bounded (`Pick`, `Export`) and streamed (`StreamPick`,
+`StreamExport`) file operations through `render/internal/hostfiles` and
+`internal/filebridge`, using `purego` without cgo:
+
+- The renderer requires GTK 4.12 or later. It binds the portal-capable
+  `GtkFileDialog` and falls back to `GtkFileChooserNative` when the
+  `GtkFileDialog` symbols are absent. If neither binding is available,
+  `files/v1` and its `stream` operation are omitted from `hello`.
+- Dialogs and the modal cancellable copy dialog attach to the active owning
+  `GtkWindow` (main window or open modal sheet). `Pick`/`StreamPick` maps
+  lowercase `Extensions` to a `GtkFileFilter`; `Export`/`StreamExport` sets
+  the suggested filename and writes atomically through a sibling temporary
+  file before rename.
+- Open checks `os.Lstat` and `O_NOFOLLOW | O_NONBLOCK` on Unix, refusing
+  symlinks, non-regular files and oversized inputs before streaming; raw OS
+  paths never cross command JSON or errors.
+- A main window close or sheet dismissal cancels the active chooser or copy
+  and settles the file result before checking for unsaved drafts. Both Save
+  paths preserve the destination if cancellation wins before the final rename.
+  Teardown releases the chooser references and joins the file workers. A late
+  chooser callback cannot deliver an answer to a later window.
+- `render/nativeframe` retries `hello` without `operations` only when the app
+  rejects the command during decoding.
+
+Portable tests in `render/linux`, `render/nativeframe`,
+`render/internal/hostfiles` and `nativeui` cover file transfers and controller
+close requests. Handshake tests cover legacy rejection and replies lost or
+malformed after admission. A Linux test replaces the GTK bindings with test
+functions and checks reference release and callbacks delivered after teardown.
+`cmd/gofastr-native` checks the `gtk` synthetic profile against the renderer
+declaration. Linux vet and test builds use `CGO_ENABLED=0`.
+
+NOT RUN for Linux GTK 4 streamed files:
+
+- Live Linux GTK 4 desktop runs (Wayland and X11, including XDG Desktop Portal
+  Open and Save dialogs).
+- Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
+  lacks the `GtkFileDialog` symbols.
+- Orca screen-reader checks on the file dialogs and copy progress dialog.
 
 ### Sectioned lists
 

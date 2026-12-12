@@ -38,9 +38,12 @@ func TransferStream(id, path, dir string, pick *files.StreamPick, commit func(fu
 	if filebridge.Check(id) != nil {
 		return nativeui.EffectCancelled
 	}
+	if path == "" {
+		return nativeui.EffectFailed
+	}
 	var err error
 	if pick != nil {
-		err = importStream(id, path, dir, pick.MaxBytes, os.Open)
+		err = importStream(id, path, dir, pick.MaxBytes, openInputFile)
 	} else {
 		err = writeFile(path, func(file *os.File) error { return copyExport(id, file) }, func(rename func() error) error {
 			replace := func() error {
@@ -71,7 +74,7 @@ func TransferMultiImport(id string, paths []string, dir string, pick files.Multi
 		if filebridge.Check(id) != nil {
 			return nativeui.EffectCancelled
 		}
-		if err := importStream(id, path, dir, pick.MaxBytes, os.Open); err != nil {
+		if err := importStream(id, path, dir, pick.MaxBytes, openInputFile); err != nil {
 			return streamStatus(id, err)
 		}
 	}
@@ -107,12 +110,16 @@ func copyExport(id string, file io.Writer) error {
 }
 
 func importStream(id, path, dir string, maxBytes int64, open func(string) (*os.File, error)) error {
-	// Check the path before opening and check the file again after opening.
-	info, err := os.Stat(path)
+	if path == "" || maxBytes < 1 {
+		return errors.New("invalid input file")
+	}
+	// Check the path without following symlinks before opening and check
+	// the opened file again after opening.
+	linfo, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+	if !linfo.Mode().IsRegular() || linfo.Size() > maxBytes {
 		return errors.New("invalid input file")
 	}
 	input, err := open(path)
@@ -120,11 +127,11 @@ func importStream(id, path, dir string, maxBytes int64, open func(string) (*os.F
 		return err
 	}
 	defer input.Close()
-	info, err = input.Stat()
+	info, err := input.Stat()
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+	if !info.Mode().IsRegular() || !os.SameFile(linfo, info) || info.Size() > maxBytes {
 		return errors.New("invalid input file")
 	}
 	if err := filebridge.BeginImport(id, dir, filepath.Base(path), mediaType(path)); err != nil {
