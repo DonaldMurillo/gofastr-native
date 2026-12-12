@@ -168,6 +168,8 @@ final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
 final class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
 final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
 final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+final class NfcReader { static final String CAPABILITY = "nfc/v1"; }
+final class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
 final class Grids { static final String CAPABILITY = "grid/v1"; }
 final class VideoPlayer { static final String CAPABILITY = "video/v1"; }
 final class RichText { static final String CAPABILITY = "rich-text/v1"; }
@@ -223,6 +225,13 @@ class Services {
         result.fields.put("message", message);
         return result;
     }
+}
+
+class BluetoothLE {
+    static final String CAPABILITY = "bluetooth-le/v1";
+    static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
+    static final String SCAN = "scan";
+    static final String CONNECT = "connect";
 }
 
 class ActivityNotFoundException extends RuntimeException {}

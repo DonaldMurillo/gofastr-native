@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 )
 
 // ProtocolVersion identifies the compiled mobile command contract, not an app release.
@@ -40,6 +42,9 @@ const (
 	CapabilityNotifications   Capability = "notifications/v1"
 	CapabilitySharing         Capability = "sharing/v1"
 	CapabilityBluetoothLE     Capability = "bluetooth-le/v1"
+	CapabilityNFC             Capability = "nfc/v1"
+	// CapabilityBluetoothLEGATT confirms peer support for GATT under CapabilityBluetoothLE.
+	CapabilityBluetoothLEGATT Capability = "bluetooth-le-gatt/v1"
 	CapabilityBrowser         Capability = "browser/v1"
 	CapabilityClipboard       Capability = "clipboard/v1"
 	CapabilityDeviceInfo      Capability = "deviceinfo/v1"
@@ -48,6 +53,7 @@ const (
 	CapabilityAppSettings     Capability = "app-settings/v1"
 	CapabilityKeepAwake       Capability = "keep-awake/v1"
 	CapabilityAudio           Capability = "audio/v1"
+	CapabilityMediaControls   Capability = "media-controls/v1"
 	CapabilityLive            Capability = "live/v1"
 	CapabilityMotion          Capability = "motion/v1"
 	CapabilityProgress        Capability = "progress/v1"
@@ -56,6 +62,7 @@ const (
 	CapabilitySecureStorage   Capability = "secure-storage/v1"
 	CapabilityLocation        Capability = "location/v1"
 	CapabilityWidgets         Capability = "widgets/v1"
+	CapabilityWidgetActions   Capability = "widget-actions/v1"
 	CapabilityContacts        Capability = "contacts/v1"
 	CapabilityScanner         Capability = "scanner/v1"
 	CapabilityOCR             Capability = "ocr/v1"
@@ -64,6 +71,7 @@ const (
 	CapabilityPrivacy         Capability = "privacy/v1"
 	CapabilitySignInWithApple Capability = "sign-in-with-apple/v1"
 	CapabilityOAuthWebLogin   Capability = "oauth-web-login/v1"
+	CapabilityPasskeys        Capability = "passkeys/v1"
 	CapabilityCalendar        Capability = "calendar/v1"
 	// CapabilityBackgroundRefresh schedules periodic work while the app is closed.
 	CapabilityBackgroundRefresh Capability = "background-refresh/v1"
@@ -74,6 +82,9 @@ const (
 
 // CapabilityRepeatingNotifications supports opt-in schedules with a fixed repeat interval.
 const CapabilityRepeatingNotifications Capability = "repeating-notifications/v1"
+
+// CapabilityNotificationActions supports bounded action buttons on local reminders.
+const CapabilityNotificationActions Capability = "notification-actions/v1"
 
 // CapabilityScreenOrientation allows the foreground screen to request an app orientation.
 const CapabilityScreenOrientation Capability = "screen-orientation/v1"
@@ -173,7 +184,13 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 			}
 			seen[operation] = true
 		}
-		contract.Operations[capability] = slices.Clone(operations)
+		if capability == CapabilityBluetoothLE && contract.Capabilities[CapabilityBluetoothLEGATT] != SupportAvailable {
+			if seen[bluetoothle.Scan] {
+				contract.Operations[capability] = []string{bluetoothle.Scan}
+			}
+		} else {
+			contract.Operations[capability] = slices.Clone(operations)
+		}
 	}
 	if contract.OperationSupport(CapabilityFiles, FileDropOperation) != SupportUnavailable &&
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
@@ -191,6 +208,15 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: document scanning requires streamed files")
 	}
+	if ops := contract.Operations[CapabilityMediaControls]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch operation {
+			case "publish", "clear", "observe-controls":
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityMediaControls)
+			}
+		}
+	}
 	if contract.OperationSupport(CapabilityFiles, FileFolderImportOperation) != SupportUnavailable &&
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: folder import requires streamed files")
@@ -206,7 +232,7 @@ func validOperationName(name string) bool {
 		return false
 	}
 	for _, c := range name {
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
 			return false
 		}
 	}
@@ -257,15 +283,15 @@ func BuiltinCapabilities() []Capability {
 
 var builtinCapabilities = map[Capability]bool{
 	CapabilityAnnouncement: true, CapabilityAppSettings: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
-	CapabilityBluetoothLE: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
+	CapabilityBluetoothLE: true, CapabilityBluetoothLEGATT: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,
 	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
-	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true,
+	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMediaControls: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true, CapabilityNFC: true,
 	CapabilityListReorder:   true,
-	CapabilityNotifications: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityNotifications: true, CapabilityNotificationActions: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPasskeys: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityVideo: true, CapabilityWidgets: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityVideo: true, CapabilityWidgets: true, CapabilityWidgetActions: true,
 	CapabilityWindowBrightness: true,
 }
 

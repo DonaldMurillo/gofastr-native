@@ -44,6 +44,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Barcode scanner](scanner.md): `scanner/v1` live camera and selected-image scanning on iOS, Android and compatible WebViews.
 - [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
 - [Secure storage](secure-storage.md)
+- [Passkeys](passkeys.md): WebAuthn passkey creation and sign-in (`passkeys/v1`) on Android 14+.
 - [Location](location.md): opt-in iOS permission, current position and bounded foreground updates.
 - [Share-in](share-in.md)
 - [Store review](store-review.md): explicit foreground OS/store review handoff (`store-review/v1`).

@@ -28,8 +28,11 @@ an activity. Enable `--background-refresh` for the native renderer. No
 WorkManager, AndroidX, or Gradle dependency is added.
 
 Use [named background jobs](background-refresh.md#named-jobs-on-android) for
-independent one-shot or periodic Go handlers. Declare their names with
-`--android-background-jobs`.
+independent one-shot or periodic Go handlers with persisted lifecycle status,
+bounded progress, monotonic attempt counts, sanitized error codes, and honest
+boot-persistence reporting. Declare their names with
+`--android-background-jobs`. Emulator runs, physical-device `JobScheduler`
+trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
 
 - Native lists, search, collapsed filters, refresh, accumulated paging,
   stable-ID selection, row action menus, declared swipe actions, sectioned
@@ -91,6 +94,12 @@ independent one-shot or periodic Go handlers. Declare their names with
   (requires enabled camera access). It captures up to 8 pages through the
   installed camera app and streams one bounded PDF back to Go through the
   stream bridge.
+- [Background audio and media controls](#background-audio-and-media-controls)
+  (`media-controls/v1`) are opt-in via `--android-background-audio`. Go screens
+  publish bounded Now Playing metadata and playback state, receive remote
+  lock-screen/notification/headset commands through `AppEvents`, and clear the
+  session explicitly. Existing `audio/v1` voice-note recording and foreground
+  playback stay unchanged.
 - The [barcode scanner](scanner.md) (`scanner/v1`) is the opt-in
   `extension/barcode` adapter. It reads one code offline from a system camera
   photo or a selected image.
@@ -131,11 +140,15 @@ independent one-shot or periodic Go handlers. Declare their names with
   subscription.
 - [Keep-awake](#keep-awake) lets an explicit screen action prevent the display
   from timing out while that screen is in the foreground.
-- [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
-  for a foreground scan of advertised service UUIDs on Android 12+.
-- [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
-  availability independently. A visible activity observes a sensor only while
-  Go has an active subscription for it. No build flag or permission is required.
+- [Bluetooth LE discovery and GATT](#bluetooth-le-discovery) uses `--bluetooth-le`
+  for foreground discovery and bounded GATT sessions (`connect`, `disconnect`,
+  `read`, `write`, `read-notifications`) on Android 12+.
+- [NFC NDEF tag reading](#nfc-ndef-tag-reading) uses `--android-nfc` for
+  foreground read-only NDEF tag discovery (`nfc/v1`, `read-ndef`).
+- [Foreground motion sensors](motion.md) advertise accelerometer, gyroscope,
+  compass, and barometer availability independently under `motion/v1`. A
+  resumed, focused activity observes a sensor only while Go has an active
+  subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
 - [Store review requests](store-review.md) (`store-review/v1`) hand off the
@@ -153,15 +166,26 @@ independent one-shot or periodic Go handlers. Declare their names with
   `--calendar` for authorization status, bounded event reads, writable calendar
   discovery and confirmed provider inserts, updates and deletes. See
   [calendar events](calendar-events.md) for permissions, bounds and acceptance.
+- [Contact selection](contacts-services.md#android) (`contacts/v1`) keeps
+  permission-free single-contact `ACTION_PICK` (and Android 17+ session picker)
+  intact by default with zero `READ_CONTACTS` permission. Build native Android
+  with `--contacts` to opt into `READ_CONTACTS` for multi-field single-contact
+  selection (`phone`, `email`, `postal`, `organization`) and bounded in-app
+  multi-contact selection (up to 50 contacts) on pre-Android 17 devices.
 - Recording requires `--microphone-usage`, then Android permission at the user's
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
   and the framework's 60 second / 1 MiB ceiling. Notes requests 512 KiB. Cancelled
   or backgrounded recordings do not become attachments.
+- [Audio route and interruption observation](#audio-route-and-interruption-observation)
+  reports the selected media route on Android 13+ and audio focus changes on
+  Android 7.0+. Subscriptions run through `nativeui.AppEvents` while the activity
+  is resumed.
 - [Speech services](#speech) speak text and transcribe one utterance using
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
 - [Local reminders](#local-reminders) use the app's notification channel and
-  inexact alarms. Android supports one-shot and opt-in repeating schedules.
+  inexact alarms. Android supports one-shot, opt-in repeating schedules, and
+  up to three notification action buttons.
 - Foreground location uses the shared `device/location` contract and
   `location/v1` (see [location](location.md)). Enable it with `--location` on
   the native Android renderer; `--location-usage` is optional and unused on
@@ -205,8 +229,41 @@ capture, location and camera direction, with live WHIP streaming.
 
 - Remote push is opt-in Firebase Cloud Messaging with a private message inbox;
   see [push notifications](push.md) for licensing, flags and validation.
+- In-app purchases and auto-renewable subscriptions are opt-in via
+  [Google Play Billing](iap.md#android-google-play-billing) (`iap/v1` with
+  `products`, `purchase`, `entitlements`, `subscriptionStatus`, and `finish`).
+  Default APKs omit the Billing Library and its permission.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Geofences
+
+Build with `--renderer native --location --location-usage "<purpose>"
+--android-geofences` to enable bounded circular geofences under `location/v1`
+(`register-geofence`, `remove-geofence`, `list-geofences`, and
+`observe-geofences`). Builds without `--android-geofences` omit
+`GeofenceReceiver` (default builds without `--location` also omit location
+permissions). Opt-in builds use Android's `LocationManager.addProximityAlert`
+and `removeProximityAlert` with a non-exported `GeofenceReceiver`, declare only
+`ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` (never
+`ACCESS_BACKGROUND_LOCATION`), and add no Play Services dependency.
+
+Because `ACCESS_BACKGROUND_LOCATION` is never declared, on Android 10 and later
+proximity alerts should not be expected to fire while the app is in the
+background or closed. `GeofenceReceiver` re-arms stored regions on
+`BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when fine location permission is
+still held, and buffers up to 64 delivered transitions in private storage.
+Transitions expire after 24 hours. Cleanup runs on activity startup, resume
+and hourly while resumed, even without a subscriber. Android may defer disk
+cleanup while the app is suspended or stopped. Removing a region deletes its
+queued transitions. Disabling `--android-geofences` or `--location` in a later
+build clears stored regions and transitions and disarms the alerts on startup.
+
+Check `Contract.OperationSupport` before showing geofence actions, require
+fine location permission (`location.Authorize`) before registering regions,
+and subscribe to entry/exit transitions via
+`nativeui.AppEvents.SubscribeGeofences`. See
+[Geofences](location.md#geofences).
 
 ## Sortable tables
 
@@ -391,6 +448,80 @@ In native Android Gallery built with `--android-document-scan`, open
 pages, choose **Use PDF**, and verify the reported byte count. Emulator
 runtime, physical camera capture, and TalkBack checks are **NOT RUN**.
 
+## Background audio and media controls
+
+Build with `--renderer native --android-background-audio` to opt into
+`media-controls/v1`. Without this flag, the generated manifest declares neither
+`FOREGROUND_SERVICE_MEDIA_PLAYBACK` nor `MediaPlaybackService`, and the
+renderer reports `media-controls/v1` as `unavailable`. When enabled, the
+manifest declares `FOREGROUND_SERVICE` (deduplicated if another compiled
+extension already declares it), `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, and a
+non-exported `dev.gofastr.nativeui.MediaPlaybackService` with
+`android:foregroundServiceType="mediaPlayback"`.
+
+Check `contract.OperationSupport(nativeui.CapabilityMediaControls, op)` for
+`nativeui.SupportAvailable` with `string(mediacontrols.Publish)`,
+`string(mediacontrols.Clear)`, and `mediacontrols.ObserveControls`. Discovery
+never instantiates a `MediaSession`, starts a foreground service, or requests a
+permission.
+
+Return a `nativeui.ServiceRequest` with `MediaControls` from an explicit
+non-committing screen action that preserves the screen and editor:
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "media",
+    MediaControls: &mediacontrols.Request{
+        Operation:       mediacontrols.Publish,
+        Title:           "Chapter 1",
+        Artist:          "Narrator",
+        State:           mediacontrols.StatePlaying,
+        PositionMillis:  0,
+        DurationMillis:  180000,
+        PlaybackRate:    1.0,
+        AllowedActions:  []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop, mediacontrols.ActionSeek},
+        BackgroundAudio: true,
+    },
+}}, nil
+```
+
+Subscribe to remote lock-screen, notification, and headset transport commands
+through `AppEvents.SubscribeMediaControls()`. Keep the non-nil
+`ServiceResult.MediaControls` handle from the completed background publish
+with the player. After Pause changes playback, call `handle.Update(ctx, request)`
+with the new position, `StatePaused`, `BackgroundAudio: true`, and the actions
+that now apply. After Stop, pass a `mediacontrols.Clear` request. The same
+handle accepts updates after playback ends or an interruption changes its state.
+`Update` waits for the Android outcome and works while the activity is hidden.
+Android can refuse to promote the playback service, including on a hidden
+resume. A refusal returns `failed` with a fixed message. A handle for a
+cleared, replaced, or disposed session cannot start a new publication.
+
+The Android adapter uses the
+standard SDK `android.media.session.MediaSession` and `Notification.MediaStyle`
+(API 24+ / API 34+, zero external dependencies), exposes only actions declared
+in `AllowedActions`, rejects negative seek positions, clamps seeks to positive
+durations, and delivers control events only while Go holds an active
+subscription.
+
+Sessions published with `BackgroundAudio: true` in `playing` or `buffering`
+state keep their `MediaSession`, foreground `mediaPlayback` service, and remote
+control relay alive across `onPause()` and `onStop()`. Publishing `paused` keeps
+the session and moves an existing media notification out of the foreground.
+Foreground-only sessions release on pause. A clear, a stopped publication,
+or activity disposal releases the session, stops its service, and removes
+its notification.
+
+The application or its player owns audio playback and audio focus. Request
+focus before starting or resuming the player, react to focus loss and other
+interruptions, and release focus when playback ends. Publish the resulting
+state through the same handle. The adapter publishes state and forwards
+transport commands. See [Manage audio focus](https://developer.android.com/media/optimize/audio-focus).
+
+Android emulator runs, physical-device lock-screen and Bluetooth headset media
+controls, background audio persistence on hardware, and TalkBack checks are
+**NOT RUN**.
+
 ## App settings
 
 Offer an **Open app settings** action when `nativeui.RendererContract(ctx)`
@@ -488,6 +619,25 @@ no build flag or permission.
 
 In the Device features example, open **Device and battery** and choose
 **Keep screen awake** or **Allow screen sleep** from the action menu.
+
+## Passkeys
+
+Native Android passkeys are opt-in: build with `--android-passkeys-rp-id` (one
+or more comma-separated lowercase registrable domains, native renderer only).
+When configured on Android 14 (API 34) and newer with
+`android.credentials.CredentialManager` present, the renderer advertises
+`passkeys/v1` with `create` and `sign-in`. Without `--android-passkeys-rp-id`
+or on older Android versions, `passkeys/v1` is reported as `unavailable` with
+no operations. Discovery checks only the build configuration and platform
+service and never prompts.
+
+Return a `device/passkeys.Request` from an explicit, non-committing screen
+action and verify the returned WebAuthn JSON payload on your relying party.
+`Passkeys.java` refuses any `rp.id` / `rpId` that does not match the build-time
+configured domain(s) before calling Credential Manager. Each configured domain
+must publish `/.well-known/assetlinks.json` authorizing the Android package and
+signing certificate. No external Maven dependency is required. See
+[passkeys](passkeys.md).
 
 ## App window brightness
 
@@ -591,23 +741,27 @@ status-bar icon flag on API 24 through 29.
 ## Bluetooth LE discovery
 
 Build with `--renderer native --bluetooth-le`. Check
-`contract.OperationSupport(nativeui.CapabilityBluetoothLE, bluetoothle.Scan)`
-before showing the scan action. Android advertises `bluetooth-le/v1` and its
-`scan` operation when the build opts in and the device has BLE hardware on
-API 31 or later. Discovery of support does not request permission or check
-whether the radio is on.
+`contract.OperationSupport(nativeui.CapabilityBluetoothLE, operation)` before
+showing a Bluetooth LE action (`bluetoothle.Scan`, `bluetoothle.Connect`,
+`bluetoothle.Disconnect`, `bluetoothle.Read`, `bluetoothle.Write`, or
+`bluetoothle.ReadNotifications`). Android advertises `bluetooth-le/v1` and its
+supported operations when the build opts in and the device has BLE hardware on
+API 31 or later. Capability discovery does not request permission or check
+whether the radio is on. GATT requires both peers to recognize
+`bluetooth-le-gatt/v1`. A scan-only Go runtime or renderer negotiates
+`scan` under `bluetooth-le/v1`.
 
-Return a `nativeui.ServiceRequest` from an explicit action and register the
-matching ID in the route's `Services` map:
+Return a `nativeui.ServiceRequest` from an explicit non-committing screen action
+and register the matching ID in the route's `Services` map:
 
 ```go
 return nativeui.Result{Service: &nativeui.ServiceRequest{
     ID: "find-heart-rate-monitor",
     BluetoothLE: &bluetoothle.Request{
-        Operation: bluetoothle.Scan,
-        ServiceUUIDs: []string{"0000180d-0000-1000-8000-00805f9b34fb"},
+        Operation:      bluetoothle.Scan,
+        ServiceUUIDs:   []string{"0000180d-0000-1000-8000-00805f9b34fb"},
         DurationMillis: 5000,
-        MaxResults: 8,
+        MaxResults:     8,
     },
 }}, nil
 ```
@@ -616,19 +770,62 @@ Supply 1 to 8 unique full lowercase service UUIDs, a duration from 1 to 15,000
 milliseconds, and a limit from 1 to 32 devices. A device qualifies when its
 advertisement lists any requested service UUID. The scan ends at the time or
 device limit. A `completed` result contains a device list, which can be empty.
-Each entry includes an opaque ID, matching service UUIDs and signal strength in
-dBm from the most recent matching observation. IDs are scoped to the app
-process and can change when an accessory rotates its advertised address.
+Each entry includes an opaque ID (`ble-...`), matching service UUIDs and signal
+strength in dBm from the most recent matching observation. IDs are scoped to the
+app process and can change when an accessory rotates its advertised address.
+Bluetooth MAC addresses are never passed to Go.
 
-The action can request the system Nearby devices permission. The build
-declares `BLUETOOTH_SCAN` with `neverForLocation`. Use this feature only for
-accessory discovery. Android can filter some beacons under this permission.
-`unsupported` means discovery is unavailable on the build or device.
-`failed` with a radio message means Bluetooth is off or unavailable.
-`denied` means the scan permission was denied or lost. Back, Cancel scan,
-backgrounding and loss of the owning screen release an active scan. A
-`cancelled` outcome carries no observations.
+After scanning a device, an explicit screen action can open a bounded foreground
+GATT session using its opaque `DeviceID`:
+
+- `connect` opens a GATT connection (`TimeoutMillis` up to 15,000 ms, optional
+  filter of up to 8 `ServiceUUIDs`) and returns an opaque process-scoped
+  `SessionID` (`bles-...`) plus up to 16 discovered services and up to 32
+  characteristic UUIDs per service. At most 4 GATT sessions can remain open at
+  once.
+- `read` and `write` transfer a single characteristic value of at most 512 bytes
+  on an active `SessionID` (`WithoutResponse` selects write-without-response).
+- `read-notifications` enables notifications or indications on one
+  characteristic's CCCD (`00002902-0000-1000-8000-00805f9b34fb`) for at most
+  15,000 ms or 32 notifications (each up to 512 bytes with a monotonic
+  `TimestampNanos`). The operation waits up to 5 seconds for the disable write
+  to complete. If Android cannot confirm the write, the operation fails and
+  closes the session.
+- `disconnect` explicitly closes an active `SessionID` and releases OS GATT
+  resources.
+
+The build declares `BLUETOOTH_SCAN` with `neverForLocation` and
+`BLUETOOTH_CONNECT` only when `--bluetooth-le` is enabled. Scan actions can
+request `BLUETOOTH_SCAN`; GATT actions can request `BLUETOOTH_CONNECT`. Use this
+feature only for accessory discovery and communication. Android can filter some
+beacons under `BLUETOOTH_SCAN`. `unsupported` means Bluetooth LE is unavailable
+on the build or device. `failed` with a radio message means Bluetooth is off or
+unavailable. `denied` means the required Nearby devices permission was denied or
+lost. Android cancels BLE action replies when their screen or foreground session
+has ended. Back cancels the active operation and closes its GATT session. A
+timed-out read or write also closes its session. Connect again before retrying
+on a closed session. Backgrounding, loss of the owning screen, and activity
+disposal release their GATT sessions. Unsuccessful outcomes carry no device or
+characteristic data.
 [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
+
+## NFC NDEF tag reading
+
+Build with `--renderer native --android-nfc`. Check
+`contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF)` before showing
+a tag-reading action. Android advertises `nfc/v1` and `read-ndef` when the build
+opts in and the device has NFC hardware (`FEATURE_NFC` and
+`NfcAdapter.getDefaultAdapter(activity) != null`), without prompting or requiring
+NFC to be switched on in system settings.
+
+The opt-in adds `android.permission.NFC` and
+`<uses-feature android:name="android.hardware.nfc" android:required="false" />`.
+Return a `device/nfc.Request` from an explicit, non-committing screen action.
+Android uses foreground `NfcAdapter.enableReaderMode` and `android.nfc.tech.Ndef`
+and always calls `disableReaderMode` on completion, timeout, cancellation, owner
+loss, pause, stop, or activity teardown. Hardware UIDs stay inside Android behind
+a process-scoped opaque `tagId`. See [NFC NDEF tag reading](nfc.md) for request
+bounds, record decoding, and outcomes.
 
 ## Clipboard
 
@@ -670,12 +867,16 @@ bytes stay out of diagnostic traces, error messages and retained replay state.
 
 ## Local reminders
 
-Native Android advertises `repeating-notifications/v1` alongside
-`notifications/v1`. Check `nativeui.CapabilityRepeatingNotifications` in the
-negotiated contract before offering a repeating reminder. The runtime rejects a
-repeat request if the renderer did not advertise support. A Go action can return
-the following request after registering its service ID and destination route.
-Use a future date and time on the device.
+Native Android advertises `repeating-notifications/v1` and
+`notification-actions/v1` alongside `notifications/v1`. Check
+`nativeui.CapabilityRepeatingNotifications` before offering a repeating
+reminder and `nativeui.CapabilityNotificationActions` before attaching action
+buttons. The runtime rejects a repeat or action-button request with
+`unsupported` if the renderer did not advertise available support for it. Plain
+reminders without `Repeat` or `Actions` continue to require only
+`notifications/v1`. A Go action can return the following request after
+registering its service ID and every destination route. Use a future date and
+time on the device.
 
 ```go
 return nativeui.Result{Service: &nativeui.ServiceRequest{
@@ -688,9 +889,30 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
         Date:       date,
         Time:       clock,
         Repeat:     notifications.RepeatEvery7Days,
+        Actions: []notifications.Action{
+            {ID: "open", Label: "Open note", Route: "/notes/42"},
+            {ID: "snooze", Label: "Snooze", Route: "/notes/42?action=snooze"},
+        },
     },
 }}, nil
 ```
+
+`Actions` is optional and only valid on `notifications.Schedule` (`Cancel` and
+`Status` reject non-empty actions). A reminder may include at most three
+actions (`notifications.MaxActions`), matching Android's visible notification
+action button limit; Android displays at most three action buttons on a
+notification and may truncate long button labels depending on screen width and
+font scale. Each action requires a non-empty unique token `ID` (at most 64
+bytes), a non-empty plain-text `Label` (at most 48 UTF-8 bytes without control
+characters), and a local `Route` registered on the Go `nativeui.App`.
+
+The notification body and each action have an immutable `PendingIntent` with a
+distinct data URI. The app dismisses a tapped reminder only when its delivery
+token matches the displayed notification. The tap opens the validated local route
+through the same guarded navigation path on cold launch and warm resume.
+Persisted reminder records keep their actions across repeating deliveries and
+boot or app-update restores. `Cancel` removes the stored record and any displayed
+notification.
 
 `RepeatEvery24Hours` and `RepeatEvery7Days` are fixed intervals. Omit
 `Repeat` for a one-shot reminder. Android interprets the first
@@ -837,6 +1059,28 @@ dialer** lists the available actions with sample details. Open each installed
 handler, review the fields, then return to the demo without sending a
 message or placing a call.
 
+## Home-screen widget actions
+
+Native Android builds built with `--widgets --url-scheme <scheme>` advertise
+`widget-actions/v1` alongside `widgets/v1`. Check both
+`nativeui.CapabilityWidgets` and `nativeui.CapabilityWidgetActions` in the
+negotiated contract before publishing a `widgets.Snapshot` with `Actions`.
+Plain snapshots without `Actions` continue to require only `widgets/v1`.
+
+Up to three actions (`widgets.MaxActions = 3`) render as bounded `Button`
+controls at the bottom of `@layout/gofastr_widget`. Unused slots stay `GONE`,
+and `widgets.Clear` hides all buttons and clears their labels and click
+intents. Each button binds an explicit-component `PendingIntent`
+(`FLAG_UPDATE_CURRENT | FLAG_IMMUTABLE`, request codes `1`–`3`) targeting the
+app's launcher Activity with `scheme:/local/route` and
+`gofastr.widget.actionId`. Both cold launches (`onCreate`) and warm launches
+(`onNewIntent`) re-validate the scheme, action ID, and local route before
+entering the guarded Go route flow, preserving registered-route checks,
+departure guards, and protected-screen locking. See
+[home-screen widgets](widgets.md) for limits, validation, and platform status.
+Android emulator runs, physical-device home-screen widget pinning/cold-launch
+taps, and TalkBack checks for widget actions are **NOT RUN**.
+
 ## Opening web URLs and receiving Android App Links
 
 A Go action can return a `nativeui.Result` with a `ServiceRequest` whose
@@ -963,6 +1207,64 @@ retain private file modes and directory sync. Windows tests also caught two
 non-Android assumptions: timestamp ties in undo eviction and teardown running
 after temporary-directory removal. Undo now uses insertion order; lifecycle test
 teardown runs before directory cleanup.
+
+## Audio route and interruption observation
+
+Native Android advertises `observe-interruptions` (`audio.ObserveInterruptions`)
+under `nativeui.CapabilityAudio` (`audio/v1`) when `AudioManager` is present.
+Android 13 and later (API 33+) also advertises `observe-route`
+(`audio.ObserveRoute`). Discovery requires no build flag or manifest permission
+and does not query routes or request focus. The separate `record` operation
+(`audio.Record`) requires `--microphone-usage`.
+
+Check each operation independently from a screen or action using
+`nativeui.RendererContract(ctx)`:
+
+- `contract.OperationSupport(nativeui.CapabilityAudio, audio.ObserveRoute)`
+- `contract.OperationSupport(nativeui.CapabilityAudio, audio.ObserveInterruptions)`
+- `contract.OperationSupport(nativeui.CapabilityAudio, audio.Record)`
+
+Both observation operations also require the app to pass a `nativeui.AppEvents`
+owner in `RuntimeOptions.Events`.
+
+Use the [app's event owner](mobile-lifecycle.md#foreground-and-background-events)
+to subscribe:
+
+- `routes, cancel := events.SubscribeAudioRoute()` delivers an initial
+  `audio.Route` snapshot and samples Android's selected outputs for media
+  playback once per second while resumed. A Bluetooth-to-speaker switch can
+  appear even when both outputs remain connected. `Route.Outputs` contains
+  bounded, deduplicated categories (`speaker`, `earpiece`, `wired-headset`,
+  `wired-headphones`, `bluetooth-a2dp`, `bluetooth-sco`, `bluetooth-le`, `usb`,
+  `hdmi`, `other`) along with `BluetoothActive` and `HasExternalOutput` flags.
+  Hardware addresses, device IDs, and user-assigned Bluetooth device names are
+  never read or reported. A slow reader receives the newest pending snapshot.
+- `interruptions, cancel := events.SubscribeAudioInterruptions()` requests
+  media audio focus and reports typed `audio.Interruption` focus transitions
+  (`began`, `ended`, `duck`, `unduck`) with bounded reasons (`loss`,
+  `transient`, `duck`, `regained`, `unknown`) and `ShouldResume` set only on
+  `ended` after a transient focus loss. On API 26+, the focus request opts out
+  of automatic ducking so Android delivers callbacks. Handle `duck` and
+  `unduck` in the playback code.
+
+> **Important (audio focus side effect):** Android delivers
+> `OnAudioFocusChangeListener` callbacks only to an app that holds audio focus.
+> While a `SubscribeAudioInterruptions` subscription is active and the activity
+> is resumed, Android requests permanent media audio focus (`AUDIOFOCUS_GAIN`
+> with `USAGE_MEDIA` / `CONTENT_TYPE_MUSIC` on API 26+, or legacy
+> `STREAM_MUSIC` `AUDIOFOCUS_GAIN` on API 24-25), and requests it again on each
+> resume. That sends permanent `AUDIOFOCUS_LOSS` to other apps and stops any
+> music or podcast currently playing in the background. Hold an interruption
+> subscription **only while your app is actively playing or preparing to play
+> audio**, and call `cancel()` as soon as playback stops.
+> `SubscribeAudioRoute()` (`observe-route`) does not request audio focus.
+
+Each observer requires a resumed activity and at least one subscriber.
+Unsubscribe, `onPause`, `onStop`, `onDestroy`, and host disconnect stop route
+sampling and release held focus. Go revokes audio demand at pause, drops
+pending events when audio observation stops, and waits for a fresh route
+snapshot on resume. The app lifecycle can stay foreground between `onPause`
+and `onStop`.
 
 ## Collection grids
 

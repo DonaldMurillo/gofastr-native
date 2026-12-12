@@ -14,18 +14,7 @@ import (
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
-const androidHelloCapabilities = `
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class Grids { static final String CAPABILITY = "grid/v1"; }
-    static class VideoPlayer { static final String CAPABILITY = "video/v1"; }
-    static class RichText { static final String CAPABILITY = "rich-text/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
-`
+const androidHelloCapabilities = androidConnectCapabilities
 
 func TestAndroidUSBReceiverPermissionManifest(t *testing.T) {
 	a := nativeApp(t).forAndroid(34)
@@ -71,9 +60,16 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar = true
+	a.Contacts = true
 	a.AndroidDocumentScan = true
+	a.AndroidBackgroundAudio = true
 	a.BluetoothLE = true
+	a.AndroidNFC = true
 	a.OAuthRedirect, err = parseAndroidOAuthRedirect(testAndroidOAuthRedirect, a.URLScheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.AndroidPasskeysRPIDs, err = parseAndroidPasskeysRPIDs("example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +93,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"DeviceLocation", "DeviceLocale", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "ScreenOrientation", "StatusBar", "StoreReview", "PhotoLibrary", "Tables", "Grids", "VideoPlayer", "VideoPlayer$Api26", "RichText", "RichText$Span", "FormControls", "SectionedLists", "SectionedLists$Api28", "DocumentBookmarks", "MultiImport", "PdfPreview", "PdfPreview$Coordinator", "PdfPrint", "DocumentScan", "DocumentScanPdf"} {
+	for _, class := range []string{"AudioObserver", "AudioObserver$Api26", "DeviceLocation", "DeviceLocale", "Geofences", "Geofences$Api28", "Geofences$Api31", "Geofences$Relay", "GeofenceReceiver", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "NfcReader", "BluetoothLEGatt", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "Passkeys", "Passkeys$Api34", "ScreenOrientation", "StatusBar", "StoreReview", "DocumentScan", "DocumentScanPdf", "MediaControls", "MediaControls$EventRelay", "MediaPlaybackService", "PhotoLibrary", "Tables", "Grids", "VideoPlayer", "VideoPlayer$Api26", "RichText", "RichText$Span", "FormControls", "SectionedLists", "SectionedLists$Api28", "DocumentBookmarks", "MultiImport", "PdfPreview", "PdfPreview$Coordinator", "PdfPrint"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}
@@ -120,7 +116,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	wellFormed(t, "native Android manifest", manifest)
-	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity", `|locale|layoutDirection"`} {
+	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity", `|locale|layoutDirection"`, "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "dev.gofastr.nativeui.MediaPlaybackService"} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Errorf("manifest omits %s", expected)
 		}

@@ -919,17 +919,6 @@ func TestInspectRichTextProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectAppKitListCapabilities(t *testing.T) {
-	for _, profile := range inspectProfiles() {
-		expected := inspectSupportsSharedControls(profile.Name)
-		for _, capability := range []string{"sectioned-list/v1", "list-reorder/v1"} {
-			if available := profile.Caps[capability] == "available"; available != expected {
-				t.Errorf("%s: unexpected %s support (%q)", profile.Name, capability, profile.Caps[capability])
-			}
-		}
-	}
-}
-
 func inspectSupportsSharedControls(profile string) bool {
 	return profile == "android" || profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
 }

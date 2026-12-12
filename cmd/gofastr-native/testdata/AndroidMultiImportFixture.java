@@ -754,6 +754,8 @@ public final class AndroidMultiImportFixture {
     static final class ServiceLifecycle {
         static final int MULTI_PICK = 409;
         final MultiImport multiImport;
+        OtherServices geofenceRelay;
+        final OtherServices nfc = new OtherServices(), passkeys = new OtherServices(), mediaControls = new OtherServices();
         final OtherServices bluetoothLE = new OtherServices(), documentScan = new OtherServices(),
                 bookmarks = new OtherServices(), pdfPrint = new OtherServices(),
                 browser = new OtherServices(), contacts = new OtherServices(), speech = new OtherServices(),
@@ -788,6 +790,7 @@ public final class AndroidMultiImportFixture {
 
     static final class OtherServices {
         final Executor workers = Runnable::run;
+        void foreground(boolean visible) {}
         void resume() {}
         void pause() {}
         void cancel() {}

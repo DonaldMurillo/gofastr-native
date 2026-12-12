@@ -59,6 +59,7 @@ func TestNegotiateOperationDetails(t *testing.T) {
 		{CapabilityScanner: {}},
 		{CapabilityScanner: {"image", "image"}},
 		{CapabilityScanner: {"camera/denied"}},
+		{CapabilityScanner: {"Image"}},
 		{CapabilityScanner: make([]string, 33)},
 	} {
 		hello.Operations = operations
@@ -90,9 +91,11 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		CapabilityIncomingShares,
 		CapabilityLive,
 		CapabilityLocation,
+		CapabilityMediaControls,
 		CapabilityNavigation,
 		CapabilityNetwork,
 		CapabilityNotifications,
+		CapabilityNotificationActions,
 		CapabilityOAuthWebLogin,
 		CapabilityOpenURL,
 		CapabilityPhotos,
@@ -115,6 +118,7 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		CapabilityTextToSpeech,
 		CapabilityVideo,
 		CapabilityWidgets,
+		CapabilityWidgetActions,
 	} {
 		if !knownCapability(capability) {
 			t.Fatalf("%s is not known", capability)

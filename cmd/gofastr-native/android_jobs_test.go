@@ -183,9 +183,13 @@ func TestAndroidNamedBackgroundJobsScheduler(t *testing.T) {
 	if output, err := exec.CommandContext(t.Context(), javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("compile scheduler fixture: %v\n%s", err, output)
 	}
+	filesDir := filepath.Join(t.TempDir(), "files")
+	if err := os.MkdirAll(filesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, java, "-cp", dir, "dev.gofastr.nativeui.NamedBackgroundJobsFixture").CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(ctx, java, "-Dgofastr.test.filesDir="+filesDir, "-cp", dir, "dev.gofastr.nativeui.NamedBackgroundJobsFixture").CombinedOutput(); err != nil {
 		t.Fatalf("run scheduler fixture: %v\n%s", err, output)
 	}
 }

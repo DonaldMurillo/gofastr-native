@@ -79,17 +79,21 @@ Flags (build, run):
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
   --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
+  --android-passkeys-rp-id  comma-separated WebAuthn relying party domain(s) (native Android)
   --receive-shares  accept shared text and files into the app's private inbox
   --calendar        enable iOS calendar events and Android calendar provider access
+  --contacts        enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection (native Android)
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
-  --bluetooth-le    enable foreground Bluetooth LE discovery on native Android 12+
+  --bluetooth-le    enable foreground Bluetooth LE discovery and GATT on native Android 12+
+  --android-nfc     enable foreground NFC NDEF tag reading on native Android
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS
   --android-map-config  HTTPS raster tile provider JSON for the native Android map adapter
   --android-health-rationale  Java activity source for the app's Health Connect privacy policy
   --android-document-scan  enable multi-page camera scans on native Android
+  --android-background-audio  enable background audio playback and lock-screen media controls on native Android
   --widgets     package a home-screen widget; requires --url-scheme
   --background-refresh  let Go schedule periodic work while the app is closed
                 (iOS BGTaskScheduler, Android JobScheduler);

@@ -9,7 +9,9 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
@@ -68,6 +70,34 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	}
 	if appearance := definition.StatusBar; appearance != nil && (session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStatusBar, string(appearance.Operation)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
+		return
+	}
+	if passkey := definition.Passkey; passkey != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			record.response.Service = nil
+			reply.Error = commandFailure("invalid_request", "Passkey requests require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityPasskeys, string(passkey.Operation)) != SupportAvailable {
+			record.response.Service = nil
+			reply.Error = commandFailure("unsupported", "Passkeys are unavailable in this window.")
+			return
+		}
+	}
+	if controls := definition.MediaControls; controls != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityMediaControls, string(controls.Operation)) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Media controls are unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to update media controls.")
+			return
+		}
+	}
+	if definition.Contacts != nil && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Contact selection requires an explicit screen action.")
 		return
 	}
 	if review := definition.StoreReview; review != nil {
@@ -132,8 +162,20 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")
 		return
 	}
-	if definition.BluetoothLE != nil && session.contract.Renderer != "android" {
-		reply.Error = commandFailure("unsupported", "Bluetooth LE discovery requires the native Android renderer.")
+	if ble := definition.BluetoothLE; ble != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityBluetoothLE, ble.Operation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This Bluetooth LE operation is unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action for Bluetooth LE operations.")
+			return
+		}
+	}
+	if definition.NFC != nil && (session.contract.Renderer != "android" ||
+		session.contract.OperationSupport(CapabilityNFC, definition.NFC.Operation) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "NFC tag reading is unavailable in this window.")
 		return
 	}
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
@@ -150,6 +192,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if definition.IAP != nil && definition.IAP.Operation == iap.Purchase && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Choose a screen action to start a purchase.")
+		return
+	}
 	if definition.AppSettings != nil {
 		if (session.contract.Renderer != "android" && session.contract.Renderer != "webview") ||
 			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {
@@ -158,6 +204,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 		if record.resolves != "" {
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to open app settings.")
+			return
+		}
+	}
+	if req := definition.Location; req != nil && req.IsGeofence() {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityLocation, string(req.Operation)) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Geofence monitoring is unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to manage geofences.")
 			return
 		}
 	}
@@ -171,10 +228,26 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Thermal status is unavailable here.")
 		return
 	}
-	if definition.Notification != nil && definition.capability() == CapabilityRepeatingNotifications &&
-		session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
-		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
-		return
+	if notification := definition.Notification; notification != nil {
+		if notification.Repeat != "" && session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
+			return
+		}
+		if len(notification.Actions) > 0 && session.contract.Capabilities[CapabilityNotificationActions] != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot schedule reminders with action buttons.")
+			return
+		}
+	}
+	if hasWidgetActions(definition) {
+		if session.contract.Capabilities[CapabilityWidgets] != SupportAvailable ||
+			session.contract.Capabilities[CapabilityWidgetActions] != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot publish interactive widget actions.")
+			return
+		}
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to publish interactive widget actions.")
+			return
+		}
 	}
 	if definition.OpenURL != nil && (record.resolves != "" || record.dropRevision != nil) {
 		reply.Error = commandFailure("invalid_request", "Choose a screen action to open an external URL.")
@@ -201,6 +274,13 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if definition.Audio != nil && session.contract.Renderer == "android" &&
+		(session.contract.Capabilities[CapabilityAudio] != SupportAvailable ||
+			len(session.contract.Operations[CapabilityAudio]) > 0 &&
+				session.contract.OperationSupport(CapabilityAudio, audio.Record) != SupportAvailable) {
+		reply.Error = commandFailure("unsupported", "Audio recording is unavailable in this build.")
+		return
+	}
 	if definition.KeepAwake != nil && (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu" ||
 		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
@@ -213,15 +293,24 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("pending", "This service source is no longer available.")
 		return
 	}
 	values, err := continuationValues(session, record.sourceAction, record.inputValues, command.Values)
 	if err != nil {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = runtime.fail(ctx, err)
 		return
 	}
 	if !maps.Equal(values, record.inputValues) {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("conflict", "Service inputs changed before admission. Choose the action again.")
 		return
 	}
@@ -232,16 +321,25 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.mu.Lock()
 	session.active = false
 	if err != nil {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = runtime.fail(ctx, err)
 		return
 	}
 	if command.Revision != session.revision || session.closed || !runtime.ownsDraft(session) {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("stale", "The service source changed before admission.")
 		return
 	}
 	runtime.presentationMu.Lock()
 	defer runtime.presentationMu.Unlock()
 	if runtime.presentationOwners[session.connection] != "" {
+		if definition.Passkey != nil {
+			record.response.Service = nil
+		}
 		reply.Error = commandFailure("pending", "Another task is already presented in this app window.")
 		return
 	}
@@ -256,10 +354,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || definition.SavePhoto != nil ||
-		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 ||
-		definition.Clipboard != nil && definition.Clipboard.Image != nil {
-		// The active task owns the document or image bytes until it settles.
+	if definition.Print != nil || definition.SavePhoto != nil || definition.Passkey != nil ||
+		definition.Clipboard != nil && definition.Clipboard.Image != nil ||
+		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
+		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil
 	}
 }
@@ -289,6 +387,24 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		}
 	}
 	if content := command.ServiceResult.OCR; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
+	if content := command.ServiceResult.NFC; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
+	if content := command.ServiceResult.Passkey; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
+	if content := command.ServiceResult.BackgroundJob; content != nil {
 		if err := content.Validate(); err != nil {
 			reply.Error = commandFailure("validation", err.Error())
 			return reply
@@ -367,6 +483,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
 	definition, screen := pending.definition, session.screen
 	session.mu.Unlock()
+	if definition.MediaControls != nil && outcome.Status == EffectCompleted {
+		outcome.MediaControls = runtime.options.Events.mediaControlsPublication(command.Connection, outcome.MediaControlsID)
+	}
 	if definition.Commit {
 		runtime.mutations.Lock()
 	}
@@ -408,6 +527,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		runtime.mutations.Unlock()
 	}
 	session.mu.Lock()
+	if definition.Passkey != nil && session.service == pending {
+		pending.definition.Passkey = nil
+	}
 	session.active, record.finished, record.response = false, true, response
 	if err == nil && session.contract.Renderer == "appkit" && outcome.Status == EffectCompleted &&
 		definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardReadImage &&

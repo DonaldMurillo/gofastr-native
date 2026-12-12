@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"mime"
+	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
@@ -16,7 +17,201 @@ const (
 	MaxBytes          = files.MaxBytes
 	DefaultMaxSeconds = MaxSeconds
 	DefaultMaxBytes   = MaxBytes
+
+	// Record identifies foreground voice-note recording support under audio/v1.
+	Record = "record"
+	// ObserveRoute identifies foreground media route observation under audio/v1.
+	// Native Android supports it on API 33 and later. Subscribe through
+	// nativeui.AppEvents.
+	ObserveRoute = "observe-route"
+	// ObserveInterruptions identifies foreground media audio focus request and
+	// interruption reporting under audio/v1. On Android this acquires
+	// AUDIOFOCUS_GAIN while subscribed in the foreground (stopping other apps'
+	// media playback); subscribe through nativeui.AppEvents only during active
+	// playback.
+	ObserveInterruptions = "observe-interruptions"
+
+	// MaxRouteOutputs bounds the number of distinct output categories in one Route.
+	MaxRouteOutputs = 10
 )
+
+// OutputKind names a coarse, privacy-safe audio output route category without
+// hardware addresses or user-assigned device names.
+type OutputKind string
+
+const (
+	OutputSpeaker         OutputKind = "speaker"
+	OutputEarpiece        OutputKind = "earpiece"
+	OutputWiredHeadset    OutputKind = "wired-headset"
+	OutputWiredHeadphones OutputKind = "wired-headphones"
+	OutputBluetoothA2DP   OutputKind = "bluetooth-a2dp"
+	OutputBluetoothSCO    OutputKind = "bluetooth-sco"
+	OutputBluetoothLE     OutputKind = "bluetooth-le"
+	OutputUSB             OutputKind = "usb"
+	OutputHDMI            OutputKind = "hdmi"
+	OutputOther           OutputKind = "other"
+)
+
+// Valid reports whether kind is a recognized audio output route category.
+func (kind OutputKind) Valid() bool {
+	switch kind {
+	case OutputSpeaker, OutputEarpiece, OutputWiredHeadset, OutputWiredHeadphones,
+		OutputBluetoothA2DP, OutputBluetoothSCO, OutputBluetoothLE,
+		OutputUSB, OutputHDMI, OutputOther:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsBluetooth reports whether kind is a Bluetooth audio output route.
+func (kind OutputKind) IsBluetooth() bool {
+	switch kind {
+	case OutputBluetoothA2DP, OutputBluetoothSCO, OutputBluetoothLE:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsExternal reports whether kind is an external audio output route.
+func (kind OutputKind) IsExternal() bool {
+	switch kind {
+	case OutputWiredHeadset, OutputWiredHeadphones,
+		OutputBluetoothA2DP, OutputBluetoothSCO, OutputBluetoothLE,
+		OutputUSB, OutputHDMI:
+		return true
+	default:
+		return false
+	}
+}
+
+// Route describes the output categories selected for foreground media playback.
+type Route struct {
+	Outputs           []OutputKind `json:"outputs"`
+	BluetoothActive   bool         `json:"bluetoothActive"`
+	HasExternalOutput bool         `json:"hasExternalOutput"`
+}
+
+// Validate checks output kinds, bounds, uniqueness, and summary flags.
+func (route Route) Validate() error {
+	if len(route.Outputs) > MaxRouteOutputs {
+		return errors.New("audio: too many route outputs")
+	}
+	seen := make(map[OutputKind]bool, len(route.Outputs))
+	var bluetooth, external bool
+	for _, output := range route.Outputs {
+		if !output.Valid() {
+			return errors.New("audio: unknown output kind")
+		}
+		if seen[output] {
+			return errors.New("audio: duplicate output kind")
+		}
+		seen[output] = true
+		if output.IsBluetooth() {
+			bluetooth = true
+		}
+		if output.IsExternal() {
+			external = true
+		}
+	}
+	if route.BluetoothActive != bluetooth || route.HasExternalOutput != external {
+		return errors.New("audio: route flags do not match outputs")
+	}
+	return nil
+}
+
+// Clone returns a copy of route with an independent Outputs slice.
+func (route Route) Clone() Route {
+	route.Outputs = slices.Clone(route.Outputs)
+	return route
+}
+
+// Equal reports whether route and other have identical outputs and flags.
+func (route Route) Equal(other Route) bool {
+	return route.BluetoothActive == other.BluetoothActive &&
+		route.HasExternalOutput == other.HasExternalOutput &&
+		slices.Equal(route.Outputs, other.Outputs)
+}
+
+// InterruptionKind classifies an audio focus transition.
+type InterruptionKind string
+
+const (
+	InterruptionBegan  InterruptionKind = "began"
+	InterruptionEnded  InterruptionKind = "ended"
+	InterruptionDuck   InterruptionKind = "duck"
+	InterruptionUnduck InterruptionKind = "unduck"
+)
+
+// InterruptionReason identifies why an audio focus transition occurred.
+type InterruptionReason string
+
+const (
+	InterruptionReasonLoss      InterruptionReason = "loss"
+	InterruptionReasonTransient InterruptionReason = "transient"
+	InterruptionReasonDuck      InterruptionReason = "duck"
+	InterruptionReasonRegained  InterruptionReason = "regained"
+	InterruptionReasonUnknown   InterruptionReason = "unknown"
+)
+
+// Interruption describes a foreground audio focus change. On duck and unduck,
+// the subscriber is responsible for adjusting its playback.
+type Interruption struct {
+	Kind         InterruptionKind   `json:"kind"`
+	Reason       InterruptionReason `json:"reason"`
+	ShouldResume bool               `json:"shouldResume"`
+}
+
+// Validate checks interruption kind, reason, and resume flag consistency.
+func (interruption Interruption) Validate() error {
+	switch interruption.Kind {
+	case InterruptionBegan:
+		if interruption.ShouldResume {
+			return errors.New("audio: shouldResume is only valid when an interruption ends")
+		}
+		switch interruption.Reason {
+		case InterruptionReasonLoss, InterruptionReasonTransient, InterruptionReasonUnknown:
+			return nil
+		default:
+			return errors.New("audio: invalid reason for began interruption")
+		}
+	case InterruptionEnded:
+		switch interruption.Reason {
+		case InterruptionReasonRegained:
+			return nil
+		case InterruptionReasonUnknown:
+			if interruption.ShouldResume {
+				return errors.New("audio: shouldResume requires a regained interruption")
+			}
+			return nil
+		default:
+			return errors.New("audio: invalid reason for ended interruption")
+		}
+	case InterruptionDuck:
+		if interruption.ShouldResume {
+			return errors.New("audio: shouldResume is only valid when an interruption ends")
+		}
+		switch interruption.Reason {
+		case InterruptionReasonDuck, InterruptionReasonUnknown:
+			return nil
+		default:
+			return errors.New("audio: invalid reason for duck interruption")
+		}
+	case InterruptionUnduck:
+		if interruption.ShouldResume {
+			return errors.New("audio: shouldResume is only valid when an interruption ends")
+		}
+		switch interruption.Reason {
+		case InterruptionReasonRegained, InterruptionReasonUnknown:
+			return nil
+		default:
+			return errors.New("audio: invalid reason for unduck interruption")
+		}
+	default:
+		return errors.New("audio: unknown interruption kind")
+	}
+}
 
 // Request asks for a foreground recording; zero limits use 60 seconds/1 MiB.
 type Request struct {
