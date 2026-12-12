@@ -3161,13 +3161,18 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN** for named jobs.
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
-products. It supports catalog lookup, checkout, owned-purchase queries and
-explicit acknowledgement after durable delivery. The fake billing client and
-Go contract tests pass. Windows builds against Android SDK 36 and generated Go
-bindings pass with and without the opt-in. Default Android and WebView report
-the service as unavailable. Configured Play storefront, emulator,
-physical-device and accessibility acceptance are **NOT RUN**. Android
-subscriptions and consumable purchases remain open in
+products and auto-renewable subscriptions (`INAPP` and `SUBS`). It supports
+catalog lookup, deterministic base-plan `offerToken` checkout, merged
+owned-purchase queries (`entitlements`), client-local `subscriptionStatus`
+(`subscribed` with `autoRenews`; server-side Play Developer API / RTDN is still
+required for `billingRetry`, `gracePeriod`, `expired`, and `revoked`), and
+explicit idempotent acknowledgement (`finish`) after durable delivery. The fake
+billing client, Billing Library stub tests, and Go contract tests cover checkout
+authorization through launch and one-time catalog operations with subscriptions
+unavailable. Default Android and WebView report the service as unavailable.
+Google Play Console test-storefront runs, emulator acceptance, physical-device
+subscription purchases, and TalkBack checks are **NOT RUN**. Consumable
+purchases and `consume` remain open in
 [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)

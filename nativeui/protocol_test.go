@@ -59,6 +59,7 @@ func TestNegotiateOperationDetails(t *testing.T) {
 		{CapabilityScanner: {}},
 		{CapabilityScanner: {"image", "image"}},
 		{CapabilityScanner: {"camera/denied"}},
+		{CapabilityScanner: {"Image"}},
 		{CapabilityScanner: make([]string, 33)},
 	} {
 		hello.Operations = operations

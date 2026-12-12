@@ -219,9 +219,9 @@ public final class Services {
         finish(brightness.perform(request, host.getWindow(), generation));
     }
     public void run(JSONObject request,Consumer<JSONObject> callback) {
-        run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, callback);
+        run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, -1, callback);
     }
-    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,Consumer<JSONObject> callback) {
+    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,long actionGeneration,Consumer<JSONObject> callback) {
         if (request.has("bluetoothLE") && (!admittedAction || !foreground)) {
             callback.accept(BluetoothLE.cancelled());
             return;
@@ -318,7 +318,7 @@ public final class Services {
             else if(request.has("iap")) {
                 JSONObject operation=request.getJSONObject("iap");
                 if(!iapOperations().contains(operation.optString("operation"))){finish(outcome("unsupported","This purchase operation is unavailable."));return;}
-                iap.perform(operation,taskCallback(this::finish));
+                iap.perform(operation, host.foregroundAction(owner, actionGeneration), taskCallback(this::finish));
             }
             else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),taskCallback(this::finish));
             else if(request.has("extension")) {

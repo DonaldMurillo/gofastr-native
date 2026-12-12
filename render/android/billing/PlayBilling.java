@@ -15,63 +15,82 @@ import java.util.function.Consumer;
 
 import static dev.gofastr.nativeui.PlayPurchaseFlow.*;
 
-/** Adapts Play's one-time product API. Receipts and tokens stay in this provider. */
+/** Adapts Play's one-time product and auto-renewable subscription APIs. Receipts and tokens stay in this provider. */
 public final class PlayBilling implements IAP {
     private static final String INAPP = BillingClient.ProductType.INAPP;
+    private static final String SUBS = BillingClient.ProductType.SUBS;
     private static final List<String> OPERATIONS = Collections.unmodifiableList(
-            Arrays.asList("products", "purchase", "entitlements", "finish"));
+            Arrays.asList("products", "purchase", "entitlements", "subscriptionStatus", "finish"));
     private final GofastrActivity host;
     private final String packageName;
     private final PublicKey key;
-    private final Set<String> allowed;
+    private final Set<String> nonConsumables;
+    private final Set<String> subscriptionIDs;
     private final PlayPurchaseFlow flow;
 
-    public static IAP create(GofastrActivity host, BooleanSupplier foreground, String licenseKey, List<String> ids) {
+    public static IAP create(GofastrActivity host, String licenseKey, List<String> nonConsumables, List<String> subscriptions) {
         Intent lookup = new Intent("com.android.vending.billing.InAppBillingService.BIND").setPackage("com.android.vending");
         if (host.getPackageManager().resolveService(lookup, 0) == null) return null;
         try {
             PublicKey key = KeyFactory.getInstance("RSA").generatePublic(
                     new X509EncodedKeySpec(Base64.decode(licenseKey, Base64.NO_WRAP)));
-            return new PlayBilling(host, foreground, key, ids);
+            return new PlayBilling(host, key, nonConsumables, subscriptions);
         } catch (java.security.GeneralSecurityException | IllegalArgumentException invalidKey) {
             return null;
         }
     }
 
-    private PlayBilling(GofastrActivity host, BooleanSupplier foreground, PublicKey key, List<String> ids) {
+    private PlayBilling(GofastrActivity host, PublicKey key, List<String> nonConsumables, List<String> subscriptions) {
         this.host=host; this.packageName=host.getPackageName(); this.key=key;
-        this.allowed=new HashSet<>(ids);
+        this.nonConsumables=new HashSet<>(nonConsumables);
+        this.subscriptionIDs=new HashSet<>(subscriptions);
         this.flow=new PlayPurchaseFlow(ClientAdapter::new, (millis, action) -> {
             host.main.postDelayed(action, millis);
             return () -> host.main.removeCallbacks(action);
-        }, foreground);
+        });
     }
 
     @Override public List<String> operations() { return OPERATIONS; }
 
     @Override public void perform(JSONObject operation, Consumer<JSONObject> reply) {
+        perform(operation, () -> false, reply);
+    }
+
+    @Override public void perform(JSONObject operation, BooleanSupplier ownsAction, Consumer<JSONObject> reply) {
         String op = operation.optString("operation");
+        if ("purchase".equals(op) && !ownsAction.getAsBoolean()) {
+            reply.accept(Services.outcome("cancelled", "Choose a purchase action while the app is open."));
+            return;
+        }
         String product = operation.optString("productId");
         String transaction = operation.optString("transactionId");
         List<String> ids = new ArrayList<>();
         JSONArray requested = JSON.array(operation, "productIds");
         for (int i=0; i<requested.length(); i++) {
             String id = requested.optString(i);
-            if (allowed.contains(id)) ids.add(id);
+            if (configured(id)) ids.add(id);
         }
         if ("products".equals(op) && ids.isEmpty()) {
             reply.accept(JSON.object("status", "completed", "iap", JSON.object()));
             return;
         }
-        if (("purchase".equals(op) && !allowed.contains(product))
+        if ("subscriptionStatus".equals(op) && !subscriptionIDs.contains(product)) {
+            reply.accept(JSON.object("status", "completed", "iap", JSON.object("subscriptions", new JSONArray())));
+            return;
+        }
+        if (("purchase".equals(op) && !configured(product))
                 || ("finish".equals(op) && !transaction.matches("play_[0-9a-f]{64}"))) {
             reply.accept(Services.outcome("unsupported", "This purchase is outside the Google Play catalog."));
             return;
         }
-        flow.run(op, ids, product, transaction, result -> reply.accept(wire(result)));
+        flow.run(op, ids, product, transaction, ownsAction, result -> reply.accept(wire(result)));
     }
 
     @Override public void close() { flow.close(); }
+
+    private boolean configured(String id) {
+        return nonConsumables.contains(id) || subscriptionIDs.contains(id);
+    }
 
     private static JSONObject wire(Result result) {
         if (!"completed".equals(result.status)) return Services.outcome(result.status, result.message);
@@ -79,7 +98,7 @@ public final class PlayBilling implements IAP {
         if (result.products != null) {
             JSONArray products = new JSONArray();
             for (Product item : result.products) {
-                products.put(JSON.object("id", item.id, "type", "nonConsumable",
+                products.put(JSON.object("id", item.id, "type", item.type.wire,
                         "displayName", item.name, "description", item.description, "displayPrice", item.price));
             }
             payload = JSON.object("products", products);
@@ -87,6 +106,13 @@ public final class PlayBilling implements IAP {
             JSONArray owned = new JSONArray();
             for (Owned item : result.owned) owned.put(transaction(item));
             payload = JSON.object("transactions", owned);
+        } else if (result.subscriptions != null) {
+            JSONArray subscriptions = new JSONArray();
+            for (Owned item : result.subscriptions) {
+                subscriptions.put(JSON.object("state", "subscribed",
+                        "autoRenews", item.autoRenewing, "transaction", transaction(item)));
+            }
+            payload = JSON.object("subscriptions", subscriptions);
         } else if (result.pending) {
             payload = JSON.object("purchaseState", "pending");
         } else if (result.purchase != null) {
@@ -97,44 +123,53 @@ public final class PlayBilling implements IAP {
 
     private static JSONObject transaction(Owned item) {
         return JSON.object("id", item.id, "originalId", item.id, "productId", item.product,
-                "type", "nonConsumable", "purchasedAt", item.time);
+                "type", item.type.wire, "purchasedAt", item.time);
     }
 
-    private List<Owned> purchases(Code code, List<Purchase> purchases) {
+    private List<Owned> purchases(Code code, List<Purchase> purchases, ProductType type) {
         if (code != Code.OK) return Collections.emptyList();
         if (purchases == null || purchases.size() > 1_000) throw new IllegalArgumentException("Unexpected Play response");
         List<Owned> records = new ArrayList<>();
         for (Purchase purchase : purchases) {
+            if (purchase == null) continue;
             List<Purchase.Product> products = purchase.getProductsList();
+            if (products == null) continue;
             for (Purchase.Product product : products) {
-                if (!allowed.contains(product.getProductId())) continue;
-                records.add(owned(purchase, product, products.size() == 1));
+                if (product == null) continue;
+                String id = product.getProductId();
+                boolean listed = type == null ? configured(id)
+                        : (type == ProductType.NON_CONSUMABLE ? nonConsumables : subscriptionIDs).contains(id);
+                if (!listed) continue;
+                records.add(owned(purchase, product, products.size() == 1, type));
             }
         }
         return records;
     }
 
-    private Owned owned(Purchase purchase, Purchase.Product line, boolean singleProduct) {
+    private Owned owned(Purchase purchase, Purchase.Product line, boolean singleProduct, ProductType type) {
         String product = line.getProductId();
         String token = purchase.getPurchaseToken();
+        boolean autoRenewing = Boolean.TRUE.equals(line.isAutoRenewing());
         boolean matches = singleProduct && packageName.equals(purchase.getPackageName())
-                && line.getQuantity() == 1 && !Boolean.TRUE.equals(line.isAutoRenewing())
-                && !token.isEmpty() && token.length() <= 4096;
+                && line.getQuantity() == 1
+                && (type != ProductType.NON_CONSUMABLE || !autoRenewing)
+                && token != null && !token.isEmpty() && token.length() <= 4096;
         if (matches && purchase.getPurchaseState() == Purchase.PurchaseState.PENDING) {
-            return new Owned(product, State.PENDING, PlayPurchaseVerifier.id(packageName, token), "", 0, false);
+            return new Owned(product, type, State.PENDING, PlayPurchaseVerifier.id(packageName, token), "", 0, false, autoRenewing);
         }
         if (matches && purchase.getPurchaseState() == Purchase.PurchaseState.PURCHASED
                 && purchase.getPurchaseTime() > 0 && verified(purchase)) {
-            return new Owned(product, State.PURCHASED, PlayPurchaseVerifier.id(packageName, token),
-                    token, purchase.getPurchaseTime(), purchase.isAcknowledged());
+            return new Owned(product, type, State.PURCHASED, PlayPurchaseVerifier.id(packageName, token),
+                    token, purchase.getPurchaseTime(), purchase.isAcknowledged(), autoRenewing);
         }
-        return new Owned(product, State.INVALID, "", "", 0, false);
+        return new Owned(product, type, State.INVALID, "", "", 0, false, false);
     }
 
     private boolean verified(Purchase purchase) {
         String receipt = purchase.getOriginalJson();
         String signature = purchase.getSignature();
-        if (receipt.isEmpty() || receipt.length() > 32_768 || signature.isEmpty() || signature.length() > 4096) return false;
+        if (receipt == null || receipt.isEmpty() || receipt.length() > 32_768
+                || signature == null || signature.isEmpty() || signature.length() > 4096) return false;
         try { return PlayPurchaseVerifier.verifies(key, receipt, Base64.decode(signature, Base64.NO_WRAP)); }
         catch (IllegalArgumentException invalidSignature) { return false; }
     }
@@ -156,7 +191,7 @@ public final class PlayBilling implements IAP {
 
         ClientAdapter(BiConsumer<Code,List<Owned>> updates) {
             client = BillingClient.newBuilder(host)
-                    .setListener((result, purchases) -> receivePurchases(result, purchases, updates))
+                    .setListener((result, purchases) -> receivePurchases(result, purchases, null, updates))
                     .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
                     .build();
         }
@@ -165,11 +200,11 @@ public final class PlayBilling implements IAP {
             host.main.post(() -> { if (!closed) callback.run(); });
         }
 
-        private void receivePurchases(BillingResult result, List<Purchase> purchases, BiConsumer<Code,List<Owned>> reply) {
+        private void receivePurchases(BillingResult result, List<Purchase> purchases, ProductType type, BiConsumer<Code,List<Owned>> reply) {
             post(() -> {
                 Code code = response(result);
                 List<Owned> records;
-                try { records = purchases(code, purchases); }
+                try { records = purchases(code, purchases, type); }
                 catch (RuntimeException invalid) { reply.accept(Code.FAILED, Collections.emptyList()); return; }
                 reply.accept(code, records);
             });
@@ -183,17 +218,51 @@ public final class PlayBilling implements IAP {
         }
 
         @Override public void products(List<String> ids, BiConsumer<Code,List<Product>> reply) {
+            List<String> inappIDs = new ArrayList<>();
+            List<String> subsIDs = new ArrayList<>();
+            for (String id : ids) {
+                if (nonConsumables.contains(id)) inappIDs.add(id);
+                if (subscriptionIDs.contains(id)) subsIDs.add(id);
+            }
+            if (inappIDs.isEmpty()) { queryProducts(subsIDs, SUBS, reply); return; }
+            if (subsIDs.isEmpty()) { queryProducts(inappIDs, INAPP, reply); return; }
+            queryProducts(inappIDs, INAPP, (inappCode, inappProducts) -> {
+                if (inappCode != Code.OK) {
+                    reply.accept(inappCode, Collections.emptyList());
+                    return;
+                }
+                queryProducts(subsIDs, SUBS, (subsCode, subsProducts) -> {
+                    if (subsCode != Code.OK) {
+                        reply.accept(subsCode, Collections.emptyList());
+                        return;
+                    }
+                    List<Product> combined = new ArrayList<>(inappProducts.size() + subsProducts.size());
+                    combined.addAll(inappProducts);
+                    combined.addAll(subsProducts);
+                    reply.accept(Code.OK, combined);
+                });
+            });
+        }
+
+        private void queryProducts(List<String> ids, String type, BiConsumer<Code,List<Product>> reply) {
+            if (ids.isEmpty()) { reply.accept(Code.OK, Collections.emptyList()); return; }
             List<QueryProductDetailsParams.Product> query = new ArrayList<>();
-            for (String id : ids) query.add(QueryProductDetailsParams.Product.newBuilder().setProductId(id).setProductType(INAPP).build());
+            for (String id : ids) query.add(QueryProductDetailsParams.Product.newBuilder().setProductId(id).setProductType(type).build());
+            boolean[] done = {false};
             client.queryProductDetailsAsync(QueryProductDetailsParams.newBuilder().setProductList(query).build(), (result, details) ->
                     post(() -> {
+                        if (done[0]) return;
+                        done[0] = true;
                         Code code = response(result);
                         List<Product> products = new ArrayList<>();
                         try {
                             if (code == Code.OK) {
-                                for (ProductDetails detail : details.getProductDetailsList()) {
-                                    Product item = product(detail);
-                                    if (item != null) products.add(item);
+                                List<ProductDetails> list = details == null ? null : details.getProductDetailsList();
+                                if (list != null) {
+                                    for (ProductDetails detail : list) {
+                                        Product item = product(detail, type);
+                                        if (item != null) products.add(item);
+                                    }
                                 }
                             }
                         } catch (RuntimeException invalid) {
@@ -204,10 +273,22 @@ public final class PlayBilling implements IAP {
                     }));
         }
 
-        private Product product(ProductDetails details) {
+        private Product product(ProductDetails details, String expectedType) {
+            if (details == null) return null;
             String owner = details.getPackageName();
-            if (!INAPP.equals(details.getProductType()) || !allowed.contains(details.getProductId())
-                    || (owner != null && !owner.isEmpty() && !packageName.equals(owner))) return null;
+            String type = details.getProductType();
+            String name = details.getName();
+            Set<String> listed = INAPP.equals(expectedType) ? nonConsumables : subscriptionIDs;
+            if (!expectedType.equals(type) || !listed.contains(details.getProductId())
+                    || (owner != null && !owner.isEmpty() && !packageName.equals(owner))
+                    || name == null || name.trim().isEmpty()) return null;
+            String description = details.getDescription() == null ? "" : details.getDescription();
+            if (INAPP.equals(type)) return oneTimeProduct(details, name, description);
+            if (SUBS.equals(type)) return subscriptionProduct(details, name, description);
+            return null;
+        }
+
+        private Product oneTimeProduct(ProductDetails details, String name, String description) {
             List<ProductDetails.OneTimePurchaseOfferDetails> options = details.getOneTimePurchaseOfferDetailsList();
             if (options == null || options.isEmpty()) {
                 ProductDetails.OneTimePurchaseOfferDetails legacy = details.getOneTimePurchaseOfferDetails();
@@ -216,14 +297,66 @@ public final class PlayBilling implements IAP {
             }
             if (options.size() != 1) return null;
             ProductDetails.OneTimePurchaseOfferDetails offer = options.get(0);
-            if (offer.getRentalDetails() != null || offer.getPreorderDetails() != null
+            String price = offer == null ? null : offer.getFormattedPrice();
+            if (offer == null || offer.getRentalDetails() != null || offer.getPreorderDetails() != null
                     || (offer.getOfferId() != null && !offer.getOfferId().isEmpty())
-                    || offer.getFormattedPrice().trim().isEmpty() || details.getName().trim().isEmpty()) return null;
-            return new Product(details.getProductId(), details.getName(), details.getDescription(),
-                    offer.getFormattedPrice(), () -> launch(details, offer));
+                    || price == null || price.trim().isEmpty()) return null;
+            return new Product(details.getProductId(), ProductType.NON_CONSUMABLE, name, description,
+                    price, () -> launchOneTime(details, offer));
         }
 
-        private Code launch(ProductDetails details, ProductDetails.OneTimePurchaseOfferDetails offer) {
+        private Product subscriptionProduct(ProductDetails details, String name, String description) {
+            List<ProductDetails.SubscriptionOfferDetails> offers = details.getSubscriptionOfferDetails();
+            if (offers == null || offers.isEmpty()) return null;
+            ProductDetails.SubscriptionOfferDetails selected = null;
+            String selectedPrice = null;
+            String selectedBasePlan = null;
+            for (ProductDetails.SubscriptionOfferDetails offer : offers) {
+                if (!isEligibleBasePlan(offer)) continue;
+                String price = recurringPrice(offer);
+                if (price == null) continue;
+                String basePlan = offer.getBasePlanId() == null ? "" : offer.getBasePlanId();
+                if (selected == null || compareBasePlans(basePlan, offer.getOfferToken(), selectedBasePlan, selected.getOfferToken()) < 0) {
+                    selected = offer;
+                    selectedPrice = price;
+                    selectedBasePlan = basePlan;
+                }
+            }
+            if (selected == null) return null;
+            String offerToken = selected.getOfferToken();
+            return new Product(details.getProductId(), ProductType.AUTO_RENEWABLE, name, description,
+                    selectedPrice, () -> launchSubscription(details, offerToken));
+        }
+
+        private boolean isEligibleBasePlan(ProductDetails.SubscriptionOfferDetails offer) {
+            if (offer == null || offer.getInstallmentPlanDetails() != null) return false;
+            String offerId = offer.getOfferId();
+            if (offerId != null && !offerId.isEmpty()) return false;
+            String token = offer.getOfferToken();
+            return token != null && !token.trim().isEmpty() && token.length() <= 4096;
+        }
+
+        private String recurringPrice(ProductDetails.SubscriptionOfferDetails offer) {
+            ProductDetails.PricingPhases container = offer.getPricingPhases();
+            List<ProductDetails.PricingPhase> phases = container == null ? null : container.getPricingPhaseList();
+            if (phases == null || phases.isEmpty()) return null;
+            String recurring = null;
+            for (ProductDetails.PricingPhase phase : phases) {
+                if (phase == null) continue;
+                if (phase.getRecurrenceMode() == ProductDetails.RecurrenceMode.INFINITE_RECURRING) {
+                    String formatted = phase.getFormattedPrice();
+                    if (formatted != null && !formatted.trim().isEmpty()) recurring = formatted;
+                }
+            }
+            return recurring;
+        }
+
+        private int compareBasePlans(String baseA, String tokenA, String baseB, String tokenB) {
+            int cmp = baseA.compareTo(baseB);
+            return cmp != 0 ? cmp : tokenA.compareTo(tokenB);
+        }
+
+        private Code launchOneTime(ProductDetails details, ProductDetails.OneTimePurchaseOfferDetails offer) {
             BillingFlowParams.ProductDetailsParams.Builder product = BillingFlowParams.ProductDetailsParams.newBuilder()
                     .setProductDetails(details);
             String offerToken = offer.getOfferToken();
@@ -233,9 +366,54 @@ public final class PlayBilling implements IAP {
             return response(client.launchBillingFlow(host, params));
         }
 
-        @Override public void owned(BiConsumer<Code,List<Owned>> reply) {
-            client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(INAPP).build(),
-                    (result, purchases) -> receivePurchases(result, purchases, reply));
+        private Code launchSubscription(ProductDetails details, String offerToken) {
+            if (offerToken == null || offerToken.trim().isEmpty()) return Code.FAILED;
+            BillingFlowParams.ProductDetailsParams product = BillingFlowParams.ProductDetailsParams.newBuilder()
+                    .setProductDetails(details)
+                    .setOfferToken(offerToken)
+                    .build();
+            BillingFlowParams params = BillingFlowParams.newBuilder()
+                    .setProductDetailsParamsList(Collections.singletonList(product)).build();
+            return response(client.launchBillingFlow(host, params));
+        }
+
+        @Override public void owned(String product, BiConsumer<Code,List<Owned>> reply) {
+            // Checkout knows the product. Recovery and finish must search all configured types.
+            if (nonConsumables.isEmpty() || subscriptionIDs.contains(product)) { subscriptions(reply); return; }
+            if (subscriptionIDs.isEmpty() || nonConsumables.contains(product)) {
+                queryOwned(INAPP, ProductType.NON_CONSUMABLE, reply);
+                return;
+            }
+            queryOwned(INAPP, ProductType.NON_CONSUMABLE, (inappCode, inappRecords) -> {
+                if (inappCode != Code.OK) {
+                    reply.accept(inappCode, Collections.emptyList());
+                    return;
+                }
+                subscriptions((subsCode, subsRecords) -> {
+                    if (subsCode != Code.OK) {
+                        reply.accept(subsCode, Collections.emptyList());
+                        return;
+                    }
+                    List<Owned> combined = new ArrayList<>(inappRecords.size() + subsRecords.size());
+                    combined.addAll(inappRecords);
+                    combined.addAll(subsRecords);
+                    reply.accept(Code.OK, combined);
+                });
+            });
+        }
+
+        @Override public void subscriptions(BiConsumer<Code,List<Owned>> reply) {
+            queryOwned(SUBS, ProductType.AUTO_RENEWABLE, reply);
+        }
+
+        private void queryOwned(String productType, ProductType kind, BiConsumer<Code,List<Owned>> reply) {
+            boolean[] done = {false};
+            client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(productType).build(),
+                    (result, purchases) -> receivePurchases(result, purchases, kind, (code, records) -> {
+                        if (done[0]) return;
+                        done[0] = true;
+                        reply.accept(code, records);
+                    }));
         }
 
         @Override public void acknowledge(String token, Consumer<Code> reply) {

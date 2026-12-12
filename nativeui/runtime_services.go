@@ -10,6 +10,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
@@ -149,6 +150,10 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to open a system composer or dialer.")
 			return
 		}
+	}
+	if definition.IAP != nil && definition.IAP.Operation == iap.Purchase && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Choose a screen action to start a purchase.")
+		return
 	}
 	if definition.AppSettings != nil {
 		if session.contract.Renderer != "android" ||
