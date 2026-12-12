@@ -63,7 +63,7 @@ func TestLocationServiceNegotiationAndLifecycle(t *testing.T) {
 		"GofastrLocation.swift":      {"import CoreLocation", "manager.requestWhenInUseAuthorization()", "locationManagerDidChangeAuthorization", "manager === self.manager", "timer?.invalidate()", "manager?.stopUpdatingLocation()", "manager?.delegate = nil", "self.completion = nil", "UIApplicationDidEnterBackgroundNotification", "kCLLocationAccuracyBest", "kCLLocationAccuracyHundredMeters", "kCLLocationAccuracyKilometer", "manager.allowsBackgroundLocationUpdates = false"},
 	}, "%s lost location lifecycle wiring")
 	native := readSource(t, Sources, "GofastrNative.swift")
-	start, end := strings.Index(native, "private var advertisedCapabilities"), strings.Index(native, "func open(")
+	start, end := strings.Index(native, "private var advertisedCapabilities:"), strings.Index(native, "func open(")
 	if start < 0 || end <= start {
 		t.Fatal("missing host negotiation")
 	}

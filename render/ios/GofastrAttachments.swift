@@ -5,6 +5,13 @@ struct MobileFilePreview: Decodable, Equatable {
     let caption: String?
     let previewTitle: String?
     let text: String?
+    var pdf: MobileFileExport? = nil
+
+    func hasSamePDF(as other: Self) -> Bool {
+        file.id == other.file.id && file.name == other.file.name &&
+            file.mediaType == other.file.mediaType && file.size == other.file.size &&
+            pdf == other.pdf
+    }
 }
 
 struct MobileAttachment: Decodable, Equatable {

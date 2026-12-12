@@ -424,7 +424,7 @@ struct MobileHelloNegotiation {
         "number-field/v1",
         "secure-text-field/v1",
         "slider/v1",
-        "progress/v1"
+        "progress/v1", "pdf-preview/v1", "print/v1"
     ]
 
     private(set) var capabilities: [String: String]
@@ -449,12 +449,12 @@ struct MobileHelloNegotiation {
         return hello
     }
 
-    mutating func downgradeForInvalidCommand() -> Bool {
-        guard includeOperations else { return false }
+    mutating func downgrade(commandError: String) -> Bool {
+        guard commandError == "nativeui: invalid command", includeOperations else { return false }
         includeOperations = false
+        operations.removeAll()
         for capability in Self.downgradableCapabilities {
             capabilities.removeValue(forKey: capability)
-            operations.removeValue(forKey: capability)
         }
         return true
     }

@@ -81,3 +81,10 @@ shuffle into the primary position. Menu callbacks remain registered Go actions.
 The iOS simulator was also checked with multiple existing photos and large text:
 inline pictures, detail view, explicit menus, native picker opening, and cancel.
 Physical camera and actual WKWebView OS chooser acceptance remain separate gates.
+
+Bounded static PDF attachment previews (`pdf-preview/v1`, `FilePreview.PDF`)
+open only when **Preview PDF** is selected. The UIKit window owns one
+CoreGraphics viewer, and direct attachments refresh before resuming the page
+without replacing editor controls. See
+[PDF previews and printing on UIKit](files-services.md#pdf-previews-and-printing-on-uikit).
+Interactive iOS Simulator PDF preview UI runs and VoiceOver checks are **NOT RUN**.

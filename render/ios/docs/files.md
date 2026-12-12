@@ -92,3 +92,53 @@ dirty-editor IME/caret retention, and navigation blocking. Automated typecheckin
 and Foundation checks do not establish those UIKit/provider behaviors. Never
 assign an adaptive `presentationController.delegate` to `UIAlertController`;
 that runtime assertion remains guarded in the presentation adapter.
+
+## PDF previews and system printing
+
+`GofastrPDFPreview.swift` implements **Preview PDF** for both direct
+`Screen.FilePreview` and `gofastr.media/v1`. Mounting and updating a
+closed control leave it idle. The window owns the only viewer and its serial
+worker. Switching controls or suspending the viewer clears the page bitmap
+and fences stale callbacks. An active CoreGraphics draw holds the worker
+until it returns, including after cancellation or timeout.
+
+On back navigation or foreground resume, negotiated screens refresh media
+with `render-media` on their current instance. UIKit includes the current
+editor buffer revision because older runtimes check it before rejecting
+unknown commands. The read retains the renderer contract used to
+create PDF payloads and keeps the editor mounted. On an explicit
+`invalid_request` reply with “Unknown mobile command.”, UIKit uses the legacy
+route render with current screen values. Other command failures report a
+refresh error.
+A direct viewer resumes its previous page only when the refreshed attachment
+ID, PDF metadata, and bytes still match. Changed documents start at page one
+and missing attachments close the viewer. Disposed media components close
+their viewer.
+
+`GofastrPrint.swift` implements `print/v1` (`pdf` operation) through
+`GofastrServiceRunner` and the shared `MobileForegroundCoordinator` slot. It
+advertises `print/v1` as `available` (with operation `pdf`) only when
+`UIPrintInteractionController.isPrintingAvailable` is true, validates the
+in-memory PDF via `CoreGraphics` before presenting `UIPrintInteractionController`
+through the injectable `MobilePrintPresenter` seam, sanitizes the job name to
+`<= 128` UTF-8 bytes without control characters, enforces a single active print
+task and single settlement, and cancels/dismisses cleanly on owning screen
+departure, sheet close, or app backgrounding. `MobileHelloNegotiation` strips
+`pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations` cleanly when
+connecting to older Go runtimes. Route preflight uses the capability support
+returned in the `hello` contract and honors requirements that allow fallback.
+If a legacy reply omits the contract, preflight uses the capabilities from
+the successful request. Before `hello` succeeds, cold link preflight only
+admits requirements that survive downgrade.
+
+The macOS Swift fixtures cover CoreGraphics rendering and bounds, worker
+cancellation and timeout, and controlled print results. Run the mounted UIKit
+regressions on a selected simulator using
+`GOWORK=off GOFASTR_PDF_UIKIT_DEVICE=<simulator-id> go test ./render/ios -run '^TestPDFPreviewUIKitMounted$' -count=1`.
+They check direct and media preview activation, window ownership, refresh and
+page retention on a mounted controller, ordinary attachment updates on a
+downgraded runtime after editor checkpoints, and link admission against a
+Go-generated contract without draft support. The test app provides a window
+scene and application bundle for the renderer and notification APIs.
+Interactive iOS Simulator PDF preview and system print sheet, physical iOS
+device PDF preview and AirPrint, and VoiceOver checks are **NOT RUN**.

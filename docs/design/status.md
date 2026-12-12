@@ -25,6 +25,42 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## UIKit bounded PDF attachment previews and system printing
+
+UIKit advertises `pdf-preview/v1` and `print/v1` (with operation `pdf` when
+`UIPrintInteractionController.isPrintingAvailable` is true, or `unavailable`
+otherwise), downgrading cleanly in `hello` when an older Go runtime rejects
+`pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`. Local
+link admission uses the returned contract or the successful request when a
+legacy reply omits the contract. **Preview PDF** on either
+attachment surface opens the window's single viewer. It renders one bounded
+CoreGraphics page at a time, and a cancelled draw holds its worker slot until
+it returns. A retained direct viewer refreshes the PDF on the existing screen
+instance before resuming and preserves its page only for the same document.
+UIKit sends the current buffer revision so older runtimes can reach the
+explicit unknown-command reply after a checkpoint and trigger the legacy
+route render.
+`GofastrPrint.swift` validates PDF snapshots in memory before presenting
+`UIPrintInteractionController` through an injectable `MobilePrintPresenter`
+seam, enforces a single active print task and single settlement, and cancels
+cleanly on screen departure, sheet close, or backgrounding. See
+[PDF previews and printing on UIKit](../files-services.md#pdf-previews-and-printing-on-uikit)
+and [UIKit typed files adapter](../../render/ios/docs/files.md#pdf-previews-and-system-printing).
+
+Executable macOS Swift/CoreGraphics checks cover multi-page parsing and pixel
+output, the 2,048 px cap, page navigation boundaries, encrypted/corrupt/oversized/
+>1,000-page/>16,384-point refusal, worker cancellation and timeout, print
+presenter outcomes/concurrency/cancellation/single settlement, and legacy
+`hello` downgrade; iOS Simulator SDK compilation links the full UIKit library
+and `gofastr.media/v1`; Go tests cover `nativeui` UIKit admission and `inspect`
+profiles. Mounted simulator tests cover direct and media controls, controller
+suspension and return with changed and removed snapshots, ordinary attachment
+updates after editor checkpoints on a downgraded runtime, and link preflight
+when Go disables draft support.
+Interactive iOS Simulator PDF preview and system print
+sheet, physical iOS device PDF preview and AirPrint, and VoiceOver checks are
+**NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
