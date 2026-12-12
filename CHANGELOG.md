@@ -12,6 +12,15 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Native Android 10+ (API 29+) screens can save one bounded JPEG or PNG image
+  (at most 1 MiB and 2048 pixels per edge) into the device photo library
+  through `photos/v1` operation `save` (`device/photos.SaveRequest` and
+  `nativeui.ServiceRequest.SavePhoto`), using scoped `MediaStore` with
+  `IS_PENDING` and no broad storage permission. When a renderer lists
+  operations under `photos/v1`, photo-library selection (`FileRequest.Photo`
+  or `extension/photos`) also requires the `library` operation. See
+  [saving to the photo library](docs/photos-services.md#saving-to-the-photo-library)
+  and [Android photo-library save](docs/android.md#saving-to-the-photo-library).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

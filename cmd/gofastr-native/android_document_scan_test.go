@@ -141,6 +141,7 @@ public class DocumentScanHostChecks {
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
+    static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(String json) {}

@@ -33,6 +33,7 @@ public final class Services {
     private final IAP iap;
     private final Contacts contacts;
     private final ClipboardAccess clipboard;
+    private final PhotoLibrary photoLibrary;
     private final StreamFiles.Bridge fileBridge;
     private final DocumentScan documentScan;
     private StreamFiles stream;
@@ -55,7 +56,7 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);this.photoLibrary=new PhotoLibrary(host,host.workers);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
@@ -298,6 +299,11 @@ public final class Services {
                 iap.perform(operation,taskCallback(this::finish));
             }
             else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),taskCallback(this::finish));
+            else if(request.has("savePhoto")) {
+                JSONObject savePhoto = request.optJSONObject("savePhoto");
+                if (savePhoto == null) finish(outcome("failed", "The photo save request is invalid."));
+                else photoLibrary.save(savePhoto, admittedAction && foreground, taskCallback(this::finish));
+            }
             else if(request.has("extension")) {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
                 Extensions.Factory factory=Extensions.get(name);
@@ -435,7 +441,7 @@ public final class Services {
     void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
     void ownerLost(Object owner){bluetoothLE.ownerLost(owner);documentScan.ownerLost(owner);}
     void save(Bundle state){browser.save(state);documentScan.save(state);}
-    void dispose(){disposed=true;brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;

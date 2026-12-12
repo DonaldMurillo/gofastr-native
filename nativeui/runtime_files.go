@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
@@ -64,6 +65,12 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 	if definition.DocumentScan != nil && session.contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportAvailable {
 		reply.Response.Files = nil
 		reply.Error = commandFailure("unsupported", "Document scanning is unavailable in this renderer or device.")
+		return
+	}
+	if capability == CapabilityPhotos && len(session.contract.Operations[CapabilityPhotos]) > 0 &&
+		session.contract.OperationSupport(CapabilityPhotos, photos.PickLibrary) == SupportUnavailable {
+		reply.Response.Files = nil
+		reply.Error = commandFailure("unsupported", "Photo selection is unavailable in this renderer.")
 		return
 	}
 	if support != SupportAvailable && support != SupportFallback {
@@ -136,7 +143,9 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This file result is already running.")
 		} else {
-			reply.Response, reply.Error = &previous.response, previous.failure
+			response := previous.response
+			response.Service = actionService(response.Service, session.contract.Renderer)
+			reply.Response, reply.Error = &response, previous.failure
 		}
 		return reply
 	}
@@ -301,7 +310,9 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			record.failure = commandFailure("unknown", "The file operation outcome is unknown. Inspect the data before trying again; it was not retried.")
 		}
 	}
-	reply.Response, reply.Error, reply.Editor = &record.response, record.failure, runtime.editorState(session)
+	observed := record.response
+	observed.Service = actionService(observed.Service, session.contract.Renderer)
+	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }
 
