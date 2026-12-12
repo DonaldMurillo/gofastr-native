@@ -54,8 +54,9 @@ Attachment storage is separate from the Notes repository.
 
 UIKit, AppKit, Win32, Windows GPU, Linux GTK 4 and native Android support
 `stream` under `files/v1`. Linux GPU also offers it after a successful
-[portal probe](#import-multiple-files). AppKit, Win32 and Windows GPU advertise the `drop` operation
-alongside `stream` for single-file pane drops (`Screen.FileDropAction`). Check
+[portal probe](#import-multiple-files). AppKit, Win32, Windows GPU and Linux
+GTK 4 advertise the `drop` operation alongside `stream` for single-file pane
+drops (`Screen.FileDropAction`). Check
 `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
 (or `nativeui.FileDropOperation`) for `nativeui.SupportAvailable` before offering

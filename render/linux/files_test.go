@@ -138,7 +138,7 @@ func TestGTKCapabilityAdvertisementAndLegacyHelloDowngrade(t *testing.T) {
 		return app, rt
 	}
 
-	t.Run("with file chooser advertises files/v1 stream", func(t *testing.T) {
+	t.Run("with file chooser advertises files/v1 stream and drop", func(t *testing.T) {
 		app, rt := newApp()
 		var gotHello *nativeui.Hello
 		bound := nativeframe.App{
@@ -164,8 +164,8 @@ func TestGTKCapabilityAdvertisementAndLegacyHelloDowngrade(t *testing.T) {
 		if gotHello.Renderer != RendererName || gotHello.Capabilities[nativeui.CapabilityFiles] != nativeui.SupportAvailable {
 			t.Fatalf("unexpected hello: %+v", gotHello)
 		}
-		if ops := gotHello.Operations[nativeui.CapabilityFiles]; !slices.Equal(ops, []string{nativeui.FileStreamOperation}) {
-			t.Fatalf("advertised files operations = %v, want [stream]", ops)
+		if ops := gotHello.Operations[nativeui.CapabilityFiles]; !slices.Equal(ops, []string{nativeui.FileStreamOperation, nativeui.FileDropOperation}) {
+			t.Fatalf("advertised files operations = %v, want [stream drop]", ops)
 		}
 	})
 

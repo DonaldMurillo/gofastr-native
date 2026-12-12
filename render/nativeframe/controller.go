@@ -543,7 +543,8 @@ func (c *Controller) pane(level, selected int) PaneView {
 	pane.Level = level
 	pane.Key = s.key()
 	pane.CanGoBack = level > 0
-	if c.fileDrop && !c.busy && !c.asking && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
+	unresolvedSave := s.editor != nil && (s.editor.Pending || s.editor.Unknown)
+	if c.fileDrop && !c.busy && !c.asking && !unresolvedSave && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
 	}
 	if list := pane.List; list != nil {

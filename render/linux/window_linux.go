@@ -62,6 +62,7 @@ type window struct {
 	present      *presentDialog
 	files        *fileManager
 	fileProgress *gtkFileProgress
+	pendingDrop  *uriDrop
 	shown        view
 	drawn        bool
 	closing      bool
@@ -94,6 +95,9 @@ type window struct {
 type pane struct {
 	index    int // paneMain or paneSheet, the handlers' user data
 	box      uintptr
+	drop     uintptr // GtkDropTarget owned by box
+	uriDrop  uintptr // GtkDropTargetAsync owned by box
+	offered  *nativeframe.FileDropTarget
 	shown    content
 	drawn    bool
 	form     *formWidgets
@@ -266,6 +270,7 @@ const (
 
 func makeHandlers() {
 	makeSecureHandlers()
+	makeDropHandlers()
 	onActivate = purego.NewCallback(func(app, data uintptr) {
 		if w := current; w != nil {
 			w.activate()
@@ -275,6 +280,7 @@ func makeHandlers() {
 		if w := current; w != nil && !w.closing {
 			w.controller.Close(func() {
 				w.closing = true
+				w.finishURIRead("")
 				for _, p := range w.panes() {
 					w.clearSecureFields(p)
 					w.stopProgressPulse(p)
@@ -725,6 +731,7 @@ func (w *window) Changed() {
 	gtkWidgetSetVisible(w.status, v.Status != "")
 	w.shown, w.drawn = v, true
 	w.updateSheet(v.Sheet, v.Status)
+	w.syncFileDrops()
 	w.syncAllSliders()
 	w.syncAppMenu()
 }
@@ -1060,6 +1067,7 @@ func (w *window) Ask(prompt nativeframe.LeavePrompt, answer func(choice string))
 // choose shows a modal GtkAlertDialog over the top window and calls
 // answer with the chosen button's index, or -1 when it is dismissed.
 func (w *window) choose(message, detail string, labels []string, cancel, preferred int, answer func(int)) {
+	w.finishURIRead("")
 	dialog := gtkAlertDialogNew(alertText(message))
 	if detail != "" {
 		gtkAlertDialogSetDetail(dialog, detail)

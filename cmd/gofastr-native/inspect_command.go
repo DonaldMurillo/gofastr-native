@@ -202,7 +202,7 @@ func inspectProfiles() []inspectProfile {
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
 			}
 		}
 		if renderer == "win32" {
