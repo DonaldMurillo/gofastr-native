@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
@@ -770,4 +771,179 @@ func TestClipboardImageRetainedRecordAndChainedServiceResultStripping(t *testing
 		}
 		assertNoCanary(t, "post-settlement replays", []Reply{postDup, postComplete})
 	})
+}
+
+func TestClipboardAndOpenURLRequireExplicitAction(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		chained *ServiceRequest
+	}{
+		{
+			name:    "clipboard-read",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
+		},
+		{
+			name:    "clipboard-write",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite, Text: "replacement"}},
+		},
+		{
+			name:    "clipboard-clear",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite}},
+		},
+		{
+			name:    "legacy-clipboard-write",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Text: "replacement"}},
+		},
+		{
+			name:    "open-url",
+			chained: &ServiceRequest{ID: "chained", OpenURL: &links.Open{URL: "https://example.org/help"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run("continuation/"+tc.name, func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Device", Text: "Body", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
+				},
+				Actions: map[string]Handle{
+					"start": func(context.Context, Request) (Result, error) {
+						return Result{Service: &ServiceRequest{ID: "first", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite, Text: "ok"}}}, nil
+					},
+				},
+				Services: map[string]ServiceRespond{
+					"first": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{Service: tc.chained}, nil
+					},
+					"chained": func(context.Context, Request, ServiceResult) (Result, error) {
+						t.Fatal("chained continuation service should never run")
+						return Result{}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceCommand(t, ctx, runtime, Command{
+				Kind: "hello",
+				Hello: &Hello{
+					Minimum: 1, Maximum: 1, Renderer: "gpu",
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation: SupportAvailable,
+						CapabilityEditor:     SupportAvailable,
+						CapabilityClipboard:  SupportAvailable,
+						CapabilityOpenURL:    SupportAvailable,
+					},
+					Operations: map[Capability][]string{
+						CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite},
+						CapabilityOpenURL:   {links.OpenOperation},
+					},
+				},
+			})
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			if opened.Error != nil || opened.Instance == "" {
+				t.Fatalf("open failed: %+v", opened)
+			}
+			start := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "act-1", Action: "start", Revision: 1}
+			serviceCommand(t, ctx, runtime, start)
+			start.Kind = "complete"
+			admitted := serviceCommand(t, ctx, runtime, start)
+			if admitted.Error != nil || admitted.ServiceID == "" {
+				t.Fatalf("first service was not admitted: %+v", admitted)
+			}
+			settle := Command{
+				Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance,
+				RequestID: "res-1", ServiceID: admitted.ServiceID, Revision: 1,
+				ServiceResult: &ServiceResult{Status: EffectCompleted},
+			}
+			if reply := serviceCommand(t, ctx, runtime, settle); reply.Error != nil {
+				t.Fatalf("first service-result failed: %+v", reply)
+			}
+			settle.Kind = "complete"
+			chainedReply := serviceCommand(t, ctx, runtime, settle)
+			if chainedReply.Error == nil || chainedReply.Error.Code != "invalid_request" || chainedReply.ServiceID != "" || (chainedReply.Response != nil && chainedReply.Response.Service != nil) {
+				t.Fatalf("expected invalid_request for continuation-chained %s, got %+v", tc.name, chainedReply)
+			}
+		})
+
+		t.Run("file-drop/"+tc.name, func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{
+						Title:          "Device",
+						Text:           "Body",
+						FileDropAction: "drop",
+						Actions:        []Action{{ID: "drop", Label: "Drop"}},
+					}, nil
+				},
+				Actions: map[string]Handle{
+					"drop": func(context.Context, Request) (Result, error) {
+						return Result{Service: tc.chained}, nil
+					},
+				},
+				Services: map[string]ServiceRespond{
+					"chained": func(context.Context, Request, ServiceResult) (Result, error) {
+						t.Fatal("file-drop service should never run")
+						return Result{}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceCommand(t, ctx, runtime, Command{
+				Kind: "hello",
+				Hello: &Hello{
+					Minimum: 1, Maximum: 1, Renderer: "gpu",
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation: SupportAvailable,
+						CapabilityEditor:     SupportAvailable,
+						CapabilityFiles:      SupportAvailable,
+						CapabilityClipboard:  SupportAvailable,
+						CapabilityOpenURL:    SupportAvailable,
+					},
+					Operations: map[Capability][]string{
+						CapabilityFiles:     {FileStreamOperation, FileDropOperation},
+						CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite},
+						CapabilityOpenURL:   {links.OpenOperation},
+					},
+				},
+			})
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			if opened.Error != nil || opened.Instance == "" {
+				t.Fatalf("open failed: %+v", opened)
+			}
+			drop := Command{
+				Kind: "action", Connection: hello.Connection, Instance: opened.Instance,
+				RequestID: "drop-1", Action: "drop", Revision: 1, FileDrop: true,
+			}
+			if reply := serviceCommand(t, ctx, runtime, drop); reply.Error == nil || reply.ServiceID != "" {
+				t.Fatalf("expected file-drop action returning %s to be rejected, got %+v", tc.name, reply)
+			}
+			// Defense-in-depth: presentService refuses any file-drop record (record.dropRevision != nil).
+			session := runtime.sessions[opened.Instance]
+			rev := session.revision
+			session.mu.Lock()
+			reply := Reply{Version: 1, Response: &Response{Version: 1, Result: Result{Service: tc.chained}}}
+			runtime.presentService(ctx, session, &runtimeAction{
+				sourceAction: "drop",
+				dropRevision: &rev,
+				response:     Response{Version: 1, Result: Result{Service: tc.chained}},
+			}, Command{Revision: session.revision}, &reply)
+			session.mu.Unlock()
+			if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" {
+				t.Fatalf("presentService did not refuse file-drop %s with invalid_request: %+v", tc.name, reply)
+			}
+		})
+	}
 }

@@ -139,9 +139,18 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 		return
 	}
-	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
-		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
-			// Older hosts treat every clipboard request as a text write.
+	if definition.OpenURL != nil && (record.resolves != "" || record.dropRevision != nil) {
+		reply.Error = commandFailure("invalid_request", "Choose a screen action to open an external URL.")
+		return
+	}
+	if clipboard := definition.Clipboard; clipboard != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to use the clipboard.")
+			return
+		}
+		// Legacy hosts support text writes without advertising the operation.
+		if (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) &&
+			session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
 			message := "This window cannot read the clipboard."
 			switch clipboard.Operation {
 			case sharing.ClipboardReadImage:
@@ -289,7 +298,10 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	live := values
 	if err != nil {
 		var invalid *ActionError
-		if session.contract.Renderer != "appkit" || pending.definition.Share == nil || session.screen.Form == nil ||
+		appKitShare := session.contract.Renderer == "appkit" && pending.definition.Share != nil
+		cancelledGPUService := session.contract.Renderer == "gpu" && outcome.Status == EffectCancelled &&
+			(pending.definition.Clipboard != nil || pending.definition.OpenURL != nil)
+		if (!appKitShare && !cancelledGPUService) || session.screen.Form == nil ||
 			!errors.As(err, &invalid) || invalid.Code != "validation" {
 			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
 			return reply

@@ -21,9 +21,12 @@ type ServiceSurface interface {
 type DesktopServices struct {
 	ReadClipboard       func() nativeui.ServiceResult
 	WriteClipboard      func(text string) bool
+	ReadClipboardAsync  func(ctx context.Context, answer func(nativeui.ServiceResult))
+	WriteClipboardAsync func(ctx context.Context, text string, answer func(nativeui.ServiceResult))
 	ReadClipboardImage  func() nativeui.ServiceResult
 	WriteClipboardImage func(image sharing.ClipboardImage) nativeui.ServiceResult
 	OpenURL             func(url string) bool
+	OpenURLAsync        func(ctx context.Context, url string, answer func(nativeui.ServiceResult))
 	// ShareText answers on the controller's thread. Completed means the system
 	// received the content for its chooser.
 	ShareText func(title, text string, answer func(nativeui.EffectStatus))
@@ -50,10 +53,10 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 		hello.Capabilities[capability] = nativeui.SupportAvailable
 		hello.Operations[capability] = append(hello.Operations[capability], operation)
 	}
-	if services.ReadClipboard != nil {
+	if services.ReadClipboard != nil || services.ReadClipboardAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardRead)
 	}
-	if services.WriteClipboard != nil {
+	if services.WriteClipboard != nil || services.WriteClipboardAsync != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWrite)
 	}
 	if services.ReadClipboardImage != nil {
@@ -62,7 +65,7 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.WriteClipboardImage != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWriteImage)
 	}
-	if services.OpenURL != nil {
+	if services.OpenURL != nil || services.OpenURLAsync != nil {
 		add(nativeui.CapabilityOpenURL, links.OpenOperation)
 	}
 	if services.ShareText != nil {
@@ -82,7 +85,27 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 }
 
+// runsAsync reports whether the handler uses the operation's context.
+func (services DesktopServices) runsAsync(request nativeui.ServiceRequest) bool {
+	switch {
+	case request.OpenURL != nil:
+		return services.OpenURLAsync != nil
+	case request.Clipboard != nil:
+		switch request.Clipboard.Operation {
+		case sharing.ClipboardRead:
+			return services.ReadClipboardAsync != nil
+		case "", sharing.ClipboardWrite:
+			return services.WriteClipboardAsync != nil
+		}
+	}
+	return false
+}
+
 func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
+	services.performContext(context.Background(), request, answer)
+}
+
+func (services DesktopServices) performContext(ctx context.Context, request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
 	if err := request.Validate(); err != nil {
 		answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device service request is invalid."})
 		return
@@ -95,7 +118,7 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		}
 		services.PrintPDF(*request.Print, func(status nativeui.EffectStatus) { answer(printResult(status)) })
 	case request.Clipboard != nil:
-		answer(services.clipboard(*request.Clipboard))
+		services.performClipboard(ctx, *request.Clipboard, answer)
 	case request.Share != nil:
 		share := request.Share
 		withFiles := len(share.Files) != 0
@@ -110,6 +133,11 @@ func (services DesktopServices) perform(request nativeui.ServiceRequest, answer 
 		default:
 			services.ShareText(share.Title, share.Text, settle)
 		}
+	case request.OpenURL != nil && services.OpenURLAsync != nil:
+		services.OpenURLAsync(ctx, request.OpenURL.URL, func(outcome nativeui.ServiceResult) {
+			outcome.Clipboard = nil
+			answer(outcome)
+		})
 	case request.OpenURL != nil && services.OpenURL != nil:
 		if !services.OpenURL(request.OpenURL.URL) {
 			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand off the link."})
@@ -136,35 +164,53 @@ func printResult(status nativeui.EffectStatus) nativeui.ServiceResult {
 	}
 }
 
-func (services DesktopServices) clipboard(request sharing.Clipboard) nativeui.ServiceResult {
+func (services DesktopServices) performClipboard(ctx context.Context, request sharing.Clipboard, answer func(nativeui.ServiceResult)) {
 	switch request.Operation {
 	case sharing.ClipboardRead:
+		if services.ReadClipboardAsync != nil {
+			services.ReadClipboardAsync(ctx, func(outcome nativeui.ServiceResult) {
+				answer(clipboardReadResult(request, outcome, "The clipboard returned invalid text."))
+			})
+			return
+		}
 		if services.ReadClipboard != nil {
-			return clipboardReadResult(request, services.ReadClipboard(), "The clipboard returned invalid text.")
+			answer(clipboardReadResult(request, services.ReadClipboard(), "The clipboard returned invalid text."))
+			return
 		}
 	case sharing.ClipboardReadImage:
 		if services.ReadClipboardImage != nil {
-			return clipboardReadResult(request, services.ReadClipboardImage(), "The clipboard returned an invalid PNG image.")
+			answer(clipboardReadResult(request, services.ReadClipboardImage(), "The clipboard returned an invalid PNG image."))
+			return
 		}
 	case sharing.ClipboardWriteImage:
 		if services.WriteClipboardImage != nil {
 			outcome := services.WriteClipboardImage(*request.Image)
 			outcome.Clipboard = nil
-			return outcome
+			answer(outcome)
+			return
 		}
 	case "", sharing.ClipboardWrite:
+		if services.WriteClipboardAsync != nil {
+			services.WriteClipboardAsync(ctx, request.Text, func(outcome nativeui.ServiceResult) {
+				outcome.Clipboard = nil
+				answer(outcome)
+			})
+			return
+		}
 		if services.WriteClipboard != nil {
 			if !services.WriteClipboard(request.Text) {
-				return nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not write to the clipboard."}
+				answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not write to the clipboard."})
+				return
 			}
 			message := "Copied to the clipboard."
 			if request.Text == "" {
 				message = "Clipboard cleared."
 			}
-			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: message}
+			answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: message})
+			return
 		}
 	}
-	return nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "This window does not support the requested clipboard operation."}
+	answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "This window does not support the requested clipboard operation."})
 }
 
 func clipboardReadResult(request sharing.Clipboard, outcome nativeui.ServiceResult, invalid string) nativeui.ServiceResult {
@@ -209,12 +255,24 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	s.services[id] = true
 	c.filePending, c.servicePending = false, true
 	c.busy = true
+	serviceCtx := context.Background()
+	var cancel context.CancelFunc
+	if c.services.runsAsync(service) {
+		serviceCtx, cancel = context.WithCancel(serviceCtx)
+		c.serviceOwner, c.cancelService = s, cancel
+	}
 	answered := false
 	answer := func(outcome nativeui.ServiceResult) {
 		if answered {
 			return
 		}
 		answered = true
+		if cancel != nil {
+			cancel()
+			if c.serviceOwner == s {
+				c.serviceOwner, c.cancelService = nil, nil
+			}
+		}
 		if s.closed {
 			c.servicePending = false
 			c.finish("")
@@ -226,7 +284,7 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 		c.recognizeText(s, id, answer)
 		return
 	}
-	c.services.perform(service, answer)
+	c.services.performContext(serviceCtx, service, answer)
 }
 
 func (c *Controller) settleService(s *session, values map[string]string, id string, outcome nativeui.ServiceResult, keepScreen bool) {
