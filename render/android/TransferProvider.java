@@ -44,14 +44,30 @@ public final class TransferProvider extends ContentProvider {
         }catch(IOException e){throw new FileNotFoundException();}
     }
     @Override public boolean onCreate(){return true;}
-    @Override public String getType(Uri uri){String extension=MimeTypeMap.getFileExtensionFromUrl(uri.toString());String type=MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase(Locale.ROOT));return type==null?"application/octet-stream":type;}
+    @Override public String getType(Uri uri){
+        String extension=MimeTypeMap.getFileExtensionFromUrl(uri.toString());
+        String lower=extension==null?"":extension.toLowerCase(Locale.ROOT);
+        String type=MimeTypeMap.getSingleton().getMimeTypeFromExtension(lower);
+        if(type==null && "png".equals(lower))return "image/png";
+        return type==null?"application/octet-stream":type;
+    }
+    @Override public String[] getStreamTypes(Uri uri,String mimeTypeFilter){
+        String type=getType(uri);
+        if(type==null)return null;
+        if(mimeTypeFilter==null || mimeTypeFilter.equals("*/*") || mimeTypeFilter.equals(type))return new String[]{type};
+        int slash=mimeTypeFilter.indexOf('/');
+        if(slash>0 && mimeTypeFilter.endsWith("/*") && type.startsWith(mimeTypeFilter.substring(0,slash+1)))return new String[]{type};
+        return null;
+    }
     @Override public Cursor query(Uri uri,String[] projection,String selection,String[] args,String order) {
         try{File file=resolve(uri);String[] columns=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE}:projection;MatrixCursor cursor=new MatrixCursor(columns);Object[] values=new Object[columns.length];for(int i=0;i<columns.length;i++){if(columns[i].equals(OpenableColumns.DISPLAY_NAME))values[i]=file.getName();if(columns[i].equals(OpenableColumns.SIZE))values[i]=file.length();}cursor.addRow(values);return cursor;}catch(Exception e){return null;}
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
         if(!mode.equals("r") && !mode.equals("w") && !mode.equals("rw"))throw new FileNotFoundException();
+        File file=resolve(uri);
+        if(!mode.equals("r") && "clipboard.png".equals(file.getName()))throw new FileNotFoundException();
         int flags=mode.equals("r")?ParcelFileDescriptor.MODE_READ_ONLY:ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_READ_WRITE|ParcelFileDescriptor.MODE_TRUNCATE;
-        return ParcelFileDescriptor.open(resolve(uri),flags);
+        return ParcelFileDescriptor.open(file,flags);
     }
     @Override public Uri insert(Uri uri,ContentValues values){throw new UnsupportedOperationException();}
     @Override public int update(Uri uri,ContentValues values,String where,String[] args){throw new UnsupportedOperationException();}

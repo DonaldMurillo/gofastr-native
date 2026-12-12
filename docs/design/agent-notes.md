@@ -1,5 +1,19 @@
 # Implementation notes
 
+## 2026-12-11 - Android service and UI fixtures
+- Scope: Android renderer lifecycle and hello negotiation.
+- Trigger: JVM fixtures compile selected activity and service methods. A new collaborator can break a fixture even when the full activity compiles against the SDK.
+- Approach: keep the shared hello fixture peers in sync with the activity and model `Extensions.discover` as one snapshot of capabilities and operations.
+- Evidence: `TestAndroidNFCHelloOperationAdvertisement`, `TestAndroidMultiImportBehavior` and `TestAndroidGeofencesHelloEligibilityAndLifecycleWiring` pass with the combined service and UI wiring.
+- Next time: run the focused JVM fixtures alongside `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`.
+
+## 2026-12-11 - Shared control and print inspection profiles
+- Scope: `cmd/gofastr-native` synthetic renderer profiles.
+- Trigger: shared controls and PDF printing have different renderer sets. `TestInspect` alone misses `TestPrintInspectProfiles`.
+- Approach: compare `inspectSupportsSharedControls` with the capabilities in `inspectProfiles`, then check the `pdf` operation separately.
+- Evidence: the Gallery inspection and print profile tests accept both native Android and AppKit; WebView opens the shared controls without advertising PDF printing.
+- Next time: run `GOWORK=off go test -count=1 ./cmd/gofastr-native -run 'TestInspect|TestPrintInspectProfiles'` after combining renderer changes.
+
 ## 2026-12-11 - AppKit window ownership and shutdown
 - Scope: AppKit menus, draft capture and transfer tickets.
 - Trigger: windows share a backend and application menu but have independent command queues and form controls.

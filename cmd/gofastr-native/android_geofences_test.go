@@ -456,8 +456,19 @@ class GeofencesEligibilityAndLifecycleChecks {
         final FakeHandler main = new FakeHandler();
     }
 
+    static class Extensions {
+        interface ServiceFactory { void onPause(); void dispose(); }
+    }
+
     static class ServicesLifecycleHarness {
         final FakeHost host = new FakeHost();
+        Extensions.ServiceFactory activeExtension;
+        void foregroundScreenLost() {}
+        final NoOpComponent bookmarks = new NoOpComponent();
+        final NoOpComponent pdfPrint = new NoOpComponent();
+        final NoOpComponent multiImport = new NoOpComponent();
+        final NoOpComponent clipboard = new NoOpComponent();
+        final NoOpComponent photoLibrary = new NoOpComponent();
         final NoOpComponent bluetoothLE = new NoOpComponent();
         final NoOpComponent nfc = new NoOpComponent();
         final NoOpComponent passkeys = new NoOpComponent();

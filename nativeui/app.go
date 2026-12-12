@@ -207,6 +207,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: printing requires a non-committing action")
 		}
 	}
+	if result.Service != nil && result.Service.SavePhoto != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: photo save requires a non-committing action")
+		}
+	}
 	if result.Service != nil && result.Service.StatusBar != nil {
 		definition, err := availableAction(screen, action, request.Values)
 		if err != nil || definition.Commit {
@@ -253,6 +259,12 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 		definition, err := availableAction(screen, action, request.Values)
 		if err != nil || definition.Commit {
 			return Response{}, errors.New("nativeui: media controls require a non-committing action")
+		}
+	}
+	if result.Files != nil && result.Files.isBookmark() {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: document bookmarks require a non-committing action")
 		}
 	}
 	if result.Files != nil && result.Files.FolderPick != nil {
@@ -330,6 +342,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Service.Print != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: printing requires an explicit action that preserves the screen and editor")
 		}
+		if result.Service.SavePhoto != nil && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: photo save requires an action that preserves the screen and editor")
+		}
 		if result.Service.StatusBar != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: status-bar appearance requires an explicit action that preserves the editor")
 		}
@@ -390,6 +405,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Presentation != nil || result.Navigation != nil || result.Share != "" {
 			return Response{}, errors.New("nativeui: file operations cannot compete with other presentations")
 		}
+		if result.Files.isBookmark() && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: document bookmarks require an explicit action that preserves the editor")
+		}
 		if result.Files.DocumentScan != nil {
 			if !explicitAction || result.Saved != nil || result.ClearDraft {
 				return Response{}, errors.New("nativeui: document scanning requires an explicit action that preserves the screen and editor")
@@ -421,6 +439,27 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Files.StreamExport != nil {
 			frozen, export := *result.Files, *result.Files.StreamExport
 			frozen.StreamExport = &export
+			response.Files = &frozen
+		}
+		if result.Files.PickBookmark != nil {
+			frozen, pick := *result.Files, *result.Files.PickBookmark
+			pick.Extensions = slices.Clone(pick.Extensions)
+			frozen.PickBookmark = &pick
+			response.Files = &frozen
+		}
+		if result.Files.ReopenBookmark != nil {
+			frozen, reopen := *result.Files, *result.Files.ReopenBookmark
+			frozen.ReopenBookmark = &reopen
+			response.Files = &frozen
+		}
+		if result.Files.ForgetBookmark != nil {
+			frozen, forget := *result.Files, *result.Files.ForgetBookmark
+			frozen.ForgetBookmark = &forget
+			response.Files = &frozen
+		}
+		if result.Files.ListBookmarks != nil {
+			frozen, list := *result.Files, *result.Files.ListBookmarks
+			frozen.ListBookmarks = &list
 			response.Files = &frozen
 		}
 	}
@@ -552,6 +591,11 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	}
 	if err := app.validateRenderingComponents(&screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
+	}
+	if screen.Video != nil {
+		player := *screen.Video
+		screen.Video = &player
+		screen.requireAvailable(CapabilityVideo)
 	}
 	if screen.Table != nil {
 		screen.requireAvailable(CapabilityTable)
@@ -759,7 +803,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 			return definitionPart("progress", errors.New("nativeui: progress needs a plain label and a value between zero and a positive maximum"))
 		}
 	}
-	if content == 0 && (len(screen.Components) != 0 || screen.Progress != nil) {
+	if screen.Video != nil {
+		if err := validateVideo(*screen.Video); err != nil {
+			return definitionPart("video", err)
+		}
+	}
+	if content == 0 && (len(screen.Components) != 0 || screen.Progress != nil || screen.Video != nil) {
 		content++
 	}
 	if content != 1 || screen.Title == "" {

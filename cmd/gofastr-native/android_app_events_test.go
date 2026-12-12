@@ -107,6 +107,10 @@ const androidConnectPeers = `
     static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class Grids { static final String CAPABILITY = "grid/v1"; }
+    static class VideoPlayer { static final String CAPABILITY = "video/v1"; }
+    static class RichText { static final String CAPABILITY = "rich-text/v1"; }
+    static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
     static class NfcReader { static final String CAPABILITY = "nfc/v1"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
@@ -164,6 +168,7 @@ class AppEventHelloChecks {
         if (level < 2 && caps.has("lifecycle/v1")) return invalid("lifecycle/v1");
         if (level < 3 && caps.has("background-jobs/v1")) return invalid("background-jobs/v1");
         if (level < 4 && caps.has(MotionSensors.CAPABILITY)) return invalid(MotionSensors.CAPABILITY);
+        if (level < 5 && caps.has("table/v1")) return invalid("table/v1");
         return hello;
     }
 
@@ -171,25 +176,26 @@ class AppEventHelloChecks {
         return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"" + capability + "\""));
     }
 
-    void verify(int attempts, boolean lifecycle, boolean namedJobs, boolean motion, List<String> operations) throws Exception {
+    void verify(int attempts, boolean lifecycle, boolean namedJobs, boolean motion, boolean table, List<String> operations) throws Exception {
         JSONObject accepted = connect(Map.of("lifecycle/v1", "available", "background-jobs/v1", "unavailable",
-                MotionSensors.CAPABILITY, "available"),
+                MotionSensors.CAPABILITY, "available", "table/v1", "available"),
                 Map.of("deviceinfo/v1", List.of("info", "battery", "observe-battery", "thermal", "observe-thermal"),
                 MotionSensors.CAPABILITY, List.of("accelerometer")));
         JSONObject caps = accepted.getJSONObject("capabilities");
         JSONObject ops = accepted.optJSONObject("operations");
         if (calls != attempts || caps.has("lifecycle/v1") != lifecycle || caps.has("background-jobs/v1") != namedJobs ||
-                caps.has(MotionSensors.CAPABILITY) != motion || (ops != null && ops.has(MotionSensors.CAPABILITY)) != motion ||
+                caps.has(MotionSensors.CAPABILITY) != motion || caps.has("table/v1") != table || (ops != null && ops.has(MotionSensors.CAPABILITY)) != motion ||
                 !Objects.equals(ops == null ? null : ops.get("deviceinfo/v1"), operations)) throw new AssertionError(accepted);
     }
 
     public static void main(String[] args) throws Exception {
         List<String> full = List.of("info", "battery", "observe-battery", "thermal", "observe-thermal");
-        new AppEventHelloChecks(4).verify(1, true, true, true, full);
-        new AppEventHelloChecks(3).verify(2, true, true, false, full);
-        new AppEventHelloChecks(2).verify(3, true, false, false, full);
-        new AppEventHelloChecks(1).verify(3, false, false, false, List.of("info", "battery"));
-        new AppEventHelloChecks(0).verify(2, false, false, false, null);
+        new AppEventHelloChecks(5).verify(1, true, true, true, true, full);
+        new AppEventHelloChecks(4).verify(2, true, true, true, false, full);
+        new AppEventHelloChecks(3).verify(3, true, true, false, false, full);
+        new AppEventHelloChecks(2).verify(4, true, false, false, false, full);
+        new AppEventHelloChecks(1).verify(3, false, false, false, false, List.of("info", "battery"));
+        new AppEventHelloChecks(0).verify(2, false, false, false, false, null);
     }
     `+connect+"\n}")
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-// PrintPageLimit is the maximum PDF page count accepted by desktop print hosts.
+// PrintPageLimit is the maximum PDF page count accepted by print hosts.
 const PrintPageLimit = 64
 
 const (

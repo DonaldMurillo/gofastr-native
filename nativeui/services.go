@@ -30,6 +30,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -59,6 +60,7 @@ type ServiceRequest struct {
 	Notification   *notifications.Request  `json:"notification,omitempty"`
 	Share          *sharing.Request        `json:"share,omitempty"`
 	Print          *PrintRequest           `json:"print,omitempty"`
+	SavePhoto      *photos.SaveRequest     `json:"savePhoto,omitempty"`
 	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
 	Handoff        *handoff.Request        `json:"handoff,omitempty"`
@@ -126,6 +128,8 @@ type ServiceResult struct {
 
 	// Clipboard is present only after a completed read.
 	Clipboard *sharing.ClipboardResult `json:"clipboard,omitempty"`
+	// SavePhoto is present only after a completed photo-library save.
+	SavePhoto *photos.SaveResult `json:"savePhoto,omitempty"`
 
 	// MediaControls is available after a supported background publication completes.
 	MediaControls *MediaControlsPublication `json:"-"`
@@ -141,7 +145,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.MediaControls != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.SavePhoto != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.MediaControls != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -190,6 +194,11 @@ func (request ServiceRequest) Validate() error {
 			return errors.New("nativeui: printing cannot commit editor state")
 		}
 		return request.Print.Validate()
+	case request.SavePhoto != nil:
+		if request.Commit {
+			return errors.New("nativeui: photo save cannot commit editor state")
+		}
+		return request.SavePhoto.Validate()
 	case request.Clipboard != nil:
 		return request.Clipboard.Validate()
 	case request.OpenURL != nil:
@@ -300,6 +309,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilitySharing
 	case request.Print != nil:
 		return CapabilityPrint
+	case request.SavePhoto != nil:
+		return CapabilityPhotos
 	case request.Orientation != nil:
 		return CapabilityScreenOrientation
 	case request.Clipboard != nil:
@@ -387,6 +398,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	clipboardRead := request.Clipboard != nil && request.Clipboard.IsRead()
 	if outcome.Clipboard != nil && (!clipboardRead || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only a completed clipboard read may return content")
+	}
+	if outcome.SavePhoto != nil && (request.SavePhoto == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected photo save content")
 	}
 	if outcome.AppSettings != nil && (request.AppSettings == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected app settings handoff")
@@ -618,6 +632,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: in-app purchase result is required")
 			}
 			if err := request.IAP.Accept(*outcome.IAP); err != nil {
+				return err
+			}
+		}
+		if request.SavePhoto != nil {
+			if outcome.SavePhoto == nil {
+				return errors.New("nativeui: photo save result is required")
+			}
+			if err := request.SavePhoto.Accept(*outcome.SavePhoto); err != nil {
 				return err
 			}
 		}

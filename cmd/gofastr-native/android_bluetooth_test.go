@@ -219,7 +219,7 @@ func TestAndroidBluetoothLEProvider(t *testing.T) {
 	activity, services := string(activitySource), string(serviceSource)
 	mutate := androidJavaSection(t, activity, "    private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt) {", "    private void fenceNavigation")
 	apply := androidJavaSection(t, activity, "    private void apply(Frame f,", "    private void settleService(")
-	lifecycle := androidJavaSection(t, activity, "    private void endForegroundScreen()", "    private boolean orientationForeground(") +
+	lifecycle := androidJavaSection(t, activity, "    private void endForegroundScreen()", "    private void endExtensionScope()") +
 		androidJavaSection(t, activity, "    @Override protected void onPause()", "    @Override protected void onSaveInstanceState(") +
 		androidJavaSection(t, activity, "    @Override protected void onResume()", "    private void maintainGeofences()") +
 		"    long actionGeneration(String kind) {\n" +

@@ -703,6 +703,9 @@ final class GofastrActivity extends Activity {
     Events events;
     final class StatusBar { void clearOverride() {} }
     final StatusBar statusBar = new StatusBar();
+    final class PdfPreviewCoordinator { void closeActive() {} }
+    final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
+    void endExtensionScope() {}
     void releaseOrientation() {}
     void stopWatch() {}
     void checkpoint(Frame frame, Object done) {}
@@ -973,6 +976,7 @@ final class Services {
     final class Brightness { void invalidate() {} }
     final Brightness brightness = new Brightness();
     Services(BluetoothLE bluetoothLE) { this.bluetoothLE = bluetoothLE; }
+    void foregroundScreenLost() {}
     void pause() { foreground = false; bluetoothLE.pause(); }
     void resume() { foreground = true; bluetoothLE.resume(); }
     boolean begin(Consumer<JSONObject> callback) { result = callback; return true; }

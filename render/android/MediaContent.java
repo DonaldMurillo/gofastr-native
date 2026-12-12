@@ -63,10 +63,12 @@ public final class MediaContent implements Extensions.Component {
         if(preview!=null) {
             retained.add("preview");Item item=items.get("preview");if(item==null){item=new Item();item.box=box();items.put("preview",item);root.addView(item.box);}
             if(!preview.toString().equals(item.metadata)) {
+                item.releasePdf();
                 item.box.removeAllViews();JSONObject file=preview.getJSONObject("file");item.box.addView(fileCard(file));
                 if(!preview.optString("caption").isEmpty()){TextView caption=host.text(preview.optString("caption"),14);host.appearance.apply(caption,Appearance.Tone.SECONDARY);caption.setPadding(host.dp(16),host.dp(8),host.dp(16),host.dp(16));item.box.addView(caption);}
                 if(!preview.optString("previewTitle").isEmpty()){TextView heading=host.sectionLabel(preview.optString("previewTitle"));heading.setPadding(host.dp(16),host.dp(16),host.dp(16),host.dp(8));item.box.addView(heading);}
                 if(!preview.optString("text").isEmpty()){TextView text=host.text(preview.optString("text"),17);text.setPadding(host.dp(16),host.dp(8),host.dp(16),host.dp(20));text.setLineSpacing(host.dp(5),1);text.setTextIsSelectable(true);GofastrActivity.identify(text,"native.file.preview.text");item.box.addView(text);}
+                if(preview.has("pdf") && !preview.isNull("pdf")){item.pdf=new PdfPreview(host,preview);item.box.addView(item.pdf.view(),new LinearLayout.LayoutParams(-1,-2));}
                 item.metadata=preview.toString();
             }
             order(item.box,retained.size()-1);
@@ -85,10 +87,10 @@ public final class MediaContent implements Extensions.Component {
         return card;
     }
     private void order(View view,int index){if(root.indexOfChild(view)!=index){root.removeView(view);root.addView(view,index);}}
-    @Override public void suspend(){for(Item item:items.values())item.releaseAudio();}
+    @Override public void suspend(){for(Item item:items.values()){item.releaseAudio();if(item.pdf!=null)item.pdf.suspend();}}
     @Override public void dispose(){disposed=true;for(Item item:items.values())item.dispose();items.clear();root.removeAllViews();}
     private final class Item {
-        LinearLayout box;ImageView image;Bitmap bitmap;String data="",metadata="";MediaPlayer player;File audioFile;Button play;SeekBar seek;int generation;
+        LinearLayout box;ImageView image;Bitmap bitmap;String data="",metadata="";MediaPlayer player;File audioFile;Button play;SeekBar seek;PdfPreview pdf;int generation;
         void play(JSONObject audio) {
             if(player!=null){if(player.isPlaying()){player.pause();play.setText("Play");}else{player.start();play.setText("Pause");tick();}return;}
             int token=++generation;play.setEnabled(false);
@@ -106,6 +108,7 @@ public final class MediaContent implements Extensions.Component {
         }
         void tick(){int token=generation;host.main.postDelayed(()->{if(token!=generation || player==null || disposed)return;try{seek.setProgress(player.getCurrentPosition());if(player.isPlaying())tick();}catch(Exception ignored){}},250);}
         void releaseAudio(){generation++;if(player!=null){player.release();player=null;}if(audioFile!=null){audioFile.delete();audioFile=null;}if(play!=null){play.setEnabled(true);play.setText("Play");}}
-        void dispose(){releaseAudio();if(bitmap!=null){if(image!=null)image.setImageDrawable(null);bitmap.recycle();bitmap=null;}}
+        void releasePdf(){if(pdf!=null){pdf.dispose();pdf=null;}}
+        void dispose(){releaseAudio();releasePdf();if(bitmap!=null){if(image!=null)image.setImageDrawable(null);bitmap.recycle();bitmap=null;}}
     }
 }

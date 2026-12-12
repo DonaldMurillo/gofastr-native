@@ -120,6 +120,7 @@ func TestAndroidStatusBarActivityAdmission(t *testing.T) {
 		"Activity.java": `package android.app;
 public class Activity {
     public int pauses, destroys, topResumedChanges;
+    public boolean isFinishing() { return false; }
     protected void onPause() { pauses++; }
     protected void onDestroy() { destroys++; }
     public void onTopResumedActivityChanged(boolean topResumed) { topResumedChanges++; }
@@ -186,6 +187,9 @@ public class StatusBarActivityChecks extends Activity {
     }
     final MainHandler main = new MainHandler();
     final Runnable geofenceMaintenance = () -> {};
+    final class PdfPreviewCoordinator {
+        void closeActive() {}
+    }
     final class Services {
         final StatusBarActivityChecks host = StatusBarActivityChecks.this;
         final Brightness brightness = new Brightness();
@@ -213,6 +217,7 @@ public class StatusBarActivityChecks extends Activity {
     private final Orientation orientation = new Orientation();
     private final Window window = new Window();
     private final StatusBar statusBar = new StatusBar(window, () -> false);
+    private final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
 
     void stopWatch() {}
     void checkpoint(Frame frame, Object done) {}

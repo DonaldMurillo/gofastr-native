@@ -75,26 +75,26 @@ The root has four tabs.
 | Route | Shows | Requires |
 |---|---|---|
 | `/gallery/fields` | Text, multiline, toggle, select, date and time fields with Validate and Save | editor |
-| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/number` | Optional decimal offset from -10.5 to 10.5 mm, a disabled zero reference, and draft recovery | editor, number-field (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/progress` | Read-only file copy progress updated by Advance | progress (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/rich-text` | Read-only hours notice with bold text. Switch hours updates the notice. | rich-text (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/table` | Stock counts with sortable Item and Count columns, single selection, and a refresh action | table (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
 | `/gallery/table/{id}` | A stock note with draft recovery | editor |
-| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
-| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/secure-text` | Masked sample text and an ordinary note that can be recovered from a draft | editor, secure-text-field (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
 | `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
 | `/lists/browse` | 60 rows with search, a parity filter, refresh and paging by 20; row 7 is disabled | none |
-| `/lists/grid` | Fruit tiles with selection and Reverse order; resize the window or use the arrow keys | grid when advertised (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView), ordinary list otherwise |
+| `/lists/grid` | Fruit tiles with selection and Reverse order; use the arrow keys on desktop, and resize or rotate to reflow columns | grid when advertised (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView), ordinary list otherwise |
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
 | `/lists/actions` | Swipe actions, one destructive | none |
 | `/lists/select` | Multi-select, at most 3 | none |
-| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
 | `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
-| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
+| `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
 | `/feedback/present/{kind}` | alert, confirmation, menu, dialog, sheet, single and multiple choice | presentation |
 | `/feedback/effects/{effect}` | haptic, announcement and share effects | haptics or share fallback; announcement |
 | `/feedback/navigation` | Push and pop | navigation |
@@ -119,7 +119,9 @@ counts** while the editor is still open.
 In **Sectioned list**, pick a task and choose **Reverse sections** to see
 the selection follow it. On AppKit and Win32, open the context menu on
 **Review budget** (right-click, or Shift+F10 on Win32) to choose **Mark done**.
-On Windows GPU, use the row's **Actions for Review budget** menu.
+On Windows GPU, use the row's **Actions for Review budget** menu. On native Android,
+swipe left on **Review budget** or open its **Actions for Review budget**
+menu to choose **Mark done**.
 
 In **Reorder a list**, on AppKit use each row's **Move Up** and **Move Down**
 buttons, context-menu items, or Option+Up / Option+Down while focused on a row
@@ -127,9 +129,9 @@ to move enabled steps while preserving focus on the moved row.
 
 A screen whose requirement the renderer lacks is refused before any handler
 runs. Under the `webview` profile of `gofastr-native inspect`,
-`/device/protected`, `/device/clipboard`, `/device/share-text`, `/lists/sections`,
-`/lists/reorder` and `/gallery/table` are refused for privacy, clipboard,
-sharing, sectioned lists, list reordering and tables, while `/gallery/number`,
+`/device/protected`, `/device/clipboard` and `/device/share-text` are refused
+for privacy, clipboard and sharing. `/lists/sections`, `/lists/reorder`,
+`/lists/grid`, `/gallery/table`, `/gallery/number`,
 `/gallery/slider`, `/gallery/secure-text`, `/gallery/progress` and
 `/gallery/rich-text` open. `TestInspectGalleryUnderSyntheticProfiles` checks
 this.
