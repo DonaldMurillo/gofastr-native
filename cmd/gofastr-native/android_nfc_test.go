@@ -291,6 +291,7 @@ class NfcHelloAdvertisementChecks {
     }
     static class PdfPrint { static boolean available(Object host) { return false; } }
     static class DocumentBookmarks { static final String OPERATION = "bookmarks"; }
+    static class FolderImport { static final String OPERATION = "folder-import"; }
     static class MultiImport { static final String OPERATION = "multi-import"; }
     static class BluetoothLE {
         static final String CAPABILITY = "bluetooth-le/v1";
@@ -317,6 +318,7 @@ class NfcHelloAdvertisementChecks {
         boolean supportsFileStreams() { return false; }
         boolean supportsDocumentScan() { return false; }
         boolean supportsDocumentBookmarks() { return false; }
+        boolean supportsFolderImport() { return false; }
         boolean supportsMultiImport() { return false; }
     }
 
