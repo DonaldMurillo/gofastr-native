@@ -661,9 +661,9 @@ operation.
 - The desktop controller includes the `fileId` in `complete`. If the result
   never arrived, the runtime releases the matching unclaimed task and its
   snapshots. If the handler is still running, the controller keeps the
-  request ID and file ID. Select **Check result** or call
-  `Controller.Complete()` to retry `complete` without sending `file-result`
-  again.
+  request ID and file ID and checks again automatically. Select **Check
+  result** or call `Controller.Complete()` to check sooner. Both paths
+  retry `complete` without sending `file-result` again.
 - Accepted results are deduplicated by request identity plus content fingerprint.
   Only `complete` may be retried to observe settlement. Changed input under an
   existing identity is rejected; an accepted continuation never executes twice

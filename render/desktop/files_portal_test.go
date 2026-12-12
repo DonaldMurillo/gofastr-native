@@ -1095,7 +1095,13 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 	}
 
 	inline := func(work func() func()) { work()() }
-	noTimer := func(time.Duration, func()) func() bool { return func() bool { return true } }
+	var retrySettlement func()
+	noTimer := func(_ time.Duration, fire func()) func() bool {
+		if fileResultTimeout == "during dispatch" {
+			retrySettlement = fire
+		}
+		return func() bool { return true }
+	}
 	h := &screensHarness{t: t}
 	h.w = newScreensWithFileDialogs(binding, dataDir, inline, noTimer, chooser.dialogs(3), nil)
 	t.Cleanup(func() {
@@ -1160,6 +1166,11 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 				t.Fatal("folder result was never dispatched")
 			}
 			controller := h.w.controller
+			if !controller.Busy() || retrySettlement == nil {
+				t.Fatal("active folder result did not retain its completion")
+			}
+			retrySettlement()
+			h.refresh()
 			retry := controller.Frame(false).Panes[0].Primary
 			if retry == nil || retry.Label != "Check result" {
 				t.Fatalf("missing action to check a pending file result: %+v", retry)
@@ -1169,12 +1180,14 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 			if err := <-folderDone; err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(completions, []string{"pending", "pending"}) {
+			if !slices.Equal(completions, []string{"pending", "pending", "pending"}) {
 				t.Fatalf("retry while the handler ran: %v", completions)
 			}
 			controller.Complete()
+			retrySettlement() // A delayed timer must not repeat the manual check.
+			h.refresh()
 			controller.Complete() // A settled receipt is no longer retryable.
-			if !slices.Equal(completions, []string{"pending", "pending", "ok"}) || controller.Frame(false).Panes[0].Primary != nil {
+			if !slices.Equal(completions, []string{"pending", "pending", "pending", "ok"}) || controller.Busy() || controller.Frame(false).Panes[0].Primary != nil {
 				t.Fatalf("settlement after the handler returned: %v", completions)
 			}
 		}
