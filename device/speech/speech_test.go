@@ -18,6 +18,7 @@ func TestValidateRequest(t *testing.T) {
 	}
 	for _, request := range []Request{
 		{}, {Operation: "play", Text: "Hello"}, {Operation: Speak},
+		{Operation: Recognize, Policy: "local"}, {Operation: RecognitionStatus, Text: "input"}, {Operation: SynthesisStatus, Policy: RequireOnDevice},
 		{Operation: Speak, Text: " \t\n\u00a0"},
 		{Operation: Speak, Text: "hello\x00"},
 		{Operation: Speak, Text: string([]byte{0xff})},
@@ -30,6 +31,32 @@ func TestValidateRequest(t *testing.T) {
 	} {
 		if request.Validate() == nil {
 			t.Errorf("accepted invalid request (%s, %q, %d bytes)", request.Operation, request.Language, len(request.Text))
+		}
+	}
+}
+
+func TestCapabilities(t *testing.T) {
+	request := Request{Operation: SynthesisStatus}
+	good := Capabilities{
+		Provider: "system", Configured: true, Microphone: NotRequired, Recognition: NotRequired,
+		ProviderAvailable: true, Language: Available, OnDevice: Available,
+		SupportedLanguages: []string{"en-US", "hi-IN-translit"}, InstalledOnDeviceLanguages: []string{"en-US"},
+	}
+	if err := request.AcceptCapabilities(&good); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*Capabilities){
+		func(result *Capabilities) { result.Provider = "" },
+		func(result *Capabilities) { result.Language = "" },
+		func(result *Capabilities) { result.Microphone = Granted },
+		func(result *Capabilities) { result.ProviderAvailable = false },
+		func(result *Capabilities) { result.InstalledOnDeviceLanguages = []string{"en-US", "EN-us"} },
+		func(result *Capabilities) { result.SupportedLanguages = []string{"bad_tag"} },
+	} {
+		bad := good
+		change(&bad)
+		if request.AcceptCapabilities(&bad) == nil {
+			t.Fatalf("accepted %+v", bad)
 		}
 	}
 }

@@ -2,6 +2,8 @@ package nativeui
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -144,35 +146,105 @@ func TestDesktopSpeechCannotRestartFromCancellation(t *testing.T) {
 	}
 }
 
-func TestUIKitSpeechRefusesAdvertisedOperations(t *testing.T) {
-	for _, request := range []speech.Request{{Operation: speech.Speak, Text: "Hello"}, {Operation: speech.Recognize}} {
-		t.Run(string(request.Operation), func(t *testing.T) {
-			refused := func(context.Context, Request, ServiceResult) (Result, error) {
-				t.Error("refused speech invoked its continuation")
-				return Result{}, nil
-			}
-			runtime, command := speechTestFixture(t, &ServiceRequest{ID: "device", Speech: &request}, refused,
-				Hello{Minimum: 1, Maximum: 1, Renderer: "uikit",
-					Capabilities: map[Capability]Support{
-						CapabilityNavigation:        SupportAvailable,
-						CapabilityEditor:            SupportAvailable,
-						CapabilityTextToSpeech:      SupportAvailable,
-						CapabilitySpeechRecognition: SupportAvailable,
-					},
-					Operations: map[Capability][]string{
-						CapabilityTextToSpeech:      {string(speech.Speak)},
-						CapabilitySpeechRecognition: {string(speech.Recognize)},
-					},
+func speechHello(renderer string) Hello {
+	return Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
+		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+			CapabilityTextToSpeech: SupportAvailable, CapabilitySpeechRecognition: SupportAvailable, CapabilitySpeechPolicy: SupportAvailable},
+		Operations: map[Capability][]string{CapabilityTextToSpeech: {"speak"}, CapabilitySpeechRecognition: {"recognize"}},
+	}
+}
+
+func TestSpeechPolicyAdmission(t *testing.T) {
+	for _, renderer := range []string{"android", "uikit"} {
+		for _, request := range []speech.Request{{Operation: speech.Speak, Text: "Hello"}, {Operation: speech.Recognize}} {
+			for _, policy := range []speech.Policy{"", speech.Default, speech.PreferOnDevice, speech.RequireOnDevice} {
+				t.Run(renderer+"/"+string(request.Operation)+"/"+string(policy), func(t *testing.T) {
+					request.Policy = policy
+					want := ServiceResult{Status: EffectCompleted}
+					if request.Operation == speech.Recognize {
+						want.Transcript = "hello"
+					}
+					if policy == speech.RequireOnDevice {
+						want = ServiceResult{Status: EffectUnsupported}
+					}
+					var got ServiceResult
+					runtime, command := speechTestFixture(t, &ServiceRequest{ID: "device", Speech: &request}, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
+						got = result
+						return Result{}, nil
+					}, speechHello(renderer))
+					shown := admitService(t, runtime, command)
+					if shown.Error != nil || shown.ServiceID == "" || *shown.Response.Service.Speech != request {
+						t.Fatalf("admission: %+v", shown)
+					}
+					command.Kind, command.RequestID, command.ServiceID, command.ServiceResult = "service-result", "answer", shown.ServiceID, &want
+					if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("settlement: %+v, %+v", reply, got)
+					}
 				})
-			command.Kind, command.RequestID, command.Action = "action", "start", "start"
-			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil {
-				t.Fatal(reply.Error)
 			}
-			command.Kind = "complete"
-			if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
-				t.Fatalf("UIKit speech must be refused: %+v", reply)
-			}
-		})
+		}
+	}
+}
+
+func TestSpeechRefusesUnawareProviders(t *testing.T) {
+	for _, renderer := range []string{"android", "uikit", "gpu", "win32", "webview"} {
+		requests := []speech.Request{{Operation: speech.Speak, Text: "private", Policy: speech.RequireOnDevice}, {Operation: speech.Recognize, Policy: speech.RequireOnDevice}, {Operation: speech.RecognitionStatus}, {Operation: speech.SynthesisStatus}}
+		if renderer == "uikit" {
+			requests = append(requests, speech.Request{Operation: speech.Speak, Text: "Hello"}, speech.Request{Operation: speech.Recognize})
+		}
+		for _, request := range requests {
+			t.Run(renderer+"/"+string(request.Operation)+"/"+string(request.Policy), func(t *testing.T) {
+				hello := speechHello(renderer)
+				if renderer == "android" || renderer == "uikit" {
+					delete(hello.Capabilities, CapabilitySpeechPolicy)
+				}
+				runtime, command := speechTestFixture(t, &ServiceRequest{ID: "device", Speech: &request}, func(context.Context, Request, ServiceResult) (Result, error) {
+					t.Error("unexpected continuation")
+					return Result{}, nil
+				}, hello)
+				command.Kind, command.RequestID, command.Action = "action", "start", "start"
+				if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				command.Kind = "complete"
+				if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
+					t.Fatalf("speech reached an unaware adapter: %+v", reply)
+				}
+			})
+		}
+	}
+}
+
+func TestSpeechCapabilitiesWithoutConfiguration(t *testing.T) {
+	request := &ServiceRequest{ID: "device", Speech: &speech.Request{Operation: speech.RecognitionStatus, Language: "en-US"}}
+	caps := &speech.Capabilities{Provider: "system", ProviderAvailable: true, Microphone: speech.Undetermined, Recognition: speech.Denied, Language: speech.Available, OnDevice: speech.Unknown, SupportedLanguages: []string{"en-US"}}
+	for _, renderer := range []string{"android", "uikit"} {
+		hello := speechHello(renderer)
+		delete(hello.Capabilities, CapabilitySpeechRecognition)
+		delete(hello.Operations, CapabilitySpeechRecognition)
+		var got *speech.Capabilities
+		runtime, command := speechTestFixture(t, request, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
+			got = result.SpeechCapabilities
+			return Result{}, nil
+		}, hello)
+		shown := admitService(t, runtime, command)
+		command.Kind, command.RequestID, command.ServiceID = "service-result", "status", shown.ServiceID
+		command.ServiceResult = &ServiceResult{Status: EffectCompleted, SpeechCapabilities: caps}
+		if reply := serviceCommand(t, t.Context(), runtime, command); reply.Error != nil || !reflect.DeepEqual(got, caps) {
+			t.Fatalf("status: %+v, %+v", reply, got)
+		}
+	}
+	for _, bad := range []ServiceResult{{Status: EffectCompleted}, {Status: EffectFailed, SpeechCapabilities: caps}, {Status: EffectCompleted, SpeechCapabilities: caps, Transcript: "text"}} {
+		if request.accept(bad) == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	legacy := speech.Request{Operation: speech.Recognize}
+	if data, err := json.Marshal(legacy); err != nil || string(data) != `{"operation":"recognize"}` {
+		t.Fatalf("default changed: %s %v", data, err)
+	}
+	if (ServiceRequest{Speech: &legacy}).accept(ServiceResult{Status: EffectCompleted, Transcript: "hi", SpeechCapabilities: caps}) == nil {
+		t.Fatal("unrelated capabilities accepted")
 	}
 }
 

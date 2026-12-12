@@ -151,7 +151,7 @@ func runSpeech(ctx context.Context, request speech.Request, open func() (speechE
 	if err := request.Validate(); err != nil {
 		return err
 	}
-	if request.Operation != speech.Speak {
+	if request.Operation != speech.Speak || request.Policy == speech.RequireOnDevice {
 		return ErrSpeechUnavailable
 	}
 	if err := ctx.Err(); err != nil {

@@ -74,6 +74,60 @@ func TestDeviceSnapshotsAndSpeechSwiftContract(t *testing.T) {
 	}
 }
 
+func TestSpeechPolicyUIKit(t *testing.T) {
+	var snapshots []nativeui.ServiceResult
+	runUIKitCatalystCommandChecks(t, `
+import UIKit
+import Speech
+
+@main enum Checks {
+    static func main() throws {
+        let provider = GofastrSpeechProvider()
+        for local in [false, true] {
+            let buffer = GofastrSpeechProvider.recognitionRequest(onDevice: local)
+            precondition(buffer.requiresOnDeviceRecognition == local)
+        }
+        let unavailable = MobileSpeechRequest(operation: .speak, text: "private", language: "fr-CA", policy: .requireOnDevice)
+        precondition(!provider.supportsOnDevice(unavailable))
+        for local in [true, false] {
+            do {
+                try provider.start(unavailable, onDevice: local) { _ in preconditionFailure() }
+                preconditionFailure("sent text without a verified local voice")
+            } catch MobileServiceFailure.unsupported {}
+        }
+        let presenter = UIViewController()
+        let runner = GofastrServiceRunner(presenter: presenter, openRoute: { _ in false }, nativeServices: true, admittedAction: true)
+        for operation in ["recognition-status", "synthesis-status"] {
+            var result: String?
+            let json = #"{"id":"check","speech":{"operation":"\#(operation)","language":"fr-CA"}}"#
+            runner.perform(requestJSON: json) { result = $0 }
+            let end = Date().addingTimeInterval(10)
+            while result == nil && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            precondition(presenter.presentedViewController == nil)
+            FileHandle.standardOutput.write(Data((result! + "\n").utf8))
+            _ = readLine()
+        }
+    }
+}`, func(line string) (string, error) {
+		var result nativeui.ServiceResult
+		if err := json.Unmarshal([]byte(line), &result); err != nil {
+			return "", err
+		}
+		snapshots = append(snapshots, result)
+		return "ok", nil
+	})
+	if len(snapshots) != 2 {
+		t.Fatalf("missing snapshots: %+v", snapshots)
+	}
+	for index, op := range []speech.Operation{speech.RecognitionStatus, speech.SynthesisStatus} {
+		result := snapshots[index]
+		request := speech.Request{Operation: op, Language: "fr-CA"}
+		if err := request.AcceptCapabilities(result.SpeechCapabilities); err != nil || result.Status != nativeui.EffectCompleted || result.SpeechCapabilities.Configured != (op == speech.SynthesisStatus) {
+			t.Fatalf("%s: %+v %+v %v", op, result, result.SpeechCapabilities, err)
+		}
+	}
+}
+
 const deviceSpeechChecks = `
 import Foundation
 
@@ -84,6 +138,9 @@ final class SpeechProvider: MobileSpeechProviding {
     var pending: ((MobileSpeechAuthorization) -> Void)?
     var event: ((MobileSpeechEvent) -> Void)?
     var startCount = 0
+    var localAvailable = false
+    var routes: [Bool] = []
+    var probes = 0
     var endCount = 0
     var stopCount = 0
 
@@ -101,7 +158,9 @@ final class SpeechProvider: MobileSpeechProviding {
         pending = nil
         callback?(authorization)
     }
-    func start(_ request: MobileSpeechRequest, event: @escaping (MobileSpeechEvent) -> Void) throws {
+    func supportsOnDevice(_ request: MobileSpeechRequest) -> Bool { probes += 1; return localAvailable }
+    func start(_ request: MobileSpeechRequest, onDevice: Bool, event: @escaping (MobileSpeechEvent) -> Void) throws {
+        routes.append(onDevice)
         startCount += 1
         self.event = event
     }
@@ -163,6 +222,30 @@ final class Operation {
 
         let dictate = roundTrip[3].speech!
         let speak = roundTrip[4].speech!
+        for original in [dictate, speak] {
+            for policy: MobileSpeechRequest.Policy? in [nil, .default, .preferOnDevice, .requireOnDevice] {
+                for local in [false, true] {
+                    var request = original
+                    request.policy = policy
+                    let operation = Operation(try decoder.decode(MobileSpeechRequest.self, from: JSONEncoder().encode(request)))
+                    operation.provider.localAvailable = local
+                    operation.provider.mic = .granted
+                    operation.provider.speech = .granted
+                    operation.session.begin()
+                    let optedIn = policy == .requireOnDevice || policy == .preferOnDevice
+                    precondition(operation.provider.probes == (optedIn ? 1 : 0))
+                    if policy == .requireOnDevice && !local {
+                        operation.expect("unsupported")
+                        precondition(operation.provider.routes.isEmpty)
+                    } else {
+                        precondition(operation.provider.routes == [optedIn && local])
+                        operation.provider.event?(.unsupported)
+                        operation.expect("unsupported")
+                        precondition(operation.provider.routes.count == 1)
+                    }
+                }
+            }
+        }
         let probed = Operation(dictate)
         for (mic, recognition, expected) in [(nil, nil, "unavailable"), ("mic", " ", "unavailable"), (nil, "recognize", "unavailable"), ("mic", "recognize", "available")] {
             let caps = MobileSpeechCapabilities(microphonePurpose: mic, recognitionPurpose: recognition).facts

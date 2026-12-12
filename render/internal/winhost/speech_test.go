@@ -105,6 +105,7 @@ func TestRunSpeechRejectsInvalidRequestsBeforeOpeningEngine(t *testing.T) {
 		{Operation: speech.Speak, Text: "Hello", Language: "en-"},
 		{Operation: speech.Speak, Text: "Hello", Language: strings.Repeat("a", 65)},
 		{Operation: speech.Recognize},
+		{Operation: speech.Speak, Text: "private", Policy: speech.RequireOnDevice},
 	} {
 		if err := runSpeech(context.Background(), req, open); err == nil {
 			t.Errorf("accepted invalid or unsupported request: %+v", req)

@@ -135,6 +135,8 @@ type ServiceResult struct {
 	MediaControls *MediaControlsPublication `json:"-"`
 	// MediaControlsID is the renderer's opaque session identifier.
 	MediaControlsID string `json:"mediaControlsId,omitempty"`
+
+	SpeechCapabilities *speech.Capabilities `json:"speechCapabilities,omitempty"`
 }
 
 // ServiceRespond receives every validated outcome, including cancellation.
@@ -350,6 +352,9 @@ func (request ServiceRequest) capability() Capability {
 	case request.IAP != nil:
 		return CapabilityIAP
 	case request.Speech != nil:
+		if request.Speech.IsStatus() {
+			return CapabilitySpeechPolicy
+		}
 		if request.Speech.Operation == speech.Speak {
 			return CapabilityTextToSpeech
 		}
@@ -407,6 +412,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if request.AppSettings != nil && outcome.Permission != "" {
 		return errors.New("nativeui: opening app settings cannot report a permission state")
+	}
+	if outcome.SpeechCapabilities != nil && (request.Speech == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unrelated or unsuccessful speech capabilities")
 	}
 	if outcome.Transcript != "" && (request.Speech == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only successful speech recognition may return a transcript")
@@ -658,6 +666,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 			return request.Audio.Accept(*outcome.File, outcome.DurationMillis)
 		}
 		if request.Speech != nil {
+			if err := request.Speech.AcceptCapabilities(outcome.SpeechCapabilities); err != nil {
+				return err
+			}
 			if err := request.Speech.Accept(outcome.Transcript); err != nil {
 				return err
 			}

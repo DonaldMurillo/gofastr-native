@@ -24,7 +24,7 @@ func (c *Controller) speakText(s *session, id string, request speech.Request, an
 		answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "Speech recognition is unavailable in this window."}, false)
 		return
 	}
-	if c.services.SpeakText == nil {
+	if request.Policy == speech.RequireOnDevice || c.services.SpeakText == nil {
 		answer(nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "Text-to-speech is unavailable in this window."}, false)
 		return
 	}

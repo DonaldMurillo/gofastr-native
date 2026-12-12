@@ -534,7 +534,7 @@ func TestSpeechServiceRejectsUnexpectedContent(t *testing.T) {
 	}
 }
 
-func TestSpeechServiceIsNotAdmittedOutsideAndroid(t *testing.T) {
+func TestSpeechServiceRefusesWebViewAndUnconfiguredUIKit(t *testing.T) {
 	for _, renderer := range []string{"uikit", "webview"} {
 		t.Run(renderer, func(t *testing.T) {
 			definition := &ServiceRequest{ID: "device", Speech: &speech.Request{Operation: speech.Recognize}}
