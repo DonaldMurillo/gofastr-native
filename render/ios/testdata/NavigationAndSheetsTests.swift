@@ -111,11 +111,14 @@ final class NavigationAndSheetsTests: XCTestCase {
     }
 
     func testResumeDuringAnimatedPopRestoresDraftLeaveControl() async throws {
-        try await checkDraftLeaveAfterResume(pending: false, unknown: false, duringPop: true)
+        for (pending, unknown) in [(false, false), (true, false), (false, true)] {
+            try await checkDraftLeaveAfterResume(pending: pending, unknown: unknown, duringPop: true)
+        }
     }
 
     private func checkDraftLeaveAfterResume(pending: Bool, unknown: Bool, duringPop: Bool = false) async throws {
         let root = #"{"version":1,"screen":{"route":"/","title":"Notes"}}"#
+        var preparingNavigation = duringPop
         let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
             render: { _, _ in root }, dispatch: { _, _, _ in preconditionFailure() },
             command: { encoded in
@@ -128,10 +131,12 @@ final class NavigationAndSheetsTests: XCTestCase {
                 }
                 XCTAssertEqual((command["values"] as? [String: String])?["body"], "Draft")
                 let revision = try XCTUnwrap(command["revision"] as? Int)
+                defer { preparingNavigation = false }
                 return #"""
                     {"version":1,"revision":\#(revision),
                      "editor":{"values":{"body":"Draft"},"baseline":{"body":"Original"},"dirty":true,
-                     "pending":\#(pending),"unknown":\#(unknown),"restored":false,"draftStored":true,
+                     "pending":\#(!preparingNavigation && pending),"unknown":\#(!preparingNavigation && unknown),
+                     "restored":false,"draftStored":true,
                      "canLeave":false,"canNavigate":false}}
                     """#
             })
