@@ -534,15 +534,21 @@ private final class ReadBackend {
     private let lock = NSLock()
     private(set) var release = DispatchSemaphore(value: 0)
     private var started = false
+    private var openedRow = false
     private var closed: [String] = []
 
     var isReading: Bool { lock.withLock { started } }
+    var didOpenRow: Bool { lock.withLock { openedRow } }
     var retired: [String] { lock.withLock { closed } }
 
     func command(_ wire: String) throws -> String {
         let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
         switch request["kind"] as? String {
         case "open":
+            if request["route"] as? String == "/item/128" {
+                lock.withLock { openedRow = true }
+                return #"{"version":1,"instance":"row","screen":{"route":"/item/128","title":"Last row","text":"Details"}}"#
+            }
             lock.withLock { started = true }
             precondition(release.wait(timeout: .now() + 10) == .success)
             return #"{"version":1,"instance":"refresh","screen":{"route":"/list","title":"New content","text":"Details"}}"#
@@ -583,7 +589,7 @@ enum GridOwnershipChecks {
         func listReply(_ layout: [String: Any], rows: Int) throws -> MobileReply {
             var list = layout
             list["rows"] = (0..<rows).map { index in
-                ["id": "item-\(index)", "title": "Item \(index)", "destination": ""]
+                ["id": "item-\(index)", "title": "Item \(index)", "destination": "/item/\(index)"]
             }
             return try JSONDecoder().decode(MobileReply.self, from: JSONSerialization.data(withJSONObject: [
                 "version": 1,
@@ -591,7 +597,10 @@ enum GridOwnershipChecks {
                 "screen": ["route": "/list", "title": "Items", "list": list],
             ]))
         }
-        let gridReply = try listReply(["grid": ["columns": 3]], rows: 3)
+        let gridReply = try listReply([
+            "grid": ["columns": 3],
+            "selection": ["key": "selected", "selected": ["item-0"]],
+        ], rows: 3)
         let flatReply = try listReply([:], rows: 129)
         let listBackend = ReadBackend()
         let listHost = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/list" },
@@ -603,6 +612,10 @@ enum GridOwnershipChecks {
         listController.applyRefreshedList(flatReply.screen!, list: flatReply.screen!.list!, values: [:])
         let table = listController.view.subviews.compactMap { $0 as? UITableView }.first!
         precondition(table.numberOfRows(inSection: 0) == 129, "Grid-to-list refresh must display all 129 rows")
+        listController.tableView(table, didSelectRowAt: IndexPath(row: 128, section: 0))
+        wait("A flat row tap must open its destination after grid selection disappears") {
+            listBackend.didOpenRow && !listController.navigationBlocked
+        }
         precondition(!listController.view.subviews.contains { $0 is MobileCollectionGridView })
         listController.applyRefreshedList(gridReply.screen!, list: gridReply.screen!.list!, values: [:])
         precondition(table.superview == nil, "List-to-grid refresh must unmount the old table")

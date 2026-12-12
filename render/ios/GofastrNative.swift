@@ -1324,11 +1324,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String]) {
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
+        let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         screen = model
         listNeedsRefresh = false
         renderedMutationRevision = host.mutationRevision
         listQuery = list.refreshedValues(values, authoritative: model.values)
+        if selectionBindingChanged {
+            selection = MobileListSelectionState(list.selection)
+        }
         selection.reconcile(list.rows)
+        if selectionBindingChanged {
+            selectionMode = !selection.selected.isEmpty
+        }
         applyChrome()
         if layoutChanged {
             search?.searchResultsUpdater = nil
