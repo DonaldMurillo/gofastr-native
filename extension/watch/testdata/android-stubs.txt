@@ -1,0 +1,131 @@
+Minimal Android and JSON stand-ins for exercising the watch adapter on a JVM.
+The SDK compilation test checks the real Android signatures.
+--- android/app/Activity.java
+package android.app;
+
+public class Activity extends android.content.Context {
+    private final Application application = new Application();
+    public Application getApplication() { return application; }
+}
+--- android/app/Application.java
+package android.app;
+
+import android.os.Bundle;
+
+public class Application extends android.content.Context {
+    public void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {}
+    public void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {}
+
+    public interface ActivityLifecycleCallbacks {
+        void onActivityCreated(Activity activity, Bundle state);
+        void onActivityStarted(Activity activity);
+        void onActivityResumed(Activity activity);
+        void onActivityPaused(Activity activity);
+        void onActivityStopped(Activity activity);
+        void onActivitySaveInstanceState(Activity activity, Bundle state);
+        void onActivityDestroyed(Activity activity);
+    }
+}
+--- android/companion/CompanionDeviceManager.java
+package android.companion;
+
+import java.util.List;
+
+public class CompanionDeviceManager {
+    public List<String> getAssociations() { return List.of("02:00:00:00:00:01"); }
+    public List<AssociationInfo> getMyAssociations() { return List.of(new AssociationInfo()); }
+}
+--- android/companion/AssociationInfo.java
+package android.companion;
+
+public class AssociationInfo {
+    public String getDeviceProfile() { return "android.app.role.COMPANION_DEVICE_APP_STREAMING"; }
+}
+--- android/content/Context.java
+package android.content;
+
+import android.companion.CompanionDeviceManager;
+import android.content.pm.PackageManager;
+
+public class Context {
+    public static final int MODE_PRIVATE = 0;
+    public Context getApplicationContext() { return this; }
+    public PackageManager getPackageManager() { return new PackageManager(); }
+    public <T> T getSystemService(Class<T> serviceClass) {
+        return serviceClass.cast(new CompanionDeviceManager());
+    }
+    public SharedPreferences getSharedPreferences(String name, int mode) {
+        return (key, fallback) -> fallback;
+    }
+}
+--- android/content/SharedPreferences.java
+package android.content;
+
+public interface SharedPreferences {
+    String getString(String key, String fallback);
+    default Editor edit() { throw new AssertionError("Unexpected preference write"); }
+
+    interface Editor {
+        Editor putString(String key, String value);
+        boolean commit();
+    }
+}
+--- android/content/pm/PackageManager.java
+package android.content.pm;
+
+public class PackageManager {
+    public static final String FEATURE_COMPANION_DEVICE_SETUP = "android.software.companion_device_setup";
+    public boolean hasSystemFeature(String name) { return FEATURE_COMPANION_DEVICE_SETUP.equals(name); }
+}
+--- android/os/Build.java
+package android.os;
+
+public class Build {
+    public static class VERSION {
+        public static int SDK_INT;
+    }
+}
+--- android/os/Bundle.java
+package android.os;
+
+public class Bundle {}
+--- android/view/View.java
+package android.view;
+
+public class View {}
+--- org/json/JSONException.java
+package org.json;
+
+public class JSONException extends Exception {}
+--- org/json/JSONObject.java
+package org.json;
+
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+public class JSONObject {
+    private final Map<String, Object> values = new LinkedHashMap<>();
+    public JSONObject put(String key, Object value) throws JSONException { values.put(key, value); return this; }
+    public Object opt(String key) { return values.get(key); }
+    public boolean has(String key) { return values.containsKey(key); }
+    public boolean isNull(String key) { return opt(key) == null; }
+    public String optString(String key, String fallback) {
+        Object value = opt(key);
+        return value == null ? fallback : value.toString();
+    }
+    public JSONObject optJSONObject(String key) {
+        Object value = opt(key);
+        return value instanceof JSONObject ? (JSONObject) value : null;
+    }
+    public Iterator<String> keys() { return values.keySet().iterator(); }
+}
+--- dev/gofastr/nativeui/ExtensionHost.java
+package dev.gofastr.nativeui;
+
+public interface ExtensionHost {
+    android.app.Activity activity();
+    void post(Runnable work);
+    void postDelayed(Runnable work, long delayMillis);
+    void removeCallbacks(Runnable work);
+}

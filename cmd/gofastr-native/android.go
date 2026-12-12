@@ -177,6 +177,13 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		if err != nil {
 			return "", err
 		}
+		a.healthRationaleJava, err = configureAndroidHealthRationale(a)
+		if err != nil {
+			return "", err
+		}
+		if len(a.healthRationaleJava) > 0 && !r.dryRun && sdk.api < 34 {
+			return "", errors.New("Health Connect requires an Android SDK platform API 34 or newer")
+		}
 	} else {
 		a.WebViewFeatures, err = discoverWebViewFeatures(r, a.PkgPath)
 		if err != nil {
@@ -344,6 +351,12 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if !r.dryRun {
 		if classFiles, err = listFiles(classes, ".class"); err != nil {
 			return "", err
+		}
+		if class := a.AndroidHealthRationaleClass(); class != "" {
+			path := filepath.Join(classes, filepath.FromSlash(strings.ReplaceAll(class, ".", "/")+".class"))
+			if !slices.Contains(classFiles, path) {
+				return "", fmt.Errorf("--android-health-rationale must define %s", class)
+			}
 		}
 	}
 	dex := filepath.Join(work, "android", "dex")
