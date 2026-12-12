@@ -80,11 +80,11 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		{ID: "table", Title: "Sortable table", Subtitle: "Sort stock counts or open a row to edit its note", Destination: "/gallery/table"},
 	}, platformControlRows()...)
 	routes := []nativeui.Route{
-		tabRoot(Root, "controls", "Controls", "Each row opens one demo. A demo that needs a capability says so and refuses to open where the renderer lacks it.", append(controls,
+		tabRoot(Root, "controls", "Controls", append(controls,
 			nativeui.Row{ID: "document", Title: "Document form", Subtitle: "Document style with a details section", Icon: nativeui.IconFile, Destination: "/gallery/document"},
 			nativeui.Row{ID: "progress", Title: "Progress indicator", Destination: "/gallery/progress"},
 			nativeui.Row{ID: "draft", Title: "Drafts", Subtitle: "Local recovery and the leave prompt", Destination: "/gallery/draft"},
-			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "What happens when a save's outcome is lost", Destination: "/gallery/unknown"},
+			nativeui.Row{ID: "unknown", Title: "Simulated unknown save", Subtitle: "Lost confirmation and reset", Destination: "/gallery/unknown"},
 			nativeui.Row{ID: "rich-text", Title: "Rich text", Subtitle: "Read a notice with bold emphasis", Destination: "/gallery/rich-text"},
 			nativeui.Row{ID: "secure-text", Title: "Secure text field", Subtitle: "Masked input omitted from drafts", Destination: "/gallery/secure-text"},
 		), called),
@@ -99,14 +99,14 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		draftRoute(called),
 		unknownRoute(called),
 		richTextRoute(demo, called),
-		tabRoot("/lists", "lists", "Lists", "Search, filter, select, and reorder rows.", []nativeui.Row{
+		tabRoot("/lists", "lists", "Lists", []nativeui.Row{
 			{ID: "browse", Title: "Search, filter and page", Subtitle: "60 generated rows", Destination: "/lists/browse"},
 			{ID: "grid", Title: "Grid", Subtitle: "Select items and reverse their order", Destination: "/lists/grid"},
 			{ID: "actions", Title: "Row actions", Subtitle: "Leading and trailing swipe actions", Destination: "/lists/actions"},
 			{ID: "select", Title: "Selection", Subtitle: "Pick up to three rows", Destination: "/lists/select"},
 			{ID: "empty", Title: "Empty list", Destination: "/lists/empty"},
 			{ID: "live", Title: "Live list", Subtitle: "Refreshes when Go data changes", Destination: "/lists/live"},
-			{ID: "reorder", Title: "Reorder a list", Subtitle: "Move rows up or down with the keyboard", Destination: "/lists/reorder"},
+			{ID: "reorder", Title: "Reorder a list", Subtitle: "Move steps up or down", Destination: "/lists/reorder"},
 			{ID: "sections", Title: "Sectioned list", Subtitle: "Select tasks across sections", Destination: "/lists/sections"},
 		}, called),
 		browseRoute(called),
@@ -127,11 +127,11 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		}},
 		liveRoute(demo, called),
 		sectionedRoute(called),
-		tabRoot("/feedback", "feedback", "Feedback", "Presentations, effects, text and images.", feedbackRows(), called),
+		tabRoot("/feedback", "feedback", "Feedback", feedbackRows(), called),
 		presentRoute(called),
 		{Path: "/feedback/effects", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			called("/feedback/effects screen")
-			return nativeui.Screen{Title: "Effects", Prompt: "Each effect has its own screen, so a fallback or refusal shows per effect.", List: &nativeui.List{Rows: []nativeui.Row{
+			return nativeui.Screen{Title: "Effects", List: &nativeui.List{Rows: []nativeui.Row{
 				{ID: "haptic", Title: "Haptic", Destination: "/feedback/effects/haptic"},
 				{ID: "announcement", Title: "Announcement", Destination: "/feedback/effects/announcement"},
 				{ID: "share", Title: "Share text", Destination: "/feedback/effects/share"},
@@ -148,8 +148,8 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			called("/feedback/images screen")
 			return nativeui.Screen{Title: "Images", Text: "Go draws both previews at startup with image/png. nativeui.NewImage re-encodes them without metadata.", Images: images}, nil
 		}},
-		tabRoot("/device", "device", "Device", "Device contracts. The capability matrix shows what this renderer advertised.", []nativeui.Row{
-			{ID: "capabilities", Title: "Capability matrix", Destination: "/device/capabilities"},
+		tabRoot("/device", "device", "Device", []nativeui.Row{
+			{ID: "capabilities", Title: "Capability matrix", Subtitle: "Renderer support by feature", Destination: "/device/capabilities"},
 			{ID: "files", Title: "Files", Subtitle: "Export and import", Icon: nativeui.IconFile, Destination: "/device/files"},
 			{ID: "document-scan", Title: "Scan document", Subtitle: "Camera pages in one PDF", Icon: nativeui.IconFile, Destination: "/device/document-scan"},
 			{ID: "ocr", Title: "Text recognition", Destination: "/device/ocr"},
@@ -161,10 +161,11 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			{ID: "protected", Title: "Protected screen", Destination: "/device/protected"},
 			{ID: "more", Title: "More device features", Destination: "/device/more"},
 		}, called),
-		{Path: "/device/capabilities", Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
-			called("/device/capabilities screen")
-			return nativeui.Screen{Title: "Capability matrix", Text: Matrix(ctx)}, nil
+		{Path: matrixPath, Screen: func(ctx context.Context, request nativeui.Request) (nativeui.Screen, error) {
+			called(matrixPath + " screen")
+			return matrixScreen(ctx, request.Values["q"]), nil
 		}},
+		{Path: matrixPath + "/{id}", Screen: matrixDetail},
 		filesRoute(called),
 		documentScanRoute(called),
 		brightnessRoute(),
@@ -259,10 +260,10 @@ var tabs = []nativeui.Tab{
 	{ID: "device", Label: "Device", Route: "/device", Icon: nativeui.IconSettings},
 }
 
-func tabRoot(path, id, title, prompt string, rows []nativeui.Row, called func(string)) nativeui.Route {
+func tabRoot(path, id, title string, rows []nativeui.Row, called func(string)) nativeui.Route {
 	return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called(path + " screen")
-		screen := nativeui.Screen{Title: title, LargeTitle: true, Prompt: prompt, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}
+		screen := nativeui.Screen{Title: title, LargeTitle: true, Tabs: tabs, ActiveTab: id, List: &nativeui.List{Rows: rows}}
 		if path == Root {
 			screen.Actions = []nativeui.Action{{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}}
 		}
@@ -280,7 +281,7 @@ func fieldsRoute(demo *state, called func(string)) nativeui.Route {
 		demo.mu.Lock()
 		saved := demo.saved
 		demo.mu.Unlock()
-		return nativeui.Screen{Title: "Form fields", Prompt: "Needs editor/v1. Validate checks the required name. Save commits to memory only.", Requires: editor(),
+		return nativeui.Screen{Title: "Form fields", Requires: editor(),
 			Actions: []nativeui.Action{{ID: "validate", Label: "Validate"}, {ID: "save", Label: "Save", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Status: "Saved values last until the gallery stops.", Fields: []nativeui.Field{
 				{Key: "name", Label: "Name", Placeholder: "Required", Kind: "text", Style: "title", Required: true, Value: saved["name"]},
@@ -325,7 +326,7 @@ func numberRoute(demo *state, called func(string)) nativeui.Route {
 		demo.mu.Lock()
 		offset := demo.offset
 		demo.mu.Unlock()
-		return nativeui.Screen{Title: "Number field", Prompt: "Enter an offset from -10.5 to 10.5 mm. Leave it blank for no offset.", Requires: editor(),
+		return nativeui.Screen{Title: "Number field", Prompt: "Optional offset, -10.5 to 10.5 mm", Requires: editor(),
 			Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Fields: []nativeui.Field{
 				{Key: "offset", Label: "Offset (mm)", Kind: "number", Value: offset, Number: &nativeui.NumberRange{Min: -10.5, Max: 10.5}},
@@ -373,7 +374,7 @@ func secureTextRoute(called func(string)) nativeui.Route {
 	const route = "/gallery/secure-text"
 	return nativeui.Route{Path: route, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called(route + " screen")
-		return nativeui.Screen{Title: "Secure text field", Prompt: "Type blue kite to try the masked field. A draft keeps only the note.", Requires: editor(),
+		return nativeui.Screen{Title: "Secure text field", Prompt: "Enter \"blue kite\".", Requires: editor(),
 			Actions: []nativeui.Action{{ID: "submit", Label: "Submit", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Fields: []nativeui.Field{
 				{Key: "sample", Label: "Sample text", Kind: nativeui.FieldSecureText, Required: true},
@@ -397,7 +398,7 @@ func sliderRoute(demo *state, called func(string)) nativeui.Route {
 		demo.mu.Lock()
 		gain := demo.gain
 		demo.mu.Unlock()
-		return nativeui.Screen{Title: "Slider", Prompt: "Adjust gain from -12 to 12 dB in 3 dB steps.", Requires: editor(),
+		return nativeui.Screen{Title: "Slider", Prompt: "-12 to 12 dB in 3 dB steps", Requires: editor(),
 			Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Fields: []nativeui.Field{
 				{Key: "gain", Label: "Gain (dB)", Kind: "slider", Value: strconv.Itoa(gain), Slider: &gainRange},
@@ -423,7 +424,7 @@ func documentRoute(demo *state, called func(string)) nativeui.Route {
 		demo.mu.Lock()
 		title, body := demo.saved["doc-title"], demo.saved["doc-body"]
 		demo.mu.Unlock()
-		return nativeui.Screen{Title: "Document form", Prompt: "Needs editor/v1. Document style puts the title and body first and the rest under a details section.", Requires: editor(),
+		return nativeui.Screen{Title: "Document form", Requires: editor(),
 			Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Style: "document", DetailsTitle: "Details", Fields: []nativeui.Field{
 				{Key: "doc-title", Label: "Title", Placeholder: "Title", Kind: "text", Style: "title", Value: title},
@@ -443,7 +444,7 @@ func documentRoute(demo *state, called func(string)) nativeui.Route {
 func draftRoute(called func(string)) nativeui.Route {
 	return nativeui.Route{Path: "/gallery/draft", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called("/gallery/draft screen")
-		return nativeui.Screen{Title: "Drafts", Prompt: "Needs editor/v1 and drafts/v1 (a fallback is allowed). Edit the draft, then leave the form to see the draft choices.",
+		return nativeui.Screen{Title: "Drafts",
 			Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityEditor}, {Capability: nativeui.CapabilityDrafts, AllowFallback: true}},
 			Actions:  []nativeui.Action{{ID: "finish", Label: "Finish", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Draft: &nativeui.Draft{Key: "gallery-draft", Changed: "Draft saved on this device.", Restored: "Restored your local draft.", BackLabel: "Back",
@@ -455,18 +456,38 @@ func draftRoute(called func(string)) nativeui.Route {
 	}}}
 }
 
-// ErrSimulatedLoss is the plain error the unknown-save demo returns.
+// ErrSimulatedLoss was returned by the original unknown-save demo.
+//
+// Deprecated: The demo now presents a reset choice without failing a real commit.
 var ErrSimulatedLoss = errors.New("gallery: simulated lost response")
 
 func unknownRoute(called func(string)) nativeui.Route {
-	return nativeui.Route{Path: "/gallery/unknown", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-		called("/gallery/unknown screen")
-		return nativeui.Screen{Title: "Simulated unknown save", Prompt: "Needs editor/v1. This demo writes nothing. Save returns a plain Go error, so the runtime cannot tell whether a write happened. It reports the outcome as unknown and refuses a retry until you reopen the screen.",
-			Requires: editor(), Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
-			Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "text", Label: "Text", Placeholder: "Anything", Kind: "text", Value: "Example"}}}}, nil
+	const path = "/gallery/unknown"
+	return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+		called(path + " screen")
+		return nativeui.Screen{Title: "Simulated unknown save",
+			Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityEditor}, {Capability: nativeui.CapabilityPresentation}, {Capability: nativeui.CapabilityNavigation}},
+			Actions:  []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
+			Form: &nativeui.Form{Status: "Save simulates a lost confirmation. Nothing is written.",
+				Fields: []nativeui.Field{{Key: "text", Label: "Text", Placeholder: "Anything", Kind: "text", Value: "Example"}}}}, nil
 	}, Actions: map[string]nativeui.Handle{"save": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-		called("/gallery/unknown save")
-		return nativeui.Result{}, ErrSimulatedLoss
+		called(path + " save")
+		// A real unknown commit blocks navigation and cannot be reset. Keep
+		// this simulation locked by the presentation until the explicit reset.
+		return nativeui.Result{Presentation: &nativeui.Presentation{
+			ID: "loss", Kind: nativeui.PresentationAlert, Title: "The save outcome is unknown",
+			Message: "A second save could create a duplicate. Reset this simulation to continue.",
+			Choices: []nativeui.PresentationChoice{{ID: "reset", Label: "Reset demo"}},
+		}}, nil
+	}}, Presentations: map[string]nativeui.Respond{"loss": func(context.Context, nativeui.Request, nativeui.PresentationResult) (nativeui.Result, error) {
+		called(path + " reset")
+		// Reopening from Controls gives the next attempt a fresh set of action receipts.
+		// Clear the demo draft so returning to Controls does not trigger an unsaved-changes prompt.
+		return nativeui.Result{
+			ClearDraft:   true,
+			Navigation:   &nativeui.Navigation{Kind: "pop", Route: Root},
+			Announcement: "Demo reset. Nothing was saved.",
+		}, nil
 	}}}
 }
 
@@ -481,7 +502,7 @@ func progressRoute(demo *state, called func(string)) nativeui.Route {
 		demo.mu.Lock()
 		value := demo.progress
 		demo.mu.Unlock()
-		return nativeui.Screen{Title: "Progress indicator", Prompt: "Advance through a simulated file copy.",
+		return nativeui.Screen{Title: "Progress indicator",
 			Progress: &nativeui.Progress{Label: "Files copied", Value: value, Max: total},
 			Actions:  []nativeui.Action{{ID: "advance", Label: "Advance", Primary: true}}}, nil
 	}, Actions: map[string]nativeui.Handle{"advance": func(context.Context, nativeui.Request) (nativeui.Result, error) {
@@ -553,7 +574,7 @@ func rowActionsRoute(called func(string)) nativeui.Route {
 				LeadingActions:  []nativeui.RowAction{{ID: "flag", Label: "Flag", FullSwipe: true}},
 				TrailingActions: []nativeui.RowAction{{ID: "remove", Label: "Remove", Role: "destructive"}}})
 		}
-		return nativeui.Screen{Title: "Row actions", Prompt: "Swipe right for Flag (full swipe allowed). Swipe left for Remove, which needs a tap because it is destructive. Both only announce.", List: &nativeui.List{Rows: rows}}, nil
+		return nativeui.Screen{Title: "Row actions", Prompt: "Swipe to flag or remove.", List: &nativeui.List{Rows: rows}}, nil
 	}, Actions: map[string]nativeui.Handle{"flag": announce("flag", "Flagged row"), "remove": announce("remove", "Would remove row")}}
 }
 
@@ -567,7 +588,7 @@ func selectRoute(called func(string)) nativeui.Route {
 	}
 	return nativeui.Route{Path: "/lists/select", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called("/lists/select screen")
-		return nativeui.Screen{Title: "Selection", Prompt: "Select up to three rows, then Count.", Actions: []nativeui.Action{{ID: "count", Label: "Count", Primary: true}},
+		return nativeui.Screen{Title: "Selection", Prompt: "Select up to three rows.", Actions: []nativeui.Action{{ID: "count", Label: "Count", Primary: true}},
 			List: &nativeui.List{Selection: &nativeui.Selection{Key: "selected", Selected: []string{}, Maximum: 3}, Rows: rows}}, nil
 	}, Actions: map[string]nativeui.Handle{"count": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 		called("/lists/select count")
@@ -599,12 +620,12 @@ func gridRoute(called func(string)) nativeui.Route {
 		}
 		mu.Unlock()
 		list := &nativeui.List{Selection: &nativeui.Selection{Key: "selected", Maximum: 3}, Rows: rows}
-		title, prompt := "Fruit list", "Select up to three items."
+		title := "Fruit list"
 		if contract, ok := nativeui.RendererContract(ctx); ok && contract.Capabilities[nativeui.CapabilityGrid] == nativeui.SupportAvailable {
 			list.Grid = &nativeui.GridLayout{Columns: 4}
-			title, prompt = "Fruit grid", "Select up to three items. Use the arrow keys to move between tiles."
+			title = "Fruit grid"
 		}
-		return nativeui.Screen{Title: title, Prompt: prompt, List: list,
+		return nativeui.Screen{Title: title, Prompt: "Select up to three items.", List: list,
 			Actions: []nativeui.Action{{ID: "reverse", Label: "Reverse order", Primary: true}}}, nil
 	}, Actions: map[string]nativeui.Handle{"reverse": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 		called(route + " reverse")
@@ -624,7 +645,7 @@ func liveRoute(demo *state, called func(string)) nativeui.Route {
 	return nativeui.Route{Path: "/lists/live", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called("/lists/live screen")
 		current := version()
-		return nativeui.Screen{Title: "Live list", Prompt: "Needs live/v1. Add bumps an in-memory version; open screens refresh through Watch.", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityLive}},
+		return nativeui.Screen{Title: "Live list", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityLive}},
 			Live: &nativeui.Live{Version: current}, Actions: []nativeui.Action{{ID: "bump", Label: "Add", Primary: true}},
 			List: &nativeui.List{Footer: "Data version " + current, Rows: liveRows(current)}}, nil
 	}, Actions: map[string]nativeui.Handle{"bump": func(context.Context, nativeui.Request) (nativeui.Result, error) {
@@ -706,7 +727,7 @@ func presentRoute(called func(string)) nativeui.Route {
 		if !ok {
 			return nativeui.Screen{}, &nativeui.ActionError{Code: "not_found", Message: "That presentation demo does not exist."}
 		}
-		return nativeui.Screen{Title: presentation.Title, Prompt: "Needs presentation/v1. Show opens it; the result is announced. Cancelling runs nothing.", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityPresentation}},
+		return nativeui.Screen{Title: presentation.Title, Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityPresentation}},
 			Actions: []nativeui.Action{{ID: "show", Label: "Show", Primary: true}}, Text: "Kind: " + string(presentation.Kind) + "."}, nil
 	}, Actions: map[string]nativeui.Handle{"show": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 		called("/feedback/present/{kind} show")
@@ -807,7 +828,7 @@ func filesRoute(called func(string)) nativeui.Route {
 				nativeui.Action{ID: "stream-import", Label: "Import large file"})
 			if contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable {
 				screen.FileDropAction = "stream-import"
-				screen.Prompt = "Drop one file up to 64 MiB onto this pane."
+				screen.Prompt = "Drop one file up to 64 MiB."
 			}
 		}
 		return screen, nil
@@ -948,7 +969,7 @@ func Matrix(ctx context.Context) string {
 	return lines.String()
 }
 
-// KnownCapabilities is every built-in capability in protocol order.
+// KnownCapabilities preserves the original set and order of the Matrix text report.
 var KnownCapabilities = []nativeui.Capability{nativeui.CapabilityNavigation, nativeui.CapabilitySecondaryWindows, nativeui.CapabilityEditor, nativeui.CapabilityNumberField, nativeui.CapabilityRichText, nativeui.CapabilitySecureTextField, nativeui.CapabilitySlider, nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder, nativeui.CapabilityGrid, nativeui.CapabilityTable, nativeui.CapabilityDrafts, nativeui.CapabilityShare,
 	nativeui.CapabilityHaptics, nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation, nativeui.CapabilityFiles,
 	nativeui.CapabilityPhotos, nativeui.CapabilityCamera, nativeui.CapabilityNotifications, nativeui.CapabilitySharing, nativeui.CapabilityBrowser, nativeui.CapabilityClipboard,

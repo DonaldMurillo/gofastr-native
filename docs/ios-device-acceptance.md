@@ -1,25 +1,47 @@
 # iPhone readiness and manual acceptance
 
-**Hardware acceptance: NOT RUN.** Simulator/browser results, source typechecking
-and mocked command tests do not satisfy this gate. Native Android remains
-deferred. This checklist supplements [extension tooling](extension-tooling.md),
-[compiled acquisition adapters](compiled-extensions.md) and
-[rendering extensions](rendering-extensions.md).
+**Development builds passed on a physical iPhone.** Gallery and Notes
+installed and launched. The [owner-operated acceptance matrix](#repeatable-owner-operated-acceptance-matrix)
+remains **NOT RUN** for both UIKit and WebView.
 
-## Observed baseline — November 5, 2026
+## Physical iPhone results — December 12, 2026
 
-The local read-only readiness command found selected Xcode **26.6** (17F113), the
-physical iPhoneOS **26.5** SDK, and Swift. CoreDevice knows an iPhone and an iPad,
-but both report `tunnelState=unavailable`, `developerModeStatus=disabled`, and
-`ddiServicesAvailable=false`. Zero devices qualify as usable; a cached paired
-entry is not a connected test device. No agent device control is available.
+The run used `main` at `4a6ae08d` (`v0.4.0`) with `GOWORK=off` for
+[#44](https://github.com/DonaldMurillo/gofastr-native/issues/44) and
+[#32](https://github.com/DonaldMurillo/gofastr-native/issues/32).
 
-No signed device `.app` was supplied to that run, so app signature/provisioning,
-purpose strings and scheme checks were **NOT CHECKED**, not passed. No install,
-launch, pairing, permission prompt, notification delivery, signing, provisioning,
-uninstall, data reset or user-data operation was performed. Generated library
-adapters are typechecked with the real renderer for physical arm64; this is not
-a full Go-bound, linked or signed physical-device product.
+- The iPhone 18 Pro Max ran iOS 27.2.1 (24B156). The paired phone
+  connected wirelessly through CoreDevice with Developer Mode enabled.
+- The Mac ran macOS 27.2.1 (26B131) with Xcode 27.2 (27B52) and the
+  iPhoneOS 27.2 SDK.
+- Xcode managed the wildcard development profile. Its 365-day validity
+  was consistent with a paid Apple Developer team.
+
+`doctor --platform ios-device` exited 1 without `--app` as expected.
+With the phone unlocked, `xcrun devicectl device info details --device <id>`
+opened the tunnel and made DDI services available. Doctor then exited 0
+with `--app` for each signed app.
+
+| Device build gate | Status | Evidence or reason |
+| --- | --- | --- |
+| `build --platform ios-device` on a Mac with a real development profile | PASS | Gallery and Notes both built and signed. |
+| `codesign --verify --deep --strict` and entitlement equality on the signed app | PASS | Both signatures verified. Each app's signed entitlements matched its generated entitlements. |
+| Ad hoc `--profile release` IPA installed on a registered iPhone | NOT RUN | No ad hoc provisioning profile was available. |
+| `run --platform ios-device` install, launch, and UNKNOWN-outcome handling | PASS | Both apps launched on the phone. A separate test simulated a missing JSON report and returned UNKNOWN. |
+| Share extension and widget through the app-group container on device | NOT RUN | No extension or app-group profiles were available. |
+| Keychain isolation between the app and an extension | NOT RUN | No extension or app-group profiles were available to test access to the app's private item. |
+| Free Apple ID Personal Team signing | NOT RUN | No Personal Team profile was available. |
+| Independent app launch with the phone unplugged and offline | NOT RUN | The Mac initiated all launches over wireless CoreDevice. |
+
+`run` installed and launched Gallery 1.0.0. Repeating the command with the
+same disposable bundle ID updated Gallery in place to 1.0.1 and launched
+the new version. Notes 1.0.0 also installed and launched. There were no
+matching crash logs for the three launches.
+
+| Tool invocation | Status | Evidence |
+| --- | --- | --- |
+| `codesign --generate-entitlement-der --timestamp=none` | PASS | Exit 0. |
+| `xcrun devicectl device install app --json-output` | PASS | Exit 0. The JSON report used schema version 5 with `info.outcome` set to `"success"` and a `result.installedApplications[]` array. |
 
 ## Read-only readiness gate
 
@@ -103,19 +125,10 @@ Do not use `run --platform ios-sim` as a physical-device install workflow.
 the owner's identity and profiles, and `run --platform ios-device --device <id>`
 installs and launches it. See [release builds](release.md#iphone---platform-ios-device).
 Doctor stays read-only, and no command resets, uninstalls or pairs a device.
-None of these paths has run on a Mac yet:
 
-| Device build gate | Status |
-| --- | --- |
-| `build --platform ios-device` on a Mac with a real development profile | NOT RUN |
-| `codesign --verify --deep --strict` and entitlement equality on the signed app | NOT RUN |
-| Ad hoc `--profile release` IPA installed on a registered iPhone | NOT RUN |
-| `run --platform ios-device` install, launch, and UNKNOWN-outcome handling | NOT RUN |
-| Share extension and widget through the app-group container on device | NOT RUN |
-| Keychain isolation: an extension cannot read the app's private item | NOT RUN |
-
-A dry run with synthetic profiles passes in the unit tests. It shows the
-planned commands and the profile checks, not a working device build.
+This checklist supplements [extension tooling](extension-tooling.md),
+[compiled acquisition adapters](compiled-extensions.md) and
+[rendering extensions](rendering-extensions.md).
 
 ## Repeatable owner-operated acceptance matrix
 
@@ -129,8 +142,17 @@ rather than resetting user state. Do not claim that a provider offered by the
 browser is native camera acceptance.
 
 For each case record PASS/FAIL/BLOCKED, screenshots or a tester observation,
-expected/actual result, and follow-up issue. These initial statuses apply to
-physical iPhone UIKit **and** physical iPhone WebView; neither has been run.
+expected/actual result, and follow-up issue.
+
+Hands-on testing raised UX issues
+[#301](https://github.com/DonaldMurillo/gofastr-native/issues/301),
+[#302](https://github.com/DonaldMurillo/gofastr-native/issues/302),
+[#303](https://github.com/DonaldMurillo/gofastr-native/issues/303),
+[#304](https://github.com/DonaldMurillo/gofastr-native/issues/304),
+[#305](https://github.com/DonaldMurillo/gofastr-native/issues/305),
+[#307](https://github.com/DonaldMurillo/gofastr-native/issues/307) and
+[#308](https://github.com/DonaldMurillo/gofastr-native/issues/308).
+All cases below remain **NOT RUN** on both physical iPhone renderers.
 
 | Case | Owner-operated steps and required outcome | UIKit | WebView |
 | --- | --- | --- | --- |
@@ -149,18 +171,14 @@ physical iPhone UIKit **and** physical iPhone WebView; neither has been run.
 | Restart/drafts | Create and edit disposable draft, navigate, background/foreground and relaunch normally after termination. Verify intended save/unsaved recovery, cursor/focus policy and attachment persistence; never erase user data to test recovery. | NOT RUN | NOT RUN |
 | Provider interruption | Switch app/lock device or cancel during chooser/read/recording as authorized. Verify bounded cancellation, accurate unavailable/error state, no stale callbacks updating a new screen and safe retry without mutation replay. | NOT RUN | NOT RUN |
 
-**Release acceptance remains BLOCKED** until a usable authorized physical iPhone,
-an appropriate existing signed/provisioned build, and recorded manual results
-exist. Automated fixture successes must never replace the NOT RUN statuses.
+**Release acceptance remains BLOCKED** pending the outstanding device
+checks and recorded manual results. Simulator runs, typechecking and
+mocked commands cannot establish hardware or accessibility acceptance.
 
-## Maintainer notes — November 5, 2026
+## Earlier readiness check — November 5, 2026
 
-- Scope: physical iOS readiness.
-- Trigger: CoreDevice lists cached devices that are not currently usable.
-- Approach: require connected/paired/enabled/DDI state and an allowlisted signed
-  device-test build; keep hardware behavior explicitly separate from readiness.
-- Evidence: the local doctor exits 1 with zero usable devices and no supplied app;
-  command-boundary tests reject ad-hoc signatures and unavailable devices.
-- Next time: rerun the read-only gate before planning physical work, retain
-  NOT RUN/BLOCKED rows until actually observed, and leave user data untouched.
-- Status: active.
+With Xcode 26.6 (17F113) and the iPhoneOS 26.5 SDK, doctor exited 1.
+CoreDevice listed an iPhone and an iPad, both with Developer Mode disabled,
+no tunnel and no DDI services. Neither device was usable. No signed app
+was supplied, so signature, provisioning, purpose string and scheme checks
+were **NOT RUN**.

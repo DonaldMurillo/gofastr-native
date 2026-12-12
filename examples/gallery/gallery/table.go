@@ -18,7 +18,7 @@ func tableRoute(demo *state, called func(string)) nativeui.Route {
 			demo.mu.Unlock()
 			return nativeui.Screen{
 				Title:   "Stock counts",
-				Prompt:  "Sort by item or count. Select a row and press Enter to open its note.",
+				Prompt:  "Sort by item or count.",
 				Actions: []nativeui.Action{{ID: "refresh", Label: "Refresh counts", Icon: nativeui.IconRefresh}},
 				Table: &nativeui.Table{
 					Columns: []nativeui.TableColumn{

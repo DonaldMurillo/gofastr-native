@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -268,12 +269,6 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 				command.Values["row"] = try.row
 			}
 			reply := s.send(command)
-			if pattern == "/gallery/unknown" {
-				if reply.Error == nil || reply.Error.Code != "unknown" {
-					t.Fatalf("unknown demo: %+v", reply)
-				}
-				continue
-			}
 			if reply.Error != nil {
 				t.Fatalf("%s %s: %+v", destination, try.id, reply.Error)
 			}
@@ -288,7 +283,7 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	}
 	for _, route := range app.Describe() {
 		for _, action := range route.Actions {
-			if !dispatched[route.Path+" "+action] && route.Path != "/gallery/unknown" {
+			if !dispatched[route.Path+" "+action] {
 				t.Errorf("action %s on %s was never dispatched", action, route.Path)
 			}
 		}
@@ -308,32 +303,116 @@ func TestValidationReturnsFieldKeys(t *testing.T) {
 	}
 }
 
-func TestUnknownSaveBlocksRetryAndCompleteIsReadOnly(t *testing.T) {
+func TestSimulatedUnknownSaveRequiresExplicitReset(t *testing.T) {
 	calls := &recorder{}
 	app, _ := newApp(calls.record)
 	s := connect(t, app, "uikit", everything())
 	opened := s.send(nativeui.Command{Kind: "open", Route: "/gallery/unknown"})
-	command := nativeui.Command{Kind: "action", Instance: opened.Instance, Revision: 1, RequestID: "first", Action: "save", Values: map[string]string{"text": "Example"}}
-	if reply := s.send(command); reply.Error == nil || reply.Error.Code != "unknown" {
+	command := nativeui.Command{Kind: "action", Instance: opened.Instance, Revision: 1, RequestID: "first", Action: "save", Values: map[string]string{"text": "Edited sample"}}
+	if reply := s.send(command); reply.Error != nil || reply.Editor == nil || !reply.Editor.Pending {
 		t.Fatalf("first save: %+v", reply)
+	}
+	retry := command
+	retry.RequestID = "retry"
+	if reply := s.send(retry); reply.Error == nil {
+		t.Fatal("second save admitted before settlement")
 	}
 	command.Kind = "complete"
 	first, second := s.send(command), s.send(command)
+	if first.Error != nil || first.PresentationID == "" || first.Response == nil || first.Response.Presentation == nil ||
+		first.Editor == nil || first.Editor.Unknown || first.Editor.Pending || first.Response.Saved != nil {
+		t.Fatalf("simulated loss: %+v", first)
+	}
+	alert := first.Response.Presentation
+	if alert.Dismissible || len(alert.Choices) != 1 || alert.Choices[0].ID != "reset" || alert.Choices[0].Label != "Reset demo" {
+		t.Fatalf("expected a single reset choice: %+v", alert)
+	}
 	firstJSON, _ := json.Marshal(first)
 	secondJSON, _ := json.Marshal(second)
-	if string(firstJSON) != string(secondJSON) || first.Editor == nil || !first.Editor.Unknown {
+	if string(firstJSON) != string(secondJSON) {
 		t.Fatalf("complete is not read-only:\n%s\n%s", firstJSON, secondJSON)
 	}
-	command.Kind, command.RequestID = "action", "retry"
-	if reply := s.send(command); reply.Error == nil {
-		t.Fatalf("retry admitted: %+v", reply)
+	reset := nativeui.Command{Kind: "respond", Instance: opened.Instance, Revision: 1, RequestID: "reset", PresentationID: first.PresentationID}
+	if reply := s.send(reset); reply.Error == nil {
+		t.Fatal("dismissed the alert without resetting")
 	}
-	if got := calls.actions(); !slices.Equal(got, []string{"/gallery/unknown save"}) {
-		t.Fatalf("save ran %v", got)
+	if reply := s.send(retry); reply.Error == nil || reply.Error.Code != "pending" {
+		t.Fatalf("retry while awaiting reset: %+v", reply)
 	}
-	reopened := s.send(nativeui.Command{Kind: "open", Route: "/gallery/unknown"})
-	if reopened.Error != nil || reopened.Editor != nil && reopened.Editor.Unknown {
-		t.Fatalf("reopen did not reset the demo: %+v", reopened)
+	reset.Choice = "reset"
+	if reply := s.send(reset); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	reset.Kind = "complete"
+	if reply := s.send(reset); reply.Error != nil || reply.Response == nil || reply.Response.Saved != nil ||
+		reply.Response.Announcement != "Demo reset. Nothing was saved." {
+		t.Fatalf("reset: %+v", reply)
+	}
+	if reply := s.send(command); reply.Error != nil || reply.PresentationID != "" || reply.Response == nil || reply.Response.Presentation != nil {
+		t.Fatalf("replaying the original receipt restored the alert: %+v", reply)
+	}
+	leave := s.send(nativeui.Command{Kind: "leave", Instance: opened.Instance, Revision: 1})
+	if leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave || leave.Editor.Unknown {
+		t.Fatalf("cannot leave after reset: %+v", leave)
+	}
+	if got := calls.actions(); !slices.Equal(got, []string{"/gallery/unknown save", "/gallery/unknown reset"}) {
+		t.Fatalf("actions ran %v", got)
+	}
+}
+
+func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := connect(t, app, "uikit", everything())
+	// Save and Reset consume two receipts each. A single instance runs out after 32 cycles.
+	// Editing the field before Save exercises dirty-draft cleanup on Reset so leaving does not prompt.
+	var previous string
+	for cycle := 1; cycle <= 45; cycle++ {
+		opened := s.send(nativeui.Command{Kind: "open", Route: "/gallery/unknown"})
+		instance := opened.Instance
+		if opened.Error != nil || instance == "" || instance == previous {
+			t.Fatalf("cycle %d expected fresh instance: %+v", cycle, opened)
+		}
+		edited := fmt.Sprintf("Edited sample %d", cycle)
+		cp := s.send(nativeui.Command{Kind: "checkpoint", Instance: instance, Revision: 2, Values: map[string]string{"text": edited}})
+		if cp.Error != nil || cp.Editor == nil || !cp.Editor.Dirty {
+			t.Fatalf("cycle %d checkpoint: %+v", cycle, cp)
+		}
+		save := nativeui.Command{Kind: "action", Instance: instance, Revision: 2, RequestID: fmt.Sprintf("save-%d", cycle),
+			Action: "save", Values: map[string]string{"text": edited}}
+		if reply := s.send(save); reply.Error != nil {
+			t.Fatalf("cycle %d save: %+v", cycle, reply.Error)
+		}
+		save.Kind = "complete"
+		alert := s.send(save)
+		if alert.Error != nil || alert.PresentationID == "" || alert.Response == nil || alert.Response.Presentation == nil ||
+			alert.Editor == nil || alert.Editor.Pending || alert.Editor.Unknown {
+			t.Fatalf("cycle %d alert: %+v", cycle, alert)
+		}
+		reset := nativeui.Command{Kind: "respond", Instance: instance, Revision: 2, RequestID: fmt.Sprintf("reset-%d", cycle),
+			PresentationID: alert.PresentationID, Choice: "reset"}
+		if reply := s.send(reset); reply.Error != nil {
+			t.Fatalf("cycle %d reset: %+v", cycle, reply.Error)
+		}
+		reset.Kind = "complete"
+		done := s.send(reset)
+		if done.Error != nil || done.Response == nil || done.PresentationID != "" || done.Editor == nil ||
+			done.Editor.Pending || done.Editor.Unknown || done.Editor.Dirty || !done.Editor.CanNavigate || !done.Editor.CanLeave {
+			t.Fatalf("cycle %d cannot leave cleanly: %+v", cycle, done)
+		}
+		if nav := done.Response.Navigation; nav == nil || nav.Kind != "pop" || nav.Route != Root {
+			t.Fatalf("cycle %d expected pop to Controls, got %+v", cycle, nav)
+		}
+		leave := s.send(nativeui.Command{Kind: "leave", Instance: instance, Revision: 2})
+		if leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave || leave.Editor.Dirty {
+			t.Fatalf("cycle %d leave after reset: %+v", cycle, leave)
+		}
+		if reply := s.send(nativeui.Command{Kind: "close", Instance: instance}); reply.Error != nil {
+			t.Fatalf("cycle %d close: %+v", cycle, reply.Error)
+		}
+		previous = instance
 	}
 }
 
@@ -386,25 +465,15 @@ func TestRequirementsAreHonest(t *testing.T) {
 	}
 }
 
-func TestCapabilityMatrixReportsContractOrLegacyPath(t *testing.T) {
-	app, _ := New()
-	legacy, err := app.Render(context.Background(), "/device/capabilities", nil)
+func TestGalleryNavigationPrompts(t *testing.T) {
+	app, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(legacy.Text, "privacy/v1: "+LegacyRenderPath) || !strings.Contains(legacy.Text, MatrixFooter) {
-		t.Fatalf("legacy matrix:\n%s", legacy.Text)
-	}
-	capabilities := map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
-		nativeui.CapabilitySheets: nativeui.SupportFallback}
-	s := connect(t, app, "webview", capabilities)
-	opened := s.send(nativeui.Command{Kind: "open", Route: "/device/capabilities"})
-	if opened.Error != nil {
-		t.Fatal(opened.Error)
-	}
-	for _, want := range []string{"Renderer: webview, protocol 1", "sheets/v1: fallback", "editor/v1: available", "privacy/v1: not advertised", MatrixFooter} {
-		if !strings.Contains(opened.Screen.Text, want) {
-			t.Fatalf("matrix lacks %q:\n%s", want, opened.Screen.Text)
+	for _, path := range []string{Root, "/lists", "/feedback", "/device", "/feedback/effects", "/gallery/fields", "/gallery/document", "/gallery/unknown", "/feedback/present/alert", "/lists/live"} {
+		screen, err := app.Render(t.Context(), path, nil)
+		if err != nil || screen.Title == "" || screen.Prompt != "" {
+			t.Errorf("%s: title %q, prompt %q, error %v", path, screen.Title, screen.Prompt, err)
 		}
 	}
 }
