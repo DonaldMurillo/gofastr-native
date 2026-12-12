@@ -111,6 +111,8 @@ func newRenderer(screens *nativeui.App, platform mobileui.Platform, mapTiles *ma
 	if len(options) == 1 {
 		configuration = options[0]
 	}
+	// HTTP clients cannot negotiate privileges reserved for native hosts.
+	configuration.RequiredRenderer = "webview"
 	runtime, err := nativeui.NewRuntime(screens, configuration)
 	if err != nil {
 		return nil, err

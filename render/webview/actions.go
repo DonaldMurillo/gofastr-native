@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
 	"github.com/DonaldMurillo/gofastr/core/render"
@@ -90,6 +91,10 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 		}
 	}
 	response, err := renderer.screens.Dispatch(request.Context(), input.Route, input.Action, input.Values)
+	// Legacy actions have no complete step to enforce the renderer contract.
+	if service := response.Service; err == nil && service != nil && service.Speech != nil && service.Speech.Policy == speech.RequireOnDevice {
+		err = &nativeui.ActionError{Code: "unsupported", Message: "WebView cannot enforce on-device speech."}
+	}
 	wantsJSON := strings.Contains(request.Header.Get("Accept"), "application/json") || strings.HasPrefix(request.Header.Get("Content-Type"), "application/json")
 	if err != nil {
 		status, failure := actionFailure(err)
@@ -252,7 +257,7 @@ func sameOrigin(request *http.Request) bool {
 func actionFailure(err error) (int, *nativeui.ActionError) {
 	var failure *nativeui.ActionError
 	if errors.As(err, &failure) {
-		status := map[string]int{"validation": http.StatusUnprocessableEntity, "not_found": http.StatusNotFound,
+		status := map[string]int{"validation": http.StatusUnprocessableEntity, "unsupported": http.StatusUnprocessableEntity, "not_found": http.StatusNotFound,
 			"forbidden": http.StatusForbidden, "conflict": http.StatusConflict}[failure.Code]
 		if status != 0 {
 			return status, failure

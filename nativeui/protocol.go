@@ -92,6 +92,7 @@ const CapabilityScreenOrientation Capability = "screen-orientation/v1"
 const (
 	CapabilityTextToSpeech      Capability = "text-to-speech/v1"
 	CapabilitySpeechRecognition Capability = "speech-recognition/v1"
+	CapabilitySpeechPolicy      Capability = "speech-policy/v1"
 	CapabilityWindowBrightness  Capability = "window-brightness/v1"
 	CapabilityVideo             Capability = "video/v1"
 )
@@ -282,6 +283,7 @@ func BuiltinCapabilities() []Capability {
 }
 
 var builtinCapabilities = map[Capability]bool{
+	CapabilitySpeechPolicy: true,
 	CapabilityAnnouncement: true, CapabilityAppSettings: true, CapabilityAR: true, CapabilityAudio: true, CapabilityBackgroundRefresh: true, CapabilityBackgroundJobs: true,
 	CapabilityBluetoothLE: true, CapabilityBluetoothLEGATT: true, CapabilityBrowser: true, CapabilityCalendar: true, CapabilityCamera: true, CapabilityClipboard: true,
 	CapabilityContacts: true, CapabilityDeviceInfo: true, CapabilityDrafts: true, CapabilityEditor: true,

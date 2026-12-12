@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
@@ -156,6 +157,11 @@ func (app *App) DispatchJSON(ctx context.Context, destination, action, valuesJSO
 	response, err := app.Dispatch(ctx, destination, action, values)
 	if err != nil {
 		return "", err
+	}
+	// Legacy gomobile dispatch has no negotiated contract or complete step
+	// to enforce on-device speech before encoding the payload.
+	if service := response.Service; service != nil && service.Speech != nil && service.Speech.Policy == speech.RequireOnDevice {
+		return "", &ActionError{Code: "unsupported", Message: "Legacy dispatch cannot enforce on-device speech."}
 	}
 	return encode(response)
 }

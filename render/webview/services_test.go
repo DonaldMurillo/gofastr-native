@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview"
@@ -56,6 +57,72 @@ func rendererHello(t *testing.T, renderer *webview.Renderer) nativeui.Reply {
 			nativeui.CapabilityClipboard: nativeui.SupportFallback, nativeui.CapabilityLive: nativeui.SupportAvailable,
 		},
 	}})
+}
+
+func TestWebViewRefusesRequiredSpeech(t *testing.T) {
+	for _, speechRequest := range []speech.Request{
+		{Operation: speech.Speak, Text: "private", Policy: speech.RequireOnDevice},
+		{Operation: speech.Recognize, Policy: speech.RequireOnDevice},
+	} {
+		t.Run(string(speechRequest.Operation), func(t *testing.T) {
+			app, err := nativeui.New("/editor", nativeui.Route{
+				Path: "/editor",
+				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					return nativeui.Screen{Title: "Speech", Actions: []nativeui.Action{{ID: "start", Label: "Start"}},
+						Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "body", Label: "Body", Kind: "text"}}}}, nil
+				},
+				Actions: map[string]nativeui.Handle{"start": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "device", Speech: &speechRequest}}, nil
+				}},
+				Services: map[string]nativeui.ServiceRespond{"device": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
+					t.Fatal("unexpected speech continuation")
+					return nativeui.Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			renderer, err := webview.New(app, mobileui.IOS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, webview.ActionPath, strings.NewReader(`{"route":"/editor","action":"start"}`))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			renderer.Actions().ServeHTTP(response, request)
+			var reply nativeui.Reply
+			body := response.Body.String()
+			if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil || response.Code != http.StatusUnprocessableEntity ||
+				reply.Error == nil || reply.Error.Code != "unsupported" || strings.Contains(body, `"service"`) ||
+				strings.Contains(body, `"speech"`) || strings.Contains(body, "private") {
+				t.Fatalf("expected a refusal without speech data, got %d %s", response.Code, body)
+			}
+
+			send := func(command nativeui.Command) nativeui.Reply {
+				return rendererCommand(t, renderer, t.Context(), command)
+			}
+			hello := nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "android",
+				Capabilities: map[nativeui.Capability]nativeui.Support{
+					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+					nativeui.CapabilitySpeechPolicy: nativeui.SupportAvailable, nativeui.CapabilityTextToSpeech: nativeui.SupportAvailable,
+					nativeui.CapabilitySpeechRecognition: nativeui.SupportAvailable,
+				}}
+			if got := send(nativeui.Command{Kind: "hello", Hello: &hello}); got.Error == nil || got.Error.Code != "unsupported" || got.Connection != "" {
+				t.Fatalf("WebView negotiated a native speech connection: %+v", got)
+			}
+			hello.Renderer = "webview"
+			connection := send(nativeui.Command{Kind: "hello", Hello: &hello}).Connection
+			opened := send(nativeui.Command{Kind: "open", Connection: connection, Route: "/editor"})
+			command := nativeui.Command{Kind: "action", Connection: connection, Instance: opened.Instance, RequestID: "once", Action: "start", Revision: 1}
+			if got := send(command); got.Error != nil || got.ServiceID != "" || got.Response == nil || got.Response.Service != nil {
+				t.Fatalf("speech exposed before admission: %+v", got)
+			}
+			command.Kind = "complete"
+			if got := send(command); got.Error == nil || got.Error.Code != "unsupported" || got.ServiceID != "" || got.Response == nil || got.Response.Service != nil {
+				t.Fatalf("expected unsupported without speech: %+v", got)
+			}
+		})
+	}
 }
 
 func TestDeviceServiceResultThroughWebViewHTTPBoundary(t *testing.T) {
