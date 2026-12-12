@@ -11,14 +11,31 @@ public final class Manifest {
 --- android/app/Activity.java
 package android.app;
 import android.content.Context;
+import android.content.Intent;
 import java.util.ArrayDeque;
 public class Activity extends Context {
     public static final int RESULT_OK = -1, RESULT_CANCELED = 0;
-    public boolean phonePicker;
+    public boolean phonePicker, finishing;
     public int pickerLaunches, pickerCode = 4095;
     public int permissionRequests, permissionCode;
+    public int activityLaunches, lastActivityCode, finishedActivityCode;
+    public Intent launchedIntent;
+    public RuntimeException startFailure;
     public final ArrayDeque<Runnable> callbacks = new ArrayDeque<>();
+    public boolean isFinishing() { return finishing; }
     public void runOnUiThread(Runnable task) { callbacks.add(task); }
+    public void startActivity(Intent intent) {
+        activityLaunches++;
+        if (startFailure != null) throw startFailure;
+        launchedIntent = intent;
+    }
+    public void startActivityForResult(Intent intent, int code) {
+        activityLaunches++;
+        if (startFailure != null) throw startFailure;
+        launchedIntent = intent;
+        lastActivityCode = code;
+    }
+    public void finishActivity(int code) { finishedActivityCode = code; }
     public void requestPermissions(String[] permissions, int code) {
         if (!java.util.Arrays.equals(permissions, new String[]{android.Manifest.permission.POST_NOTIFICATIONS}))
             throw new AssertionError("Unexpected permission");
@@ -110,24 +127,76 @@ package android;
 public final class R {
     public static final class drawable { public static final int ic_popup_reminder = 1; }
 }
+--- android/content/ActivityNotFoundException.java
+package android.content;
+public class ActivityNotFoundException extends RuntimeException {}
 --- android/content/BroadcastReceiver.java
 package android.content;
 public abstract class BroadcastReceiver {
     public abstract void onReceive(Context context, Intent intent);
     public boolean isInitialStickyBroadcast() { return false; }
 }
+--- android/content/ClipDescription.java
+package android.content;
+public class ClipDescription {
+    public static final String MIMETYPE_TEXT_PLAIN = "text/plain";
+    private final boolean plain;
+    public ClipDescription(boolean plain) { this.plain = plain; }
+    public boolean hasMimeType(String type) { return plain && MIMETYPE_TEXT_PLAIN.equals(type); }
+}
+--- android/content/ClipData.java
+package android.content;
+public class ClipData {
+    private final ClipDescription description;
+    private final Item[] items;
+    public ClipData(boolean plain, Item... items) {
+        this.description = new ClipDescription(plain);
+        this.items = items;
+    }
+    public static ClipData newPlainText(CharSequence label, CharSequence text) {
+        return new ClipData(true, new Item(text));
+    }
+    public ClipDescription getDescription() { return description; }
+    public int getItemCount() { return items.length; }
+    public Item getItemAt(int index) { return items[index]; }
+    public static final class Item {
+        private final CharSequence text;
+        private final android.net.Uri uri;
+        private final Intent intent;
+        public Item(CharSequence text) { this(text, null, null); }
+        public Item(CharSequence text, android.net.Uri uri, Intent intent) {
+            this.text = text; this.uri = uri; this.intent = intent;
+        }
+        public CharSequence getText() { return text; }
+        public android.net.Uri getUri() { return uri; }
+        public Intent getIntent() { return intent; }
+    }
+}
+--- android/content/ClipboardManager.java
+package android.content;
+public class ClipboardManager {
+    public int reads, writes, clears;
+    public ClipData clip;
+    public Runnable onRead = () -> {};
+    public ClipData getPrimaryClip() { reads++; onRead.run(); return clip; }
+    public void setPrimaryClip(ClipData clip) { writes++; this.clip = clip; }
+    public void clearPrimaryClip() { clears++; clip = null; }
+}
 --- android/content/Context.java
 package android.content;
 import android.content.pm.PackageManager;
+import android.content.res.Resources;
 import android.net.ConnectivityManager;
 import android.os.PowerManager;
 public class Context {
     public static final String CONNECTIVITY_SERVICE = "connectivity", POWER_SERVICE = "power",
             ALARM_SERVICE = "alarm", NOTIFICATION_SERVICE = "notification";
-    public static final int MODE_PRIVATE = 0;
+    public static final int MODE_PRIVATE = 0, RECEIVER_NOT_EXPORTED = 2;
     public ConnectivityManager network = new ConnectivityManager();
     public PowerManager power = new PowerManager();
     public PackageManager packages = new PackageManager();
+    public ClipboardManager clipboard = new ClipboardManager();
+    public Resources resources = new Resources();
     public Intent battery = new Intent();
     public android.app.AlarmManager alarmManager = new android.app.AlarmManager();
     public android.app.NotificationManager notificationManager = new android.app.NotificationManager();
@@ -144,13 +213,21 @@ public class Context {
             default: return null;
         }
     }
+    public <T> T getSystemService(Class<T> type) {
+        if (type == ClipboardManager.class) return type.cast(clipboard);
+        return null;
+    }
     public SharedPreferences getSharedPreferences(String name, int mode) { return preferences; }
     public PackageManager getPackageManager() { return packages; }
+    public Resources getResources() { return resources; }
     public String getPackageName() { return "dev.gofastr.test"; }
     public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
         if (receiver != null) throw new AssertionError("registered a receiver");
         batteryReads++;
         return battery;
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
+        throw new AssertionError("registered a receiver");
     }
     public void unregisterReceiver(BroadcastReceiver receiver) {
         throw new AssertionError("unregistered a receiver");
@@ -160,6 +237,28 @@ public class Context {
         boolean granted = android.Manifest.permission.POST_NOTIFICATIONS.equals(name) ? notificationPermission : networkPermission;
         return granted ? 0 : -1;
     }
+}
+--- android/content/res/Resources.java
+package android.content.res;
+public class Resources {
+    public Configuration configuration = new Configuration();
+    public Configuration getConfiguration() { return configuration; }
+}
+--- android/content/res/Configuration.java
+package android.content.res;
+import android.os.LocaleList;
+public class Configuration {
+    public LocaleList locales = new LocaleList(java.util.Locale.US);
+    public LocaleList getLocales() { return locales; }
+}
+--- android/os/LocaleList.java
+package android.os;
+import java.util.Locale;
+public class LocaleList {
+    private final Locale[] items;
+    public LocaleList(Locale... items) { this.items = items; }
+    public boolean isEmpty() { return items.length == 0; }
+    public Locale get(int index) { return items[index]; }
 }
 --- android/content/SharedPreferences.java
 package android.content;
@@ -184,24 +283,54 @@ public class SharedPreferences {
 }
 --- android/content/Intent.java
 package android.content;
-import android.os.BatteryManager;
 import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Bundle;
 public class Intent {
     public org.json.JSONObject pickerResult;
     private String action = ACTION_BATTERY_CHANGED;
     private Uri data;
+    private String type, category, pkg, className;
+    private Bundle bundle;
+    public Intent chooserTarget;
+    public CharSequence chooserTitle;
     private final java.util.Map<String,Object> extras = new java.util.HashMap<>();
     public static final String ACTION_BATTERY_CHANGED = "battery", ACTION_BOOT_COMPLETED = "boot",
-            ACTION_MY_PACKAGE_REPLACED = "update";
+            ACTION_MY_PACKAGE_REPLACED = "update",
+            ACTION_SEND = "android.intent.action.SEND",
+            ACTION_VIEW = "android.intent.action.VIEW",
+            ACTION_CHOOSER = "android.intent.action.CHOOSER",
+            ACTION_TIMEZONE_CHANGED = "android.intent.action.TIMEZONE_CHANGED",
+            CATEGORY_BROWSABLE = "android.intent.category.BROWSABLE",
+            EXTRA_TEXT = "android.intent.extra.TEXT",
+            EXTRA_SUBJECT = "android.intent.extra.SUBJECT";
     public static final int FLAG_ACTIVITY_NEW_TASK = 1, FLAG_ACTIVITY_SINGLE_TOP = 2, FLAG_ACTIVITY_CLEAR_TOP = 4;
     public Intent() {}
+    public Intent(String action) { this.action = action; }
+    public Intent(String action, Uri data) { this.action = action; this.data = data; }
     public Intent(Context context, Class<?> type) {}
+    public static Intent createChooser(Intent target, CharSequence title) {
+        Intent chooser = new Intent(ACTION_CHOOSER);
+        chooser.chooserTarget = target;
+        chooser.chooserTitle = title;
+        return chooser;
+    }
     public Intent setAction(String action) { this.action = action; return this; }
     public Intent setData(Uri data) { this.data = data; return this; }
+    public Intent setType(String type) { this.type = type; return this; }
+    public Intent addCategory(String category) { this.category = category; return this; }
+    public Intent setPackage(String pkg) { this.pkg = pkg; return this; }
+    public Intent setClassName(String pkg, String className) { this.pkg = pkg; this.className = className; return this; }
+    public Intent putExtras(Bundle bundle) { this.bundle = bundle; return this; }
     public Intent setFlags(int flags) { return this; }
     public Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
     public Uri getData() { return data; }
     public String getAction() { return action; }
+    public String getType() { return type; }
+    public String getCategory() { return category; }
+    public String getPackage() { return pkg; }
+    public String getClassName() { return className; }
+    public Bundle getExtras() { return bundle; }
     public boolean getBooleanExtra(String key, boolean fallback) { return (boolean) extras.getOrDefault(key, fallback); }
     public String getStringExtra(String key) { return (String) extras.get(key); }
     public int getIntExtra(String key, int fallback) {
@@ -215,26 +344,130 @@ public class Intent {
 --- android/content/IntentFilter.java
 package android.content;
 public class IntentFilter {
-    public IntentFilter(String action) {}
+    private final int authorities;
+    public IntentFilter(String action) { this.authorities = 0; }
+    public IntentFilter(int authorities) { this.authorities = authorities; }
     public void addAction(String action) {}
+    public int countDataAuthorities() { return authorities; }
+}
+--- android/content/pm/ActivityInfo.java
+package android.content.pm;
+public class ActivityInfo {
+    public static final int LAUNCH_SINGLE_TOP = 1;
+    public String packageName;
+    public String name;
+    public boolean exported;
+    public int launchMode;
+    public ActivityInfo(String packageName, String name, boolean exported, int launchMode) {
+        this.packageName = packageName;
+        this.name = name;
+        this.exported = exported;
+        this.launchMode = launchMode;
+    }
+}
+--- android/content/pm/ServiceInfo.java
+package android.content.pm;
+public class ServiceInfo {
+    public boolean exported = true;
+}
+--- android/content/pm/ResolveInfo.java
+package android.content.pm;
+import android.content.IntentFilter;
+public class ResolveInfo {
+    public ActivityInfo activityInfo;
+    public ServiceInfo serviceInfo;
+    public IntentFilter filter;
 }
 --- android/content/pm/PackageManager.java
 package android.content.pm;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.provider.Settings;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 public class PackageManager {
     public static final int PERMISSION_GRANTED = 0;
+    public static final int MATCH_DEFAULT_ONLY = 1, MATCH_SYSTEM_ONLY = 2, GET_RESOLVED_FILTER = 4;
     public int reads;
+    public boolean queryBlocked;
+    public boolean shareTextAvailable = true;
+    public boolean appSettingsAvailable = true;
+    public boolean customTabsAvailable = true;
+    public final List<ResolveInfo> browserMatches = new ArrayList<>();
+    public final Set<String> customTabServices = new HashSet<>();
+    public ResolveInfo preferredBrowser;
+    public PackageManager() {
+        ResolveInfo tab = new ResolveInfo();
+        tab.activityInfo = new ActivityInfo("com.example.browser", "CustomTabActivity", true, 0);
+        tab.filter = new IntentFilter(0);
+        browserMatches.add(tab);
+        customTabServices.add("com.example.browser");
+        preferredBrowser = tab;
+    }
     public PackageInfo getPackageInfo(String name, int flags) { reads++; return new PackageInfo(); }
-    public android.content.Intent getLaunchIntentForPackage(String name) { return new android.content.Intent(); }
+    public Intent getLaunchIntentForPackage(String name) { return new Intent(); }
+    public ResolveInfo resolveActivity(Intent intent, int flags) {
+        if (queryBlocked) throw new SecurityException("blocked");
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) return customTabsAvailable ? preferredBrowser : null;
+        return null;
+    }
+    public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
+        if (queryBlocked) throw new SecurityException("blocked");
+        if (Settings.ACTION_APPLICATION_DETAILS_SETTINGS.equals(intent.getAction())) {
+            if (!appSettingsAvailable || (flags & MATCH_SYSTEM_ONLY) == 0) return List.of();
+            ResolveInfo match = new ResolveInfo();
+            match.activityInfo = new ActivityInfo("com.android.settings", "InstalledAppDetails", true, 0);
+            return List.of(match);
+        }
+        if (Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType())) {
+            if (!shareTextAvailable) return List.of();
+            ResolveInfo match = new ResolveInfo();
+            match.activityInfo = new ActivityInfo("com.example.share", "ShareTarget", true, 0);
+            return List.of(match);
+        }
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return customTabsAvailable ? browserMatches : List.of();
+        }
+        return List.of();
+    }
+    public ResolveInfo resolveService(Intent intent, int flags) {
+        if (queryBlocked) throw new SecurityException("blocked");
+        if ("android.support.customtabs.action.CustomTabsService".equals(intent.getAction())
+                && customTabsAvailable && customTabServices.contains(intent.getPackage())) {
+            ResolveInfo info = new ResolveInfo();
+            info.serviceInfo = new ServiceInfo();
+            return info;
+        }
+        return null;
+    }
 }
 --- android/content/pm/PackageInfo.java
 package android.content.pm;
 public class PackageInfo { public String versionName = "1.2"; }
+--- android/provider/Settings.java
+package android.provider;
+public final class Settings {
+    public static final String ACTION_APPLICATION_DETAILS_SETTINGS = "android.settings.APPLICATION_DETAILS_SETTINGS";
+}
 --- android/net/Uri.java
 package android.net;
 public class Uri {
+    private final String raw;
     private final java.net.URI uri;
-    private Uri(String value) { uri = java.net.URI.create(value); }
+    private Uri(String value) {
+        raw = value;
+        uri = java.net.URI.create(value);
+    }
     public static Uri parse(String value) { return new Uri(value); }
+    public static Uri fromParts(String scheme, String ssp, String fragment) {
+        return new Uri(scheme + ":" + ssp + (fragment == null ? "" : "#" + fragment));
+    }
+    public Uri normalizeScheme() {
+        String scheme = getScheme();
+        return scheme == null ? this : new Uri(scheme.toLowerCase(java.util.Locale.ROOT) + raw.substring(scheme.length()));
+    }
     public String getScheme() { return uri.getScheme(); }
     public String getHost() { return uri.getHost(); }
     public String getAuthority() { return uri.getAuthority(); }
@@ -242,7 +475,7 @@ public class Uri {
     public java.util.List<String> getPathSegments() { return java.util.Arrays.asList(uri.getPath().substring(1).split("/")); }
     public String getUserInfo() { return uri.getUserInfo(); }
     public int getPort() { return uri.getPort(); }
-    public String toString() { return uri.toString(); }
+    public String toString() { return raw; }
     public static class Builder {
         private String scheme, authority;
         private final StringBuilder path = new StringBuilder();
@@ -291,14 +524,37 @@ public class Build {
     public static final String MANUFACTURER="Example", MODEL="Snapshot";
     public static class VERSION {
         public static final String RELEASE="14";
-        public static final int SDK_INT=34;
+        public static int SDK_INT=34;
     }
+}
+--- android/os/Bundle.java
+package android.os;
+import java.util.HashMap;
+import java.util.Map;
+public class Bundle {
+    public final Map<String,Object> values = new HashMap<>();
+    public int getInt(String key, int fallback) { return (int) values.getOrDefault(key, fallback); }
+    public void putInt(String key, int value) { values.put(key, value); }
+    public void putBinder(String key, Object binder) { values.put(key, binder); }
 }
 --- android/os/PowerManager.java
 package android.os;
 public class PowerManager {
     public static final String ACTION_POWER_SAVE_MODE_CHANGED = "android.os.action.POWER_SAVE_MODE_CHANGED";
+    public static final int THERMAL_STATUS_NONE = 0, THERMAL_STATUS_LIGHT = 1, THERMAL_STATUS_MODERATE = 2,
+            THERMAL_STATUS_SEVERE = 3, THERMAL_STATUS_CRITICAL = 4, THERMAL_STATUS_EMERGENCY = 5,
+            THERMAL_STATUS_SHUTDOWN = 6;
+    public int thermalStatus = THERMAL_STATUS_MODERATE;
+    public int thermalReads;
     public boolean isPowerSaveMode() { return true; }
+    public int getCurrentThermalStatus() { thermalReads++; return thermalStatus; }
+    public interface OnThermalStatusChangedListener { void onThermalStatusChanged(int status); }
+    public void addThermalStatusListener(OnThermalStatusChangedListener listener) {
+        throw new AssertionError("registered thermal observer");
+    }
+    public void removeThermalStatusListener(OnThermalStatusChangedListener listener) {
+        throw new AssertionError("unregistered thermal observer");
+    }
 }
 --- android/os/SystemClock.java
 package android.os;
@@ -333,8 +589,11 @@ public interface ValueCallback<T> { void onReceiveValue(T value); }
 package android.webkit;
 public class WebView {
     public String url, script;
+    public boolean attached = true, windowFocused = true;
     public final java.util.ArrayDeque<ValueCallback<String>> checks = new java.util.ArrayDeque<>();
     public String getUrl() { return url; }
+    public boolean isAttachedToWindow() { return attached; }
+    public boolean hasWindowFocus() { return windowFocused; }
     public void evaluateJavascript(String script, ValueCallback<String> callback) {
         if (callback == null) this.script = script;
         else checks.add(callback);
@@ -450,5 +709,6 @@ package org.json;
 public class JSONArray {
     private final java.util.List<Object> items = new java.util.ArrayList<>();
     public void put(Object value) { items.add(value); }
+    public int length() { return items.size(); }
     public String toString() { return items.toString(); }
 }

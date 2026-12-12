@@ -50,14 +50,39 @@ func TestBuildServesGalleryInProcess(t *testing.T) {
 		t.Fatal("renderer runtime unavailable or already connected before the page said hello")
 	}
 	response, err = host.Do(t.Context(), &mobilehost.Request{Method: http.MethodGet, URL: mobilehost.DefaultOrigin + "/gallery/slider"})
-	if err != nil || response.Status != http.StatusNotImplemented ||
-		!strings.Contains(string(response.Body), "This screen needs a slider.") || strings.Contains(string(response.Body), `name="gain"`) {
+	if err != nil || response.Status != http.StatusOK ||
+		!strings.Contains(string(response.Body), `name="gain"`) {
 		t.Fatalf("slider GET: %+v, %v", response, err)
 	}
 	response, err = host.Do(t.Context(), &mobilehost.Request{Method: http.MethodPost, URL: mobilehost.DefaultOrigin + webview.ActionPath,
 		Header: http.Header{"Content-Type": {"application/json"}, "Origin": {mobilehost.DefaultOrigin}},
 		Body:   []byte(`{"route":"/gallery/slider","action":"save","values":{"gain":"9"}}`)})
-	if err != nil || response.Status != http.StatusNotImplemented || !strings.Contains(string(response.Body), `"code":"unsupported"`) {
+	if err != nil || response.Status != http.StatusOK {
 		t.Fatalf("slider POST: %+v, %v", response, err)
 	}
+	assertOrder := func(first, second string) {
+		t.Helper()
+		page, err := host.Do(t.Context(), &mobilehost.Request{Method: http.MethodGet, URL: mobilehost.DefaultOrigin + "/lists/reorder"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		html := string(page.Body)
+		firstRow := strings.Index(html, `data-gfw-row="`+first+`"`)
+		secondRow := strings.Index(html, `data-gfw-row="`+second+`"`)
+		if page.Status != http.StatusOK || !strings.Contains(html, `data-gfw-reorder="up"`) ||
+			!strings.Contains(html, `data-gfw-reorder="down"`) || firstRow < 0 || secondRow <= firstRow {
+			t.Fatalf("reorder GET: status %d, expected visible reorder controls and %q before %q", page.Status, first, second)
+		}
+	}
+	assertOrder("plan", "pack")
+	response, err = host.Do(t.Context(), &mobilehost.Request{Method: http.MethodPost, URL: mobilehost.DefaultOrigin + webview.ActionPath,
+		Header: http.Header{"Content-Type": {"application/json"}, "Origin": {mobilehost.DefaultOrigin}},
+		Body:   []byte(`{"route":"/lists/reorder","action":"move","values":{"row":"pack","moveBefore":"plan"}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != http.StatusOK || !strings.Contains(string(response.Body), "Moved Pack supplies.") {
+		t.Fatalf("reorder POST: %d %.400s", response.Status, response.Body)
+	}
+	assertOrder("pack", "plan")
 }

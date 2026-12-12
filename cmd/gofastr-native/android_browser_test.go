@@ -23,8 +23,8 @@ func TestAndroidBrowserManifest(t *testing.T) {
 			query := []byte(`<intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>`)
 			_, afterQueries, _ := bytes.Cut(manifest, []byte("<queries>"))
 			queries, _, _ := bytes.Cut(afterQueries, []byte("</queries>"))
-			if got := bytes.Contains(queries, query); got != (renderer == "native") {
-				t.Errorf("Custom Tabs service query present = %t", got)
+			if !bytes.Contains(queries, query) {
+				t.Errorf("%s manifest omits Custom Tabs service query", renderer)
 			}
 			if bytes.Contains(manifest, []byte("QUERY_ALL_PACKAGES")) || !bytes.Contains(manifest, []byte(`android:minSdkVersion="24"`)) {
 				t.Fatal("unexpected package visibility permission or minimum SDK")

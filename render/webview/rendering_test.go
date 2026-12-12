@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
@@ -135,5 +137,195 @@ func TestComponentHostIsGenericAndBundledByTheExistingRuntime(t *testing.T) {
 		if strings.Contains(source, forbidden) {
 			t.Fatalf("generic component host owns library/application behavior: %q", forbidden)
 		}
+	}
+}
+
+func TestGalleryFormControlsProgressAndRichTextThroughWebViewContract(t *testing.T) {
+	app, err := gallery.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts, err := behavior.NewFileDraftStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS, nativeui.RuntimeOptions{Drafts: drafts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.New()
+	routes.Post(webview.ActionPath, renderer.Actions())
+	renderer.UIHost().Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+	f := &fixture{renderer: renderer, server: server}
+
+	// 1. SSR checks for all five Gallery routes.
+	for route, wants := range map[string][]string{
+		"/gallery/number":      {`name="offset"`, `inputmode="decimal"`, `name="reference"`, `inputmode="numeric"`, `disabled`},
+		"/gallery/secure-text": {`name="sample"`, `type="password"`, `autocomplete="off"`, `spellcheck="false"`, `data-gfw-secure="true"`, `data-gfw-secure-toggle="sample"`, `aria-label="Show Sample text"`},
+		"/gallery/slider":      {`name="gain"`, `type="range"`, `min="-12"`, `max="12"`, `step="3"`, `data-gfw-slider-output="gain"`, `aria-valuetext="0"`, `name="reference"`, `disabled`},
+		"/gallery/progress":    {`data-gfw-progress`, `<progress`, `max="4"`, `value="0"`, `Files copied`, `0 of 4 (0%)`},
+		"/gallery/rich-text":   {`data-gfw-rich-text`, `<strong>Saturday</strong>`, `10 a.m. to 4 p.m.`},
+	} {
+		status, _, body := f.request(t, "GET", route, "", "text/html", "")
+		if status != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", route, status, body)
+		}
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET %s missing %q", route, want)
+			}
+		}
+	}
+
+	// 2. Protocol negotiation with WebView's advertised capabilities.
+	hello := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "hello",
+		Hello: &nativeui.Hello{
+			Minimum: 1, Maximum: 1, Renderer: "webview",
+			Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:          nativeui.SupportAvailable,
+				nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
+				nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
+				nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
+				nativeui.CapabilitySlider:          nativeui.SupportAvailable,
+				nativeui.CapabilityProgress:        nativeui.SupportAvailable,
+				nativeui.CapabilityRichText:        nativeui.SupportAvailable,
+			},
+		},
+	})
+	if hello.Error != nil || hello.Connection == "" {
+		t.Fatalf("hello: %+v", hello)
+	}
+	conn := hello.Connection
+
+	// Number field: partial value rejected, valid decimal saved.
+	numOpen := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/number"})
+	if numOpen.Error != nil || numOpen.Screen == nil || numOpen.Screen.Form == nil {
+		t.Fatalf("open number: %+v", numOpen)
+	}
+	badNum := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: conn, Instance: numOpen.Instance, Revision: 1, RequestID: "num-bad", Action: "save",
+		Values: map[string]string{"offset": "-1.", "reference": "0"},
+	})
+	if badNum.Error == nil || badNum.Error.Code != "validation" || badNum.Error.Fields["offset"] == "" {
+		t.Fatalf("partial numeric input admitted: %+v", badNum)
+	}
+	goodNum := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: conn, Instance: numOpen.Instance, Revision: 2, RequestID: "num-ok", Action: "save",
+		Values: map[string]string{"offset": "-2.50", "reference": "0"},
+	})
+	if goodNum.Error != nil {
+		t.Fatalf("save number: %+v", goodNum)
+	}
+	goodNumComplete := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "complete", Connection: conn, Instance: numOpen.Instance, Revision: 2, RequestID: "num-ok",
+		Values: map[string]string{"offset": "-2.50", "reference": "0"},
+	})
+	if goodNumComplete.Error != nil || goodNumComplete.Response == nil || goodNumComplete.Response.Announcement != "Offset saved in memory." {
+		t.Fatalf("complete number: %+v", goodNumComplete)
+	}
+
+	// Secure text: checkpoint omits secret, action accepts exact secret and clears baseline/reply.
+	secOpen := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/secure-text"})
+	if secOpen.Error != nil || secOpen.Screen == nil {
+		t.Fatalf("open secure-text: %+v", secOpen)
+	}
+	secCP := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "checkpoint", Connection: conn, Instance: secOpen.Instance, Revision: 1,
+		Values: map[string]string{"note": "ordinary draft"},
+	})
+	if secCP.Error != nil || secCP.Editor == nil || secCP.Editor.Values["note"] != "ordinary draft" {
+		t.Fatalf("checkpoint secure-text: %+v", secCP)
+	}
+	if _, leaked := secCP.Editor.Values["sample"]; leaked {
+		t.Fatal("secure text key appeared in checkpoint editor values")
+	}
+	secAct := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: conn, Instance: secOpen.Instance, Revision: 2, RequestID: "sec-ok", Action: "submit",
+		Values: map[string]string{"sample": "blue kite", "note": "ordinary draft"},
+	})
+	if secAct.Error != nil {
+		t.Fatalf("action secure-text: %+v", secAct)
+	}
+	secDone := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "complete", Connection: conn, Instance: secOpen.Instance, Revision: 2, RequestID: "sec-ok",
+		Values: map[string]string{"note": "ordinary draft"},
+	})
+	if secDone.Error != nil || secDone.Response == nil || secDone.Response.Announcement != "Sample received." {
+		t.Fatalf("complete secure-text: %+v", secDone)
+	}
+
+	// Slider: rejects off-step value, saves valid step.
+	sliderOpen := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/slider"})
+	if sliderOpen.Error != nil || sliderOpen.Screen == nil {
+		t.Fatalf("open slider: %+v", sliderOpen)
+	}
+	badSlider := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: conn, Instance: sliderOpen.Instance, Revision: 1, RequestID: "sl-bad", Action: "save",
+		Values: map[string]string{"gain": "4", "reference": "0"},
+	})
+	if badSlider.Error == nil || badSlider.Error.Code != "validation" {
+		t.Fatalf("off-step slider admitted: %+v", badSlider)
+	}
+	goodSlider := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: conn, Instance: sliderOpen.Instance, Revision: 2, RequestID: "sl-ok", Action: "save",
+		Values: map[string]string{"gain": "6", "reference": "0"},
+	})
+	if goodSlider.Error != nil {
+		t.Fatalf("save slider: %+v", goodSlider)
+	}
+	sliderDone := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "complete", Connection: conn, Instance: sliderOpen.Instance, Revision: 2, RequestID: "sl-ok",
+		Values: map[string]string{"gain": "6", "reference": "0"},
+	})
+	if sliderDone.Error != nil || sliderDone.Response == nil || sliderDone.Response.Announcement != "Gain saved in memory." {
+		t.Fatalf("complete slider: %+v", sliderDone)
+	}
+
+	// Progress: open at 0/4, advance, reopen at 1/4.
+	progOpen := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/progress"})
+	if progOpen.Error != nil || progOpen.Screen == nil || progOpen.Screen.Progress == nil || progOpen.Screen.Progress.Value != 0 || progOpen.Screen.Progress.Max != 4 {
+		t.Fatalf("open progress: %+v", progOpen)
+	}
+	progAct := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: conn, Instance: progOpen.Instance, Revision: 1, RequestID: "prog-adv", Action: "advance",
+	})
+	if progAct.Error != nil {
+		t.Fatalf("advance progress: %+v", progAct)
+	}
+	progDone := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "complete", Connection: conn, Instance: progOpen.Instance, Revision: 1, RequestID: "prog-adv",
+	})
+	if progDone.Error != nil {
+		t.Fatalf("complete progress: %+v", progDone)
+	}
+	progNext := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/progress"})
+	if progNext.Error != nil || progNext.Screen == nil || progNext.Screen.Progress == nil || progNext.Screen.Progress.Value != 1 {
+		t.Fatalf("reopen progress: %+v", progNext)
+	}
+
+	// Rich text: open, switch hours, reopen with updated spans.
+	rtOpen := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/rich-text"})
+	if rtOpen.Error != nil || rtOpen.Screen == nil || len(rtOpen.Screen.RichText) != 2 || !rtOpen.Screen.RichText[0].Bold || !strings.Contains(rtOpen.Screen.RichText[1].Text, "10 a.m. to 4 p.m.") {
+		t.Fatalf("open rich-text: %+v", rtOpen)
+	}
+	rtAct := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: conn, Instance: rtOpen.Instance, Revision: 1, RequestID: "rt-upd", Action: "update",
+	})
+	if rtAct.Error != nil {
+		t.Fatalf("update rich-text: %+v", rtAct)
+	}
+	rtDone := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "complete", Connection: conn, Instance: rtOpen.Instance, Revision: 1, RequestID: "rt-upd",
+	})
+	if rtDone.Error != nil {
+		t.Fatalf("complete rich-text: %+v", rtDone)
+	}
+	rtNext := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/rich-text"})
+	if rtNext.Error != nil || rtNext.Screen == nil || !strings.Contains(rtNext.Screen.RichText.PlainText(), "Noon to 6 p.m.") {
+		t.Fatalf("reopen rich-text: %+v", rtNext)
 	}
 }

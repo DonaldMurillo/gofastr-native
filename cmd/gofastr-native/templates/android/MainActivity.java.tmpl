@@ -136,6 +136,11 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (services != null) services.windowFocusChanged(hasFocus);
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         String route = ReminderReceiver.tapRoute(this, intent);

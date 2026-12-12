@@ -12,6 +12,73 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- `render/tui` renders Go-authored `nativeui` screens in the terminal through
+  the versioned `nativeui` command contract (`renderer: "tui"`) using the `tui`
+  module's retained view tree and widgets, supporting tabs, stack and
+  master-detail navigation, lists, search/filters/paging, sectioned lists,
+  sortable tables, forms with drafts and masked secure-text fields, modal
+  sheets/presentations/alerts, keyboard navigation, terminal resize, clean
+  `disconnect`, and opt-in clipboard callbacks and bounded OSC 52 writes that
+  require terminal focus. Backends must recognize the `"tui"` renderer ID.
+  See [Terminal renderer](docs/tui-renderer.md).
+- Win32 and Windows GPU renderers support `keep-awake/v1` (`set`) and
+  `deviceinfo/v1` snapshot reads (`info`, `battery`, `locale`). Keep-awake uses
+  `SetThreadExecutionState` on the owning UI thread and releases when the
+  owning screen leaves the foreground, closes, or the window/app exits.
+  Device-info reads OS version, manufacturer and model (no serial numbers or
+  hardware IDs), power/battery status (including no-battery desktops), and
+  locale/time zone. Observation and thermal reads remain unadvertised on
+  Windows. See [device information](docs/deviceinfo.md) and
+  [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
+- Win32 screens can recognize text in one app-owned PNG or JPEG through
+  `ocr/v1` when Windows has a recognizer for a profile language. Recognition
+  runs off the UI thread and can be cancelled from the status bar. See
+  [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
+- Win32 and Windows GPU renderers support foreground text-to-speech through
+  `text-to-speech/v1` (`speech.Speak`) using pure-Go Windows SAPI5 COM
+  (`ISpVoice`). Spoken text runs off the UI thread with `SPF_IS_NOT_XML` and
+  `SPF_ASYNC`, matches optional BCP 47 `Language` tags against installed SAPI5
+  voices, and purges playback on cancel, navigation, modal sheets, window
+  minimize, close, or shutdown. `speech-recognition/v1` remains unadvertised on
+  Windows. See [foreground speech](docs/speech.md#windows-win32-and-gpu).
+- Win32 and Windows GPU advertise `folder-import` alongside `stream` under
+  `files/v1` for bounded folder selection (`FileRequest.FolderPick`). Go apps
+  set file-count (`1..32`), per-file, and combined byte limits, optional
+  lowercase extension filters, and flat or bounded-depth recursive traversal
+  (up to depth 4). Native Windows folder selection uses `IFileOpenDialog` with
+  `FOS_PICKFOLDERS` parented to the owning window or sheet, refuses symlinks,
+  reparse points, directory cycles, non-regular files, and empty or over-limit
+  batches whole, and delivers sorted private `files.Handle` snapshots without
+  exposing OS folder paths. See
+  [import a folder on Windows](docs/files-services.md#import-a-folder-on-windows).
+- Trusted Android WebView screens now advertise and execute additional native
+  Android services through the origin- and document-scoped `WebViewServices`
+  channel: `deviceinfo/v1` (`locale`, plus API 29+ `thermal`), `clipboard/v1`
+  (`read` gated on the focused foreground window, and bounded UTF-8 `write` up
+  to 64 KiB), `sharing/v1` (`text` via `ACTION_SEND` `text/plain` chooser),
+  `open-url/v1` (`open` for validated `http://`/`https://` links), `browser/v1`
+  (`open` via Custom Tabs with lifecycle teardown), and `app-settings/v1`
+  (`open-app` when an exported system settings handler resolves). `iap/v1`,
+  `ar/v1`, `speech-recognition/v1`, `bluetooth-le/v1`, `secure-storage/v1`,
+  clipboard image operations, file sharing, and unknown operations remain
+  explicitly refused. See
+  [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
+- WebView screens now advertise and render `number-field/v1`,
+  `secure-text-field/v1`, `slider/v1`, `progress/v1`, and `rich-text/v1` with
+  legacy-hello compatibility for older Go runtimes. Numeric fields preserve
+  exact decimal strings; secure text fields stay volatile with an accessible
+  Show/Hide toggle that re-masks on hide, leave, or action completion; sliders
+  clamp and snap stepped values with a live `<output>` readout; progress renders
+  semantic `<progress>` bars; and rich text renders coalesced literal text and
+  `<strong>` DOM nodes without `innerHTML`.
+- The WebView renderer (`render/webview`) now advertises and renders shared
+  collections: sortable tables (`table/v1`) with deterministic UTF-8 text and
+  signed 64-bit integer sorting, stable tie-breaks, `aria-sort`, single-row
+  selection, and same-route refresh persistence; responsive CSS grids
+  (`grid/v1`) with bounded columns, multi-select caps, and keyboard/click
+  activation; sectioned lists (`sectioned-list/v1`) with semantic section
+  headings and empty-section omission; and accessible list reordering
+  (`list-reorder/v1`) with Move up and Move down buttons and focus restoration.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

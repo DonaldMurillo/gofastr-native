@@ -12,6 +12,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,7 +75,7 @@ build tag.
   --dry-run      print the plan; build and run nothing
 `
 
-const inspectProfileNames = "uikit, android, webview, minimal, appkit, win32, gtk, gpu, windows-gpu or all"
+const inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu or all"
 
 // inspectTag is passed to go list and go build so an app can keep its
 // InspectApp export out of gomobile and release builds.
@@ -112,9 +113,26 @@ func inspectProfiles() []inspectProfile {
 	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
-	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live")
+	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live",
+		"number-field", "secure-text-field", "slider", "progress", "rich-text", "table", "grid", "sectioned-list", "list-reorder")
 	setSupport(webview, "fallback", "files", "share", "sheets")
 	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
+	// Trusted Android WebView on API 29+ with handlers and network status enabled.
+	androidWebView := maps.Clone(webview)
+	androidWebViewOperations := map[string][]string{
+		string(nativeui.CapabilityNetwork):       {network.Status},
+		string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), string(deviceinfo.ReadThermal)},
+		string(nativeui.CapabilityContacts):      {"single-phone"},
+		string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel"},
+		string(nativeui.CapabilityClipboard):     {sharing.ClipboardRead, sharing.ClipboardWrite},
+		string(nativeui.CapabilitySharing):       {sharing.ShareText},
+		string(nativeui.CapabilityOpenURL):       {links.OpenOperation},
+		string(nativeui.CapabilityBrowser):       {"open"},
+		string(nativeui.CapabilityAppSettings):   {settings.OpenApp},
+	}
+	for capability := range androidWebViewOperations {
+		androidWebView[capability] = "available"
+	}
 	profiles := []inspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
 			string(nativeui.CapabilityAR):           {string(ar.Check)},
@@ -133,6 +151,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityAppSettings):       {settings.OpenApp},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
+		{Name: "android-webview", Renderer: "webview", Caps: androidWebView, Operations: androidWebViewOperations},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
 	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "windows-gpu"} {
@@ -159,18 +178,21 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "files", "secondary-windows")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid", "table")
+			setSupport(caps, "available", "files", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid", "table")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
-				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
-				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilityFiles):      {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
+				string(nativeui.CapabilityOpenURL):    {links.OpenOperation},
+				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilityKeepAwake):  {keepawake.Set},
+				string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale)},
 			}
 			setSupport(caps, "available", "print")
 			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
+			setSupport(caps, "available", "text-to-speech")
+			profile.Operations[string(nativeui.CapabilityTextToSpeech)] = []string{string(speech.Speak)}
 			setSupport(caps, "available", "network")
 			profile.Operations[string(nativeui.CapabilityNetwork)] = []string{network.Status}
-		}
-		if name == "windows-gpu" {
 			// Assume a Windows OCR recognizer is installed for this profile.
 			setSupport(caps, "available", "ocr")
 			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}
