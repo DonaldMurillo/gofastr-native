@@ -12,11 +12,11 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
-  strict `number-field/v1` requirement. Win32 and Windows GPU advertise it.
+  strict `number-field/v1` requirement. AppKit, Win32 and Windows GPU advertise it.
   Negotiated renderers without that capability refuse these screens.
   Slider fields require `Slider *nativeui.SliderRange`. On the wire,
   `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
-  `slider/v1` requirement.
+  `slider/v1` requirement. AppKit, Win32 and Windows GPU advertise it.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
@@ -207,20 +207,23 @@ unavailable, and a read-only field can take focus. Both refuse edits.
 
 Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
 mask committed text, allow keyboard paste and block copy, cut and reveal.
-Windows GPU takes direct keyboard characters without opening an input-method
-composition session. Other renderers refuse the form. The accessibility
-element identifies the input as a password field and omits its value.
+The Windows controls identify the input as a password field and omit its
+accessibility value. Windows GPU takes direct keyboard characters without
+opening an input-method composition session. AppKit uses `NSSecureTextField`
+to mask text in the control, editor and accessibility value and to block
+copy and cut. It disables smart substitutions and spelling. Other renderers
+refuse the form.
 
-Enter the value again when reopening the form. An explicit action receives
-the value in `Request.Values`. The renderer clears the input when Go accepts
-the action. If settlement later reports an unknown outcome, the input stays
-empty. The value stays out of checkpoints, saved baselines, drafts,
-inspection, traces, file-drop actions, and file, service or presentation
-continuations. A draft still recovers the
-other fields. Keep submitted values out of application logs, returned
-messages and any application storage that should exclude them. Masking
-changes the display. The live control and submitted request hold plaintext
-in process memory.
+Enter the value again when reopening the form or returning after AppKit has
+removed the form from its pane. An explicit action receives the exact UTF-8
+bytes in `Request.Values`. The renderer clears the submitted input when Go
+accepts the action. If settlement later reports an unknown outcome, the
+submitted input stays cleared. The value stays out of checkpoints, saved
+baselines, drafts, inspection, traces, file-drop actions, and file, service
+or presentation continuations. A draft still recovers the other fields.
+Keep submitted values out of application logs, returned messages and any
+application storage that should exclude them. Masking changes the display.
+The live control and submitted request hold plaintext in process memory.
 
 ### Sliders
 
@@ -239,14 +242,16 @@ validation. A malformed action or checkpoint leaves the last accepted draft
 values in place. If a saved draft's slider value falls outside a changed
 range or step, opening the draft uses the field's current default.
 
-Win32 and Windows GPU both display the current value. Left and Down subtract
-one step. Right and Up add one step. Home and End select Min and Max. Win32's
-Page Down and Page Up also move one step. Dragging snaps to the nearest step.
-UI Automation exposes the slider's name, bounds, value, and small change in
-the same units as the form. Disabled sliders expose their current value as
-read-only. Only the two Windows renderers advertise `slider/v1`. The legacy
-WebView page and action endpoint return an unavailable response for a slider
-screen.
+AppKit, Win32 and Windows GPU display the current value. Left and Down subtract
+one step. Right and Up add one step. Home and End select Min and Max. AppKit
+and Win32 Page Down and Page Up also move one step. Dragging snaps to the
+nearest step. AppKit exposes the slider's label, bounds, stepped value and
+increment/decrement actions through AppKit accessibility, and disables
+interaction while disabled or busy. UI Automation exposes the slider's name,
+bounds, value, and small change in the same units as the form. Disabled sliders
+expose their current value as read-only. AppKit, Win32 and Windows GPU
+advertise `slider/v1`. The legacy WebView page and action endpoint return an
+unavailable response for a slider screen.
 
 ## Collection values and pure behavior
 

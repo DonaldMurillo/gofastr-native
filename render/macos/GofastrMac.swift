@@ -169,6 +169,7 @@ struct MacScreen: Decodable {
     let tabs: [MacTab]?
     let activeTab: String?
     let values: [String: String]?
+    var progress: MacProgress?
     var filePreview: MacFilePreview?
     var images: [MacImagePreview]?
     var attachments: [MacAttachment]?
@@ -177,6 +178,7 @@ struct MacScreen: Decodable {
     var hasUndrawnContent: Bool { components?.contains { $0.content == nil } == true }
 
     mutating func updateMedia(from screen: MacScreen) {
+        progress = screen.progress
         filePreview = screen.filePreview
         images = screen.images
         attachments = screen.attachments
@@ -273,7 +275,12 @@ struct MacField: Decodable {
     let style: String?
     let required: Bool?
     let disabled: Bool?
+    let readOnly: Bool?
     let options: [MacOption]?
+    let number: MacNumberRange?
+    let slider: MacSliderRange?
+
+    var isSecureText: Bool { kind == "secure-text" }
 }
 
 struct MacOption: Decodable {
@@ -447,10 +454,22 @@ func macSelectionValue(_ ids: [String]) -> String {
 }
 
 /// The values a form opens with: its fields, then a restored draft over them.
+/// Secure text fields stay volatile and are never seeded from drafts.
 func macInitialValues(_ form: MacForm, editor: MacEditor?) -> [String: String] {
     var values: [String: String] = [:]
-    for field in form.fields { values[field.key] = field.value }
-    for (key, value) in editor?.values ?? [:] where values[key] != nil { values[key] = value }
+    var fieldsByKey: [String: MacField] = [:]
+    for field in form.fields where !field.isSecureText {
+        values[field.key] = field.value
+        fieldsByKey[field.key] = field
+    }
+    for (key, value) in editor?.values ?? [:] where values[key] != nil {
+        if let field = fieldsByKey[key], field.disabled == true { continue }
+        if let field = fieldsByKey[key], field.kind == "slider",
+           let range = field.slider, !macIsValidSliderValue(value, range: range) {
+            continue
+        }
+        values[key] = value
+    }
     return values
 }
 
@@ -497,6 +516,11 @@ final class MacSession {
     var screen: MacScreen
     var editor: MacEditor?
     var values: [String: String]
+    /// Volatile secure-text inputs kept outside `values`, checkpoints, drafts
+    /// and continuations.
+    private(set) var secureValues: [String: String] = [:]
+    private var secureRevisions: [String: Int] = [:]
+    private var secureRevision = 0
     /// Raised on every edit; the runtime rejects commands older than the
     /// newest it has seen.
     var revision = 0
@@ -537,6 +561,47 @@ final class MacSession {
     var isForm: Bool { screen.form != nil }
     var dirty: Bool { isForm && (changed || editor?.dirty == true) }
     var status: String? { screen.form.flatMap { macFormStatus($0, editor: editor, changed: changed) } }
+
+    func field(for key: String) -> MacField? {
+        screen.form?.fields.first { $0.key == key }
+    }
+
+    func setSecureValue(_ key: String, _ value: String) {
+        guard let field = field(for: key), field.isSecureText, field.disabled != true, field.readOnly != true else { return }
+        // Swift string equality treats canonically equivalent spellings as equal.
+        if (secureValues[key] ?? "").utf8.elementsEqual(value.utf8) { return }
+        secureRevision += 1
+        if value.isEmpty {
+            secureValues.removeValue(forKey: key)
+            secureRevisions.removeValue(forKey: key)
+        } else {
+            secureValues[key] = value
+            secureRevisions[key] = secureRevision
+        }
+    }
+
+    func snapshotSecureValues() -> [(key: String, value: String, revision: Int)] {
+        secureValues.compactMap { key, value in
+            guard let rev = secureRevisions[key] else { return nil }
+            return (key: key, value: value, revision: rev)
+        }
+    }
+
+    @discardableResult
+    func clearSubmittedSecureValues(_ submitted: [(key: String, value: String, revision: Int)]) -> [String] {
+        var cleared: [String] = []
+        for entry in submitted where secureRevisions[entry.key] == entry.revision {
+            secureValues.removeValue(forKey: entry.key)
+            secureRevisions.removeValue(forKey: entry.key)
+            cleared.append(entry.key)
+        }
+        return cleared
+    }
+
+    func clearAllSecureValues() {
+        secureValues.removeAll()
+        secureRevisions.removeAll()
+    }
 }
 
 private struct MacPreviewOrigin {
@@ -609,6 +674,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// runs, after the finished one's own follow-up has started.
     private var busy = false {
         didSet {
+            updateFormBusy()
             if oldValue != busy { syncAppMenu() }
             if oldValue && !busy { DispatchQueue.main.async { self.runWaiting() } }
         }
@@ -617,6 +683,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         didSet {
             if oldValue != promptDepth { syncAppMenu() }
         }
+    }
+
+    private func updateFormBusy() {
+        content.setBusy(busy)
+        detail.setBusy(busy)
+        for layer in sheets { layer.controller.pane.setBusy(busy) }
     }
     private var waiting: (() -> Void)?
     private var closing = false {
@@ -773,7 +845,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "pdf-preview/v1": "available", "clipboard/v1": "available",
-                            "open-url/v1": "available", "sharing/v1": "available", "print/v1": "available", "table/v1": "available"]
+                            "open-url/v1": "available", "sharing/v1": "available", "print/v1": "available", "number-field/v1": "available", "secure-text-field/v1": "available", "slider/v1": "available", "progress/v1": "available", "table/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"],
                           "print/v1": ["pdf"]]
         if let streams = backend.fileStreams {
@@ -1020,6 +1092,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func close(_ session: MacSession) {
         session.checkpoint?.cancel()
+        session.clearAllSecureValues()
         if session.isForm, let left = session.leftAt, session.revision != left {
             // Typed after leaving was approved, while the next screen
             // opened: the newer text reaches the draft before the close.
@@ -1470,7 +1543,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     private func edit(_ key: String, _ value: String, in column: MacColumn) {
-        guard let session = session(column), session.isForm, session.values[key] != value else { return }
+        guard let session = session(column), session.isForm,
+              let field = session.field(for: key), field.disabled != true, field.readOnly != true else { return }
+        if field.isSecureText {
+            session.setSecureValue(key, value)
+            return
+        }
+        if field.kind == "slider", let range = field.slider, !macIsValidSliderValue(value, range: range) {
+            return
+        }
+        guard session.values[key] != value else { return }
         session.values[key] = value
         session.revision += 1
         session.changed = true
@@ -1633,8 +1715,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         session.checkpoint?.cancel()
         session.checkpoint = nil
         let request = UUID().uuidString
-        let values = session.values.merging(extra) { $1 }
-        send(session, "action", extra: ["requestId": request, "action": action, "values": values]) { result in
+        let baseValues = session.values.merging(extra) { $1 }
+        let secureSnapshot = session.snapshotSecureValues()
+        var actionValues = baseValues
+        for entry in secureSnapshot { actionValues[entry.key] = entry.value }
+        send(session, "action", extra: ["requestId": request, "action": action, "values": actionValues]) { result in
             switch result {
             case .success(let reply) where reply.error != nil && reply.response == nil:
                 self.busy = false
@@ -1644,7 +1729,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.busy = false
                 self.fail(error)
             default:
-                self.complete(request, session: session, column: column, values: values, retries: 1)
+                if case .success(let reply) = result, reply.error == nil, !secureSnapshot.isEmpty {
+                    let cleared = session.clearSubmittedSecureValues(secureSnapshot)
+                    self.pane(session)?.clearSecureFields(keys: cleared)
+                }
+                self.complete(request, session: session, column: column, values: baseValues, retries: 1)
             }
         }
     }
@@ -2081,6 +2170,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             if let screen = response.screen, !session.isForm, sheetStack.last === session {
                 session.screen = screen
                 showSheet()
+            } else if let screen = response.screen, session.isForm, sheetStack.last === session {
+                session.screen.progress = screen.progress
+                sheet?.pane.updateProgress(screen.progress)
             }
             if session.isForm { refreshMedia(session) }
             if !previewActive { reloadContent() }
@@ -2141,6 +2233,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
         case .replace(let target):
             if session.isForm {
+                if let screen = response.screen {
+                    session.screen.progress = screen.progress
+                    pane(session)?.updateProgress(screen.progress)
+                }
                 refreshMedia(session)
             } else if let screen = response.screen {
                 session.screen = screen
