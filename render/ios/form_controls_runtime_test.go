@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -24,7 +25,7 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 						Fields: []nativeui.Field{{Key: "amount", Label: "Amount", Kind: "number", Value: saved, Number: &nativeui.NumberRange{Max: 5}}},
 						Draft:  &nativeui.Draft{Key: "amount"},
 					},
-					Actions: []nativeui.Action{{ID: "preview", Label: "Preview"}, {ID: "save", Label: "Save", Commit: true}},
+					Actions: []nativeui.Action{{ID: "preview", Label: "Preview"}, {ID: "link", Label: "Open link"}, {ID: "save", Label: "Save", Commit: true}},
 				}, nil
 			},
 			Actions: map[string]nativeui.Handle{
@@ -32,10 +33,19 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 					submitted = append(submitted, request.Values["amount"])
 					return nativeui.Result{}, nil
 				},
+				"link": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "link", OpenURL: &links.Open{URL: "https://example.org/"}}}, nil
+				},
 				"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 					saved = request.Values["amount"]
 					submitted = append(submitted, saved)
 					return nativeui.Result{Saved: &nativeui.SavedState{Route: "/controls", Values: map[string]string{"amount": saved}}}, nil
+				},
+			},
+			Services: map[string]nativeui.ServiceRespond{
+				"link": func(_ context.Context, request nativeui.Request, _ nativeui.ServiceResult) (nativeui.Result, error) {
+					submitted = append(submitted, request.Values["amount"])
+					return nativeui.Result{Announcement: "Link opened"}, nil
 				},
 			},
 		}
@@ -44,9 +54,12 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 		var previewSnapshots []string
+		var previewRequestID string
 		command := formControlsRuntimeCommand(t, route, nativeui.RuntimeOptions{Drafts: store}, func(command nativeui.Command, reply nativeui.Reply) {
-			if reply.Editor != nil && (command.Kind == "action" && command.Action == "preview" ||
-				command.Kind == "complete" && reply.Editor.Dirty) {
+			if command.Kind == "action" && command.Action == "preview" {
+				previewRequestID = command.RequestID
+			}
+			if reply.Editor != nil && previewRequestID != "" && command.RequestID == previewRequestID {
 				previewSnapshots = append(previewSnapshots, reply.Editor.Values["amount"])
 			}
 		})
@@ -54,8 +67,8 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 		if !slices.Equal(previewSnapshots, []string{"1,5", "1,5"}) {
 			t.Fatalf("preview action and complete drafts = %q", previewSnapshots)
 		}
-		if !slices.Equal(submitted, []string{"1.5", "1.5"}) {
-			t.Fatalf("preview and save submissions = %q", submitted)
+		if !slices.Equal(submitted, []string{"1.5", "1.5", "1.5"}) {
+			t.Fatalf("preview, service and save submissions = %q", submitted)
 		}
 		if draft, found, err := store.Load(t.Context(), "amount"); err != nil || found {
 			t.Fatalf("the commit left a draft: found = %t, draft = %+v, error = %v", found, draft, err)
@@ -138,12 +151,17 @@ enum FormControlsRuntimeChecks {
         return view.subviews.lazy.compactMap { control(in: $0, matching: predicate) }.first
     }
 
-    static func open(_ host: MobileHost) -> NativeScreenController {
+    static func send(_ fields: [String: Any], to host: MobileHost) -> MobileReply {
         var reply: MobileReply?
-        host.open("/controls") { reply = try! $0.get() }
-        wait("The runtime did not open the screen") { reply != nil }
-        expect(reply?.error == nil, "The runtime refused the screen")
-        let controller = NativeScreenController(reply!.screen!, host: host, reply: reply!)
+        host.command(fields) { reply = try! $0.get() }
+        wait("The runtime did not reply to \(fields["kind"] ?? "")") { reply != nil }
+        return reply!
+    }
+
+    static func open(_ host: MobileHost) -> NativeScreenController {
+        let reply = send(["kind": "open", "route": "/controls"], to: host)
+        expect(reply.error == nil, "The runtime refused the screen")
+        let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
         controller.loadViewIfNeeded()
         return controller
     }
@@ -165,9 +183,13 @@ enum FormControlsRuntimeChecks {
         let reopened = open(host)
         let restored: MobileNumberTextField = control(in: reopened.view)!
         expect(restored.text == "1,5", "Preview rewrote the stored draft as \(restored.text ?? "")")
-        restored.text = "1.234,5"
-        reopened.perform("save")
-        wait("Malformed text did not return to editing") { !reopened.navigationBlocked }
+        checkServiceReplay(host, field: restored)
+
+        let editing = open(host)
+        let editingField: MobileNumberTextField = control(in: editing.view)!
+        editingField.text = "1.234,5"
+        editing.perform("save")
+        wait("Malformed text did not return to editing") { !editing.navigationBlocked }
         let invalid = open(host)
         let invalidField: MobileNumberTextField = control(in: invalid.view)!
         expect(invalidField.text == "1.234,5", "Validation changed the draft")
@@ -178,6 +200,35 @@ enum FormControlsRuntimeChecks {
         expect(invalidField.text == "1.5", "The confirmed save did not update the buffer")
         let afterSave: MobileNumberTextField = control(in: open(host).view)!
         expect(afterSave.text == "1.5", "Reopening did not show the saved value")
+    }
+
+    static func checkServiceReplay(_ host: MobileHost, field: MobileNumberTextField) {
+        let opened = send(["kind": "open", "route": "/controls"], to: host)
+        let instance = opened.instance!
+        var action: [String: Any] = [
+            "kind": "action", "instance": instance, "requestId": "link", "action": "link", "revision": 1,
+            "values": ["amount": field.wireValue()], "draftNumbers": ["amount": field.text!],
+        ]
+        expect(send(action, to: host).error == nil, "The runtime refused the link action")
+        action["kind"] = "complete"
+        let admitted = send(action, to: host)
+        expect(admitted.error == nil && admitted.serviceId != nil, "The service was not admitted")
+
+        var result: [String: Any] = [
+            "kind": "service-result", "instance": instance, "requestId": "link-result", "revision": 2,
+            "serviceId": admitted.serviceId!, "serviceResult": MobileServiceResult(status: "completed").wire,
+            "values": ["amount": field.wireValue()], "draftNumbers": ["amount": field.text!],
+        ]
+        expect(send(result, to: host).response?.announcement == "Link opened", "The service did not complete")
+        expect(send(result, to: host).response?.announcement == "Link opened", "The exact replay lost the service outcome")
+        result.removeValue(forKey: "draftNumbers")
+        let conflict = send(result, to: host)
+        let completed = send(["kind": "complete", "instance": instance, "requestId": "link-result", "revision": 2], to: host)
+        expect(completed.editor?.values["amount"] == "1,5", "The service replay rewrote the entered draft")
+        expect(conflict.error?.code == "conflict", "The service replay accepted changed draft input")
+        expect(send(["kind": "close", "instance": instance], to: host).error == nil, "The settled editor did not close")
+        let restored: MobileNumberTextField = control(in: open(host).view)!
+        expect(restored.text == "1,5", "The reopened field lost the entered draft after a service replay")
     }
 
     static func checkProgress(_ host: MobileHost, busyReplies: () -> Int) {
@@ -210,7 +261,7 @@ enum FormControlsRuntimeChecks {
                     return reply
                 }
             }))
-        let capabilities = ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1"]
+        let capabilities = ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
         let negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }),
                                                  operations: [:])
         var connected = false
