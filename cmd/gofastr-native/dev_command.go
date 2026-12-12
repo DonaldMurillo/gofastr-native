@@ -145,12 +145,12 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	exclude := []string{s.outDir}
 	if s.screenshot != "" {
-		path, err := filepath.Abs(s.screenshot)
+		var err error
+		exclude, err = appendScreenshotExclusions(exclude, s.screenshot)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		exclude = append(exclude, path)
 	}
 	set, err := computeWatchSet(r, queries, exclude)
 	if err != nil {
@@ -184,6 +184,21 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		},
 	}
 	return s.exit(stderr, loop.Run(ctx))
+}
+
+// A capture renames a temporary file in its destination directory. Resolve
+// the directory so the watch excludes the captured file before it exists.
+func appendScreenshotExclusions(exclude []string, name string) ([]string, error) {
+	name, err := filepath.Abs(name)
+	if err != nil {
+		return nil, err
+	}
+	exclude = append(exclude, name)
+	parent := filepath.Dir(name)
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil && resolved != parent {
+		exclude = append(exclude, filepath.Join(resolved, filepath.Base(name)))
+	}
+	return exclude, nil
 }
 
 // devSession is the state one dev invocation pins: the app identity, the
