@@ -173,10 +173,56 @@ batch awaiting admission can settle successfully if the ticket remains live,
 or as cancelled if revocation wins. Selected paths stay in UIKit.
 See [UIKit typed files adapter](../render/ios/docs/files.md).
 
-Folder imports, multi-file selection on remaining renderers, restart-persistent
-grants and their expiration or revocation, outgoing shares, byte progress
-reporting, and recovery after process death remain in
-[#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
+## Import a folder on Windows
+
+Win32 and Windows GPU advertise `FileFolderImportOperation` (`folder-import`)
+alongside `stream` under `files/v1`. Check `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation)`
+for `nativeui.SupportAvailable` before offering a folder import action.
+
+Return a `FolderPick` from an explicit, non-committing screen action and
+register its ID in `Route.Files`:
+
+```go
+return nativeui.Result{Files: &nativeui.FileRequest{
+    ID: "import-folder",
+    FolderPick: &files.FolderPick{
+        Title: "Choose folder", Extensions: []string{".txt", ".md"},
+        MaxFiles: 16, MaxBytes: 16 << 20, MaxTotalBytes: 64 << 20,
+        Recursive: true,
+    },
+}}, nil
+```
+
+`Title` must be non-empty plain UTF-8 up to 200 bytes. `MaxFiles` must be 1
+through `files.MaxFolderFiles` (32), `MaxBytes` must be 1 through
+`files.MaxFolderFileBytes` (64 MiB), and `MaxTotalBytes` must be at least
+`MaxBytes` and at most `files.MaxFolderTotalBytes` (256 MiB). Optional
+`Extensions` must be lowercase `.ext` suffixes. When `Recursive` is false, only
+direct regular files in the selected folder are imported; when `Recursive` is
+true, subdirectories up to `files.MaxFolderDepth` (4) levels deep are walked
+and imported handle names are sanitized relative POSIX paths (`sub/notes.txt`).
+
+Windows opens the native folder chooser via `IFileOpenDialog`
+(`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
+parented to the owning window or modal sheet, then scans and copies matching
+files off the UI thread behind a cancellable progress dialog. The host never
+exposes OS folder paths to Go. Symlinks, Windows reparse points, directory
+cycles, non-regular files, empty folders (or folders with zero matching files),
+over-count batches, oversized files, combined-byte overflow, changed file
+identity or size, and cancellations fail the whole batch and release earlier
+snapshots. Windows requires a read handle that excludes writes and renames
+while each file is copied. If a writer already holds the file, the batch fails.
+
+On completion, the Go continuation receives `FileResult.Handles` sorted
+deterministically by relative POSIX name, reusing the multi-import ownership
+and revocation model. Cancelling, failing, or closing the owning window or
+sheet revokes pending snapshots and preserves unsaved form drafts and focus.
+
+Folder selection on non-Windows renderers, multi-file selection on other
+renderers, restart-persistent grants and their expiration or revocation,
+outgoing shares, byte progress reporting, and recovery after process death
+remain in [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
 ## File cards in a screen
@@ -271,8 +317,8 @@ otherwise). During `hello`, UIKit strips `pdf-preview/v1`, `print/v1`,
 not recognize them. Local link preflight reads capability support from the
 returned contract and allows a fallback only when the route opts in. If a
 legacy reply omits the contract, preflight uses the successful request.
-Before negotiation completes, cold links can require only capabilities that
-survive the downgrade.
+Cold links wait for negotiation. Both the original requirements and those of
+the freshly rendered route must pass preflight before the link opens.
 
 Direct `Screen.FilePreview` attachments and `gofastr.media/v1` attachments
 such as those in Notes show a **Preview PDF** button. Opening the preview
@@ -340,10 +386,10 @@ document scanning, native PDF preview, and PDF OCR remain tracked in
 
 ### Local text recognition on Windows
 
-The Windows GPU renderer advertises `ocr/v1` with the `recognize` operation
-when it can create an OCR engine for an installed Windows profile language.
-The check activates the engine without loading an image or asking for permission.
-Use `nativeui.RendererContract(ctx)` and
+The Win32 and Windows GPU renderers advertise `ocr/v1` with the `recognize`
+operation when they can create an OCR engine for an installed Windows profile
+language. The check activates the engine without loading an image or asking for
+permission. Use `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityOCR, ocr.Recognize)` to decide
 whether to offer the action. Windows may require package identity for the
 [Windows.Media.Ocr API](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr).
@@ -362,16 +408,19 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
 
 The image stays in memory. Only the admitted operation and its opaque ID cross
 the command JSON boundary. Windows receives decoded pixels and returns plain
-text locally. The continuation receives `ServiceResult.OCR.Text` on completion,
-up to 16 KiB of UTF-8. An empty string means the engine found no text. The
-continuation also receives cancellation, provider-unavailable and failure
-statuses. Cancel or Escape closes the progress dialog and returns focus to the
-previous control. Closing an owner revokes its request and drops late results.
-The renderer preserves the open editor and its draft.
+text locally off the UI thread. The continuation receives
+`ServiceResult.OCR.Text` on completion, up to 16 KiB of UTF-8. An empty string
+means the engine found no text. The continuation also receives cancellation,
+provider-unavailable and failure statuses. Cancel or Escape cancels the active
+recognition (in the GPU progress dialog or the Win32 status-bar cancel control)
+and returns focus to the previous control. Closing an owner revokes its request
+and drops late results. The renderer preserves the open editor, selection and
+draft.
 
-In Gallery, open **Device → Text recognition** and choose **Recognize text**.
-The sample image contains `SAMPLE TEXT`. Camera document scanning, PDF OCR,
-and OCR on other renderers remain outside this operation.
+In Gallery, open **Device → Text recognition** in Win32 or Windows GPU and
+choose **Recognize text**. The sample image contains `SAMPLE TEXT`. Camera
+document scanning, PDF OCR, and OCR on other renderers remain outside this
+operation.
 
 ## Renderer and runtime boundary
 

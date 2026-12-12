@@ -49,7 +49,7 @@ func TestAppEventsThermalDiscovery(t *testing.T) {
 		{"no owner", "android", nil, true, []string{read, observe}, SupportAvailable, SupportUnavailable, "unsupported"},
 		{"closed owner", "android", closed, true, []string{read, observe}, SupportAvailable, SupportUnavailable, "expired"},
 		{"UIKit", "uikit", events, true, []string{read, observe}, SupportUnavailable, SupportUnavailable, "unsupported"},
-		{"WebView", "webview", events, true, []string{read, observe}, SupportUnavailable, SupportUnavailable, "expired"},
+		{"WebView", "webview", events, true, []string{read, observe}, SupportAvailable, SupportUnavailable, "expired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime := eventRuntime(t, tc.events, nil)

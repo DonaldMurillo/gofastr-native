@@ -133,7 +133,7 @@ func (request Request) Accept(result Result) error {
 				return errors.New("deviceinfo: invalid info text")
 			}
 		}
-		if (info.Platform != "android" && info.Platform != "ios") || info.APILevel < 0 || (info.Platform == "ios" && info.APILevel != 0) || !localePattern.MatchString(info.Locale) {
+		if (info.Platform != "android" && info.Platform != "ios" && info.Platform != "windows") || info.APILevel < 0 || (info.Platform != "android" && info.APILevel != 0) || !localePattern.MatchString(info.Locale) {
 			return errors.New("deviceinfo: invalid platform, API level or locale")
 		}
 	}
