@@ -84,6 +84,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean eventSource;
     private boolean appVisible;
     private AppEventRelay events;
+    private final ArrayDeque<JSONObject> pendingReplies = new ArrayDeque<>();
+    private boolean acceptsReplies;
     private MediaControls.EventRelay mediaControlsEvents;
     private final DeviceLocale deviceLocale = new DeviceLocale(this);
     private String connection = "", activeTab = "", pendingRoute = "";
@@ -247,6 +249,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 if (backgroundAudioEnabled()) operations.put("media-controls/v1", MediaControls.operations());
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
+                operations.put("notifications/v1", Arrays.asList("status", "schedule", "cancel", "inline-reply", "badge-count"));
                 if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
                 operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations());
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
@@ -352,6 +355,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         }
                     }
                     started = true;
+                    acceptsReplies = eventSource && acceptedOperations != null
+                            && hasOperation(acceptedOperations.optJSONArray("notifications/v1"), "inline-reply");
+                    flushNotificationReplies();
                     String route = pendingRoute;
                     pendingRoute = "";
                     open(route.isEmpty()?backend.root():route, new LinkedHashMap<>(), "root", null);
@@ -559,15 +565,42 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }else if(current!=null)current.status("The shared content could not be received.");
         });
     }
+    private void flushNotificationReplies() {
+        if (!started) return;
+        while (!pendingReplies.isEmpty()) {
+            JSONObject event = pendingReplies.removeFirst();
+            if (!acceptsReplies) continue;
+            eventControl.execute(() -> {
+                try {
+                    command(JSON.object("kind", "notification-reply", "connection", connection, "notificationReply", event));
+                } catch (Exception ignored) {
+                    // Delivery is uncertain. Never retry or log reply text.
+                }
+            });
+        }
+    }
+
+    private String reminderRoute(Intent intent) {
+        if (intent.getBooleanExtra(ReminderReceiver.REPLY, false)) {
+            JSONObject reply = ReminderReceiver.takeReply(this, intent);
+            if (reply == null) return "";
+            if (pendingReplies.size() == 64) pendingReplies.removeFirst();
+            pendingReplies.addLast(reply);
+            flushNotificationReplies();
+            return localRoute(reply.optString("route"));
+        }
+        String route = ReminderReceiver.tapRoute(this, intent);
+        if (route == null) return "";
+        ReminderReceiver.dismissNotification(this, intent);
+        return localRoute(route);
+    }
+
     private String routeFrom(Intent intent) {
         if(intent==null) return "";
         if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return "";
         if(HomeWidget.OPEN_ACTION.equals(intent.getAction())) return widgetsEnabled() ? HomeWidget.actionRoute(this, intent) : "";
         if(intent.getBooleanExtra("gofastr.reminder", false)) {
-            String route = ReminderReceiver.tapRoute(this, intent);
-            if (route == null) return "";
-            ReminderReceiver.dismissNotification(this, intent);
-            return localRoute(route);
+            return reminderRoute(intent);
         }
         if(intent.getBooleanExtra("gofastr.push", false)) return localRoute(intent.getStringExtra("route"));
         if(!Intent.ACTION_VIEW.equals(intent.getAction()))return "";

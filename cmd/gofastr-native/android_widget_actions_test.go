@@ -143,10 +143,6 @@ import java.util.*;
 final class WebLinks {
     static String route(String value, List<String> hosts) { return ""; }
 }
-final class ReminderReceiver {
-    static String tapRoute(Context host, Intent intent) { throw new AssertionError("unexpected reminder tap"); }
-    static void dismissNotification(Context host, Intent intent) { throw new AssertionError("unexpected reminder dismissal"); }
-}
 
 class ActivityRouteBase extends Context {
     private final Context app;
@@ -164,6 +160,7 @@ final class ActivityRouteHarness extends ActivityRouteBase {
     private final String scheme;
     private final boolean widgets;
     private Intent intent;
+    private String reminderRoute(Intent intent) { throw new AssertionError("unexpected reminder"); }
     private String pendingRoute;
     private String navigatedRoute;
     private final Object current = new Object();

@@ -182,6 +182,16 @@ class ReminderProviderFixture {
             action("open", "Open", "/notes/one#top")
         )), "Invalid reminder action route");
         reject(reminder("Non-array actions", null).put("actions", "open"), "Invalid reminder actions");
+        for (Object count : new Object[]{-1, 10000, 1.5, "3"}) {
+            reject(reminder("Bad badge", null).put("badgeCount", count), "Invalid reminder badgeCount");
+        }
+        for (Object placeholder : new Object[]{" ", "x".repeat(49), "a\nb", 1}) {
+            JSONObject reply = action("reply", "Reply", "/a").put("reply", JSON.object("placeholder", placeholder));
+            reject(reminder("Bad input", null).put("actions", actionsArray(reply)), "Invalid reminder reply placeholder");
+        }
+        JSONObject input = JSON.object("placeholder", "Reply", "maxBytes", 1025);
+        reject(reminder("Bad limit", null).put("actions", actionsArray(action("reply", "Reply", "/a").put("reply", input))),
+            "Invalid reminder maxBytes");
         check(original == alarm() && host.prompts == 0, "invalid actions disturbed armed reminder");
 
         // Delivery attaches all three Notification.Actions with distinct non-zero request codes.
@@ -319,6 +329,7 @@ class ReminderProviderFixture {
     }
     static class PackageManager {
         static final int PERMISSION_GRANTED = 0;
+        static String launcher = "dev.gofastr.notes";
         Intent getLaunchIntentForPackage(String pkg) { return new Intent("launch"); }
     }
     static class SharedPreferences {
@@ -363,7 +374,14 @@ class ReminderProviderFixture {
             Uri build() { return new Uri(path, scheme, authority, fragment); }
         }
     }
+    static class ComponentName {
+        String getPackageName() { return PackageManager.launcher; }
+    }
     static class Intent {
+        String pkg;
+        Bundle results;
+        ComponentName getComponent() { return PackageManager.launcher == null ? null : new ComponentName(); }
+        Intent setPackage(String name) { pkg = name; return this; }
         static final String ACTION_BOOT_COMPLETED = "boot", ACTION_MY_PACKAGE_REPLACED = "update";
         static final int FLAG_ACTIVITY_NEW_TASK = 1, FLAG_ACTIVITY_SINGLE_TOP = 2, FLAG_ACTIVITY_CLEAR_TOP = 4;
         String action;
@@ -381,7 +399,7 @@ class ReminderProviderFixture {
         String getStringExtra(String key) { return (String) extras.get(key); }
     }
     static class PendingIntent {
-        static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4;
+        static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4, FLAG_MUTABLE = 8;
         final Context context;
         final int requestCode;
         final Intent intent;
@@ -454,23 +472,41 @@ class ReminderProviderFixture {
         }
     }
     static class NotificationChannel {
+        boolean showBadge;
+        void setShowBadge(boolean enabled) { showBadge = enabled; }
         final int importance;
         NotificationChannel(String id, String name, int importance) { this.importance = importance; }
         int getImportance() { return importance; }
     }
     static class Icon {}
     static class Bundle {
+        final Map<String,Integer> numbers = new HashMap<>();
+        int getInt(String key, int fallback) { return numbers.getOrDefault(key, fallback); }
+        void putInt(String key, int n) { numbers.put(key, n); }
+        CharSequence getCharSequence(String key) { return getString(key); }
         final Map<String, String> values = new HashMap<>();
         void putString(String key, String value) { values.put(key, value); }
         String getString(String key) { return values.get(key); }
     }
+    static class RemoteInput {
+        String key, label;
+        static Bundle getResultsFromIntent(Intent intent) { return intent.results; }
+        static class Builder {
+            final RemoteInput value = new RemoteInput();
+            Builder(String key) { value.key = key; }
+            Builder setLabel(String label) { value.label = label; return this; }
+            RemoteInput build() { return value; }
+        }
+    }
     static class Notification {
+        int number = -1;
         final Bundle extras = new Bundle();
         String title;
         PendingIntent tap;
         final List<Action> actions = new ArrayList<>();
         static class BigTextStyle { BigTextStyle bigText(String value) { return this; } }
         static class Action {
+            RemoteInput input;
             final CharSequence title;
             final PendingIntent actionIntent;
             Action(CharSequence title, PendingIntent actionIntent) { this.title = title; this.actionIntent = actionIntent; }
@@ -478,13 +514,16 @@ class ReminderProviderFixture {
                 final CharSequence title;
                 final PendingIntent intent;
                 Builder(Icon icon, CharSequence title, PendingIntent intent) { this.title = title; this.intent = intent; }
-                Action build() { return new Action(title, intent); }
+                RemoteInput input;
+                Builder addRemoteInput(RemoteInput value) { input = value; return this; }
+                Action build() { Action action = new Action(title, intent); action.input = input; return action; }
             }
         }
         static class Builder {
             final Notification value = new Notification();
             Builder(Context c) {}
             Builder(Context c, String channel) {}
+            Builder setNumber(int count) { value.number = count; return this; }
             Builder setSmallIcon(int icon) { return this; }
             Builder setContentTitle(String title) { value.title = title; return this; }
             Builder setContentText(String body) { return this; }
