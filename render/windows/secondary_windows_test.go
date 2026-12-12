@@ -86,6 +86,9 @@ func TestSecondaryWindowKeepsItsDraftAndOwnsItsDialogs(t *testing.T) {
 		t.Fatal("failed open kept a window or connection")
 	}
 	second := open()
+	if main.keepAwake == nil || second.keepAwake != main.keepAwake {
+		t.Fatal("secondary window does not share the primary keep-awake group")
+	}
 	secondState, _ := second.controller.State(0)
 	var refused error
 	main.appWindows.openSecondary(gallery.Root, func(err error) { refused = err })
@@ -191,6 +194,28 @@ func TestSecondaryWindowKeepsItsDraftAndOwnsItsDialogs(t *testing.T) {
 	if !slices.Equal(closePrompts, []string{"secondary", "primary", "primary"}) || starts != 1 || stops != 1 || active != nil || len(windowsByHandle) != 0 ||
 		len(snapshot.Connections) != 0 || len(snapshot.Sessions) != 0 || main.closeErr != nil || main.appWindows.secondaryErr != nil {
 		t.Fatalf("shutdown: prompts %v, starts %d, stops %d, snapshot %+v, errors %v / %v", closePrompts, starts, stops, snapshot, main.closeErr, main.appWindows.secondaryErr)
+	}
+}
+
+func TestClosedSecondaryWindowDispatchesKeepAwakeRetryOnPrimary(t *testing.T) {
+	main := &window{}
+	app := &appWindows{main: main}
+	secondary := &window{closing: true, appWindows: app}
+	secondary.work.closed = true
+
+	var attempts int
+	stop := secondary.After(time.Millisecond, func() {
+		attempts++
+		t.Cleanup(secondary.After(time.Millisecond, func() { attempts++ }))
+	})
+	t.Cleanup(stop)
+	deadline := time.Now().Add(2 * time.Second)
+	for attempts < 2 && time.Now().Before(deadline) {
+		main.drain()
+		time.Sleep(time.Millisecond)
+	}
+	if attempts != 2 {
+		t.Fatalf("retry callbacks after secondary destruction = %d, want 2", attempts)
 	}
 }
 

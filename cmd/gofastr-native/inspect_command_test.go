@@ -861,7 +861,7 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 		uikit := profile.Name == "uikit"
 		windowsDesktop := profile.Name == "win32" || profile.Name == "windows-gpu"
 		for capability, available := range map[string]bool{
-			"deviceinfo/v1":         uikit || profile.Name == "android",
+			"deviceinfo/v1":         uikit || profile.Name == "android" || windowsDesktop,
 			"network/v1":            uikit || windowsDesktop,
 			"text-to-speech/v1":     uikit,
 			"speech-recognition/v1": false,

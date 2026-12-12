@@ -945,6 +945,28 @@ block screen actions. Changed screens, changed menus, and re-registered
 icons invalidate older selections. Native Notes exposes **Save note** from
 its editor.
 
+Win32 and Windows GPU advertise `keep-awake/v1` (`set`) and `deviceinfo/v1`
+(`info`, `battery`, `locale`). Keep-awake calls `SetThreadExecutionState` on
+the owning UI thread with `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED`
+and releases with `ES_CONTINUOUS` on explicit release, screen departure, modal
+sheet coverage, split-view narrowing, minimizing or hiding the window, window
+close, or shutdown; in-place refreshes and losing focus without minimizing
+retain ownership, while restoring a minimized window requires a new request.
+Failed automatic releases retry on the window thread. On Win32, the primary
+window dispatches retries that outlive a closed secondary window and makes a
+final attempt to clear the shared request before its message loop ends.
+On Windows GPU, the final update retries a failed release once while the UI
+thread still accepts calls. If both attempts fail, `RunScreens` returns an error.
+Device-info snapshots read `RtlGetVersion`, non-placeholder SMBIOS make/model
+when present, `GetSystemPowerStatus` (reporting `levelKnown=false`, `level=0`,
+`state="unknown"` on no-battery desktops), `GetUserDefaultLocaleName`, and
+`GetDynamicTimeZoneInformation` with `icu.dll` IANA mapping and `GMT±HH:MM`
+fallback. Observation (`observe-battery`, `observe-locale`) and thermal reads
+are not advertised on Windows. Portable tests cover admission, validation,
+snapshot mapping, and keep-awake scoping; Windows tests exercise the real Win32
+APIs and Win32/GPU host wiring. Live display-timeout observation, laptop battery
+hardware checks, and accessibility checks are **NOT RUN**.
+
 Windows tests checked the shell data layout and add failure. A live shell
 probe found the icon after registration and after a synthetic
 `TaskbarCreated` message. The shell reported no icon after deletion. A

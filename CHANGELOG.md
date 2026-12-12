@@ -21,6 +21,15 @@ This repository holds two Go modules, tagged separately:
   `disconnect`, and opt-in clipboard callbacks and bounded OSC 52 writes that
   require terminal focus. Backends must recognize the `"tui"` renderer ID.
   See [Terminal renderer](docs/tui-renderer.md).
+- Win32 and Windows GPU renderers support `keep-awake/v1` (`set`) and
+  `deviceinfo/v1` snapshot reads (`info`, `battery`, `locale`). Keep-awake uses
+  `SetThreadExecutionState` on the owning UI thread and releases when the
+  owning screen leaves the foreground, closes, or the window/app exits.
+  Device-info reads OS version, manufacturer and model (no serial numbers or
+  hardware IDs), power/battery status (including no-battery desktops), and
+  locale/time zone. Observation and thermal reads remain unadvertised on
+  Windows. See [device information](docs/deviceinfo.md) and
+  [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

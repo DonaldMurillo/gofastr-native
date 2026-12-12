@@ -63,7 +63,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
-		(session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
+		(session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu" ||
+			session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
 		return
 	}
@@ -153,7 +154,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
-	if definition.KeepAwake != nil && (session.contract.Renderer != "android" ||
+	if definition.KeepAwake != nil && (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu" ||
 		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
 		return
