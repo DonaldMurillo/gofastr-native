@@ -154,7 +154,7 @@ func TestAndroidOrientationActivityReleaseAndAdmission(t *testing.T) {
 	production := androidJavaSection(t, activity, "    @Override public void onTopResumedActivityChanged", "    @Override protected void onSaveInstanceState(") +
 		throughRelease("    private void show(Frame frame) {", "    private void toolbar()") +
 		throughRelease("    @Override protected void onDestroy() {", "    JSONObject command(")
-	dispatch := androidJavaSection(t, services, `            else if(request.has("orientation")) {`, `            else if(request.has("share"))`)
+	dispatch := androidJavaSection(t, services, `            else if(request.has("orientation")) {`, `            else if(request.has("print"))`)
 	for _, check := range []struct{ start, end, call string }{
 		{"private void switchTab(", "public void onBackPressed()", "show(stack.get(stack.size()-1))"},
 		{"public void navigate(String route)", "private void switchTab(", "activeTab=entry.getKey();show(target)"},
@@ -217,6 +217,9 @@ public class OrientationActivityChecks extends Activity {
     final class StatusBar {
         void clearOverride() {}
     }
+    final class PdfPreviewCoordinator {
+        void closeActive() {}
+    }
     final class Services {
         final OrientationActivityChecks host = OrientationActivityChecks.this;
         final Brightness brightness = new Brightness();
@@ -239,6 +242,7 @@ public class OrientationActivityChecks extends Activity {
     final KeepAwake keepAwake = new KeepAwake();
     final Services services = new Services();
     private final StatusBar statusBar = new StatusBar();
+    private final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
     private final ScreenOrientation orientation = new ScreenOrientation(this);
 
     void stopWatch() {}

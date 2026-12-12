@@ -40,9 +40,15 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 		return
 	}
-	if definition.Print != nil && session.contract.OperationSupport(CapabilityPrint, PrintPDFOperation) != SupportAvailable {
-		reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
-		return
+	if definition.Print != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Printing requires an explicit screen action.")
+			return
+		}
+		if session.contract.OperationSupport(CapabilityPrint, PrintPDFOperation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
+			return
+		}
 	}
 	if definition.SavePhoto != nil {
 		// Never retain raw image bytes on the action record after admission or refusal.

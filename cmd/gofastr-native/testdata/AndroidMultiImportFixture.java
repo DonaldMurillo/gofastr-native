@@ -755,7 +755,7 @@ public final class AndroidMultiImportFixture {
         static final int MULTI_PICK = 409;
         final MultiImport multiImport;
         final OtherServices bluetoothLE = new OtherServices(), documentScan = new OtherServices(),
-                bookmarks = new OtherServices(),
+                bookmarks = new OtherServices(), pdfPrint = new OtherServices(),
                 browser = new OtherServices(), contacts = new OtherServices(), speech = new OtherServices(),
                 secureStorage = new OtherServices(), location = new OtherServices();
         final OtherServices host = new OtherServices();
