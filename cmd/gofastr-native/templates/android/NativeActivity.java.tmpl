@@ -46,6 +46,8 @@ public final class MainActivity extends GofastrActivity {
 {{end}}    @Override protected boolean cameraEnabled() { return {{if .CameraUsage}}true{{else}}false{{end}}; }
 {{if .AndroidDocumentScan}}    @Override protected boolean documentScanEnabled() { return true; }
 {{end -}}
+{{if .AndroidBackgroundAudio}}    @Override protected boolean backgroundAudioEnabled() { return true; }
+{{end -}}
     @Override protected boolean microphoneEnabled() { return {{if .MicrophoneUsage}}true{{else}}false{{end}}; }
     @Override protected boolean incomingSharesEnabled() { return {{.ReceiveShares}}; }
     @Override protected boolean locationEnabled() { return {{if .Location}}true{{else}}false{{end}}; }

@@ -23,6 +23,9 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.AndroidDocumentScan && (a.Renderer != "native" || !strings.HasPrefix(platform, "android") || a.CameraUsage == "") {
 		return errors.New("--android-document-scan requires native Android with camera access enabled")
 	}
+	if a.AndroidBackgroundAudio && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--android-background-audio requires Android and --renderer native")
+	}
 	if a.ARCoreAAR != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--arcore-aar requires Android and --renderer native")
 	}

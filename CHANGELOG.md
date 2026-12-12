@@ -60,6 +60,15 @@ This repository holds two Go modules, tagged separately:
   bound notification windows to 15 seconds / 32 events with automatic CCCD
   cleanup, and declare `BLUETOOTH_CONNECT` only when `--bluetooth-le` is
   enabled. See [Bluetooth LE discovery and GATT](docs/android.md#bluetooth-le-discovery).
+- Shared bounded background audio and OS media controls contract
+  (`device/mediacontrols`, capability `media-controls/v1` with `publish`,
+  `clear`, and `observe-controls` operations) plus an opt-in native Android
+  adapter (`--android-background-audio`) backed by standard Android SDK
+  `MediaSession`, `Notification.MediaStyle`, and a non-exported
+  `mediaPlayback` foreground service. Remote transport commands flow through
+  `nativeui.AppEvents.SubscribeMediaControls()` across background playback
+  while keeping `audio/v1` unchanged. See
+  [background audio and media controls](docs/android.md#background-audio-and-media-controls).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
