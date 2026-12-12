@@ -2,6 +2,8 @@ package webview
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strconv"
@@ -19,12 +21,15 @@ func fieldControl(field nativeui.Field, identifier, marker, message string) rend
 	}
 	if field.Required {
 		attrs["aria-required"] = "true"
-		if field.Kind != "toggle" {
+		if field.Kind != "toggle" && field.Kind != "slider" {
 			attrs["required"] = ""
 		}
 	}
 	if field.Disabled {
 		attrs["disabled"] = ""
+	}
+	if field.ReadOnly {
+		attrs["readonly"] = ""
 	}
 	if message != "" {
 		attrs["aria-invalid"], attrs["aria-describedby"] = "true", identifier+"-error"
@@ -63,9 +68,74 @@ func fieldControl(field nativeui.Field, identifier, marker, message string) rend
 			options = append(options, render.Tag("option", optionAttrs, render.Text(option.Label)))
 		}
 		input = render.Tag("select", attrs, options...)
+	case nativeui.FieldSecureText:
+		attrs["type"] = "password"
+		attrs["value"] = ""
+		attrs["autocomplete"] = "off"
+		attrs["spellcheck"] = "false"
+		attrs["autocapitalize"] = "off"
+		attrs["autocorrect"] = "off"
+		attrs["data-gfw-secure"] = "true"
+		toggleAttrs := map[string]string{
+			"type":                   "button",
+			"class":                  "gfw-secure-toggle",
+			"data-gfw-secure-toggle": field.Key,
+			"data-gfw-secure-label":  field.Label,
+			"aria-controls":          identifier,
+			"aria-pressed":           "false",
+			"aria-label":             "Show " + field.Label,
+		}
+		if field.Disabled {
+			toggleAttrs["disabled"] = ""
+		}
+		input = render.Tag("div", map[string]string{"class": "gfw-secure-control"},
+			render.VoidTag("input", attrs),
+			render.Tag("button", toggleAttrs, render.Text("Show")))
+	case "slider":
+		delete(attrs, "placeholder")
+		delete(attrs, "autocomplete")
+		attrs["type"] = "range"
+		attrs["class"] += " gfw-slider"
+		attrs["value"] = field.Value
+		attrs["data-gfw-slider"] = "true"
+		attrs["aria-label"] = field.Label
+		attrs["aria-valuetext"] = field.Value
+		minText, maxText := "0", "100"
+		if field.Slider != nil {
+			minText = strconv.Itoa(int(field.Slider.Min))
+			maxText = strconv.Itoa(int(field.Slider.Max))
+			attrs["min"] = minText
+			attrs["max"] = maxText
+			attrs["step"] = strconv.Itoa(field.Slider.Step)
+		}
+		output := render.Tag("output", map[string]string{
+			"class":                  "gfw-slider-output",
+			"for":                    identifier,
+			"data-gfw-slider-output": field.Key,
+			"aria-live":              "off",
+		}, render.Text(field.Value))
+		bounds := render.Tag("div", map[string]string{"class": "gfw-slider-bounds", "aria-hidden": "true"},
+			render.Tag("span", nil, render.Text(minText)),
+			render.Tag("span", nil, render.Text(maxText)))
+		input = render.Join(
+			render.Tag("div", map[string]string{"class": "gfw-slider-control"}, render.VoidTag("input", attrs), output),
+			bounds,
+		)
 	default:
 		attrs["type"], attrs["value"] = "text", field.Value
 		switch field.Kind {
+		case "number":
+			attrs["spellcheck"] = "false"
+			attrs["autocapitalize"] = "off"
+			inputMode := "decimal"
+			if field.Number != nil {
+				attrs["data-gfw-min"] = strconv.FormatFloat(field.Number.Min, 'g', -1, 64)
+				attrs["data-gfw-max"] = strconv.FormatFloat(field.Number.Max, 'g', -1, 64)
+				if field.Number.Min == field.Number.Max && math.Trunc(field.Number.Min) == field.Number.Min && field.Number.Min >= 0 {
+					inputMode = "numeric"
+				}
+			}
+			attrs["inputmode"] = inputMode
 		case "toggle":
 			attrs["type"], attrs["value"], attrs["data-gfw-initial"] = "checkbox", "true", field.Value
 			if field.Value == "true" {
@@ -323,4 +393,75 @@ func selectionJSON(selected []string) string {
 	}
 	encoded, _ := json.Marshal(selected)
 	return string(encoded)
+}
+
+func progressMarkup(progress *nativeui.Progress) render.HTML {
+	if progress == nil {
+		return ""
+	}
+	value := progress.Value
+	if value < 0 {
+		value = 0
+	}
+	if progress.Max > 0 && value > progress.Max {
+		value = progress.Max
+	}
+	percent := 0
+	if progress.Max > 0 {
+		percent = int(math.Round(float64(value) * 100 / float64(progress.Max)))
+	}
+	summary := fmt.Sprintf("%d of %d (%d%%)", value, progress.Max, percent)
+	barAttrs := map[string]string{
+		"class":                 "gfw-progress-bar",
+		"data-gfw-progress-bar": "",
+		"aria-labelledby":       "gfw-progress-label",
+		"aria-label":            progress.Label,
+		"aria-valuetext":        summary,
+	}
+	if progress.Max > 0 {
+		barAttrs["max"] = strconv.Itoa(int(progress.Max))
+		barAttrs["value"] = strconv.Itoa(int(value))
+	}
+	return render.Tag("section", map[string]string{
+		"class":             "gfw-progress",
+		"data-gfw-progress": "",
+		"aria-label":        progress.Label,
+	},
+		render.Tag("div", map[string]string{"class": "gfw-progress-header"},
+			render.Tag("span", map[string]string{"class": "gfw-progress-label", "id": "gfw-progress-label", "data-gfw-progress-label": ""}, render.Text(progress.Label)),
+			render.Tag("span", map[string]string{"class": "gfw-progress-status", "data-gfw-progress-status": ""}, render.Text(summary))),
+		render.Tag("progress", barAttrs))
+}
+
+type richTextRun struct {
+	Text string `json:"text"`
+	Bold bool   `json:"bold"`
+}
+
+func richTextMarkup(spans nativeui.RichText) render.HTML {
+	runs := make([]richTextRun, 0, len(spans))
+	for _, span := range spans {
+		if span.Text == "" {
+			continue
+		}
+		if len(runs) > 0 && runs[len(runs)-1].Bold == span.Bold {
+			runs[len(runs)-1].Text += span.Text
+		} else {
+			runs = append(runs, richTextRun{Text: span.Text, Bold: span.Bold})
+		}
+	}
+	parts := make([]render.HTML, 0, len(runs))
+	for _, run := range runs {
+		if run.Bold {
+			parts = append(parts, render.Tag("strong", nil, render.Text(run.Text)))
+		} else {
+			parts = append(parts, render.Text(run.Text))
+		}
+	}
+	signature, _ := json.Marshal(runs)
+	return render.Tag("div", map[string]string{
+		"class":                        "gfw-text gfw-rich-text",
+		"data-gfw-rich-text":           "",
+		"data-gfw-rich-text-signature": string(signature),
+	}, parts...)
 }

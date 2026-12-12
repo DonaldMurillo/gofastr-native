@@ -59,6 +59,14 @@ This repository holds two Go modules, tagged separately:
   clipboard image operations, file sharing, and unknown operations remain
   explicitly refused. See
   [Android native snapshots](docs/webview-hosting.md#android-native-snapshots).
+- WebView screens now advertise and render `number-field/v1`,
+  `secure-text-field/v1`, `slider/v1`, `progress/v1`, and `rich-text/v1` with
+  legacy-hello compatibility for older Go runtimes. Numeric fields preserve
+  exact decimal strings; secure text fields stay volatile with an accessible
+  Show/Hide toggle that re-masks on hide, leave, or action completion; sliders
+  clamp and snap stepped values with a live `<output>` readout; progress renders
+  semantic `<progress>` bars; and rich text renders coalesced literal text and
+  `<strong>` DOM nodes without `innerHTML`.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
