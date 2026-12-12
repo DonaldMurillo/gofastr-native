@@ -124,7 +124,7 @@ func TestAndroidWidgetActionsJVMFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	routeFrom := androidJavaSection(t, string(activity), "    private String routeFrom(Intent intent)", "    @Override protected void onDestroy()")
-	coldRoute := androidJavaSection(t, string(activity), "        pendingRoute = state != null", "        lifecycle.execute(() -> {")
+	coldRoute := androidJavaSection(t, string(activity), "        pendingRoute = launchRoute(state)", "        lifecycle.execute(() -> {")
 	warmRoute := androidJavaSection(t, string(activity), "    @Override protected void onNewIntent(Intent intent)", "    private void captureIncomingShare(")
 	connect := androidJavaSection(t, string(activity), "    private JSONObject connect(", "    private JSONObject request(")
 
@@ -423,6 +423,7 @@ public class Intent {
     public static final int FLAG_ACTIVITY_NEW_TASK = 0x10000000;
     public static final int FLAG_ACTIVITY_SINGLE_TOP = 0x20000000;
     public static final int FLAG_ACTIVITY_CLEAR_TOP = 0x04000000;
+    public static final int FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY = 0x00100000;
     private String action;
     private Uri data;
     private ComponentName component;

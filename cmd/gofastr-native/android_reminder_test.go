@@ -56,7 +56,7 @@ func TestAndroidNotificationActionIntentDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	activitySrc := string(activity)
-	onCreatePending := androidJavaSection(t, activitySrc, "        pendingRoute = state != null", "\n        lifecycle.execute")
+	onCreatePending := androidJavaSection(t, activitySrc, "        pendingRoute = launchRoute(state)", "\n        lifecycle.execute")
 	onNewIntent := androidJavaSection(t, activitySrc, "    @Override protected void onNewIntent(Intent intent) {", "    private void captureIncomingShare(")
 	routeFrom := androidJavaSection(t, activitySrc, "    private void flushNotificationReplies() {", "    @Override protected void onDestroy()")
 	_, receiverBody, found := strings.Cut(string(receiver), "public final class ReminderReceiver")
@@ -103,14 +103,16 @@ class NotificationActionActivityChecks {
     static class Context {
         static final int MODE_PRIVATE = 0;
         static final String ALARM_SERVICE = "alarm", NOTIFICATION_SERVICE = "notification";
-        final SharedPreferences prefs = new SharedPreferences();
+        final Map<String, SharedPreferences> preferences = new HashMap<>();
         final AlarmManager alarms = new AlarmManager();
-        final NotificationManager notifications = new NotificationManager();
+        NotificationManager notifications = new NotificationManager();
         final Map<List<String>, PendingIntent> broadcasts = new HashMap<>();
         Object getSystemService(String service) { return ALARM_SERVICE.equals(service) ? alarms : notifications; }
         String getPackageName() { return "dev.gofastr.notes"; }
         PackageManager getPackageManager() { return new PackageManager(); }
-        SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
+        SharedPreferences getSharedPreferences(String name, int mode) {
+            return preferences.computeIfAbsent(name, ignored -> new SharedPreferences());
+        }
     }
     static class Activity extends Context {
         Intent currentIntent;
@@ -123,18 +125,23 @@ class NotificationActionActivityChecks {
         Intent getLaunchIntentForPackage(String pkg) { return new Intent("launch"); }
     }
     static class SharedPreferences {
+        boolean failNext;
         final Map<String, String> values = new HashMap<>();
         Map<String, ?> getAll() { return new HashMap<>(values); }
         boolean contains(String id) { return values.containsKey(id); }
         String getString(String id, String fallback) { return values.getOrDefault(id, fallback); }
         Editor edit() { return new Editor(); }
         class Editor {
-            String id, value;
-            Editor putString(String key, String text) { id = key; value = text; return this; }
+            final Map<String, String> changes = new HashMap<>();
+            Editor putString(String key, String text) { changes.put(key, text); return this; }
             boolean commit() {
-                if (value == null) values.remove(id);
-                else values.put(id, value);
-                return true;
+                changes.forEach((id, value) -> {
+                    if (value == null) values.remove(id);
+                    else values.put(id, value);
+                });
+                boolean ok = !failNext;
+                failNext = false;
+                return ok;
             }
         }
     }
@@ -172,7 +179,9 @@ class NotificationActionActivityChecks {
         Bundle results;
         ComponentName getComponent() { return PackageManager.launcher == null ? null : new ComponentName(); }
         Intent setPackage(String name) { pkg = name; return this; }
-        static final String ACTION_VIEW = "view", ACTION_BOOT_COMPLETED = "boot", ACTION_MY_PACKAGE_REPLACED = "update";
+        static final String ACTION_MAIN = "main", ACTION_VIEW = "view", ACTION_BOOT_COMPLETED = "boot", ACTION_MY_PACKAGE_REPLACED = "update";
+        static final int FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY = 8;
+        int flags;
         static final int FLAG_ACTIVITY_NEW_TASK = 1, FLAG_ACTIVITY_SINGLE_TOP = 2, FLAG_ACTIVITY_CLEAR_TOP = 4;
         String action;
         Uri data;
@@ -181,7 +190,8 @@ class NotificationActionActivityChecks {
         Intent(Context context, Class<?> receiver) {}
         Intent setAction(String value) { action = value; return this; }
         Intent setData(Uri value) { data = value; return this; }
-        Intent setFlags(int value) { return this; }
+        Intent setFlags(int value) { flags = value; return this; }
+        int getFlags() { return flags; }
         Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
         String getAction() { return action; }
         boolean hasExtra(String key) { return extras.containsKey(key); }
@@ -233,6 +243,7 @@ class NotificationActionActivityChecks {
     static class NotificationManager {
         static final int IMPORTANCE_NONE = 0, IMPORTANCE_DEFAULT = 3;
         StatusBarNotification active;
+        boolean deferRemoval;
         final List<String> cancelled = new ArrayList<>();
         boolean areNotificationsEnabled() { return true; }
         NotificationChannel getNotificationChannel(String id) { return null; }
@@ -243,7 +254,7 @@ class NotificationActionActivityChecks {
         }
         void cancel(String id, int number) {
             cancelled.add(id + ":" + number);
-            if (active != null && id.equals(active.getTag()) && number == active.getId()) active = null;
+            if (!deferRemoval && active != null && id.equals(active.getTag()) && number == active.getId()) active = null;
         }
         void notify(String id, int number, Notification n) { active = new StatusBarNotification(id, number, n); }
     }
@@ -392,6 +403,23 @@ class NotificationActionActivityChecks {
         return activity.notifications.active.getNotification();
     }
 
+    static HarnessActivity recreate(HarnessActivity previous, Intent intent) {
+        HarnessActivity fresh = new HarnessActivity();
+        fresh.notifications = previous.notifications;
+        previous.preferences.forEach((name, prefs) ->
+            fresh.getSharedPreferences(name, 0).values.putAll(prefs.values));
+        fresh.coldLaunch(new Bundle(), intent);
+        fresh.started = fresh.acceptsReplies = true;
+        fresh.flushNotificationReplies();
+        return fresh;
+    }
+
+    static void checkCleared(HarnessActivity activity) {
+        Intent retained = activity.getIntent();
+        check(retained.data == null && retained.results == null && retained.extras.isEmpty(),
+            "activity retained notification input");
+    }
+
     public static void main(String[] args) throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         HarnessActivity activity = new HarnessActivity();
@@ -431,6 +459,7 @@ class NotificationActionActivityChecks {
 
         // Cold launch (onCreate) sets pendingRoute and cancels the tapped notification.
         activity.coldLaunch(null, snoozeIntent);
+        checkCleared(activity);
         check("/notes/one?action=snooze".equals(activity.pendingRoute), "cold launch route: " + activity.pendingRoute);
         check(activity.navigated.isEmpty(), "cold launch must queue pendingRoute before root opens");
         check(activity.notifications.cancelled.equals(List.of(ID + ":1")), "cold launch did not cancel notification");
@@ -440,6 +469,7 @@ class NotificationActionActivityChecks {
         Bundle saved = new Bundle();
         saved.strings.put("route", "/notes/saved");
         activity.coldLaunch(saved, snoozeIntent);
+        checkCleared(activity);
         check("/notes/saved".equals(activity.pendingRoute) && activity.notifications.cancelled.isEmpty(),
             "saved instance state re-consumed launch intent");
 
@@ -497,21 +527,34 @@ class NotificationActionActivityChecks {
         stale.results.putString(ReminderReceiver.REPLY, "old");
         posted = deliver(activity, req.put("badgeCount", 0), ++when);
         check(posted.number == 0, "explicit zero badge ignored");
+        StatusBarNotification replacement = activity.notifications.active;
         activity.onNewIntent(stale);
         Intent reply = posted.actions.get(2).actionIntent.intent;
         activity.onNewIntent(reply);
         reply.results = new Bundle();
         reply.results.putString("unrelated", "private");
-        for (String invalid : new String[]{"", " ", "\u00a0", "a\n", "\ud800", "abcde", "\ud83d\ude00x"}) {
-            reply.results.putString(ReminderReceiver.REPLY, invalid);
-            activity.onNewIntent(reply);
-        }
         reply.results.putString(ReminderReceiver.REPLY, "\ud83d\ude00");
         activity.onNewIntent(reply.putExtra("route", "/different"));
         activity.onNewIntent(reply.putExtra("route", "/notes/one").putExtra("gofastr.reminder.action", "open"));
-        check(activity.pendingReplies.isEmpty() && activity.pendingRoute.isEmpty() && activity.notifications.active != null,
-            "stale, empty, oversized or altered reply accepted");
-        activity.coldLaunch(null, reply.putExtra("gofastr.reminder.action", "reply"));
+        check(activity.pendingReplies.isEmpty() && activity.pendingRoute.isEmpty() && activity.notifications.cancelled.isEmpty()
+            && activity.notifications.active == replacement, "stale, missing or altered reply changed the notification");
+        reply.putExtra("gofastr.reminder.action", "reply");
+        for (String invalid : new String[]{"abcde", "", " ", "\u00a0", "a\n", "\ud800", "\ud83d\ude00x"}) {
+            reply.results.putString(ReminderReceiver.REPLY, invalid);
+            activity.onNewIntent(reply);
+            check(activity.notifications.active == null && activity.notifications.cancelled.equals(List.of(ID + ":1")),
+                "rejected submission left the notification sending");
+            check(activity.pendingReplies.isEmpty() && activity.events.isEmpty() && activity.pendingRoute.isEmpty(),
+                "rejected submission queued an event or route");
+            activity.notifications.cancelled.clear();
+            posted = deliver(activity, req, ++when);
+            reply = posted.actions.get(2).actionIntent.intent;
+            reply.results = new Bundle();
+        }
+        reply.results.putString("unrelated", "private");
+        reply.results.putString(ReminderReceiver.REPLY, "\ud83d\ude00");
+        activity.coldLaunch(null, reply);
+        checkCleared(activity);
         check(activity.pendingReplies.size() == 1 && activity.notifications.active == null && "/notes/one".equals(activity.pendingRoute),
             "cold launch did not queue reply");
         activity.started = activity.acceptsReplies = true;
@@ -522,13 +565,49 @@ class NotificationActionActivityChecks {
         check(activity.events.get(0).values.equals(Map.of("identifier", ID, "actionId", "reply", "route", "/notes/one",
             "text", "\ud83d\ude00")), "cold payload leaked extras or lost text");
         activity.current = new Object();
+        activity.events.clear();
         posted = deliver(activity, req, ++when);
         reply = posted.actions.get(2).actionIntent.intent;
         reply.results = new Bundle();
         reply.results.putString(ReminderReceiver.REPLY, "warm");
+        activity.notifications.cancelled.clear();
+        activity.notifications.deferRemoval = true;
         activity.onNewIntent(reply);
-        check(activity.events.size() == 2 && "warm".equals(activity.events.get(1).opt("text"))
-            && activity.navigated.equals(List.of("/notes/one")), "warm reply not delivered");
+        activity.onNewIntent(reply);
+        check(activity.events.size() == 1 && "warm".equals(activity.events.get(0).opt("text"))
+            && activity.navigated.equals(List.of("/notes/one")) && activity.notifications.active != null
+            && activity.notifications.cancelled.equals(List.of(ID + ":1")), "warm reply not delivered exactly once");
+        checkCleared(activity);
+        HarnessActivity recreated = recreate(activity, reply);
+        check(recreated.events.isEmpty() && recreated.pendingRoute.isEmpty(), "recreation replayed claimed reply");
+        recreated = recreate(activity, reply.setFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY));
+        check(recreated.events.isEmpty() && recreated.pendingRoute.isEmpty(), "history replayed claimed reply");
+        checkCleared(recreated);
+
+        // History must also ignore an unclaimed delivery, independently of duplicate detection.
+        activity.notifications.cancelled.clear();
+        posted = deliver(activity, req, ++when);
+        reply = posted.actions.get(2).actionIntent.intent;
+        reply.results = new Bundle();
+        reply.results.putString(ReminderReceiver.REPLY, "new");
+        recreated = recreate(activity, reply.setFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY));
+        recreated.onNewIntent(posted.actions.get(0).actionIntent.intent.setFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY));
+        check(recreated.events.isEmpty() && recreated.pendingRoute.isEmpty() && activity.notifications.cancelled.isEmpty(),
+            "history consumed a live reply or action");
+        checkCleared(recreated);
+        recreated.onNewIntent(reply.setFlags(0));
+        check(recreated.events.size() == 1, "new delivery blocked by old claim");
+
+        SharedPreferences claims = recreated.getSharedPreferences("gofastr.reminders.claimed", 0);
+        check(claims.values.keySet().equals(Set.of(reply.getData().getFragment())), "expired claims retained");
+        recreated.notifications.deferRemoval = false;
+        posted = deliver(recreated, req, ++when);
+        reply = posted.actions.get(2).actionIntent.intent;
+        reply.results = new Bundle();
+        reply.results.putString(ReminderReceiver.REPLY, "fail");
+        claims.failNext = true;
+        recreated.onNewIntent(reply);
+        check(recreated.events.size() == 1 && recreated.notifications.active == null, "failed claim forwarded or left sending");
         for (String pkg : new String[]{null, "other.package"}) {
             PackageManager.launcher = pkg;
             posted = deliver(activity, req, ++when);

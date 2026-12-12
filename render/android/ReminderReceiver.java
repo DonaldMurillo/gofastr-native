@@ -338,17 +338,15 @@ public final class ReminderReceiver extends BroadcastReceiver {
         return intent.getStringExtra(ACTION_ID);
     }
 
-    private static Notification displayed(Context context, Intent intent) {
+    private static Notification matchingDelivery(Context context, Intent intent, StatusBarNotification[] displayed) {
         if (tapRoute(context, intent) == null) return null;
         Uri data = intent.getData();
         String token = data.getFragment();
         if (token == null || token.isEmpty()) return null;
         String id = data.getPathSegments().get(0);
-        NotificationManager manager = notifications(context);
-        if (manager == null) return null;
         // The launched activity is exported. Trust the token on the active
         // notification, which survives process death and changes on replacement.
-        for (StatusBarNotification active : manager.getActiveNotifications()) {
+        for (StatusBarNotification active : displayed) {
             if (active.getId() == NOTIFICATION_ID && id.equals(active.getTag())
                     && token.equals(active.getNotification().extras.getString(TAP_TOKEN))) {
                 return active.getNotification();
@@ -359,16 +357,32 @@ public final class ReminderReceiver extends BroadcastReceiver {
 
     /** Dismisses only the displayed delivery that issued the tap. */
     static void dismissNotification(Context context, Intent intent) {
-        if (displayed(context, intent) != null) {
-            notifications(context).cancel(intent.getData().getPathSegments().get(0), NOTIFICATION_ID);
+        NotificationManager manager = notifications(context);
+        if (manager != null && matchingDelivery(context, intent, manager.getActiveNotifications()) != null) {
+            manager.cancel(intent.getData().getPathSegments().get(0), NOTIFICATION_ID);
         }
+    }
+
+    // Cancellation is asynchronous. Keep claims across process restarts until
+    // the corresponding deliveries disappear from the active notification list.
+    private static boolean recordClaim(SharedPreferences claims, String token, StatusBarNotification[] displayed) {
+        Set<String> expired = new HashSet<>(claims.getAll().keySet());
+        for (StatusBarNotification active : displayed) {
+            expired.remove(active.getNotification().extras.getString(TAP_TOKEN));
+        }
+        SharedPreferences.Editor edit = claims.edit();
+        for (String old : expired) edit.putString(old, null);
+        return edit.putString(token, "1").commit();
     }
 
     // The exported activity can receive arbitrary intents. Bind the action, route
     // and limit to the displayed delivery before reading any RemoteInput text.
-    static JSONObject takeReply(Context context, Intent intent) {
+    static synchronized JSONObject takeReply(Context context, Intent intent) {
         try {
-            Notification active = displayed(context, intent);
+            NotificationManager manager = notifications(context);
+            if (manager == null) return null;
+            StatusBarNotification[] displayed = manager.getActiveNotifications();
+            Notification active = matchingDelivery(context, intent, displayed);
             if (active == null) return null;
             List<String> path = intent.getData().getPathSegments();
             if (path.size() != 3) return null;
@@ -381,10 +395,16 @@ public final class ReminderReceiver extends BroadcastReceiver {
             if (limit <= 0 || limit > MAX_REPLY_BYTES) return null;
             Bundle results = RemoteInput.getResultsFromIntent(intent);
             CharSequence raw = results == null ? null : results.getCharSequence(REPLY);
-            if (raw == null || raw.length() > limit) return null;
+            if (raw == null) return null;
+            SharedPreferences claims = context.getSharedPreferences(CHANNEL + ".claimed", Context.MODE_PRIVATE);
+            String token = intent.getData().getFragment();
+            if (claims.contains(token)) return null;
+            boolean claimed = recordClaim(claims, token, displayed);
+            // End SystemUI's sending state even if storage or text validation fails.
+            manager.cancel(path.get(0), NOTIFICATION_ID);
+            if (!claimed || raw.length() > limit) return null;
             String text = raw.toString();
             if (!validPlainText(text, limit)) return null;
-            notifications(context).cancel(path.get(0), NOTIFICATION_ID);
             return JSON.object("identifier", path.get(0), "actionId", action, "route", route, "text", text);
         } catch (RuntimeException malformed) {
             return null;

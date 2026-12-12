@@ -973,8 +973,12 @@ text field. The system decides when to show it. Its placeholder follows the
 It targets an explicit launcher component in the app package and uses
 `FLAG_MUTABLE` on API 31 and later. The activity checks the current delivery
 token, action ID, route and byte limit against the displayed notification.
-The activity rejects blank, malformed or oversized replies and any text with
-control characters.
+Each matching submission dismisses the notification, including blank,
+malformed or oversized text and text with control characters. Rejected text
+produces no event. Stale or mismatched submissions leave the current
+notification untouched. Before queuing a reply, Android records the delivery
+token in app-private storage so delayed cancellation or activity recreation
+cannot deliver it twice. Opening the app from Recents skips notification input.
 A zero or omitted `MaxBytes` selects the 1,024 UTF-8 byte maximum.
 
 A reply launches or resumes the activity and requests the action route through
