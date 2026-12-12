@@ -29,8 +29,8 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	}
 	submission := native[start:end]
 	requireTokens(t, submission, "file results must write once then settle",
-		"let request = UUID().uuidString", `send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire])`,
-		"self?.complete(request, foregroundID: identifier)")
+		"let request = UUID().uuidString", `send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted], numbers: numbers)`,
+		"self.complete(request, foregroundID: identifier, numbers: self.host.supportsDraftNumbers ? numbers : [:])")
 	if strings.Count(submission, `send("file-result"`) != 1 || strings.Contains(submission, "self?.fileResult(") || strings.Contains(submission, "self.fileResult(") {
 		t.Error("file-result writes must never retry")
 	}

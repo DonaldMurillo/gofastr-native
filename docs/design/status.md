@@ -753,19 +753,28 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+UIKit, Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
+UIKit renders determinate progress with `UIProgressView` (clamped `0.0...1.0`)
+and updates the bar in place across action refreshes while retaining unchanged
+toolbar buttons. A failed reopen keeps the displayed progress and pauses live
+reads until the screen becomes active again or an action refresh succeeds.
 The Win32 private-desktop fixture checked keyboard focus and read the bar's
 name, control type, current value, range and read-only state through Windows
 UI Automation at zero, after an action and at completion. The Win32 bar skips
 Tab traversal. Its native UI Automation proxy reports it as focusable.
 The GPU fixture checked focus, element identity and the read-only range
 through the provider callbacks without opening a GPU window. Both Gallery
-CLI builds passed.
+CLI builds passed. UIKit Foundation checks decoded real Go-marshaled Gallery
+progress screens before and after Advance, and the UIKit controls compiled
+against the iOS Simulator SDK. A Mac Catalyst test exercises repeated busy
+reopens at the Go runtime's session limit.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
-queries against a running GPU window and screen reader checks are NOT RUN.
+queries against a running GPU window, screen reader checks, interactive iOS
+Simulator UI runs, physical iOS device runs, and VoiceOver acceptance are
+**NOT RUN**.
 
 Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
 with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
@@ -1214,9 +1223,13 @@ Automation clients and screen-reader checks are **NOT RUN**.
 
 ### Numeric form fields
 
-Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
+UIKit, Win32 and Windows GPU advertise `number-field/v1`. All use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
-the person types, including partial decimals. Win32 associates the error
+the person types, including partial decimals. UIKit selects `numbersAndPunctuation`
+when negative bounds are permitted, `numberPad` for non-negative integers, and
+`decimalPad` when non-negative decimals are allowed. UIKit normalizes the
+decimal separator for handlers and keeps the entered text in drafts after
+non-committing actions. Win32 associates the error
 with the edit's accessible description. Windows GPU exposes it through the
 edit's UI Automation HelpText. See the [numeric field contract](component-contracts.md#numeric-form-fields)
 and the Gallery's **Number field**.
@@ -1228,8 +1241,15 @@ it from a draft, and saved a negative decimal, zero, and an empty value.
 On an isolated Windows desktop, a UI Automation client read the Win32
 labels, disabled zero, and validation description. It set values and
 invoked Save for the negative decimal, zero, and empty value.
-Windows GPU end-to-end UI Automation, screen-reader speech and interactive
-checks on other renderers are **NOT RUN**.
+UIKit Foundation checks decoded the real Go-marshaled Gallery number screen
+and verified range keyboard selection. A Mac Catalyst test checks checkpoint,
+preview, completion, draft restoration after a service result replay,
+validation, and save with Go-backed file drafts. Go checks that replaying a
+presentation, file, or service result preserves the entered draft and invokes
+the continuation once. UIKit sources compiled and linked against the iOS
+Simulator SDK. Windows GPU end-to-end UI Automation, screen-reader speech,
+interactive iOS Simulator and physical device UI, hardware keyboard and IME,
+VoiceOver, and interactive checks on other renderers are **NOT RUN**.
 
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
@@ -1259,10 +1279,17 @@ Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
 
 ### Secure text fields
 
-Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
-and block copy, cut and reveal. The field starts empty on each open, and a
-successful action clears the submitted value. Drafts recover ordinary
-fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
+UIKit, Win32 and Windows GPU advertise `secure-text-field/v1`. Win32 and Windows
+GPU mask the input and block copy, cut and reveal. UIKit masks the input by
+default with an optional Show/Hide toggle that re-masks on resign-active,
+background, or screen leave, blocks copy and cut, disables autocorrection and
+smart punctuation, and keeps `accessibilityValue` and `accessibilityHint` nil.
+The field starts empty on each open, and a successful action clears the
+submitted value. UIKit preserves the entered UTF-8 bytes and also clears the
+submitted revision after an admitted commit reports an unknown outcome. Rejected
+input and later edits stay available. Drafts recover ordinary fields on the same
+form. See the
+[field contract](component-contracts.md#secure-text-fields)
 and the Gallery's **Secure text field**.
 
 Both regular Windows Gallery builds passed. The private-desktop Win32 test
@@ -1276,15 +1303,23 @@ reach a focused secure field without a composer update, both on a fresh
 window and after an ordinary field left its composer behind. A Windows-only
 provider test checks UI Automation password properties. Portable controller and runtime tests cover action admission,
 clearing, draft recovery, checkpoints, file drops, and file and service
-continuations. Manual clipboard, keyboard, input-method and screen-reader
-checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
+continuations. UIKit Foundation checks verified Go-marshaled Gallery and
+read-only/disabled secure screens, volatile-only storage, draft/checkpoint
+exclusion, re-masking, exact UTF-8 submission, and clearing on leave or after
+an accepted or admitted-unknown action. The UIKit sources compiled and linked
+against the iOS Simulator SDK. Manual clipboard, keyboard,
+input-method and screen-reader checks, an end-to-end GPU UI Automation client
+check, interactive iOS Simulator UI runs, physical iOS device runs, and
+VoiceOver acceptance are **NOT RUN**.
 
 ### Sliders
 
-Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
-The Gallery has a gain slider and a disabled reference. Win32 uses a native
-trackbar with a UI Automation provider that reports the range in app units.
-Windows GPU uses its existing slider and exposes the same value and step
+UIKit, Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+The Gallery has a gain slider and a disabled reference. UIKit uses a stepped
+`UISlider` with exact integer snapping, a live value readout, VoiceOver
+increment/decrement by `step`, and disabled/busy/modal gating. Win32 uses a
+native trackbar with a UI Automation provider that reports the range in app
+units. Windows GPU uses its existing slider and exposes the same value and step
 through RangeValue.
 
 The two Windows CLI builds succeeded. The hidden Win32 Gallery fixture sent
@@ -1292,12 +1327,15 @@ keyboard messages and used a UI Automation client to read the label, bounds,
 step, and value and to set the gain. The GPU fixture exercised keyboard input
 and the RangeValue provider without opening a window. Both restored a draft
 and saved the current value through the Gallery action. Shared tests checked
-validation and refusal of fallback support. The two Windows synthetic
-profiles opened the slider. Other profiles refused it. Headless WebView
-Gallery refused the page in both phone layouts. The in-process Gallery test
-also checked the legacy POST refusal.
+validation and refusal of fallback support. UIKit Foundation checks decoded the
+Go-marshaled Gallery slider screen and exercised exact step snapping and
+VoiceOver stepping; UIKit sources compiled and linked against the iOS Simulator
+SDK. The UIKit and two Windows synthetic profiles opened the slider. Other
+profiles refused it. Headless WebView Gallery refused the page in both phone
+layouts. The in-process Gallery test also checked the legacy POST refusal.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
-and screen-reader speech are **NOT RUN**.
+screen-reader speech, interactive iOS Simulator UI runs, physical iOS device
+runs, and VoiceOver acceptance are **NOT RUN**.
 
 ### List reordering
 

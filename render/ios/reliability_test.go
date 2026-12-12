@@ -40,7 +40,7 @@ func TestReliabilityUIKitLifecycleContracts(t *testing.T) {
 func TestUIKitAppEventWiring(t *testing.T) {
 	native := readSource(t, Sources, "GofastrNative.swift")
 	requireTokens(t, native, "UIKit app-event wiring missing",
-		`"lifecycle/v1": "available"`, `self.appEvents = reply.appEvents == true`,
+		`"lifecycle/v1": "available"`, `appEvents = reply.appEvents == true`,
 		`guard appEvents, let command = backend.command else { return }`,
 		`host.publishVisibility(UIApplication.shared.applicationState != .background)`,
 		"UIApplication.willEnterForegroundNotification", "self?.host.publishVisibility(true)",

@@ -131,7 +131,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	digest := sha256.Sum256(encoded)
 	fingerprint := "file-result:" + command.FileID + ":" + hex.EncodeToString(digest[:])
 	if previous := session.actions[command.RequestID]; previous != nil {
-		if previous.action != fingerprint || !maps.Equal(previous.values, command.Values) {
+		if !previous.matchesContinuation(command, fingerprint) {
 			reply.Error = commandFailure("conflict", "A file result identity cannot be reused for different input.")
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This file result is already running.")
@@ -223,7 +223,8 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	if pending.transfer != nil && outcome.Handles == nil {
 		filebridge.Release(pending.id)
 	}
-	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
+	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
+		sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
 	definition, routeName := pending.definition, session.screen.Route
 	screen := runtime.actionScreen(session)

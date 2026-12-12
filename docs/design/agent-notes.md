@@ -1,5 +1,22 @@
 # Implementation notes
 
+## 2026-12-11 - UIKit numeric drafts and progress recovery
+- Scope: UIKit form settlement and live progress.
+- Trigger: localized numeric submissions share a wire command with draft snapshots, and a failed progress reopen leaves the old live version in place.
+- Approach: send entered number text separately from normalized submission values. Pause progress watches when a reopen fails and keep the last rendered values.
+- Replay rule: compare entered number text in foreground result identities before updating the editor revision or snapshot.
+- Evidence: `TestUIKitForegroundReplayPreservesRawNumericDraft` covers all three result commands. `TestUIKitFormAndProgressRuntime` checks file-backed draft restoration after a service replay and watch recovery with a full session table.
+- Next time: settle a replay without resending form values so completion exposes any draft changes. Test immediate change notifications against a runtime that repeatedly rejects opens.
+- Status: active.
+
+## 2026-12-11 - UIKit form settlement and route preflight
+- Scope: UIKit secure fields, progress, and local URLs.
+- Trigger: Swift string equality can hide byte-distinct edits, and a runtime can accept a commit with an unknown outcome or downgrade capabilities during `hello`.
+- Approach: compare secure values by UTF-8 bytes and clear only the submitted revision when a reply confirms admission and reports success or an unknown outcome. Use the accepted capability contract for route preflight and keep progress determinate.
+- Evidence: `TestFormAndProgressControlsSwiftContracts` uses real Go replies for settlement and route admission. `TestUIKitSecureSettlementAndNegotiatedPreflight` exercises the UIKit controller and host on Mac Catalyst.
+- Next time: test both `action` and `complete` replies and compare URL preflight with runtime `open`. Invoke the registered UIKit editing target directly when testing without `UIApplicationMain`.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

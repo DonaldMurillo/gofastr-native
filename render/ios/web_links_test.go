@@ -104,7 +104,7 @@ enum WebLinkChecks {
         var lookups: [String] = []
         func lookup(_ route: String) -> Bool {
             lookups.append(route)
-            return MobileResponse.routeScreen(from: fixture.screens[route] ?? "", available: []) != nil
+            return MobileResponse.routeScreen(from: fixture.screens[route] ?? "", capabilities: [:]) != nil
         }
         let cases = [
             (activity("https://LINKS.example.org:443/notes/1?tag=work%20now#section"), true),
