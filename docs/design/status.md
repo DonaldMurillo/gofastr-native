@@ -132,6 +132,389 @@ refusal. Optimized iOS Simulator library compilation and linking (including
 Interactive iOS Simulator runs, physical iOS device / TestFlight / App Store
 review prompt presentation, and VoiceOver checks are **NOT RUN**.
 
+## Reusable camera controls component (Android)
+
+`extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
+`zoom`, `torch`, `focus`, and `exposure` controls, optional keyed navigation
+actions, and a native Android Camera2 adapter (`GofastrCamera.java`,
+`CameraControlState.java`, adapter API 2) without changing core packages.
+Capability discovery checks `FEATURE_CAMERA_ANY` without opening camera
+hardware or prompting for permissions and advertises `zoom`, `torch`, `focus`,
+and `exposure`. The preview requires an exact match for the requested lens
+facing. On API 30+ it uses `CONTROL_ZOOM_RATIO`, falling back to centered
+`SCALER_CROP_REGION` on API 24–29. Point focus maps through the preview
+texture and stream crop. Locked focus issues a one-shot trigger and reports
+the result. Failed, aborted, or rejected triggers report a focus failure
+while the preview keeps running. Cameras without flash report the torch as
+unavailable. Exposure rounds and clamps EV compensation to hardware steps. Teardown
+turns off the torch and releases Camera2 resources. A pending open keeps
+its worker until Camera2 delivers the device or an error. Retired opens
+cannot update the replacement preview. See [camera controls](../camera-controls.md).
+
+Go tests cover `extensiontest.Check`, `extensionlint`, config/wire bounds, and
+`nativeui` capability/operation negotiation. Controlled JVM tests verify
+clamping, crop-region math, metering coordinates, EV step rounding, flash
+availability, permission denial/grant, and teardown. Tests run the Camera2
+adapter with controlled callbacks to cover replacement-session races, exact
+lens selection, focus request sequences, and failed focus starts.
+`GofastrCamera.java` and `CameraControlState.java` compiled against the
+Android SDK and adapter API 2 via both `go test` and
+`gofastr-native extension check --pkg ./extension/camera --java`.
+Android emulator runtime execution, physical-device Camera2 preview and
+zoom/torch/focus/exposure hardware verification, and TalkBack checks are
+**NOT RUN**.
+
+## Health data service extension (`extension/health`)
+
+`extension/health` provides the opt-in compiled `gofastr.health/v1` service
+extension (adapter API 2) with per-type authorization (`status`, `authorize`),
+bounded reads (`read`, <= 31 days, 1..64 records), and validated writes
+(`write`) for `steps`, `heart-rate`, `weight`, and `sleep`, backed by a
+zero-dependency native Android 14+ (API 34+) Health Connect adapter
+(`GofastrHealth.java` and `HealthConnectPolicy.java`). The Android renderer
+passes foreground action admission to the adapter before authorization.
+The Android build requires an app-owned privacy policy activity and generates
+the protected Health Connect alias. Capability discovery reports `unavailable`
+on Android < 14 or when `HealthConnectManager` is absent. See
+[health data service extension](../health.md).
+
+Go tests verify extension contract registration (`extensiontest.Check` and
+`extensionlint`), request and result validation across all four operations and
+invalid bounds, and end-to-end `nativeui.NewWithExtensions` command admission.
+JVM tests cover scope mapping, permission denial and revocation, write
+settlement after pause, filtering heart-rate samples to the requested window,
+heart-rate read dispatch across provider pages and its 16-page limit, and
+builder inputs for weight and heart rate. Android SDK checks compile the adapter
+and the app-owned activity and link the generated manifest.
+Android emulator runs, Health Connect runtime, physical devices, TalkBack,
+and VoiceOver are **NOT RUN**.
+
+## Android USB and serial accessories extension
+
+Apps can opt into `extension/usb` (`gofastr.usb/v1`, adapter API 2) through
+`nativeui.NewWithExtensions`. The
+Android `UsbManager` adapter (`GofastrUSB.java` and `USBPolicy.java`) checks
+`FEATURE_USB_HOST` without prompting during discovery and exposes `discover`,
+`open`, `write`, `read`, and `close`. Attached devices and open sessions use
+opaque process-scoped identifiers (`usb-` and `usbs-`) rather than raw USB
+serial numbers or system device paths, with bounded filters (1 to 8), devices
+(up to 16), concurrent sessions (up to 4), bulk transfers (1 to 4096 bytes),
+and timeouts (1 to 5000 ms, default 2000 ms). Opening requires a current
+foreground action. Permission replies are tied to one request and device.
+Pause closes established sessions. If pause cancels an open while Android is
+opening the device, the worker closes any returned connection and skips the
+interface claim. A grant received while paused waits for the requesting Activity
+to resume. See
+[USB and serial accessories](../usb-accessories.md).
+
+Go tests verify the extension contract (`extensiontest.Check`,
+`extensionlint.Static`), request/result validation bounds, unknown and
+forbidden field rejection, and end-to-end `nativeui` admission through
+`nativeuitest`. Controlled JVM tests cover the policy, permission replies and
+receiver cleanup, detach delivery across rebinding, pause and resume, and
+stale extension dispatch. Both adapter sources compile against the Android SDK
+(`javac --release 11`) and pass `extension check --pkg ./extension/usb --java`.
+Android emulator runs, physical USB OTG / serial accessory transfers, OS
+permission dialogs, physical detach events, and TalkBack checks are **NOT RUN**.
+
+## Android nearby peer discovery extension
+
+`extension/nearby` adds an opt-in compiled service extension
+(`gofastr.nearby/v1`, adapter API 2) for bounded foreground local-network
+DNS-SD / mDNS peer discovery (`discover`), announcement (`advertise`), and
+explicit teardown (`stop-advertise`) backed by Android `NsdManager` (API 24+,
+using `registerServiceInfoCallback` on API 34+ with a serialized
+`resolveService` fallback on API 24 through 33). Capability discovery checks
+`NsdManager` availability without starting network discovery or advertising.
+Peers use opaque process-scoped `peer-...` identifiers without exposing raw
+MAC addresses or unvalidated hostnames, TXT attributes are bounded and
+sanitized. Explicit actions on the current foreground screen own discovery and
+advertising. Screen departure and foreground loss trigger teardown. An
+advertisement stop reports success after Android confirms unregistration.
+If Android reports an asynchronous unregistration failure, the stop fails and
+the adapter releases the unusable listener so later screens can advertise. See
+[nearby peer discovery](../nearby-peers.md).
+
+Go tests verify `extensiontest.Check`, `extensionlint`, request and result
+bounds, cross-operation field rejection, duplicate peer rejection, and
+end-to-end `nativeui.NewWithExtensions` admission. JVM checks exercise the
+policy and Android adapter with controlled callbacks, including stale dialog
+cancellation, screen departure, late registration, unregistration retry,
+recovery after Android removes a teardown listener, and service loss before
+teardown. `GofastrNearby.java` and `NearbyPolicy.java`
+compile against the Android SDK (`android.jar`) and renderer via `javac --release 11` and pass
+`gofastr-native extension check --pkg ./extension/nearby --java`. Android
+emulator runtime checks, physical-device Wi-Fi/LAN mDNS discovery and
+advertising between two devices, and TalkBack and VoiceOver checks are **NOT RUN**.
+
+## Android watch companion extension (`gofastr.watch/v1`)
+
+`extension/watch` provides an opt-in, zero-dependency compiled service
+extension (`gofastr.watch/v1`, adapter API 2) for bounded watch companion
+status, monotonic state-snapshot persistence, foreground messaging, and an
+at-least-once 32-entry FIFO inbound inbox (`status`, `update-state`,
+`send-message`, `next-message`, `acknowledge`). On Android, `GofastrWatch.java`
+uses API 26+ `CompanionDeviceManager` for capability discovery without
+prompting and persists state and inbox entries in app-private
+`SharedPreferences`. An app transport must identify a watch before the adapter
+reports pairing. Each send requires a live foreground screen action, and loss
+of that authority cancels the send once. See
+[watch companion](../watch-companion.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, all five
+operations, encoded request boundaries, payload/state/token/ID bounds, cross-operation field rejection, and
+end-to-end `nativeui.NewWithExtensions` admission through `nativeuitest`.
+Controlled JVM tests compile and run unmodified `WatchCompanionPolicy.java`
+for status, monotonic state persistence and restart reload, stale-revision
+rejection, reachable vs unreachable sends, timeout and single-settlement
+guards, inbox peek/acknowledge/32-entry FIFO eviction, fixed transport failure
+messages, and pause/owner-loss/dispose cancellation. A JVM test runs the adapter
+with controlled Android classes to verify foreground action loss and unconfirmed
+pairing for non-watch associations. Unmodified `GofastrWatch.java` and
+`WatchCompanionPolicy.java` compile with `javac --release 11` against the real
+Android SDK and bundled renderer, and `gofastr-native extension check --pkg ./extension/watch --java`
+passes. Android emulator watch service runs, physical Wear OS and watchOS,
+watchOS simulator, Wear Data Layer transport delivery, TalkBack, and VoiceOver
+checks are **NOT RUN**.
+
+## Car templates service extension (`gofastr.car/v1`)
+
+`extension/car` provides a compiled service extension (`gofastr.car/v1`, adapter
+API 2) for CarPlay and Android Auto distraction-optimized templates (`list`,
+`grid`, `message`, `pane`), a 5-deep navigation stack (`status`, `set-root`,
+`push`, `pop`, `pop-to-root`, `update`), session- and render-scoped callbacks,
+top-template action-ID allowlist verification, opaque session/event IDs, and a
+32-entry FIFO event inbox (`next-event`, `acknowledge`). On Android, `GofastrCar.java` and
+`CarTemplatePolicy.java` compile against standard Android SDK API 24+ with zero
+external dependencies and expose `GofastrCar.CarHostBridge` so host apps can
+bind Android Auto's Car App Library without adding Play or Jetpack dependencies
+to core. Startup discovery reads the configured bridge and `UiModeManager` to
+report capability support and operation names in one snapshot. It never starts
+a session or prompts. See [car templates](../car-templates.md).
+
+Go tests cover all eight operations, all four template kinds, distraction
+bounds, unknown/forbidden fields, opaque IDs, `extensiontest.Check`,
+`extensionlint.Static`, and end-to-end `nativeui.NewWithExtensions` admission
+via `nativeuitest`. A JVM suite runs
+`CarTemplatePolicy.java` covering template validation, 5-deep stack limits,
+lifecycle transitions, stale/unknown action-ID filtering, 32-entry FIFO inbox
+eviction, and synchronous host disconnect and pop during stack changes. A JVM
+test of the generated Android catalog covers stale callbacks with reused IDs,
+bridge replacement, and exactly one terminal result when teardown supersedes
+an in-flight request. The test checks that `status` passes the capability gate
+outside car UI mode when projection drops before the host disconnect callback.
+Go validates the returned disconnected snapshot. The catalog test also
+connects projection during startup discovery. Go accepts the in-progress
+handshake and a fresh handshake with all eight car operations.
+`GofastrCar.java` and `CarTemplatePolicy.java` compile
+against `android.jar` (`javac --release 11`)
+and pass `gofastr-native extension check --pkg ./extension/car --java`.
+Android Auto Desktop Head Unit (DHU), CarPlay Simulator, physical head-unit
+hardware, and voice/rotary accessibility checks are **NOT RUN**.
+
+## Wallet payments service extension (`gofastr.wallet/v1`)
+
+`extension/wallet` adds an opt-in compiled service extension
+(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows. There is
+**no iOS / Apple Pay adapter yet** (the manifest declares Android only; iOS and
+WebView settle as `unsupported`). On Android, `WalletPolicy.java` and
+`GofastrWallet.java` compile with zero external dependencies against Android SDK
+API 24+ and provide a **provider seam** (`GofastrWallet.installProvider(config, provider)`)
+where the host app supplies the Google Play Services Wallet (`PaymentsClient`)
+integration once before the activity starts (and must not swap it while a
+payment is in flight).
+
+Merchant, gateway, gateway parameters, and `test`/`production` environment are
+fixed at registration time (`wallet.Config` in Go, `WalletPolicy.ProviderConfig`
+on Android), not in runtime requests, and Android refuses a provider whose
+`environment()` does not match `config.environment`. Wallet `pay` requires an
+explicit foreground user action in both Go (`RequiresExplicitAction` on
+`extension.Definition`, refusing continuations and file-drop replies) and
+Android (`Services.run` passes `admittedAction && foreground` and screen
+`owner` to `Extensions.ServiceFactory.perform`, settling unadmitted or
+non-foreground `pay` requests as `cancelled`). Both Go and Java validate active
+ISO 4217 currency codes with exact minor-unit exponents (`0`, `2`, `3`), format
+decimal price strings deterministically (`FormatMinorAmount` /
+`WalletPolicy.formatDecimalAmount`), validate ISO 3166-1 alpha-2 country codes,
+and require line items to sum to `AmountMinor`. Both reject totals and line
+items that Google Pay cannot represent exactly. Android gives the provider
+a total price string with zero or two fractional digits. An in-flight
+payment can complete after a host pause or stop. A finishing or destroyed
+host, loss of the initiating screen, disposal, or timeout ends the request.
+Completing a wallet sheet returns an opaque token for backend authorization
+and capture. `Last4` is card data and apps should not persist it. See
+[wallet payments](../wallet-payments.md).
+
+Go tests cover request validation, registration, action admission, and
+redaction. The JVM tests run the wallet policy and adapter against fake
+providers. The adapter test runs the `Services.java` dispatch block in a
+fixture with its own lifecycle methods. It checks the renderer's lifecycle
+wiring in source. A separate test compiles the wallet adapter against an
+installed Android SDK. Package-level CI logs do not report individual test
+outcomes.
+Android emulator runs, live Google Pay test-environment payment sheet runs,
+Apple Pay and iOS runs, physical-device checks, and TalkBack checks are
+**NOT RUN**.
+
+## Resumable file transfers extension
+
+`extension/transfers` (`gofastr.transfers/v1`) provides an opt-in compiled
+service extension (adapter API 2) for bounded, resumable in-process downloads
+and uploads without modifying `nativeui` or core renderer packages. Apps select
+`transfers.Definition()` explicitly and issue `enqueue`, `status`, `pause`,
+`resume`, `cancel`, and `cleanup` requests bounded to 8 tracked transfers,
+64 MiB per transfer, `https://`-only credential-free URLs, app-private relative
+paths, and at most 8 custom headers filtered through a 13-header
+forbidden-header denylist. On native Android, `GofastrTransfers.java` shares
+one process-wide `TransferPolicy` per canonical storage root on two in-process
+daemon worker threads while the app process is alive (not a foreground service
+or system background job); work stops if the process is killed and pauses on
+finishing teardown. A replacement waits for the old workers to exit before
+opening the same storage root. Downloads stage into app-private `.part` files.
+The adapter sends a saved strong `ETag` or qualifying `Last-Modified` as
+`If-Range` only to the response URL that supplied it. A `206 Partial Content`
+body must fill its declared range and reach a known total before promotion.
+Downloads verify optional SHA-256 digests before atomic promotion and strip all
+caller-supplied headers across cross-origin redirects. Uploads
+restart cleanly from byte 0 on retry/resume because plain `PUT` has no server
+offset-query protocol. `Authorization` headers are never persisted across
+restarts (authenticated transfers must be re-enqueued after restart), while
+non-`Authorization` headers and URLs are persisted in app-private
+`checkpoints.dat`. `ConnectivityManager` metering is checked at start;
+unmetered-only transfers remain `paused` until an explicit `resume` on an
+eligible network. The manifest declares `INTERNET` and `ACCESS_NETWORK_STATE`.
+See [resumable transfers](../resumable-transfers.md).
+
+CI-runnable Go and JDK checks verify `extensiontest.Check`,
+`extensionlint.Static`, request/result validation, `nativeuitest` admission and
+settlement, unmodified `TransferPolicy.java` (`TestAndroidTransferPolicyJVM`,
+including short `206` bodies, changed redirect targets, byte-0 upload restart,
+cross-origin header stripping, symlink confinement, and real-executor
+stale-generation fence tests), and unmodified `GofastrTransfers.java` against
+minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`, including a
+replacement waiting for workers during finishing teardown). Compilation
+against Android SDK 36 passed locally (`TestAndroidTransfersCompileAgainstSDK`
+and `gofastr-native extension check --pkg ./extension/transfers --java`). The
+per-test SDK compilation result in CI is unverified. Android
+emulator runtime execution, physical-device transfers, real HTTPS servers,
+hardware network transitions, activity recreation on a device, and TalkBack
+checks are **NOT RUN**.
+
+## Android geocoding service extension
+
+`extension/geocoding` provides the opt-in `gofastr.geocoding/v1` compiled
+service extension for bounded `forward` and `reverse` geocoding using the
+platform `android.location.Geocoder` without external dependencies or location
+permissions. Forward query text and reverse coordinates are sent to the
+platform geocoder backend (normally off-device over the network), so apps must
+cover this in their privacy disclosures. Discovery checks `Geocoder.isPresent()`
+without network access and reports `available` with `forward` and `reverse`, or
+`unavailable` on devices without a geocoder backend. Lookups use API 33+
+`Geocoder.GeocodeListener` on Android 13+ and `ExtensionHost.execute` on API
+24–32, enforcing bounded queries and fields, finite coordinates, single active
+lookup, single settlement, deadline timeouts, and late-callback suppression.
+Pause, owner loss, and disposal settle the task as `cancelled` and discard late
+replies. On API 24–32, the worker skips lookups that settle while queued.
+`Geocoder` provides no way to recall a dispatched request. See
+[geocoding](../geocoding.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
+result bounds, coordinate and bounding-box validation, cross-operation field
+rejection, zero-place completion, and `nativeuitest` admission. Executable JVM
+checks in the Go test suite exercise unmodified `GeocodingPolicy.java` and
+`GofastrGeocoding.java` across discovery, unavailable providers, request-key
+validation, forward/reverse normalization, truncation, errors, timeouts,
+single-settlement guards, stale-callback token fencing, and
+pause/stop/destroy/activity-switch teardown. The adapter fixture also verifies
+zero platform calls for API 24–32 lookups that settle before their workers run.
+Unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` compiled locally
+against Android SDK 36 and JDK 17 via `javac --release 11` and
+`gofastr-native extension check --pkg ./extension/geocoding --java`. The root
+CI log reports the package result and omits the individual SDK compile test
+result. Android emulator runs, physical-device geocoding network/provider runs,
+and TalkBack checks are **NOT RUN**.
+
+## Android offline map tile packs
+
+`extension/offlinemaps` (`gofastr.offlinemaps/v1`) provides a compiled service
+extension (adapter API 2) for bounded offline raster map tile-pack storage on
+native Android (`download`, `list`, `status`, `delete`, `clear`). Packs are
+storage only for now: no renderer (including `extension/maps`) reads stored
+packs yet. Go validation and `OfflineMapsPolicy.java` enforce opaque pack IDs
+(`^mappack-[0-9a-f]{32}$`), strict credential-free HTTPS `{z}/{x}/{y}`
+templates (no URL userinfo; query keys and IP/private hosts match
+`extension/maps`), required attribution, deterministic Slippy Map tile counts
+(`<= 512` tiles per pack, zoom `0..18`), per-tile (`<= 256 KiB`) and per-pack
+(`<= 32 MiB`) byte budgets, at most 8 stored packs, PNG/JPEG/WebP magic-byte
+checks, unmetered-by-default network gating, atomic `.tmp` staging serialized
+with cancellation (staging cleanup runs when the worker next checks
+cancellation, up to socket timeouts), deletion without following links, and
+orphan `.tmp` sweeping on `clear`, including dangling symlinks.
+`GofastrOfflineMaps.java` shares one process-wide `OfflineMapsPolicy` per
+canonical app-private storage root, requires a resumed
+hosting activity to start `download` (adapter API 2 does not pass Go's
+explicit-action flag, so continuations or deferred replies while resumed are
+not refused at the adapter boundary), and ties each lifecycle callback to its
+operation. Parsing, I/O and platform failures return fixed messages without
+OS paths or tile coordinates. The adapter uses `ExtensionHost` and standard
+Android API 24+ APIs. See [offline maps](../offline-maps.md).
+
+Go tests cover manifest/lint contracts (`extensiontest.Check`,
+`extensionlint.Static`), Slippy Map `TileCount` bounds, template/bounds/result
+validation, all five request/result shapes, and `nativeui.NewWithExtensions`
+admission through `nativeuitest`. CI-runnable JDK fixtures run unmodified
+`OfflineMapsPolicy.java` (`TestAndroidOfflineMapsPolicyJVM`, including HTTPS/
+no-redirect/200-only/size/cancel fetch guards, busy refusal, post-last-tile
+cancel, commit-time `MAX_PACKS` recheck, metadata integrity, fixed I/O and
+dependency error messages, and traversal refusal) and unmodified
+`GofastrOfflineMaps.java` (`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
+including process-wide policy sharing, resumed-activity gating, metered/offline
+checks, operation-scoped pause/stop/destroy callbacks with delayed removal,
+fixed messages for malformed bounds and executor rejection, and cleanup of
+live and dangling symlinks). Local runs with Android SDK platform
+`android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
+(`javac --release 11`) and `gofastr-native extension check --pkg
+./extension/offlinemaps --java`. The package-level CI log omits individual
+test outcomes. Android emulator runtime, physical-device
+offline map pack downloads over real tile servers, hardware metered/unmetered
+transitions, and TalkBack checks are **NOT RUN**.
+
+## Android media library extension (`gofastr.medialibrary/v1`)
+
+Native Android apps can compile in `extension/medialibrary`
+([media library](../media-library.md)), an adapter API 2 service extension with
+zero external Go or Android dependencies. It exposes `access-status`,
+`list-albums`, `browse-album`, `thumbnail`, `pick-media`, and `release` over
+standard Android API 24+ `ContentResolver` / `MediaStore` APIs, including
+Android 14+ partial library access (`READ_MEDIA_VISUAL_USER_SELECTED`), without
+modifying core `nativeui` or renderer packages. Raw OS paths and `content://`
+URIs never cross the wire: album and item IDs use process-scoped HMAC-SHA256
+opaque tokens shared process-wide across activity recreation, exported
+thumbnails are bounded to 36 KiB / 512 px within `extension.MaxServiceResult`,
+and I/O errors settle with fixed path-free messages. Operations require a
+resumed hosting activity tracked through
+`Application.ActivityLifecycleCallbacks` (adapter API 2 `ServiceFactory.perform`
+does not receive Go's explicit-action flag, and `ExtensionHost.choose` delivers
+a single `Uri` per picker launch). iOS and WebView omit the adapter and settle
+as `unsupported`.
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
+result validation/mutation guards, and `nativeui.NewWithExtensions` admission
+through `nativeuitest`. CI-runnable standard-JDK fixtures verify unmodified
+`MediaLibraryPolicy.java` and `GofastrMediaLibrary.java` (albums, pagination,
+opaque ID isolation, API 24 thumbnail encoding, independent photo and video
+prompts after a partial grant, permission narrowing, selected-row removal and
+activity finish at final delivery, visibility check timeouts before and during
+a provider query, off-thread cancellation and shared worker availability,
+sticky pause cancellation, worker-only provider queries, picker failure and
+cancellation, cursor and cumulative staging limits, and process-wide policy
+sharing).
+Unmodified Java sources
+compiled against local `android-36` `android.jar` (`--release 11`, **SKIPPED in CI** when no Android
+SDK is installed) and passed `gofastr-native extension check --pkg
+./extension/medialibrary --java`. Android emulator runtime, physical-device
+`MediaStore` / scoped storage permissions, and TalkBack checks are **NOT RUN**.
+
 ## Terminal `nativeui` renderer (`render/tui`)
 
 `render/tui` renders Go-authored `nativeui` screens in a terminal on top of

@@ -184,6 +184,12 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
 		return
 	}
+	if ext := definition.Extension; ext != nil && runtime.app.extensions != nil && runtime.app.extensions.RequiresExplicitAction(*ext) {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "This service operation requires an explicit screen action.")
+			return
+		}
+	}
 	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
 		reply.Error = commandFailure("pending", "This service source is no longer available.")
 		return

@@ -1,0 +1,20 @@
+{
+  "name": "gofastr.health/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.health/v1"],
+  "android": {
+    "factory": "GofastrHealth",
+    "sources": ["GofastrHealth.java", "HealthConnectPolicy.java"],
+    "permissions": [
+      "android.permission.health.READ_STEPS",
+      "android.permission.health.WRITE_STEPS",
+      "android.permission.health.READ_HEART_RATE",
+      "android.permission.health.WRITE_HEART_RATE",
+      "android.permission.health.READ_WEIGHT",
+      "android.permission.health.WRITE_WEIGHT",
+      "android.permission.health.READ_SLEEP",
+      "android.permission.health.WRITE_SLEEP"
+    ]
+  }
+}
