@@ -66,7 +66,9 @@ a `draftNumbers` map on `action`, `respond`, `file-result`, `service-result`,
 and `complete`. Each entry carries the entered text for an editable number
 field also present in `values`. Go validates the normalized `values` for
 dispatch and uses the entered text for non-committing draft snapshots.
-An admitted save still settles against its normalized submission.
+An admitted save still settles against its normalized submission. A repeated
+foreground result must include the original entered values. It cannot update
+the editor or advance its revision.
 
 ## Threading and storage guarantees
 
