@@ -22,6 +22,7 @@ final class AndroidFolderImportFixture {
     private final Map<Uri, List<Object[]>> children = new HashMap<>();
     private final Bundle extras = new Bundle();
     private int queries, closed;
+    private int truncateAfter = -1;
     private Runnable onRow;
 
     private final FakeResolver resolver = new FakeResolver() {
@@ -38,9 +39,10 @@ final class AndroidFolderImportFixture {
                             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_MIME_TYPE).indexOf(key);
                 }
                 @Override public Bundle getExtras() { return extras; }
+                @Override public int getCount() { return rows.size(); }
                 @Override public boolean moveToNext() {
                     if (onRow != null) onRow.run();
-                    return ++index < rows.size();
+                    return ++index < rows.size() && index != truncateAfter;
                 }
                 @Override public String getString(int i) { return (String)rows.get(index)[i]; }
                 @Override public long getLong(int i) { return ((Number)rows.get(index)[i]).longValue(); }
@@ -144,6 +146,24 @@ final class AndroidFolderImportFixture {
         f.select();
         f.finish("completed");
         check(f.queries == 1 && f.bridge.importedNames().equals(List.of("a.txt")), "flat import descended");
+
+        f = new AndroidFolderImportFixture();
+        f.pick.put("maxFiles", 1);
+        f.truncateAfter = 1;
+        f.file("root", "one", "a.txt", "a", 1L);
+        f.file("root", "two", "b.txt", "b", 1L);
+        f.reject();
+        check(f.bridge.beginCalls == 0, "opened a snapshot from an incomplete listing");
+
+        f = new AndroidFolderImportFixture();
+        f.pick.put("extensions", new JSONArray(List.of(".css", ".i")));
+        f.file("root", "one", "a.css", "a", 1L);
+        f.file("root", "two", "b.c\u017fs", "b", 1L);
+        f.file("root", "sharp-s", "c.c\u00df", "skip", 4L);
+        f.file("root", "dotless-i", "d.\u0131", "skip", 4L);
+        f.select();
+        f.finish("completed");
+        check(f.bridge.importedNames().equals(List.of("a.css", "b.c\u017fs")), "folder extensions use simple case folding");
 
         for (String unsafe : new String[]{null, "", ".", "..", "/x", "a/b", "a\\b", "C:file", "ab\n", "\uD800", "é".repeat(101)}) {
             f = new AndroidFolderImportFixture();

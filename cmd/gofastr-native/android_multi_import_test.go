@@ -444,6 +444,7 @@ public class Cursor implements Closeable {
     private final long size;
     public Cursor(String displayName, long size) { this.displayName = displayName; this.size = size; }
     public android.os.Bundle getExtras() { return new android.os.Bundle(); }
+    public int getCount() { return 1; }
     public boolean moveToNext() { return false; }
     public int getInt(int column) { return (int)getLong(column); }
     public int getColumnIndexOrThrow(String name) {
@@ -465,6 +466,15 @@ public class Cursor implements Closeable {
     public String getString(int column) { return column == 0 ? displayName : null; }
     public long getLong(int column) { return column == 1 ? size : -1L; }
     @Override public void close() {}
+}`,
+		"android/icu/lang/UCharacter.java": `package android.icu.lang;
+public final class UCharacter {
+    public static int foldCase(int codePoint, boolean defaultMapping) {
+        if (!defaultMapping) throw new AssertionError("expected default fold mapping");
+        // The fixture covers the default non-Turkic fold for these code points.
+        if (codePoint == 0x0130 || codePoint == 0x0131) return codePoint;
+        return Character.toLowerCase(Character.toUpperCase(codePoint));
+    }
 }`,
 		"android/provider/OpenableColumns.java": `package android.provider;
 public interface OpenableColumns {
