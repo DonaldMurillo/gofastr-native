@@ -56,7 +56,8 @@ func take() -> MobileServiceExtensionResult {
     return outcomes.removeFirst()
 }
 
-let tokenJSON = #" {"data":"opaque\",}","nested":[true,null,{"x":",]"}]} "#
+// U+FEFF inside a JSON string is data and must reach the processor unchanged.
+let tokenJSON = #" {"data":"opaque\",}","nested":[true,null,{"x":"\#u{FEFF},]"}]} "#
 final class Handler {
     var calls: [PKPaymentAuthorizationResult.Status] = []
     @MainActor init(_ sheet: Sheet, _ delegate: PKPaymentAuthorizationControllerDelegate,
@@ -85,7 +86,8 @@ try MainActor.assumeIsolated {
 
     var pending: (@Sendable (GofastrWallet.Decision) -> Void)?
     GofastrWallet.installAuthorizer { request, reply in
-        precondition(pending == nil && request.paymentData == Data(tokenJSON.utf8))
+        precondition(pending == nil, "Overlapping processor requests")
+        precondition(request.paymentData == Data(tokenJSON.utf8), "Unexpected token bytes sent to processor")
         precondition(request.network == "visa" && request.amountMinor == 1299 && request.currencyCode == "USD")
         pending = reply
     }
