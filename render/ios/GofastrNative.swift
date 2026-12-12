@@ -765,7 +765,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var revision = 0
     private var appeared = false
     private var busy = false
-    private var transientAction = false
     private lazy var leaveButton = UIBarButtonItem(title: nil, style: .plain, target: self, action: #selector(close))
     private var inputs: [String: UIView] = [:]
     private var baseline: [String: String] = [:]
@@ -794,7 +793,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedChromeActions: [MobileAction]?
     private var renderedChromeSelectionMode: Bool?
     private var renderedChromeReorderMode: Bool?
-    private var chromeApplied = false
     private var listQuery: [String: String] = [:]
     private var selection: MobileListSelectionState
     private var selectionMode = false
@@ -895,7 +893,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if transientAction { navigationController?.navigationBar.isUserInteractionEnabled = false }
         liveVisible = true
         updateBack()
         startWatch()
@@ -913,6 +910,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if busy, let navigation = navigationController, navigation.topViewController !== self {
+            navigation.navigationBar.isUserInteractionEnabled = true
+        }
         liveVisible = false
         remaskSecureFields()
         if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
@@ -931,14 +931,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         revision += 1
         listLoading = false
         pendingFocusRowID = nil
-        loadMore?.isEnabled = !busy
+        loadMore?.isUserInteractionEnabled = !busy
         table?.refreshControl?.endRefreshing()
         collectionGrid?.endRefreshing()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if transientAction { navigationController?.navigationBar.isUserInteractionEnabled = true }
         if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
             closeSession()
         }
@@ -951,15 +950,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if navigationItem.largeTitleDisplayMode != titleMode { navigationItem.largeTitleDisplayMode = titleMode }
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
         let reorderState: Bool? = host.supports("list-reorder/v1") && listHasMovableRows ? reorderMode : nil
-        if chromeApplied && renderedChromeActions == screen.actions && renderedChromeSelectionMode == selectionState
+        let actions = screen.actions ?? []
+        if renderedChromeActions == actions && renderedChromeSelectionMode == selectionState
             && renderedChromeReorderMode == reorderState {
             return
         }
-        chromeApplied = true
-        renderedChromeActions = screen.actions
+        renderedChromeActions = actions
         renderedChromeSelectionMode = selectionState
         renderedChromeReorderMode = reorderState
-        let plan = MobileToolbarPlan(screen.actions ?? [])
+        let plan = MobileToolbarPlan(actions)
         func symbol(_ action: MobileAction) -> UIImage? {
             let symbols = [
                 "compose": "square.and.pencil", "info": "info.circle", "share": "square.and.arrow.up",
@@ -1363,7 +1362,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 button.addTarget(self, action: #selector(nextPage), for: .touchUpInside)
                 button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             }
-            button.isEnabled = !busy && !listLoading
+            button.isUserInteractionEnabled = !busy && !listLoading
             loadMore = button
             footer.addArrangedSubview(button)
         }
@@ -1420,10 +1419,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func queryChanged() {
         guard !busy, !host.foreground.isActive else { return }
         if let paging = screen.list?.paging { listQuery[paging.key] = "" }
-        selection.reset()
+        resetListSelection()
         listNeedsRefresh = true
         bufferRevision += 1
         updateSearchResults(for: search ?? UISearchController(searchResultsController: nil))
+    }
+
+    private func resetListSelection() {
+        guard !selection.selected.isEmpty else { return }
+        selection.reset()
         showList()
     }
 
@@ -1438,22 +1442,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         cancelWatch()
         watchPaused = false
         readFailed = false
-        readMessage = "Loading…"
         pendingSearch?.cancel()
         pendingSearch = nil
         revision += 1
         let current = revision
         listLoading = true
         listNeedsRefresh = true
-        loadMore?.isEnabled = false
+        loadMore?.isUserInteractionEnabled = false
         let anchor = listScrollAnchor()
-        showList()
-        restoreListScroll(anchor)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+            guard let self, self.revision == current, self.listLoading else { return }
+            self.readMessage = "Loading…"
+            self.showList()
+            self.restoreListScroll(anchor)
+        }
         let queryValues = screen.list?.queryValues(values) ?? [:]
         if openReadOnlyRefresh(keeping: \.list, values: queryValues, completion: { [weak self] result in
             guard let self else { return }
             self.listLoading = false
-            self.loadMore?.isEnabled = !self.busy
+            self.loadMore?.isUserInteractionEnabled = !self.busy
             self.table?.refreshControl?.endRefreshing()
             self.collectionGrid?.endRefreshing()
             if case .success(let reply) = result, let error = reply.error { self.listReadFailed(error.message); return }
@@ -1463,22 +1470,20 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.send("close") { _ in }
             self.instance = reply.instance
             self.liveVersion = reply.dataVersion ?? model.live?.version
-            self.readMessage = model.live == nil ? nil : "Live updates"
-            self.applyRefreshedList(model, list: list, values: queryValues)
+            self.applyRefreshedList(model, list: list, values: queryValues, message: model.live == nil ? nil : "Live updates")
             self.restoreListScroll(anchor)
             self.startWatch()
         }) { return }
         host.render(screen.route, values: queryValues) { [weak self] result in
             guard let self, current == self.revision else { return }
             self.listLoading = false
-            self.loadMore?.isEnabled = !self.busy
+            self.loadMore?.isUserInteractionEnabled = !self.busy
             self.table?.refreshControl?.endRefreshing()
             self.collectionGrid?.endRefreshing()
             switch result {
             case .success(let response):
                 guard let model = response.screen, let list = model.list else { self.listReadFailed("The list could not be loaded."); return }
                 self.liveVersion = model.live?.version
-                self.readMessage = nil
                 self.applyRefreshedList(model, list: list, values: queryValues)
                 self.restoreListScroll(anchor)
                 self.restorePendingFocusRow()
@@ -1487,9 +1492,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String]) {
+    func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String], message: String? = nil) {
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
+        let filtersChanged = screen.list?.filters != list.filters
+        let contentChanged = screen.list != list || screen.components != model.components || screen.progress != model.progress
+            || (screen.live != nil) != (model.live != nil) || readMessage != message || pendingFocusRowID != nil
+        readMessage = message
         screen = model
         listNeedsRefresh = false
         renderedMutationRevision = host.mutationRevision
@@ -1520,10 +1529,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             collectionGrid?.removeFromSuperview()
             collectionGrid = nil
             buildListContent(list)
-        } else {
+        } else if contentChanged {
             showList()
         }
-        configureInputs()
+        if layoutChanged || filtersChanged { configureInputs(modelChanged: true) }
     }
 
     private func listReadFailed(_ message: String) {
@@ -1652,7 +1661,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             if (listQuery[key] ?? "") != query {
                 listQuery[key] = query
                 if let paging = screen.list?.paging { listQuery[paging.key] = "" }
-                selection.reset()
+                resetListSelection()
                 listNeedsRefresh = true
                 bufferRevision += 1
             }
@@ -1749,7 +1758,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             actions.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
             actions.accessibilityLabel = "Actions for \(row.title)"
             actions.accessibilityIdentifier = "native.row-actions.\(row.id)"
-            actions.isEnabled = !disabled && !busy && !listLoading
+            actions.isEnabled = !disabled
             actions.addAction(UIAction { [weak self, weak actions] _ in self?.showRowActions(row.id, anchor: actions) }, for: .touchUpInside)
             actions.widthAnchor.constraint(equalToConstant: 44).isActive = true
             accessories.addArrangedSubview(actions)
@@ -2352,9 +2361,20 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         secureStore.setValue(value, for: key)
     }
 
-    private func configureInputs() {
+    private func configureInputs(modelChanged: Bool = false) {
         let modalOrBusy = busy || host.foreground.isActive || presentedViewController != nil
         for field in fields {
+            if !modelChanged {
+                if let slider = inputs[field.key] as? MobileSliderControl {
+                    slider.isUserInteractionEnabled = !modalOrBusy
+                    continue
+                }
+                if instance != nil && screen.form != nil { continue }
+                if let typed = inputs[field.key] as? MobileTypedControl {
+                    typed.setInteractionEnabled(!busy)
+                    continue
+                }
+            }
             let enabled = field.disabled != true && (!busy || (instance != nil && screen.form != nil))
             if let number = inputs[field.key] as? MobileNumberTextField {
                 number.configure(field, enabled: enabled)
@@ -2745,13 +2765,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func updateBack() {
-        let blocked = hasUncertainEditor || host.foreground.isActive || (busy && !transientAction)
+        let requiresHiddenBack = hasUncertainEditor || (host.foreground.isActive && presentedViewController != nil)
         let protectedForm = protectionReturnRoute != nil && screen.form != nil
         let draft = screen.form?.draft
         let needsConfirmation = (protectedForm || draft != nil) && dirty
-        let hideBack = needsConfirmation || blocked
+        let hideBack = needsConfirmation || requiresHiddenBack
         if navigationItem.hidesBackButton != hideBack { navigationItem.hidesBackButton = hideBack }
-        if needsConfirmation || (blocked && draft != nil && !protectedForm) {
+        if needsConfirmation || (requiresHiddenBack && draft != nil && !protectedForm) {
             let label = protectedForm ? "Back" : draft?.backLabel
             if leaveButton.title != label { leaveButton.title = label }
             let canLeave = !navigationBlocked
@@ -2761,7 +2781,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             navigationItem.leftBarButtonItem = nil
         }
         guard let navigation = navigationController, navigation.topViewController === self else { return }
-        let preventPop = hideBack || busy
+        let lockBar = busy || host.foreground.isActive
+        if navigation.navigationBar.isUserInteractionEnabled == lockBar {
+            navigation.navigationBar.isUserInteractionEnabled = !lockBar
+        }
+        let preventPop = hideBack || lockBar
         navigation.interactivePopGestureRecognizer?.isEnabled = !preventPop
         #if compiler(>=6.2)
         if #available(iOS 26.0, macCatalyst 26.0, *) {
@@ -2804,19 +2828,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         present(alert, animated: true)
     }
 
-    private func setBusy(_ value: Bool, transientAction: Bool = false) {
+    private func setBusy(_ value: Bool) {
         busy = value
-        if self.transientAction != transientAction, let navigation = navigationController, navigation.topViewController === self {
-            navigation.navigationBar.isUserInteractionEnabled = !transientAction
-        }
-        self.transientAction = transientAction
-        for button in (navigationItem.rightBarButtonItems ?? []) + (navigationItem.leftBarButtonItems ?? []) { button.isEnabled = !value }
         configureInputs()
         table?.isUserInteractionEnabled = !value
         collectionGrid?.setBusy(value)
         sortableTable?.setBusy(value)
         search?.searchBar.isUserInteractionEnabled = !value
-        loadMore?.isEnabled = !value && !listLoading
+        loadMore?.isUserInteractionEnabled = !value && !listLoading
         updateBack()
         if !value {
             DispatchQueue.main.async { [weak self] in
@@ -2833,7 +2852,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingSearch?.cancel()
         revision += 1
         let commits = screen.actions?.first(where: { $0.id == action })?.commit == true
-        setBusy(true, transientAction: !commits)
+        setBusy(true)
         let (submitted, numbers) = formSubmission(locale: numberLocale)
         let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
         let secureSnapshot = secureStore.snapshotForAction()

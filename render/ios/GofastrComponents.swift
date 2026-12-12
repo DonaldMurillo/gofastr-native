@@ -1,6 +1,6 @@
 import Foundation
 
-struct MobileOption: Decodable {
+struct MobileOption: Decodable, Equatable {
     let value: String
     let label: String
     let disabled: Bool?
@@ -118,7 +118,7 @@ struct MobileProgress: Decodable, Equatable {
     var accessibilityValueText: String { "\(percentage)%, \(clampedValue) of \(max)" }
 }
 
-struct MobileField: Decodable {
+struct MobileField: Decodable, Equatable {
     static let secureTextKind = "secure-text"
 
     let key: String
@@ -138,7 +138,7 @@ struct MobileField: Decodable {
     var isReadOnly: Bool { readOnly == true }
 }
 
-struct MobileRowAction: Decodable {
+struct MobileRowAction: Decodable, Equatable {
     let id: String
     let label: String
     let role: String?
@@ -147,7 +147,7 @@ struct MobileRowAction: Decodable {
     var allowsFullSwipe: Bool { fullSwipe == true && role != "destructive" }
 }
 
-struct MobileRow: Decodable {
+struct MobileRow: Decodable, Equatable {
     let id: String
     let title: String
     let subtitle: String?
@@ -161,13 +161,13 @@ struct MobileRow: Decodable {
     var actions: [MobileRowAction] { (leadingActions ?? []) + (trailingActions ?? []) }
 }
 
-struct MobileListSelection: Decodable {
+struct MobileListSelection: Decodable, Equatable {
     let key: String
     let selected: [String]?
     let maximum: Int?
 }
 
-struct MobileListPaging: Decodable {
+struct MobileListPaging: Decodable, Equatable {
     let key: String
     let next: String?
     let label: String?
@@ -177,7 +177,7 @@ struct MobileGridLayout: Decodable, Equatable {
     let columns: Int
 }
 
-struct MobileListSection: Decodable {
+struct MobileListSection: Decodable, Equatable {
     let id: String
     let header: String?
     let rows: [MobileRow]
@@ -221,7 +221,7 @@ struct MobileListReorderMove: Equatable {
     }
 }
 
-struct MobileList: Decodable {
+struct MobileList: Decodable, Equatable {
     let grid: MobileGridLayout?
     let header: String?
     let footer: String?
