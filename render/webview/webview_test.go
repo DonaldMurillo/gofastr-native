@@ -46,8 +46,14 @@ func newFixture(t *testing.T, platform mobileui.Platform) *fixture {
 		nativeui.Route{Path: "/items/{id}", Screen: editor, Actions: fixture.actions()},
 		nativeui.Route{Path: "/numbers", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Numbers", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
-				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "offset", Label: "Offset", Kind: "number", Number: &nativeui.NumberRange{Min: -1, Max: 1}}}}}, nil
-		}, Actions: fixture.actions()},
+				Form: &nativeui.Form{Fields: []nativeui.Field{
+					{Key: "offset", Label: "Offset", Kind: "number", Value: "0.50", Number: &nativeui.NumberRange{Min: -1, Max: 1}},
+					{Key: "fixed", Label: "Fixed", Kind: "number", Value: "0", Disabled: true, Number: &nativeui.NumberRange{}},
+				}}}, nil
+		}, Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+			fixture.last, fixture.calls = request, fixture.calls+1
+			return nativeui.Result{Announcement: "Offset saved"}, nil
+		}}},
 		nativeui.Route{Path: "/grid", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Grid", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
 				List: &nativeui.List{Grid: &nativeui.GridLayout{Columns: 2},
@@ -55,8 +61,15 @@ func newFixture(t *testing.T, platform mobileui.Platform) *fixture {
 		}, Actions: fixture.actions()},
 		nativeui.Route{Path: "/rich-text", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Notice", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
-				RichText: nativeui.RichText{{Text: "Hours changed", Bold: true}}}, nil
-		}, Actions: fixture.actions()},
+				RichText: nativeui.RichText{
+					{Text: "Hours ", Bold: true},
+					{Text: "changed", Bold: true},
+					{Text: "\n<script>literal()</script>"},
+				}}, nil
+		}, Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+			fixture.last, fixture.calls = request, fixture.calls+1
+			return nativeui.Result{Announcement: "Notice updated"}, nil
+		}}},
 		nativeui.Route{Path: "/ordered", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Ordered items", List: &nativeui.List{ReorderAction: "move", Rows: []nativeui.Row{
 				{ID: "a", Title: "First", Destination: "/items/a"}, {ID: "b", Title: "Second", Destination: "/items/b"},
@@ -67,8 +80,17 @@ func newFixture(t *testing.T, platform mobileui.Platform) *fixture {
 		}}},
 		nativeui.Route{Path: "/masked", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Masked input", Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
-				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "sample", Label: "Sample", Kind: nativeui.FieldSecureText}}}}, nil
-		}, Actions: fixture.actions()},
+				Form: &nativeui.Form{Fields: []nativeui.Field{
+					{Key: "sample", Label: "Sample", Kind: nativeui.FieldSecureText, Required: true},
+					{Key: "note", Label: "Note", Kind: "text"},
+				}}}, nil
+		}, Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+			fixture.last, fixture.calls = request, fixture.calls+1
+			if request.Values["sample"] != "blue kite" {
+				return nativeui.Result{}, &nativeui.ActionError{Code: "validation", Message: "Check sample.", Fields: map[string]string{"sample": "Type blue kite."}}
+			}
+			return nativeui.Result{Announcement: "Accepted"}, nil
+		}}},
 		nativeui.Route{Path: "/about", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "About shared screens", Text: "Text <not HTML>\nSecond paragraph", Actions: []nativeui.Action{{ID: "close", Label: "Close", Primary: true}}}, nil
 		}, Actions: map[string]nativeui.Handle{"close": func(context.Context, nativeui.Request) (nativeui.Result, error) {
@@ -137,16 +159,26 @@ func (fixture *fixture) request(t *testing.T, method, path, contentType, accept,
 	return response.StatusCode, response.Header, string(encoded)
 }
 
-func TestWebViewRefusesNumberFieldsBeforeMountOrLegacySubmit(t *testing.T) {
+func TestWebViewRendersAndValidatesNumberFields(t *testing.T) {
 	fixture := newFixture(t, mobileui.IOS)
 	status, _, body := fixture.request(t, "GET", "/numbers", "", "text/html", "")
-	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs a numeric field.") || strings.Contains(body, `name="offset"`) {
+	if status != http.StatusOK {
 		t.Fatalf("numeric field GET: %d %s", status, body)
 	}
+	for _, expected := range []string{`name="offset"`, `type="text"`, `inputmode="decimal"`, `value="0.50"`, `name="fixed"`, `inputmode="numeric"`, `disabled`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("numeric field markup missing %q", expected)
+		}
+	}
 	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
-		`{"route":"/numbers","action":"save","values":{"offset":"0"}}`)
-	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
-		t.Fatalf("numeric field POST: %d %s, handler called %d times", status, body, fixture.calls)
+		`{"route":"/numbers","action":"save","values":{"offset":"-1."}}`)
+	if status != http.StatusUnprocessableEntity || !strings.Contains(body, `"code":"validation"`) || fixture.calls != 0 {
+		t.Fatalf("invalid numeric POST: %d %s, calls=%d", status, body, fixture.calls)
+	}
+	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
+		`{"route":"/numbers","action":"save","values":{"offset":"-0.25"}}`)
+	if status != http.StatusOK || fixture.calls != 1 || fixture.last.Values["offset"] != "-0.25" {
+		t.Fatalf("valid numeric POST: %d %s, calls=%d", status, body, fixture.calls)
 	}
 }
 
@@ -163,16 +195,24 @@ func TestWebViewRefusesGridBeforeMountOrLegacySubmit(t *testing.T) {
 	}
 }
 
-func TestWebViewRefusesRichTextBeforeMountOrLegacySubmit(t *testing.T) {
+func TestWebViewRendersRichTextSafelyWithCoalescedBoldRuns(t *testing.T) {
 	fixture := newFixture(t, mobileui.IOS)
 	status, _, body := fixture.request(t, "GET", "/rich-text", "", "text/html", "")
-	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs rich text.") || strings.Contains(body, "Hours changed") {
+	if status != http.StatusOK {
 		t.Fatalf("rich text GET: %d %s", status, body)
 	}
+	for _, expected := range []string{`data-gfw-rich-text`, `<strong>Hours changed</strong>`, `&lt;script&gt;literal()&lt;/script&gt;`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("rich text markup missing %q", expected)
+		}
+	}
+	if strings.Contains(body, `<script>literal()</script>`) {
+		t.Fatal("unescaped rich text markup")
+	}
 	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
-		`{"route":"/rich-text","action":"save","values":{"title":"A notice"}}`)
-	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
-		t.Fatalf("rich text POST: %d %s, handler called %d times", status, body, fixture.calls)
+		`{"route":"/rich-text","action":"save","values":{}}`)
+	if status != http.StatusOK || fixture.calls != 1 {
+		t.Fatalf("rich text POST: %d %s, calls=%d", status, body, fixture.calls)
 	}
 }
 
@@ -189,16 +229,28 @@ func TestWebViewLegacyListRendersWithoutReordering(t *testing.T) {
 	}
 }
 
-func TestWebViewRefusesSecureTextBeforeMountOrLegacySubmit(t *testing.T) {
+func TestWebViewRendersSecureTextAndNeverRetainsPlaintextInHTML(t *testing.T) {
 	fixture := newFixture(t, mobileui.IOS)
 	status, _, body := fixture.request(t, "GET", "/masked", "", "text/html", "")
-	if status != http.StatusNotImplemented || !strings.Contains(body, "This screen needs a secure text field.") || strings.Contains(body, `name="sample"`) {
+	if status != http.StatusOK {
 		t.Fatalf("secure text GET: %d %s", status, body)
 	}
+	for _, expected := range []string{`type="password"`, `autocomplete="off"`, `spellcheck="false"`, `data-gfw-secure="true"`, `data-gfw-secure-toggle="sample"`, `aria-pressed="false"`, `aria-label="Show Sample"`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("secure text markup missing %q", expected)
+		}
+	}
+	// Legacy HTML POST with validation failure retains note but NEVER echoes submitted secret back in HTML!
+	endpoint := webview.ActionPath + "?" + url.Values{"route": {"/masked"}, "action": {"save"}}.Encode()
+	form := url.Values{"sample": {"wrong secret"}, "note": {"keep this note"}}
+	status, _, body = fixture.request(t, "POST", endpoint, "application/x-www-form-urlencoded", "text/html", form.Encode())
+	if status != http.StatusUnprocessableEntity || !strings.Contains(body, `value="keep this note"`) || strings.Contains(body, "wrong secret") {
+		t.Fatalf("secure text HTML validation fallback leaked secret or lost note: %d %s", status, body)
+	}
 	status, _, body = fixture.request(t, "POST", webview.ActionPath, "application/json", "application/json",
-		`{"route":"/masked","action":"save","values":{"sample":"blue kite"}}`)
-	if status != http.StatusNotImplemented || !strings.Contains(body, `"code":"unsupported"`) || fixture.calls != 0 {
-		t.Fatalf("secure text POST: %d %s, handler called %d times", status, body, fixture.calls)
+		`{"route":"/masked","action":"save","values":{"sample":"blue kite","note":"saved"}}`)
+	if status != http.StatusOK || fixture.last.Values["sample"] != "blue kite" {
+		t.Fatalf("secure text POST: %d %s", status, body)
 	}
 }
 

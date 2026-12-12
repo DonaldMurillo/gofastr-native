@@ -26,14 +26,14 @@
     try { history.replaceState({ ...history.state, gfwAnnotated: true }, ''); } catch (_) {}
   }
 
-  const values = (form, visibleOnly = false, defaults = false) => components.serialize(
-    form.querySelectorAll('[data-gfw-field]'), 'gfwField', visibleOnly, defaults);
+  const values = (form, visibleOnly = false, defaults = false, includeSecure = false) => components.serialize(
+    form.querySelectorAll('[data-gfw-field]'), 'gfwField', visibleOnly, defaults, includeSecure);
   const queryValues = state => ({
     ...components.serialize(state.root.querySelectorAll('[data-gfw-filter]'), 'gfwFilter'),
     ...components.serialize(state.root.querySelectorAll('[data-gfw-query]'), 'gfwQuery'),
   });
-  const currentValues = state => {
-    const current = components.listValues(state.config, values(state.form), queryValues(state), state.selected);
+  const currentValues = (state, includeSecure = false) => {
+    const current = components.listValues(state.config, values(state.form, false, false, includeSecure), queryValues(state), state.selected);
     if (state.actionRow) current.row = state.actionRow;
     return current;
   };
@@ -96,8 +96,10 @@
     }
     const proceed = () => {
       if (!root.isConnected || !current(state)) return;
+      state.navigationEpoch = (state.navigationEpoch || 0) + 1;
       state.live?.suspend();
       services?.releasePlayback(root);
+      components.remaskSecureFields(root, false);
       saveTab(state);
       runtime.navigate(path, options);
     };
@@ -111,6 +113,7 @@
       return;
     }
     if (previous && local(state.config, previous)) {
+      state.navigationEpoch = (state.navigationEpoch || 0) + 1;
       const revision = state.revision;
       if (historyBarrier) historyBarrier.traverse(-1, () => current(state) && root.isConnected && state.revision === revision &&
         !state.uncertain && !state.composing.size && !state.editor?.pending && !state.editor?.unknown && !modalOpen());
@@ -218,6 +221,23 @@
       await window.__gofastr.loadModule(name);
     }
   };
+  const legacyFallbackCapabilities = ['number-field/v1', 'secure-text-field/v1', 'slider/v1', 'progress/v1', 'rich-text/v1'];
+  const sendHello = async (root, hello) => {
+    let reply = await request(root, { kind: 'hello', hello });
+    if (reply.error?.code === 'protocol' && /invalid capability/i.test(reply.error.message || '')) {
+      const legacyCapabilities = { ...hello.capabilities };
+      let stripped = false;
+      for (const name of legacyFallbackCapabilities) {
+        if (Object.hasOwn(legacyCapabilities, name)) {
+          delete legacyCapabilities[name];
+          stripped = true;
+        }
+      }
+      if (stripped) reply = await request(root, { kind: 'hello', hello: { ...hello, capabilities: legacyCapabilities } });
+    }
+    if (reply.error) throw new Error(reply.error.message);
+    return reply;
+  };
   const connect = root => connection ||= loadExtensions(root).then(async () => {
     const names = JSON.parse(root.dataset.gfwConfig || '{}').componentExtensions || [];
     if (names.length && !rendering) throw new Error('Required component rendering support is unavailable.');
@@ -226,9 +246,11 @@
       capabilities: { ...(discovered?.capabilities || { 'live/v1': 'available' }), ...(rendering?.capabilities(names) || {}) },
       operations: discovered?.operations,
     };
-  }).then(discovered => request(root, { kind: 'hello', hello: {
+  }).then(discovered => sendHello(root, {
     minimum: 1, maximum: 1, renderer: 'webview', capabilities: {
       'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
+      'number-field/v1': 'available', 'secure-text-field/v1': 'available',
+      'slider/v1': 'available', 'progress/v1': 'available', 'rich-text/v1': 'available',
       'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
       'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
       'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
@@ -237,20 +259,22 @@
       ...discovered.capabilities,
     },
     operations: discovered.operations,
-  } })).then(reply => {
-    if (reply.error) throw new Error(reply.error.message);
-    return reply;
-  });
+  }));
 
   const command = async (root, state, kind, extra = {}, options = {}) => {
-    if (!['checkpoint', 'watch'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
+    if (!['checkpoint', 'watch', 'render-media', 'render-screen'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
     const hello = await connect(root);
     return request(root, { kind, connection: hello.connection, instance: state.instance,
-      revision: state.revision, values: currentValues(state), ...extra }, options);
+      revision: state.revision, values: currentValues(state, kind === 'action'), ...extra }, options);
+  };
+
+  const markUncertain = (root, state) => {
+    state.uncertain = true;
+    components.remaskSecureFields(root, true);
   };
 
   const observe = (root, state, reply) => {
-    if (reply.error?.code === 'unknown' || reply.editor?.unknown) state.uncertain = true;
+    if (reply.error?.code === 'unknown' || reply.editor?.unknown) markUncertain(root, state);
     else if (reply.response) state.uncertain = false;
     if (reply.editor && reply.revision === state.revision) {
       state.editor = reply.editor;
@@ -291,6 +315,21 @@
     }
   };
 
+  const screenContentKind = screen => {
+    if (screen?.form) return 'editor';
+    if (screen?.list) return 'list';
+    if (screen?.table) return 'table';
+    if (screen?.filePreview) return 'file-preview';
+    if (screen?.text) return 'text';
+    if (screen?.richText?.length) return 'rich-text';
+    if (screen?.route || screen?.progress || screen?.components?.length) return 'read-only';
+  };
+
+  const screenShell = (screen = {}) => {
+    const { progress, richText, images, attachments, components, requires, ...shell } = screen;
+    return JSON.stringify(shell);
+  };
+
   const start = async (root, state) => {
     const hello = await connect(root);
     const reply = await command(root, state, 'open', { route: state.config.route });
@@ -306,6 +345,12 @@
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
+    if (reply.screen) {
+      showProgress(root, state, reply.screen.progress);
+      showRichText(root, state, reply.screen.richText);
+    }
+    state.contentKind = screenContentKind(reply.screen);
+    state.screenShell = screenShell(reply.screen);
     state.hasEditor = !!reply.screen?.form;
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
@@ -313,6 +358,7 @@
       const collection = root.querySelector('[data-gfw-collection-content]');
       if (collection) {
         const rendered = live.rows({ ...reply.screen, route: reply.screen.route || state.config.route });
+        showCollectionActions(root, state, reply.collectionActions);
         collection.replaceChildren(...Array.from(rendered.children));
         state.config.list = reply.screen.list;
         state.config.live = reply.screen.live;
@@ -327,7 +373,7 @@
       state.baseline = reply.editor.baseline;
       if (untouched && reply.editor.restored) {
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-          if (field.type !== 'hidden') components.setField(field, reply.editor.values[field.dataset.gfwField] ?? '');
+          if (field.type !== 'hidden' && !components.isSecureField(field)) components.setField(field, reply.editor.values[field.dataset.gfwField] ?? '');
         }
         if (dirty(state)) {
           remember(root, state);
@@ -380,6 +426,18 @@
         const group = root.querySelector('[data-gfw-components]');
         const placeholder = next.querySelector('[data-gfw-components]');
         if (group && placeholder) placeholder.replaceWith(group);
+        const existingProgress = root.querySelector('[data-gfw-progress]');
+        const nextProgress = next.querySelector('[data-gfw-progress]');
+        if (existingProgress && nextProgress && config.progress) {
+          rendering?.renderProgress(existingProgress, config.progress);
+          nextProgress.replaceWith(existingProgress);
+        }
+        const existingRichText = root.querySelector('[data-gfw-rich-text]');
+        const nextRichText = next.querySelector('[data-gfw-rich-text]');
+        if (existingRichText && nextRichText && Array.isArray(config.richText)) {
+          rendering?.renderRichText(existingRichText, config.richText);
+          nextRichText.replaceWith(existingRichText);
+        }
         for (const name of state.form.getAttributeNames()) if (!form.hasAttribute(name)) state.form.removeAttribute(name);
         for (const name of form.getAttributeNames()) state.form.setAttribute(name, form.getAttribute(name));
         state.form.replaceChildren(...form.childNodes);
@@ -395,35 +453,73 @@
   const focusKey = element => JSON.stringify([element.tagName, element.getAttribute('name'), element.getAttribute('value'),
     element.getAttribute('href'), element.getAttribute('aria-label'), element.dataset?.gfwField, element.textContent.trim().slice(0, 80)]);
 
+  const showCollectionActions = (root, state, actions) => {
+    if (!actions) return;
+    const nav = root.querySelector('.gfm-nav');
+    const floating = root.querySelector('.gfm-fab');
+    const next = new DOMParser().parseFromString(runtime?._html?.(actions.html) ?? actions.html, 'text/html');
+    const nextNav = next.querySelector('.gfm-nav');
+    const nextFloating = next.querySelector('.gfm-fab');
+    if (!nav || !nextNav) throw new Error('The collection actions are unavailable.');
+    const page = nav.parentElement;
+    const active = document.activeElement;
+    const focused = active && (nav.contains(active) || floating?.contains(active)) ? focusKey(active) : '';
+    // Keep the current controls, including an open More menu, when unchanged.
+    if (nav.querySelector('[data-gfw-header-menu]')?.open) {
+      const menu = nextNav.querySelector('[data-gfw-header-menu]');
+      if (menu) menu.open = true;
+    }
+    if (!nav.isEqualNode?.(nextNav)) {
+      page.insertBefore(nextNav, nav);
+      nav.remove();
+    }
+    if (!floating?.isEqualNode(nextFloating)) {
+      floating?.remove();
+      if (nextFloating) page.append(nextFloating);
+    }
+    if (actions.defaultAction) state.config.defaultAction = actions.defaultAction;
+    else delete state.config.defaultAction;
+    if (focused && !active.isConnected) {
+      const control = Array.from(page.querySelectorAll('button, a, summary')).find(item => focusKey(item) === focused);
+      if (control) control.focus({ preventScroll: true });
+    }
+  };
+
   const startCollection = (root, state) => {
-    const allowed = () => current(state) && root.isConnected && !state.busy && !modalOpen() && !state.uncertain && !state.composing.size && !state.hasEditor;
-    const identity = () => JSON.stringify([state.instance, state.revision, state.config.route, queryValues(state)]);
+    const allowed = () => current(state) && root.isConnected && !state.busy && !state.leaving && !historyBarrier?.pending &&
+      !modalOpen() && !state.uncertain && !state.composing.size && !state.hasEditor;
+    const identity = () => JSON.stringify([state.instance, state.revision, state.navigationEpoch, state.config.route, queryValues(state)]);
     state.live = live.create({ root, version: state.dataVersion, allowed, identity,
       watch: (dataVersion, signal) => command(root, state, 'watch', { dataVersion, values: queryValues(state) }, { signal }),
       refresh: async (signal, options) => {
         const before = identity();
         const destination = options.route || components.queryRoute(state.config, queryValues(state), location.href, false);
         const hello = await connect(root);
-        const reply = await request(root, { kind: 'open', connection: hello.connection, route: destination, values: {} }, { signal });
+        if (!allowed() || signal.aborted || before !== identity()) return '';
+        const reply = await request(root, { kind: 'open-collection', connection: hello.connection, route: destination, values: {} }, { signal });
         const discard = () => {
           if (reply.instance) void request(root, { kind: 'close', connection: hello.connection, instance: reply.instance, values: {} }).catch(() => {});
         };
         if (!allowed() || signal.aborted || before !== identity()) { discard(); return ''; }
-        if (reply.error || !reply.screen?.list || reply.screen.form) { discard(); throw new Error(reply.error?.message || 'The collection could not be read.'); }
+        if (reply.error || !reply.screen) { discard(); throw new Error(reply.error?.message || 'The collection could not be read.'); }
         const commit = () => {
           if (!allowed() || signal.aborted || before !== identity()) { discard(); return ''; }
           const screen = reply.screen;
+          if (screenContentKind(screen) !== 'list' || !!screen.list.selection !== !!state.config.list.selection) {
+            discard();
+            navigate(root, state, screen.route || destination, { replace: true, force: true });
+            return state.dataVersion;
+          }
           const collection = root.querySelector('[data-gfw-collection-content]');
-          if (!collection) { discard(); throw new Error('The collection display is unavailable.'); }
+          if (!collection || !reply.instance) throw new Error('The collection display is unavailable.');
           const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
           const active = document.activeElement;
           const focusedRow = active?.closest?.('[data-gfw-row]')?.dataset.gfwRow;
           const oldInstance = state.instance;
           resetSwipe();
           const rendered = live.rows(screen);
+          showCollectionActions(root, state, reply.collectionActions);
           collection.replaceChildren(...Array.from(rendered.children));
-          state.instance = reply.instance;
-          root.dataset.gfwInstance = reply.instance;
           state.config.list = screen.list;
           state.config.route = screen.route;
           state.config.live = screen.live;
@@ -433,12 +529,14 @@
           state.actionRow = '';
           collectionValues(state, screen);
           state.queryPending = '';
-          root.dataset.gfwConfig = JSON.stringify(state.config);
-          state.source = root.dataset.gfwConfig;
           syncSelection(state);
           showImages(root, state, screen.images || []);
           showAttachments(root, state, screen.attachments || []);
           showComponents(root, state, screen.components || []);
+          showProgress(root, state, screen.progress);
+          showRichText(root, state, screen.richText);
+          root.dataset.gfwConfig = JSON.stringify(state.config);
+          state.source = root.dataset.gfwConfig;
           if (options.route) {
             runtime?._pushURL?.(screen.route, { replace: options.replace !== false });
             const query = root.querySelector('[data-gfw-search]');
@@ -449,6 +547,8 @@
             (row?.querySelector(active.hasAttribute?.('data-gfw-select') ? '[data-gfw-select]' : 'a') || root).focus?.({ preventScroll: true });
           }
           window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+          state.instance = reply.instance;
+          root.dataset.gfwInstance = reply.instance;
           void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
           return state.dataVersion;
         };
@@ -514,6 +614,77 @@
       navigate(root, state, destination);
     };
     state.rendering.reconcile(snapshots, { names: state.config.componentExtensions || [], config: state.config.componentOptions, open });
+  };
+
+  const showProgress = (root, state, progress) => {
+    let section = Array.from(root.querySelectorAll('[data-gfw-progress]')).find(item => !item.closest('[data-gfw-component]'));
+    if (!progress) {
+      if (section) section.hidden = true;
+      delete state.config.progress;
+      return;
+    }
+    if (!section) {
+      section = document.createElement('section');
+      section.className = 'gfw-progress';
+      section.setAttribute('data-gfw-progress', '');
+      const anchor = root.querySelector('[data-gfw-list], [data-gfw-rich-text], [data-gfw-form]');
+      if (anchor?.parentElement) anchor.parentElement.insertBefore(section, anchor);
+      else root.append(section);
+    }
+    rendering?.renderProgress(section, progress);
+    state.config.progress = progress;
+  };
+
+  const showRichText = (root, state, spans) => {
+    let container = Array.from(root.querySelectorAll('[data-gfw-rich-text]')).find(item => !item.closest('[data-gfw-component]'));
+    if (!Array.isArray(spans) || !spans.length) {
+      if (container) container.hidden = true;
+      delete state.config.richText;
+      return;
+    }
+    if (!container) {
+      container = document.createElement('div');
+      container.className = 'gfw-text gfw-rich-text';
+      container.setAttribute('data-gfw-rich-text', '');
+      if (state.form?.parentElement) state.form.parentElement.insertBefore(container, state.form);
+      else root.append(container);
+    }
+    container.hidden = false;
+    rendering?.renderRichText(container, spans);
+    state.config.richText = spans;
+  };
+
+  const refreshScreenInPlace = async (root, state, stillCurrent) => {
+    if (!stillCurrent()) return;
+    const reply = await command(root, state, 'render-screen');
+    const kind = screenContentKind(reply.screen);
+    if (!stillCurrent() || reply.error || !kind) return;
+    // Structural changes need a new page and its matching runtime instance.
+    if (kind !== state.contentKind || screenShell(reply.screen) !== state.screenShell) {
+      navigate(root, state, state.config.route, { replace: true, force: true });
+      return;
+    }
+    showProgress(root, state, reply.screen.progress);
+    showRichText(root, state, reply.screen.richText);
+    showImages(root, state, reply.screen.images || []);
+    showAttachments(root, state, reply.screen.attachments || []);
+    showComponents(root, state, reply.screen.components || []);
+    root.dataset.gfwConfig = JSON.stringify(state.config);
+    state.source = root.dataset.gfwConfig;
+  };
+
+  const refreshContentAfterResponse = async state => {
+    const { root, instance, revision, responseGeneration, navigationEpoch } = state;
+    const stillCurrent = () => current(state) && root.isConnected && !state.busy && !state.leaving &&
+      !state.queryPending && !state.uncertain && !historyBarrier?.pending &&
+      state.instance === instance && state.revision === revision && state.responseGeneration === responseGeneration &&
+      state.navigationEpoch === navigationEpoch;
+    if (state.hasEditor && stillCurrent()) {
+      const refreshed = await command(root, state, 'render-media');
+      if (stillCurrent() && !refreshed.error && refreshed.screen) showProgress(root, state, refreshed.screen.progress);
+    } else if (!state.hasEditor) {
+      await refreshScreenInPlace(root, state, stillCurrent);
+    }
   };
 
   const showAttachments = (root, state, attachments) => {
@@ -700,6 +871,7 @@
     state.retired = true;
     state.live?.close();
     if (!retainRendering) state.rendering?.dispose();
+    components.remaskSecureFields(state.root, !retainRendering);
     clearTimeout(state.checkpointTimer);
     if (swipe?.state === state) resetSwipe();
     presentations.close(state.root, false);
@@ -736,6 +908,8 @@
       const headerActions = root.querySelector('.gfm-nav > .gfm-nav-actions:last-child');
       if (overflow && headerActions && overflow.parentElement !== headerActions) headerActions.append(overflow);
       root.dataset.gfwCapabilities = JSON.stringify(capabilities());
+      for (const slider of form.querySelectorAll('input[type="range"][data-gfw-field]')) components.syncSlider(slider);
+      components.remaskSecureFields(root, false);
       if (dirty(state)) {
         remember(root, state);
         formResult(state, false);
@@ -747,7 +921,7 @@
           const draft = raw ? JSON.parse(raw) : null;
           if (draft && draft.values && typeof draft.values === 'object') {
             for (const field of form.querySelectorAll('[data-gfw-field]')) {
-              if (field.type !== 'hidden' && Object.hasOwn(draft.values, field.dataset.gfwField) && typeof draft.values[field.dataset.gfwField] === 'string') {
+              if (field.type !== 'hidden' && !components.isSecureField(field) && Object.hasOwn(draft.values, field.dataset.gfwField) && typeof draft.values[field.dataset.gfwField] === 'string') {
                 components.setField(field, draft.values[field.dataset.gfwField]);
               }
             }
@@ -797,6 +971,7 @@
 
   const background = () => {
     for (const state of activeScreens) {
+      components.remaskSecureFields(state.root, false);
       saveTab(state); state.live?.suspend();
       if (!state.hasEditor || !current(state) || !state.root.isConnected) continue;
       clearTimeout(state.checkpointTimer);
@@ -938,9 +1113,17 @@
     const root = event.target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (state && event.target.matches('[data-gfw-field]')) {
-      if (event.target.disabled) return;
+      if (event.target.disabled || event.target.readOnly) return;
+      if (event.target.type === 'range') {
+        if (state.busy || modalOpen()) {
+          components.syncSlider(event.target);
+          return;
+        }
+        components.syncSlider(event.target);
+      }
       if (event.target.type === 'checkbox') event.target.dataset.gfwOptionalEmpty = 'false';
       state.revision++;
+      if (components.isSecureField(event.target)) return;
       remember(root, state);
       if (!event.isComposing) scheduleCheckpoint(root, state);
     }
@@ -1011,6 +1194,17 @@
       status(root, 'Finish or cancel the open modal task first.', true);
       return;
     }
+    const secureToggle = event.target.closest('[data-gfw-secure-toggle]');
+    if (secureToggle) {
+      if (secureToggle.disabled) return;
+      const key = secureToggle.dataset.gfwSecureToggle;
+      const input = Array.from(state.form.querySelectorAll('[data-gfw-secure="true"]')).find(item => item.dataset.gfwField === key);
+      if (input && !input.disabled) {
+        const revealed = input.getAttribute('type') === 'password';
+        components.setSecureVisibility(input, secureToggle, revealed);
+      }
+      return;
+    }
     if (event.target.closest('[data-gfw-selection-toggle]')) {
       if (state.busy || state.queryPending || state.uncertain) return;
       state.selecting = !state.selecting;
@@ -1041,8 +1235,9 @@
           return;
         }
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-          if (field.type !== 'hidden') components.setField(field, state.baseline[field.dataset.gfwField] ?? '');
+          if (field.type !== 'hidden' && !components.isSecureField(field)) components.setField(field, state.baseline[field.dataset.gfwField] ?? '');
         }
+        components.remaskSecureFields(root, true);
         const removed = removeDraft(state);
         showFields(state);
         formResult(state, true);
@@ -1189,10 +1384,13 @@
 
   const beginResponse = (state) => {
     state.live?.suspend();
+    state.responseGeneration = (state.responseGeneration || 0) + 1;
     const buttons = new Map(Array.from(state.root.querySelectorAll('button[form="gfw-form"]')).map((button) => [button, button.disabled]));
+    const sliders = new Map(Array.from(state.root.querySelectorAll('input[type="range"][data-gfw-field]')).map((slider) => [slider, slider.disabled]));
     state.busy = true;
     state.form.setAttribute('aria-busy', 'true');
     for (const button of buttons.keys()) button.disabled = true;
+    for (const slider of sliders.keys()) slider.disabled = true;
     syncSelection(state);
     resetSwipe();
     return () => {
@@ -1202,23 +1400,35 @@
       state.busy = false;
       state.form.removeAttribute('aria-busy');
       for (const [button, wasDisabled] of buttons) button.disabled = wasDisabled;
+      for (const [slider, wasDisabled] of sliders) slider.disabled = wasDisabled;
       syncSelection(state);
       if (state.refreshAfterResponse && state.live) {
         state.refreshAfterResponse = false;
         void state.live.refresh({ live: true });
       } else state.live?.resume();
       release?.();
+      if (state.refreshContentAfterResponse) {
+        state.refreshContentAfterResponse = false;
+        void refreshContentAfterResponse(state).catch(() => {});
+      }
     };
   };
 
   const readCompletion = async (root, state, requestId) => {
     state.completionCheckpoint ||= holdCheckpoints(state);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const reply = await command(root, state, 'complete', { requestId });
-      if (!root.isConnected || !current(state) || !(reply.error?.code === 'stale' || (reply.revision !== state.revision && !reply.error))) return reply;
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const reply = await command(root, state, 'complete', { requestId });
+        if (!root.isConnected || !current(state)) return reply;
+        if (reply.error?.code === 'stale' || (reply.revision !== state.revision && !reply.error)) continue;
+        if (!reply.response) markUncertain(root, state);
+        return reply;
+      }
+      throw new Error('The operation outcome could not be confirmed for this buffer. It was not retried. Keep this draft and inspect saved items.');
+    } catch (error) {
+      markUncertain(root, state);
+      throw error;
     }
-    state.uncertain = true;
-    throw new Error('The operation outcome could not be confirmed for this buffer. It was not retried. Keep this draft and inspect saved items.');
   };
 
   const completeResponse = async (root, state, kind, requestId, extra) => {
@@ -1228,12 +1438,12 @@
       submitted = await command(root, state, kind, { requestId, ...extra });
       writeReply = true;
     } catch (_) {
-      try { submitted = await readCompletion(root, state, requestId); }
-      catch (error) { state.uncertain = true; throw error; }
+      submitted = await readCompletion(root, state, requestId);
     }
+    if (submitted.error?.code === 'unknown' || submitted.editor?.unknown) markUncertain(root, state);
     if (submitted.error && !submitted.response) return { ...submitted, writeRejected: writeReply };
-    try { return await readCompletion(root, state, requestId); }
-    catch (error) { state.uncertain = true; throw error; }
+    if (kind === 'action' && !submitted.error) components.remaskSecureFields(root, true);
+    return readCompletion(root, state, requestId);
   };
 
   const refocusOpener = (root, state, opener) => {
@@ -1338,6 +1548,7 @@
       showFields(state, reply.editor?.fields || reply.error.fields);
       throw new Error(reply.error.message);
     }
+    components.remaskSecureFields(root, true);
     runtime?.invalidate?.('*');
     if (!root.isConnected) return;
     const result = reply.response;
@@ -1357,8 +1568,9 @@
       state.baseline = reply.editor.baseline;
       if (!reply.editor.dirty) {
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
+          if (field.type === 'hidden' || components.isSecureField(field)) continue;
           const confirmed = reply.editor.values[field.dataset.gfwField] ?? '';
-          if (field.type !== 'hidden' && !state.composing.has(field)) components.setField(field, confirmed);
+          if (!state.composing.has(field)) components.setField(field, confirmed);
         }
       }
     }
@@ -1429,6 +1641,8 @@
         state.refreshAfterResponse = true;
         pendingAnnouncement = '';
       } else navigate(root, state, state.config.route, { replace: true, force: true });
+    } else if (!result.presentation && !result.files && !result.service && (state.hasEditor || state.contentKind)) {
+      state.refreshContentAfterResponse = true;
     }
   };
 

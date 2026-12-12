@@ -211,11 +211,7 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
 }
 
-const numberFieldUnavailable = "This screen needs a numeric field. Open it in the Windows native or GPU renderer."
-const secureTextUnavailable = "This screen needs a secure text field. Open it in the Windows native or GPU renderer."
-const sliderUnavailable = "This screen needs a slider. Open it in the Windows native or GPU renderer."
 const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
-const richTextUnavailable = "This screen needs rich text. Open it in the Windows native or GPU renderer."
 const gridUnavailable = "This screen needs a grid. Open it in the Windows native or GPU renderer."
 
 const listReorderUnavailable = "List reordering is available in the Windows native and GPU renderers."
@@ -223,18 +219,10 @@ const listReorderUnavailable = "List reordering is available in the Windows nati
 func unavailableLegacyScreen(screen nativeui.Screen) string {
 	for _, requirement := range screen.Requires {
 		switch requirement.Capability {
-		case nativeui.CapabilityNumberField:
-			return numberFieldUnavailable
-		case nativeui.CapabilitySecureTextField:
-			return secureTextUnavailable
-		case nativeui.CapabilitySlider:
-			return sliderUnavailable
 		case nativeui.CapabilityListReorder:
 			return listReorderUnavailable
 		case nativeui.CapabilitySectionedList:
 			return sectionedListUnavailable
-		case nativeui.CapabilityRichText:
-			return richTextUnavailable
 		case nativeui.CapabilityGrid:
 			return gridUnavailable
 		}
@@ -254,20 +242,15 @@ type clientConfig struct {
 	Routes              []nativeui.RouteInfo  `json:"routes"`
 	Draft               *nativeui.Draft       `json:"draft,omitempty"`
 	List                *nativeui.List        `json:"list,omitempty"`
+	Progress            *nativeui.Progress    `json:"progress,omitempty"`
+	RichText            nativeui.RichText     `json:"richText,omitempty"`
 	Tabs                []nativeui.Tab        `json:"tabs,omitempty"`
 	ActiveTab           string                `json:"activeTab,omitempty"`
 	Live                *nativeui.Live        `json:"live,omitempty"`
 }
 
-func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, failure *nativeui.ActionError, effects *nativeui.Result) render.HTML {
+func (renderer *Renderer) pageActions(screen nativeui.Screen) (mobileui.Page, []nativeui.Action, string) {
 	page := mobileui.Page{Platform: renderer.platform, Title: screen.Title, Subtitle: screen.Prompt, Editor: !screen.LargeTitle}
-	var images, attachments render.HTML
-	if len(screen.Components) == 0 || len(screen.Images) != 0 {
-		images = imageGallery(screen.Images)
-	}
-	if len(screen.Components) == 0 || len(screen.Attachments) != 0 {
-		attachments = attachmentList(screen.Attachments)
-	}
 	tabRoot := false
 	for _, tab := range screen.Tabs {
 		if strings.Split(screen.Route, "?")[0] == strings.Split(tab.Route, "?")[0] {
@@ -312,14 +295,27 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 			overflow = append(overflow, action)
 		}
 	}
+	defaultAction := ""
+	if primary >= 0 {
+		defaultAction = screen.Actions[primary].ID
+	}
+	return page, overflow, defaultAction
+}
+
+func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, failure *nativeui.ActionError, effects *nativeui.Result) render.HTML {
+	page, overflow, defaultAction := renderer.pageActions(screen)
+	var images, attachments render.HTML
+	if len(screen.Components) == 0 || len(screen.Images) != 0 {
+		images = imageGallery(screen.Images)
+	}
+	if len(screen.Components) == 0 || len(screen.Attachments) != 0 {
+		attachments = attachmentList(screen.Attachments)
+	}
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
-		List: screen.List, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
-		ComponentExtensions: renderer.componentExtensions, Components: screen.Components}
+		List: screen.List, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
+		ComponentExtensions: renderer.componentExtensions, Components: screen.Components, DefaultAction: defaultAction}
 	if renderer.mapTiles != nil {
 		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
-	}
-	if primary >= 0 {
-		config.DefaultAction = screen.Actions[primary].ID
 	}
 	if effects != nil {
 		config.Committed = effects.ClearDraft
@@ -417,12 +413,19 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	if page.Editor && screen.Prompt != "" {
 		content = append(content, render.Tag("p", map[string]string{"class": "gfw-prompt"}, render.Text(screen.Prompt)))
 	}
+	if screen.Progress != nil {
+		content = append(content, progressMarkup(screen.Progress))
+	}
 	if screen.List != nil {
 		content = append(content, listMarkup(screen, failure))
 	}
 	if screen.Text != "" {
 		content = append(content, images, attachments)
 		content = append(content, render.Tag("div", map[string]string{"class": "gfw-text"}, render.Text(screen.Text)))
+	}
+	if len(screen.RichText) != 0 {
+		content = append(content, images, attachments)
+		content = append(content, richTextMarkup(screen.RichText))
 	}
 	if preview := screen.FilePreview; preview != nil {
 		header := render.Tag("header", map[string]string{"class": "gfw-file-heading"}, fileIcon(nativeui.FileIcon(preview.File.MediaType)),

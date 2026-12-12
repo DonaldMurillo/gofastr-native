@@ -50,14 +50,25 @@ func TestBuildServesGalleryInProcess(t *testing.T) {
 		t.Fatal("renderer runtime unavailable or already connected before the page said hello")
 	}
 	response, err = host.Do(t.Context(), &mobilehost.Request{Method: http.MethodGet, URL: mobilehost.DefaultOrigin + "/gallery/slider"})
-	if err != nil || response.Status != http.StatusNotImplemented ||
-		!strings.Contains(string(response.Body), "This screen needs a slider.") || strings.Contains(string(response.Body), `name="gain"`) {
+	if err != nil || response.Status != http.StatusOK ||
+		!strings.Contains(string(response.Body), `name="gain"`) {
 		t.Fatalf("slider GET: %+v, %v", response, err)
 	}
 	response, err = host.Do(t.Context(), &mobilehost.Request{Method: http.MethodPost, URL: mobilehost.DefaultOrigin + webview.ActionPath,
 		Header: http.Header{"Content-Type": {"application/json"}, "Origin": {mobilehost.DefaultOrigin}},
 		Body:   []byte(`{"route":"/gallery/slider","action":"save","values":{"gain":"9"}}`)})
-	if err != nil || response.Status != http.StatusNotImplemented || !strings.Contains(string(response.Body), `"code":"unsupported"`) {
+	if err != nil || response.Status != http.StatusOK {
 		t.Fatalf("slider POST: %+v, %v", response, err)
+	}
+	response, err = host.Do(t.Context(), &mobilehost.Request{Method: http.MethodGet, URL: mobilehost.DefaultOrigin + "/lists/reorder"})
+	if err != nil || response.Status != http.StatusNotImplemented ||
+		!strings.Contains(string(response.Body), "List reordering is available") {
+		t.Fatalf("reorder GET: %+v, %v", response, err)
+	}
+	response, err = host.Do(t.Context(), &mobilehost.Request{Method: http.MethodPost, URL: mobilehost.DefaultOrigin + webview.ActionPath,
+		Header: http.Header{"Content-Type": {"application/json"}, "Origin": {mobilehost.DefaultOrigin}},
+		Body:   []byte(`{"route":"/lists/reorder","action":"move","values":{"row":"pack","moveBefore":"plan"}}`)})
+	if err != nil || response.Status != http.StatusNotImplemented || !strings.Contains(string(response.Body), `"code":"unsupported"`) {
+		t.Fatalf("reorder POST: %+v, %v", response, err)
 	}
 }

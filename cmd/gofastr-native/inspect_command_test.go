@@ -760,10 +760,12 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 	refused := map[string]string{}
 	opened := 0
+	webviewScreens := map[string]inspectScreen{}
 	for _, result := range report.Results {
 		var slider, reorder inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
+				webviewScreens[screen.Pattern] = screen
 				if screen.Status == "refused" {
 					refused[screen.Pattern] = screen.Capability
 				} else {
@@ -777,22 +779,27 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 				reorder = screen
 			}
 		}
-		if result.Profile == "win32" || result.Profile == "windows-gpu" {
+		if result.Profile == "win32" || result.Profile == "windows-gpu" || result.Profile == "webview" {
 			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
 				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
-			}
-			if reorder.Status != "ok" || reorder.Outline == nil {
-				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
 			}
 		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
 			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
 		}
+		if result.Profile == "win32" || result.Profile == "windows-gpu" {
+			if reorder.Status != "ok" || reorder.Outline == nil {
+				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
+			}
+		}
+	}
+	for _, pattern := range []string{"/gallery/number", "/gallery/progress", "/gallery/secure-text", "/gallery/slider", "/gallery/rich-text"} {
+		if screen := webviewScreens[pattern]; screen.Status != "ok" || screen.Outline == nil {
+			t.Errorf("webview did not open %s: %+v", pattern, screen)
+		}
 	}
 	for pattern, capability := range map[string]string{
 		"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
-		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1",
-		"/lists/sections": "sectioned-list/v1", "/lists/reorder": "list-reorder/v1",
-		"/gallery/rich-text": "rich-text/v1", "/gallery/table": "table/v1",
+		"/lists/sections": "sectioned-list/v1", "/lists/reorder": "list-reorder/v1", "/gallery/table": "table/v1",
 	} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
@@ -828,16 +835,21 @@ func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 			t.Errorf("%s fields are missing from inspect output", kind)
 		}
 		for _, profile := range inspectProfiles() {
-			if available := profile.Caps[capability] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			if available := profile.Caps[capability] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "webview") {
 				t.Errorf("%s: unexpected %s support", profile.Name, capability)
 			}
+		}
+	}
+	for _, profile := range inspectProfiles() {
+		if available := profile.Caps["progress/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "webview") {
+			t.Errorf("%s: unexpected progress/v1 support", profile.Name)
 		}
 	}
 }
 
 func TestInspectRichTextProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "webview") {
 			t.Errorf("%s: unexpected rich text support", profile.Name)
 		}
 	}
