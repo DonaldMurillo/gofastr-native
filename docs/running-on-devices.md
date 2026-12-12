@@ -42,7 +42,7 @@ capture is enabled by default; recording requires the explicit microphone flag.
 Build-only uses `build` in place of `run`. The APK contains ARM64 and x86-64
 libraries and uses a debug signing key. See [Android implementation and tests](android.md).
 
-For a phone instead of an emulator, see [Android phones](#android-phones).
+For a physical device, see [Run on your Android phone](#run-on-your-android-phone).
 
 The WebView host remains available:
 
@@ -75,37 +75,42 @@ adapter; custom host templates must opt into that library integration themselves
 Safari > Develop > Simulator attaches the Web Inspector to the iOS WebView;
 `chrome://inspect` attaches DevTools to the Android one.
 
-## Android phones
+<a id="android-phones"></a>
 
-`--platform android-device` builds the same APK as `android-emu`. `run` and
-`dev` then install it only on a physical phone: they never pick an emulator
-and never boot one. An emulator attached over TCP (`adb connect`) is
-recognised by its `getprop` values and skipped too. `doctor --platform android-device` does not ask for the
-emulator or an AVD. It lists attached devices, which starts the adb server,
-and fails unless a phone is attached and has allowed USB debugging.
+## Run on your Android phone
 
-One-time phone setup:
+Use `--platform android-device` with the Android SDK, platform-tools, build-tools,
+NDK and JDK 17+. No emulator or AVD is required. Both `run` and `dev` install
+only on a phone and never boot an emulator. Use `android-emu` or its alias
+`android` if you want to allow an emulator.
 
-1. Settings > About phone: tap **Build number** seven times to turn on
-   Developer options.
-2. Developer options: turn on **USB debugging**.
-3. Connect the cable, unlock the phone and accept **Allow USB debugging?**
-   Tick **Always allow from this computer** to skip the prompt next time.
+1. In **Settings > About phone**, tap **Build number** seven times.
+2. In **Developer options**, turn on **USB debugging**.
+3. Connect a USB data cable, unlock the phone and accept **Allow USB debugging?**
 
 ```sh
 go run ./cmd/gofastr-native doctor --platform android-device
 go run ./cmd/gofastr-native run --platform android-device --renderer native --pkg ./examples/notes/notesnative
 ```
 
-With one phone attached, `run` uses it. With several, pass `--device <adb
-serial>`; `doctor` lists the serials. The app stays installed after the cable
-is unplugged.
+`doctor` starts the adb server and lists serials and states. It fails if no
+phone is ready. With several ready phones, pass `--device <serial>` to `run`
+or `dev`. Add `--dry-run` to preview the install and launch. The app stays
+installed after you disconnect.
 
-Wireless debugging (Android 11 and later): in Developer options open
-**Wireless debugging > Pair device with pairing code**, then on the computer
-run `adb pair <ip:port>` with the code shown and `adb connect <ip:port>` with
-the address on the Wireless debugging screen. The phone then appears in
-`adb devices` and works like a cabled one.
+**Over Wi-Fi (Android 11+).** On the same network, open **Developer options >
+Wireless debugging > Pair device with pairing code**. Run `adb pair <ip:pairing-port>`
+and enter the code. Then use `adb connect <ip:connection-port>` with the
+address and port on the main Wireless debugging screen. Check `adb devices`
+and use the same commands above.
+
+**Copy an APK.** Replace `run` with `build` above. Copy
+`dist/mobile/android-device/Notesnative.apk` (or the APK under `--out`) to
+the phone, open it and allow installs from the file manager if prompted.
+This needs no adb connection. Use a [release build](release.md#android)
+signed with your own key for distribution.
+
+### Troubleshooting Android installs
 
 When adb sees the phone but cannot use it, `run`, `dev` and `doctor` print
 the fix for its state:
@@ -128,11 +133,6 @@ Install failures with a known cause get an explanation after adb's output:
 | `INSTALL_FAILED_INSUFFICIENT_STORAGE` | The phone is out of storage. |
 
 `run` and `dev` never uninstall an app or clear its data.
-
-To install without adb, copy the APK from `--out` to the phone and open it.
-Android asks to allow installs from that app (the file manager or browser)
-first. A [release build](release.md#android) signed with your own key is
-the better choice for builds you hand to other people.
 
 Hardware status: install and launch on a physical ARM64 phone is **NOT RUN**.
 The device selection, state messages and install explanations are covered by

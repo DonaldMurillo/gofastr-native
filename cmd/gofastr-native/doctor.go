@@ -193,7 +193,7 @@ func javacMajor(out string) int {
 }
 
 func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string, string), warn func(string, string, string)) {
-	fix := androidFixFor(o.goos)
+	fix := androidFixFor(o.goos, o.phone)
 	home, sdkRoot := r.envValue("ANDROID_HOME"), r.envValue("ANDROID_SDK_ROOT")
 	source := "auto-detected"
 	switch {
@@ -352,10 +352,10 @@ func doctorPhones(r *runner, sdk androidSDK, add func(check), info func(string, 
 	for _, d := range devices {
 		switch {
 		case d.emulator():
-			info("device "+d.serial, "emulator (not used by --platform android-device)")
+			info("device "+d.serial, "emulator (not used by --platform android-device), state "+d.state)
 		case d.ready():
 			ready++
-			info("phone "+d.serial, "ready")
+			info("phone "+d.serial, "ready ("+d.state+")")
 		default:
 			warn("phone "+d.serial, d.state, androidStateFix(d))
 		}
@@ -369,8 +369,14 @@ func doctorPhones(r *runner, sdk androidSDK, add func(check), info func(string, 
 
 // androidFixFor is the SDK install advice, with environment syntax for
 // the host's shell. It is text only; doctor never changes settings.
-func androidFixFor(goos string) string {
-	install := "Android Studio > Settings > Languages & Frameworks > Android SDK: install an SDK Platform, and under SDK Tools: Build-Tools, NDK (Side by side), Command-line Tools, Emulator, Platform-Tools. Or with sdkmanager: sdkmanager \"platforms;android-35\" \"build-tools;35.0.0\" \"ndk;27.2.12479018\" \"platform-tools\" \"emulator\" \"system-images;android-35;google_apis;" + avdABI() + "\" (versions are examples). "
+func androidFixFor(goos string, phone bool) string {
+	tools := "Build-Tools, NDK (Side by side), Command-line Tools, Platform-Tools"
+	packages := `"platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "platform-tools"`
+	if !phone {
+		tools += ", Emulator"
+		packages += ` "emulator" "system-images;android-35;google_apis;` + avdABI() + `"`
+	}
+	install := "Android Studio > Settings > Languages & Frameworks > Android SDK: install an SDK Platform, and under SDK Tools: " + tools + ". Or run sdkmanager " + packages + " (versions are examples). "
 	switch goos {
 	case "windows":
 		return install + "Then, in PowerShell, for this session: $env:ANDROID_HOME = 'C:\\path\\to\\android-sdk' ; to keep it for your user: [Environment]::SetEnvironmentVariable('ANDROID_HOME', 'C:\\path\\to\\android-sdk', 'User') (Android Studio's default is %LOCALAPPDATA%\\Android\\Sdk, which is found without ANDROID_HOME)"
