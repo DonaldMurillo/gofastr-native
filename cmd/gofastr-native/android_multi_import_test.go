@@ -23,8 +23,7 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	}
 	dir := t.TempDir()
 	files := map[string]string{}
-	files[filepath.Join("dev", "gofastr", "nativeui", "SimpleFoldTable.java")] = androidSimpleFoldTable()
-	for _, name := range []string{"MultiImport.java", "FolderImport.java", "StreamFiles.java", "JSON.java"} {
+	for _, name := range []string{"MultiImport.java", "FolderImport.java", "SimpleFoldTable.java", "StreamFiles.java", "JSON.java"} {
 		raw, err := renderandroid.Sources.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
