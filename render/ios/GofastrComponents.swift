@@ -173,7 +173,12 @@ struct MobileListPaging: Decodable {
     let label: String?
 }
 
+struct MobileGridLayout: Decodable, Equatable {
+    let columns: Int
+}
+
 struct MobileList: Decodable {
+    let grid: MobileGridLayout?
     let header: String?
     let footer: String?
     let empty: String?
@@ -213,7 +218,7 @@ struct MobileListSelectionState {
     mutating func reset() { selected.removeAll() }
 
     mutating func reconcile(_ rows: [MobileRow]) {
-        selected.formIntersection(rows.map(\.id))
+        selected.formIntersection(rows.filter { $0.disabled != true }.map(\.id))
     }
 
     var wire: String {
@@ -424,7 +429,8 @@ struct MobileHelloNegotiation {
         "number-field/v1",
         "secure-text-field/v1",
         "slider/v1",
-        "progress/v1", "pdf-preview/v1", "print/v1"
+        "progress/v1", "pdf-preview/v1", "print/v1",
+        "table/v1", "grid/v1", "rich-text/v1"
     ]
 
     private(set) var capabilities: [String: String]
@@ -449,6 +455,10 @@ struct MobileHelloNegotiation {
         return hello
     }
 
+    var availableCapabilities: Set<String> {
+        Set(capabilities.compactMap { $0.value == "available" ? $0.key : nil })
+    }
+
     mutating func downgrade(commandError: String) -> Bool {
         guard commandError == "nativeui: invalid command", includeOperations else { return false }
         includeOperations = false
@@ -471,5 +481,293 @@ struct MobileHelloNegotiation {
               capabilities.removeValue(forKey: capability) != nil else { return false }
         operations.removeValue(forKey: capability)
         return true
+    }
+}
+
+struct MobileTableColumn: Decodable, Equatable {
+    let id: String
+    let label: String
+    let sort: String?
+
+    var isSortable: Bool { sort == "text" || sort == "integer" }
+}
+
+struct MobileTableRow: Decodable, Equatable {
+    let id: String
+    let cells: [String]
+    let destination: String?
+    let disabled: Bool?
+
+    var isDisabled: Bool { disabled == true }
+    var hasDestination: Bool { destination?.isEmpty == false }
+}
+
+struct MobileTableOrder: Decodable, Equatable {
+    let column: String?
+    let descending: Bool?
+
+    init(column: String? = nil, descending: Bool? = nil) {
+        self.column = column
+        self.descending = descending
+    }
+
+    var activeColumn: String? {
+        guard let column, !column.isEmpty else { return nil }
+        return column
+    }
+
+    var isDescending: Bool {
+        activeColumn != nil && descending == true
+    }
+}
+
+struct MobileTable: Decodable {
+    let columns: [MobileTableColumn]
+    let rows: [MobileTableRow]
+    let empty: String?
+    let order: MobileTableOrder?
+    let selection: MobileListSelection?
+
+    func sortColumnIndex(for id: String?) -> Int? {
+        guard let id, !id.isEmpty else { return nil }
+        return columns.firstIndex { $0.id == id && $0.isSortable }
+    }
+
+    func canSort(_ id: String) -> Bool {
+        sortColumnIndex(for: id) != nil
+    }
+
+    func orderedRows(_ order: MobileTableOrder) -> [MobileTableRow] {
+        guard let columnIndex = sortColumnIndex(for: order.activeColumn) else {
+            return rows
+        }
+        let numeric = columns[columnIndex].sort == "integer"
+        let descending = order.isDescending
+        return rows.enumerated().sorted { lhs, rhs in
+            let leftCell = columnIndex < lhs.element.cells.count ? lhs.element.cells[columnIndex] : ""
+            let rightCell = columnIndex < rhs.element.cells.count ? rhs.element.cells[columnIndex] : ""
+            let comparison: Int
+            if numeric {
+                let x = Int64(leftCell) ?? 0
+                let y = Int64(rightCell) ?? 0
+                comparison = x < y ? -1 : (x > y ? 1 : 0)
+            } else if leftCell.utf8.elementsEqual(rightCell.utf8) {
+                comparison = 0
+            } else if leftCell.utf8.lexicographicallyPrecedes(rightCell.utf8) {
+                comparison = -1
+            } else {
+                comparison = 1
+            }
+            if comparison == 0 {
+                // Ties preserve source order in both ascending and descending directions.
+                return lhs.offset < rhs.offset
+            }
+            return descending ? comparison > 0 : comparison < 0
+        }.map(\.element)
+    }
+}
+
+struct MobileTableState {
+    private(set) var order: MobileTableOrder
+    private(set) var selectedID: String?
+
+    init(_ table: MobileTable?) {
+        if let table {
+            let initialOrder = table.order ?? MobileTableOrder()
+            order = table.canSort(initialOrder.activeColumn ?? "") ? initialOrder : MobileTableOrder()
+            let initialSelected = table.selection?.selected?.first
+            if let initialSelected, table.rows.contains(where: { $0.id == initialSelected && !$0.isDisabled }) {
+                selectedID = initialSelected
+            } else {
+                selectedID = nil
+            }
+        } else {
+            order = MobileTableOrder()
+            selectedID = nil
+        }
+    }
+
+    @discardableResult
+    mutating func toggleSort(columnID: String, in table: MobileTable, busy: Bool = false) -> Bool {
+        guard !busy, table.canSort(columnID) else { return false }
+        if order.activeColumn == columnID {
+            order = MobileTableOrder(column: columnID, descending: !order.isDescending)
+        } else {
+            order = MobileTableOrder(column: columnID, descending: false)
+        }
+        return true
+    }
+
+    @discardableResult
+    mutating func selectRow(id: String?, in table: MobileTable, busy: Bool = false) -> Bool {
+        guard !busy else { return false }
+        guard let id, !id.isEmpty else {
+            let changed = selectedID != nil
+            selectedID = nil
+            return changed
+        }
+        guard table.rows.contains(where: { $0.id == id && !$0.isDisabled }) else {
+            return false
+        }
+        selectedID = id
+        return true
+    }
+
+    @discardableResult
+    mutating func toggleRowSelection(id: String, in table: MobileTable, busy: Bool = false) -> Bool {
+        guard !busy, table.selection != nil,
+              table.rows.contains(where: { $0.id == id && !$0.isDisabled }) else {
+            return false
+        }
+        if selectedID == id {
+            selectedID = nil
+        } else {
+            selectedID = id
+        }
+        return true
+    }
+
+    func activationDestination(forRowID id: String, in table: MobileTable, busy: Bool = false) -> String? {
+        guard !busy, let row = table.rows.first(where: { $0.id == id }),
+              !row.isDisabled, let destination = row.destination, !destination.isEmpty else {
+            return nil
+        }
+        return destination
+    }
+
+    mutating func reconcile(with table: MobileTable) {
+        if let active = order.activeColumn, !table.canSort(active) {
+            let fallback = table.order ?? MobileTableOrder()
+            order = table.canSort(fallback.activeColumn ?? "") ? fallback : MobileTableOrder()
+        }
+        if let current = selectedID, !table.rows.contains(where: { $0.id == current && !$0.isDisabled }) {
+            selectedID = nil
+        }
+    }
+
+    func headerDisplay(for column: MobileTableColumn) -> (title: String, accessibilityLabel: String, accessibilityValue: String?, accessibilityHint: String?) {
+        guard column.isSortable else {
+            return (column.label, column.label, nil, nil)
+        }
+        if order.activeColumn == column.id {
+            if order.isDescending {
+                return ("↓ " + column.label, "\(column.label), sorted descending", "Sorted descending", "Double-tap to sort ascending")
+            }
+            return ("↑ " + column.label, "\(column.label), sorted ascending", "Sorted ascending", "Double-tap to sort descending")
+        }
+        return (column.label, column.label, "Not sorted", "Double-tap to sort ascending")
+    }
+
+    func rowAccessibilityLabel(for row: MobileTableRow, columns: [MobileTableColumn]) -> String {
+        var parts: [String] = []
+        for (index, column) in columns.enumerated() {
+            let cell = index < row.cells.count ? row.cells[index] : ""
+            if !cell.isEmpty {
+                parts.append("\(column.label): \(cell)")
+            }
+        }
+        return parts.isEmpty ? row.cells.joined(separator: ", ") : parts.joined(separator: ", ")
+    }
+
+    var wire: String {
+        guard let selectedID else { return "[]" }
+        return String(decoding: (try? JSONEncoder().encode([selectedID])) ?? Data("[]".utf8), as: UTF8.self)
+    }
+}
+
+enum MobileGridLayoutMetrics {
+    static let minimumColumns = 1
+    static let maximumColumns = 6
+    static let maximumTiles = 128
+    static let minimumTileWidth: Double = 144
+    static let accessibilityMinimumTileWidth: Double = 220
+    static let spacing: Double = 12
+    static let horizontalInset: Double = 16
+
+    static func columnCount(availableWidth: Double, declaredColumns: Int, isAccessibilityCategory: Bool = false) -> Int {
+        let clampedMax = max(minimumColumns, min(maximumColumns, declaredColumns))
+        let usable = availableWidth - 2 * horizontalInset
+        guard usable > 0 else { return minimumColumns }
+        let minWidth = isAccessibilityCategory ? accessibilityMinimumTileWidth : minimumTileWidth
+        let fit = Int(floor((usable + spacing) / (minWidth + spacing)))
+        let effectiveMax = isAccessibilityCategory ? min(clampedMax, 2) : clampedMax
+        return max(minimumColumns, min(effectiveMax, fit))
+    }
+}
+
+enum MobileGridState {
+    static func tile(at index: Int, in rows: [MobileRow]) -> MobileRow? {
+        guard index >= 0, index < rows.count else { return nil }
+        return rows[index]
+    }
+
+    static func tile(id: String, in rows: [MobileRow]) -> MobileRow? {
+        rows.first { $0.id == id }
+    }
+
+    static func activationDestination(for row: MobileRow, busy: Bool, loading: Bool) -> String? {
+        guard !busy, !loading, row.disabled != true, !row.destination.isEmpty else { return nil }
+        return row.destination
+    }
+
+    static func canToggleSelection(_ row: MobileRow, selection: MobileListSelection?, busy: Bool, loading: Bool) -> Bool {
+        !busy && !loading && selection != nil && row.disabled != true
+    }
+
+    static func tileAccessibilityLabel(_ row: MobileRow) -> String {
+        [row.title, row.metadata, row.subtitle]
+            .compactMap { value -> String? in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+            .joined(separator: ", ")
+    }
+
+    static func tileAccessibilityValue(selected: Bool, selectable: Bool, disabled: Bool) -> String? {
+        if disabled { return "Disabled" }
+        guard selectable else { return nil }
+        return selected ? "Selected" : "Not selected"
+    }
+}
+
+struct MobileTextSpan: Decodable, Equatable {
+    let text: String
+    let bold: Bool?
+
+    var isBold: Bool { bold == true }
+}
+
+struct MobileRichTextRun: Equatable {
+    let location: Int
+    let length: Int
+    let bold: Bool
+
+    var nsRange: NSRange { NSRange(location: location, length: length) }
+}
+
+struct MobileRichTextDocument: Equatable {
+    static let maximumSpans = 64
+    static let maximumBytes = 8 * 1024
+
+    let spans: [MobileTextSpan]
+    let plainText: String
+    let runs: [MobileRichTextRun]
+
+    init(_ spans: [MobileTextSpan]) {
+        let bounded = Array(spans.prefix(Self.maximumSpans))
+        self.spans = bounded
+        var combined = ""
+        var computed: [MobileRichTextRun] = []
+        var utf16Offset = 0
+        for span in bounded {
+            let length = span.text.utf16.count
+            combined.append(span.text)
+            if length > 0 {
+                computed.append(MobileRichTextRun(location: utf16Offset, length: length, bold: span.isBold))
+                utf16Offset += length
+            }
+        }
+        self.plainText = combined
+        self.runs = computed
     }
 }
