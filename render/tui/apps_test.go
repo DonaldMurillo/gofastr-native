@@ -313,8 +313,21 @@ func TestGalleryAppTerminalWorkflow(t *testing.T) {
 	s.HandleKey(keyCode(input.KeyEscape))
 	s.HandleKey(keyCode(input.KeyEscape))
 
-	// 7. Switch to Device tab -> Clipboard copy + read, plus unsupported capability refusal.
+	// 7. Check the negotiated matrix, clipboard and a capability refusal.
 	s.Controller().OpenTab(3)
+	s.Render(92, 28)
+	openRowByTitle("Capability matrix")
+	for _, want := range []string{"Renderer & Protocol", "tui", "Status Summary", "UI & Controls"} {
+		if !strings.Contains(s.ScreenText(), want) {
+			t.Fatalf("matrix missing %q:\n%s", want, s.ScreenText())
+		}
+	}
+	s.Controller().Query(1, "q", "privacy/v1")
+	s.Render(92, 28)
+	if !strings.Contains(s.ScreenText(), "Privacy  Not advertised") {
+		t.Fatalf("matrix search:\n%s", s.ScreenText())
+	}
+	s.Controller().Back()
 	s.Render(92, 28)
 	openRowByTitle("Clipboard")
 	s.Controller().Action(1, "copy")

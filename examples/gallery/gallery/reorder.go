@@ -26,7 +26,7 @@ func reorderRoutes(called func(string)) []nativeui.Route {
 			defer mu.Unlock()
 			screenList := list
 			screenList.Rows = slices.Clone(list.Rows)
-			return nativeui.Screen{Title: "Reorder a list", Prompt: "On Windows, select a step and choose Move up or Move down. Open a step to write a draft.",
+			return nativeui.Screen{Title: "Reorder a list", Prompt: "Open a step to edit its notes.",
 				Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityListReorder}}, List: &screenList}, nil
 		}, Actions: map[string]nativeui.Handle{"move": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
 			called("/lists/reorder move")
