@@ -514,7 +514,7 @@ downgrade against stubbed Android APIs. The native Android renderer compiles
 against the Android SDK and generated Go bindings. Android emulator runtime,
 physical-device multi-file picker, and TalkBack checks are **NOT RUN**.
 
-## Reusable camera controls component (Android)
+## Reusable camera controls component (Android and UIKit)
 
 `extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
 `zoom`, `torch`, `focus`, and `exposure` controls, optional keyed navigation
@@ -545,6 +545,17 @@ Android SDK and adapter API 2 via both `go test` and
 Android emulator runtime execution, physical-device Camera2 preview and
 zoom/torch/focus/exposure hardware verification, and TalkBack checks are
 **NOT RUN**.
+
+The UIKit adapter uses AVFoundation with the same four operations and keyed
+actions. It checks the camera purpose and lens availability before requesting
+permission, maps focus through the preview layer, and limits zoom, torch, and
+exposure to device support. Still capture requests speed priority when the
+device locks exposure. The bounded JPEG stays in memory for local review
+until discard or teardown. Lens changes, scene deactivation, and
+disposal retire the session and clear the preview. The macOS CI job includes
+a Swift state test and an iOS SDK build with the UIKit renderer.
+The iOS SDK build on Windows, iOS Simulator execution, physical iPhone camera
+and lock behavior, locked low-light capture, and VoiceOver are **NOT RUN**.
 
 ## Health data service extension (`extension/health`)
 
