@@ -26,6 +26,17 @@ This repository holds two Go modules, tagged separately:
   (`GofastrHealth.java` and `HealthConnectPolicy.java`). Android extension
   manifests now also validate `android.permission.health.*` permissions. See
   [health data service extension](docs/health.md).
+- Opt-in compiled service extension `extension/usb` (`gofastr.usb/v1`, adapter
+  API 2) for bounded foreground USB and serial accessory discovery and bulk
+  IN/OUT I/O on native Android via `UsbManager` (`GofastrUSB.java` and
+  `USBPolicy.java`). Discovery matches 1 to 8 unique filters without requesting
+  permission, assigns opaque process-scoped `usb-` device and `usbs-` session
+  IDs without exposing raw USB serial numbers or device paths, caps open
+  sessions at 4 and transfers at 4096 bytes / 5000 ms. Opening requires a
+  current foreground action and uses a protected, request-specific permission
+  callback. Pause closes established sessions and defers newly granted opens
+  until the requesting Activity resumes. See
+  [USB and serial accessories](docs/usb-accessories.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

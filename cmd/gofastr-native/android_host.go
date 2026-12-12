@@ -227,6 +227,16 @@ func (a app) AndroidExtensionPermissions() []string {
 	return permissions
 }
 
+// AndroidUSBReceiverPermission protects the USB permission callback on API 24–32.
+func (a app) AndroidUSBReceiverPermission() string {
+	for _, definition := range a.Extensions {
+		if definition.manifest.Name == "gofastr.usb/v1" && definition.manifest.Android != nil {
+			return a.ID + ".GOFASTR_USB_PERMISSION"
+		}
+	}
+	return ""
+}
+
 func (a app) AndroidDeclaresCamera() bool {
 	return a.ARCoreAAR != "" || slices.Contains(a.AndroidExtensionPermissions(), "android.permission.CAMERA")
 }
