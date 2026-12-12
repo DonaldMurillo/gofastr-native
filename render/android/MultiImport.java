@@ -34,7 +34,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
-/** Multi-file SAF document import backed by bounded Go stream transfers. */
+/** Multi-file and folder SAF import backed by bounded Go stream transfers. */
 final class MultiImport {
     static final String CAPABILITY = "files/v1";
     static final String STREAM_OPERATION = "stream";
@@ -43,7 +43,7 @@ final class MultiImport {
     static final int MAX_FILES = 32;
 
     private static final int MAX_EXTENSIONS = 16;
-    private static final int MAX_NAME_BYTES = 200;
+    static final int MAX_NAME_BYTES = 200;
     private static final int MAX_MEDIA_TYPE_LEN = 128;
     private static final Pattern MEDIA_TYPE_PATTERN = Pattern.compile(
             "[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?:;[^\\r\\n\\x00-\\x1f]*)?");
@@ -90,8 +90,13 @@ final class MultiImport {
         final int maxFiles;
         final long maxBytes;
         final long maxTotalBytes;
+        final boolean folder;
+        final boolean recursive;
 
-        Request(String title, List<String> extensions, int maxFiles, long maxBytes, long maxTotalBytes) {
+        Request(String title, List<String> extensions, int maxFiles, long maxBytes, long maxTotalBytes,
+                boolean folder, boolean recursive) {
+            this.folder = folder;
+            this.recursive = recursive;
             this.title = title;
             this.extensions = extensions;
             this.maxFiles = maxFiles;
@@ -100,26 +105,33 @@ final class MultiImport {
         }
 
         static Request parse(JSONObject raw) {
+            return parse(raw, false);
+        }
+
+        static Request parse(JSONObject raw, boolean folder) {
             if (raw == null) return null;
             String title = raw.optString("title");
             if (title == null || title.isEmpty() || title.getBytes(StandardCharsets.UTF_8).length > MAX_NAME_BYTES) {
                 return null;
             }
-            int maxFiles = raw.optInt("maxFiles", 0);
+            long maxFiles = raw.optLong("maxFiles", 0L);
             long maxBytes = raw.optLong("maxBytes", 0L);
             long maxTotalBytes = raw.optLong("maxTotalBytes", 0L);
             if (maxFiles < 1 || maxFiles > MAX_FILES || maxBytes < 1 || maxTotalBytes < 1) {
                 return null;
             }
+            if (folder && (maxBytes > (64L << 20) || maxTotalBytes < maxBytes || maxTotalBytes > (256L << 20)
+                    || title.trim().isEmpty() || hasControlChar(title))) return null;
             JSONArray rawExtensions = JSON.array(raw, "extensions");
             if (rawExtensions.length() > MAX_EXTENSIONS) return null;
             List<String> extensions = new ArrayList<>(rawExtensions.length());
             for (int i = 0; i < rawExtensions.length(); i++) {
                 String ext = rawExtensions.optString(i);
-                if (!validExtension(ext)) return null;
+                if (!validExtension(ext) || (folder && !ext.equals(ext.toLowerCase(Locale.ROOT)))) return null;
                 extensions.add(ext.toLowerCase(Locale.ROOT));
             }
-            return new Request(title, Collections.unmodifiableList(extensions), maxFiles, maxBytes, maxTotalBytes);
+            return new Request(title, Collections.unmodifiableList(extensions), (int) maxFiles, maxBytes, maxTotalBytes,
+                    folder, folder && raw.optBoolean("recursive"));
         }
     }
 
@@ -279,6 +291,14 @@ final class MultiImport {
     }
 
     void start(String id, JSONObject pickJson, boolean admittedForeground, Object owner, Consumer<JSONObject> callback) {
+        start(id, Request.parse(pickJson), admittedForeground, owner, callback);
+    }
+
+    void startFolder(String id, JSONObject pickJson, boolean admittedForeground, Object owner, Consumer<JSONObject> callback) {
+        start(id, Request.parse(pickJson, true), admittedForeground, owner, callback);
+    }
+
+    private void start(String id, Request request, boolean admittedForeground, Object owner, Consumer<JSONObject> callback) {
         if (disposed) return;
         if (bridge == null || id == null || id.isEmpty()) {
             callback.accept(JSON.object("status", "unsupported"));
@@ -294,7 +314,6 @@ final class MultiImport {
             callback.accept(JSON.object("status", "failed"));
             return;
         }
-        Request request = Request.parse(pickJson);
         if (request == null) {
             bridge.cancel(id);
             bridge.release(id);
@@ -307,7 +326,9 @@ final class MultiImport {
         activeRequest = request;
         activeCallback = callback;
         try {
-            host.launchPicker(pickerIntent(request, mimeLookup));
+            host.launchPicker(request.folder
+                    ? new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(Intent.EXTRA_TITLE, request.title)
+                    : pickerIntent(request, mimeLookup));
         } catch (ActivityNotFoundException e) {
             abortActive("unsupported");
         } catch (SecurityException e) {
@@ -323,7 +344,13 @@ final class MultiImport {
             abortActive("cancelled");
             return true;
         }
-        List<Uri> uris = extractUris(data);
+        List<Uri> uris;
+        if (activeRequest.folder) {
+            Uri tree = data == null ? null : data.getData();
+            uris = tree == null || data.getClipData() != null ? null : Collections.singletonList(tree);
+        } else {
+            uris = extractUris(data);
+        }
         if (uris == null || uris.isEmpty() || uris.size() > activeRequest.maxFiles) {
             abortActive("failed");
             return true;
@@ -476,7 +503,7 @@ final class MultiImport {
         }
     }
 
-    private static final class FileMeta {
+    static final class FileMeta {
         final Uri uri;
         final String name;
         final String mediaType;
@@ -497,7 +524,6 @@ final class MultiImport {
         private final CancellationSignal signal = new CancellationSignal();
         private Closeable active;
         private volatile boolean cancelled;
-        private boolean completed;
 
         BatchTransfer(StreamFiles.Bridge bridge, String id, Request request) {
             this.bridge = bridge;
@@ -533,13 +559,47 @@ final class MultiImport {
             if (active == opened) active = null;
         }
 
-        private synchronized void complete() {
-            checkCancelled();
-            completed = true;
-        }
-
         private static void closeQuietly(Closeable opened) {
             try { opened.close(); } catch (IOException ignored) {}
+        }
+
+        private List<FileMeta> selectedFiles(ContentResolver resolver, List<Uri> uris) throws IOException {
+            List<FileMeta> entries = new ArrayList<>(uris.size());
+            long declaredTotal = 0;
+            for (Uri uri : uris) {
+                checkCancelled();
+                if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+                    throw new IOException("Provider content URI required");
+                }
+                String name = null;
+                long declaredSize = -1L;
+                try (Cursor cursor = resolver.query(uri,
+                        new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                        null, null, null, signal)) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (nameIndex < 0) nameIndex = 0;
+                        name = cursor.getString(nameIndex);
+                        int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
+                        if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                            declaredSize = cursor.getLong(sizeIndex);
+                        }
+                    }
+                }
+                if (!validLeafName(name)) throw new IOException("Invalid provider display name");
+                if (!allowedExtension(request.extensions, name)) throw new IOException("File extension not allowed");
+                String mediaType = resolver.getType(uri);
+                if (mediaType == null || mediaType.isEmpty()) mediaType = "application/octet-stream";
+                if (!validMediaType(mediaType)) throw new IOException("Invalid provider media type");
+                if (declaredSize >= 0) {
+                    if (declaredSize > request.maxBytes || declaredSize > request.maxTotalBytes - declaredTotal) {
+                        throw new IOException("Selected files exceed byte limit");
+                    }
+                    declaredTotal += declaredSize;
+                }
+                entries.add(new FileMeta(uri, name, mediaType, declaredSize));
+            }
+            return entries;
         }
 
         String transfer(ContentResolver resolver, List<Uri> uris, String directory) {
@@ -551,42 +611,9 @@ final class MultiImport {
                 int chunkSize = bridge.chunkSize();
                 if (chunkSize < 1) throw new IOException("Invalid stream chunk size");
 
-                List<FileMeta> entries = new ArrayList<>(uris.size());
-                long declaredTotal = 0;
-                for (Uri uri : uris) {
-                    checkCancelled();
-                    if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
-                        throw new IOException("Provider content URI required");
-                    }
-                    String name = null;
-                    long declaredSize = -1L;
-                    try (Cursor cursor = resolver.query(uri,
-                            new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
-                            null, null, null, signal)) {
-                        if (cursor != null && cursor.moveToFirst()) {
-                            int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                            if (nameIndex < 0) nameIndex = 0;
-                            name = cursor.getString(nameIndex);
-                            int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
-                            if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
-                                declaredSize = cursor.getLong(sizeIndex);
-                            }
-                        }
-                    }
-                    if (!validLeafName(name)) throw new IOException("Invalid provider display name");
-                    if (!allowedExtension(request.extensions, name)) throw new IOException("File extension not allowed");
-                    String mediaType = resolver.getType(uri);
-                    if (mediaType == null || mediaType.isEmpty()) mediaType = "application/octet-stream";
-                    if (!validMediaType(mediaType)) throw new IOException("Invalid provider media type");
-                    if (declaredSize >= 0) {
-                        if (declaredSize > request.maxBytes || declaredSize > request.maxTotalBytes - declaredTotal) {
-                            throw new IOException("Selected files exceed byte limit");
-                        }
-                        declaredTotal += declaredSize;
-                    }
-                    entries.add(new FileMeta(uri, name, mediaType, declaredSize));
-                }
-
+                List<FileMeta> entries = request.folder
+                        ? new FolderImport(resolver, uris.get(0), request, signal, this::checkCancelled).scan()
+                        : selectedFiles(resolver, uris);
                 long totalBytes = 0;
                 byte[] buffer = new byte[chunkSize];
                 for (FileMeta entry : entries) {
@@ -598,6 +625,9 @@ final class MultiImport {
                         long descriptorLength = asset.getDeclaredLength();
                         long expectedBytes = descriptorLength == AssetFileDescriptor.UNKNOWN_LENGTH
                                 ? entry.providerSize : descriptorLength;
+                        if (request.folder && entry.providerSize >= 0 && entry.providerSize != expectedBytes) {
+                            throw new IOException("Folder document size changed");
+                        }
                         if (descriptorLength < AssetFileDescriptor.UNKNOWN_LENGTH
                                 || expectedBytes > request.maxBytes || expectedBytes > request.maxTotalBytes - totalBytes) {
                             throw new IOException("Selected file exceeds byte limit");
@@ -637,7 +667,7 @@ final class MultiImport {
 
                 checkCancelled();
                 bridge.finishMultiImport(id);
-                complete();
+                checkCancelled();
                 return "completed";
             } catch (Exception error) {
                 String status = cancelled || error instanceof OperationCanceledException ? "cancelled"

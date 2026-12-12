@@ -470,6 +470,25 @@ Android SDK and generated Go bindings. The Android services smoke test was
 Physical-device restart, SAF grant revocation on hardware, and TalkBack checks
 are **NOT RUN**.
 
+## Android folder import
+
+Native Android offers [folder import](../files-services.md#import-a-folder-on-windows-or-android)
+when the stream bridge is present and `ACTION_OPEN_DOCUMENT_TREE` resolves.
+The worker queries at most four subdirectory levels and rejects trees over
+8,192 entries. It checks each listing against the provider's row count
+before copying, validates relative names and document IDs, and matches
+extensions using Go's Unicode simple folding. It streams up to 32 matches
+in relative name order. The private snapshot bridge enforces the requested
+byte limits and discards interrupted batches. Tree URIs stay in Android.
+
+Go tests cover Android protocol admission, receipt handling and snapshot
+cleanup. JVM fixtures cover interrupted listings, Unicode extension filters,
+unsafe and duplicate names, cycles, virtual documents, count and byte limits,
+cancellation and late results.
+The renderer compiles against the Android SDK with generated Go bindings.
+Interactive emulator picker, physical Android device and TalkBack verification
+are **NOT RUN**.
+
 ## Android multi-file streamed import
 
 Native Android advertises `multi-import` alongside `stream` under `files/v1`
