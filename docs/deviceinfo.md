@@ -2,11 +2,14 @@
 
 `device/deviceinfo` defines bounded snapshot reads. Native Android API 24+,
 UIKit, trusted [iOS WKWebView hosts](webview-hosting.md#ios-native-services),
-and the generated [Android WebView host](webview-hosting.md#android-native-snapshots)
-implement `deviceinfo/v1` without permissions or build flags. The Android WebView
-host requires engine support for the origin-scoped AndroidX listener. Snapshot
-reads run in the foreground. Native Android also supports locale and time zone
-snapshots and foreground subscriptions for battery and locale changes.
+the generated [Android WebView host](webview-hosting.md#android-native-snapshots),
+and the Windows renderers (Win32 and Windows GPU) implement `deviceinfo/v1`
+without permissions or build flags. The Android WebView host requires engine
+support for the origin-scoped AndroidX listener. Snapshot reads run in the
+foreground. Native Android and the Windows renderers support locale and time
+zone snapshots (`deviceinfo.ReadLocale`). Native Android also supports
+foreground subscriptions for battery and locale changes; the Windows renderers
+advertise only the one-shot `info`, `battery` and `locale` snapshot operations.
 [Thermal status](#thermal-status-on-android) requires native Android API 29 or later.
 
 Return a service from an admitted Go action and register its continuation:
@@ -21,17 +24,22 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
 `Route.Services["device"]` receives a `nativeui.ServiceResult`. Only completed
 outcomes carry `DeviceInfo`. Check the status before reading the snapshot.
 Use `deviceinfo.ReadBattery` for the battery operation and `deviceinfo.ReadLocale`
-for a locale and time zone snapshot on native Android. These requests take only
-an operation and never trigger a prompt.
+for a locale and time zone snapshot on native Android or Windows. These requests
+take only an operation and never trigger a prompt.
 
 ## Results
 
-- `Result.Info`: platform (`android` or `ios`), manufacturer, model, OS version,
-  API level (zero where not applicable), BCP-47 locale, and app version.
-  Android reads Build metadata, the default locale and PackageManager's
+- `Result.Info`: platform (`android`, `ios` or `windows`), manufacturer, model,
+  OS version, API level (zero where not applicable), BCP-47 locale, and app
+  version. Android reads Build metadata, the default locale and PackageManager's
   versionName. UIKit uses the device family (such as `iPhone`), OS version,
-  locale (or `und` when unavailable), and app bundle's short version. iOS uses
-  API level zero. App version can be empty. Text is plain and at most 128 bytes.
+  locale (or `und` when unavailable), and app bundle's short version. Windows
+  reads `RtlGetVersion` for `major.minor.build`, `GetUserDefaultLocaleName`
+  (falling back to `und`), non-placeholder SMBIOS manufacturer and product name
+  values from `HKLM\HARDWARE\DESCRIPTION\System\BIOS` when available, and the
+  Go build module version when tagged. iOS and Windows use API level zero. App
+  version, manufacturer and model can be empty. Text is plain and at most 128
+  bytes.
 - `Result.Battery`: `levelKnown`, integer `level` from 0 to 100, `state`,
   `powerSource`, and `powerSave`. An unknown level is zero with
   `levelKnown=false`; zero and false are always present in JSON.
@@ -42,9 +50,16 @@ an operation and never trigger a prompt.
   previous setting. An unplugged iOS device reports `none` for its power source.
   iOS reports `unknown` when it cannot distinguish charging sources or determine
   battery state. Low Power Mode comes from ProcessInfo independently of the
-  battery reading, as it does from PowerManager on Android.
+  battery reading, as it does from PowerManager on Android. Windows reads
+  `GetSystemPowerStatus`: Battery Saver maps to `powerSave`, online AC maps to
+  `ac`, offline maps to `none`, and a desktop with no system battery (`0x80`)
+  reports `levelKnown=false`, `level=0` and `state="unknown"` alongside its
+  power source.
 - `Result.Locale` contains `languageTag` and `timeZone`. Android uses the first
   locale in the activity's resource configuration and the system time zone ID.
+  Windows reads `GetUserDefaultLocaleName` and `GetDynamicTimeZoneInformation`,
+  mapping the Windows time zone key to an IANA ID through Windows' `icu.dll`
+  when available and falling back to a `GMT±HH:MM` offset from the active bias.
   The language tag uses BCP 47. The zone ID can be a name such as
   `America/New_York` or a fixed offset such as `GMT+05:30`. Each field is at
   most 128 bytes. An unknown language is `und`, and an unknown time zone is an
@@ -55,9 +70,10 @@ platforms, locale shape, API levels, enum values and battery levels. Battery
 state and power-save mode are independent observations, not inferred from the
 percentage. A snapshot may become stale immediately.
 
-The service exposes no serial number, installation ID, advertising ID, screen
-metrics or permission state. Applications decide whether to display or retain
-these observations; no telemetry is sent by the service.
+The service exposes no serial number, SMBIOS UUID, MAC address, Windows
+`MachineGuid`, installation ID, advertising ID, screen metrics or permission
+state. Applications decide whether to display or retain these observations; no
+telemetry is sent by the service.
 
 ## Observe battery changes on Android
 

@@ -12,6 +12,7 @@ go 1.27.4
 
 require (
 	github.com/DonaldMurillo/gofastr v0.100.0
+	github.com/DonaldMurillo/gofastr-native/tui v0.3.0
 	github.com/chromedp/cdproto v0.161.1
 	github.com/chromedp/chromedp v0.24.3
 	github.com/ebitengine/purego v0.11.3

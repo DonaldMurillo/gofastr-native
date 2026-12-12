@@ -44,19 +44,19 @@ final class ClipboardAccess {
             case WRITE:
                 return access(() -> write(request.optString("text")));
             default:
-                return Services.outcome("unsupported", "This clipboard operation is unavailable.");
+                return JSON.object("status", "unsupported", "message", "This clipboard operation is unavailable.");
         }
     }
 
     private JSONObject access(Supplier<JSONObject> operation) {
-        if (manager == null) return Services.outcome("unsupported", "The clipboard is unavailable.");
+        if (manager == null) return JSON.object("status", "unsupported", "message", "The clipboard is unavailable.");
         try {
             return operation.get();
         } catch (SecurityException e) {
-            return Services.outcome("denied", "Clipboard access was denied.");
+            return JSON.object("status", "denied", "message", "Clipboard access was denied.");
         } catch (RuntimeException e) {
             // Clipboard data may appear in an exception. Report only a fixed message.
-            return Services.outcome("failed", "The clipboard operation failed.");
+            return JSON.object("status", "failed", "message", "The clipboard operation failed.");
         }
     }
 
@@ -86,22 +86,22 @@ final class ClipboardAccess {
     private JSONObject write(String text) {
         if (text.isEmpty() && Build.VERSION.SDK_INT >= 28) manager.clearPrimaryClip();
         else manager.setPrimaryClip(ClipData.newPlainText("", text));
-        return Services.outcome("completed", text.isEmpty() ? "Clipboard cleared." : "Copied to clipboard.");
+        return JSON.object("status", "completed", "message", text.isEmpty() ? "Clipboard cleared." : "Copied to clipboard.");
     }
 
     static JSONObject cancelled() {
-        return Services.outcome("cancelled", "Clipboard read cancelled.");
+        return JSON.object("status", "cancelled", "message", "Clipboard read cancelled.");
     }
 
     private static JSONObject noText() {
-        return Services.outcome("failed", "The clipboard does not contain one plain-text item.");
+        return JSON.object("status", "failed", "message", "The clipboard does not contain one plain-text item.");
     }
 
     private static JSONObject invalidText() {
-        return Services.outcome("failed", "The clipboard contains invalid text.");
+        return JSON.object("status", "failed", "message", "The clipboard contains invalid text.");
     }
 
     private static JSONObject oversized() {
-        return Services.outcome("failed", "Clipboard text exceeds 64 KiB.");
+        return JSON.object("status", "failed", "message", "Clipboard text exceeds 64 KiB.");
     }
 }

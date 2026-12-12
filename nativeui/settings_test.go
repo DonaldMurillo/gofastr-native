@@ -51,7 +51,8 @@ func TestAppSettingsRequiresAdvertisedAndroidOperation(t *testing.T) {
 		{name: "missing operation", renderer: "android", support: SupportAvailable},
 		{name: "unavailable", renderer: "android", support: SupportUnavailable},
 		{name: "fallback", renderer: "android", support: SupportFallback, operations: []string{settings.OpenApp}},
-		{name: "other renderer", renderer: "webview", support: SupportAvailable, operations: []string{settings.OpenApp}},
+		{name: "unadvertised WebView", renderer: "webview", support: SupportAvailable},
+		{name: "other renderer", renderer: "uikit", support: SupportAvailable, operations: []string{settings.OpenApp}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hello := serviceHello(tc.renderer)

@@ -26,15 +26,20 @@ type gpuWindow struct {
 	uncovered chan struct{}
 	// tooltipWake asks for the frame that shows a tooltip.
 	tooltipWake chan struct{}
-	tip         tooltipState
-	scene       scene
-	theme       gpuTheme
-	paintTheme  gpuTheme
-	deviceScale dpiScale
-	layoutSize  image.Point
+	// windowVisible reports whether the window is visible and not minimized.
+	// When nil, Update queries Ebitengine directly.
+	windowVisible func() bool
+	tip           tooltipState
+	scene         scene
+	theme         gpuTheme
+	paintTheme    gpuTheme
+	deviceScale   dpiScale
+	layoutSize    image.Point
 	// viewWidth is the width last given to the view's resize.
-	viewWidth  int
-	firstFrame bool
+	viewWidth       int
+	visibilityKnown bool
+	lastVisible     bool
+	firstFrame      bool
 	// closing is set once the view lets the window close.
 	closing    bool
 	drag       string
@@ -318,9 +323,30 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 	return w.closing
 }
 
+func (w *gpuWindow) syncWindowVisibility(visible bool) {
+	if w.visibilityKnown && w.lastVisible == visible {
+		return
+	}
+	w.visibilityKnown = true
+	w.lastVisible = visible
+	if w.current.visibility != nil && w.current.visibility(visible) {
+		w.dirty.Store(true)
+	}
+}
+
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
+			if w.current.teardown != nil {
+				if teardownErr := w.current.teardown(); teardownErr != nil {
+					// Ebitengine treats Termination as a successful exit.
+					if errors.Is(err, ebiten.Termination) {
+						err = teardownErr
+					} else {
+						err = errors.Join(err, teardownErr)
+					}
+				}
+			}
 			w.notificationAreaClose()
 			w.appMenuClose()
 			w.closeFileDrops()
@@ -337,6 +363,7 @@ func (w *gpuWindow) Update() (err error) {
 			w.dirty.Store(true)
 		}
 	}
+	w.syncWindowVisibility(w.isWindowVisible())
 	if w.dirty.Swap(false) {
 		w.refresh()
 	}
@@ -356,6 +383,13 @@ func (w *gpuWindow) Update() (err error) {
 		w.updateFileDrops()
 	}
 	return w.err
+}
+
+func (w *gpuWindow) isWindowVisible() bool {
+	if w.windowVisible != nil {
+		return w.windowVisible()
+	}
+	return ebiten.IsWindowVisible() && !ebiten.IsWindowMinimized()
 }
 
 func (w *gpuWindow) pointer(point image.Point) {
