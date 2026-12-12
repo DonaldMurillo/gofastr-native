@@ -71,8 +71,11 @@ no-navigation mutations refresh the current list. Other retained lists refresh
 when next visible if a mutation occurred; live editors remain intact.
 Read refresh submits only declared filter/search/paging keys, never selection,
 row context, or undo tokens. Refreshed `Screen.Values` replaces action metadata
-so the next action receives the latest undo token (or none); retained local
-controls and stable-ID selection are not recreated or reset.
+so the next action receives the latest undo token (or none). A refresh with the
+same selection key keeps local selection and prunes IDs missing from the new
+rows or now disabled. A new key initializes selection from the refreshed list.
+When the binding disappears, UIKit clears selection and exits selection mode
+so row taps open destinations again, including after a grid becomes a flat list.
 
 ## Tabs, restoration, and pending policy
 
@@ -177,9 +180,55 @@ contract, and limits in [native reliability](reliability.md).
 - `native.row-action.<row>.<action>`: individual action cell in that menu.
 - `native.load-more`: explicit paging button.
 - `native.list-empty`: accessible non-action cell for an empty collection.
+- `native.table.header.<column>`: table column header button or plain header label.
+- `native.table.row.<row>`: table row cell; `native.table.select.<row>`: single-row selection button; `native.table.empty`: empty table cell.
+- `native.grid.tile.<row>`: responsive collection grid tile cell.
+- `native.rich-text`: read-only selectable rich text view.
 - Existing `native.search`, `native.status`, `native.action.<id>`, and attachment/
   image identifiers retain their meanings. Native swipe labels use the declared
   action label; use the menu action cell IDs for deterministic accessibility tests.
+
+## Sortable tables, collection grids, and read-only rich text
+
+UIKit advertises `table/v1`, `grid/v1`, and `rich-text/v1` in `hello` and
+downgrades selectively through `MobileHelloNegotiation` when an older Go
+runtime rejects any of `lifecycle/v1`, `table/v1`, `grid/v1`, or `rich-text/v1`
+with `nativeui: invalid capability "..."`, or rejects the `operations` field
+with `nativeui: invalid command`.
+
+- **Sortable tables (`table/v1`)**: `MobileSortableTableView` pins column
+  headers above a `UITableView`. Sortable headers cycle ascending/descending
+  locally with stable tie preservation matching Go's case-sensitive UTF-8
+  (`text`) and signed `int64` (`integer`) order without calling a Go action.
+  Headers expose sort direction via visible indicators (`↑`/`↓`), VoiceOver
+  labels, values, hints, and traits. Disabled rows and busy states block
+  sorting, selection, and navigation. Sort order, single-row selection, and
+  scroll anchor survive refreshes and Back navigation while the column remains
+  sortable and the selected row stays enabled.
+- **Collection grids (`grid/v1`)**: `MobileCollectionGridView` renders up to
+  128 tiles in a `UICollectionViewCompositionalLayout` whose column count is
+  clamped to `1..min(6, columns)` (and at most 2 at accessibility Dynamic Type
+  categories) by `MobileGridLayoutMetrics`. Tiles preserve search, filters,
+  paging, refresh, selection caps (`Selection.Maximum`), and stable-ID
+  reconciliation across reflows while guarding disabled rows, stale indices,
+  and busy states.
+- **Read-only rich text (`rich-text/v1`)**: `MobileRichTextView` renders up to
+  64 literal UTF-8 spans via `NSMutableAttributedString` on a read-only,
+  selectable `UITextView` (`isEditable = false`, `isSelectable = true`,
+  `dataDetectorTypes = []`) with Dynamic Type font scaling (including bold
+  runs and live `preferredContentSizeCategory` updates) and exact UTF-16
+  ranges across line breaks and supplementary Unicode characters. Link
+  interaction delegates validate strictly through `MobileRichTextLinkGuard`
+  (`http`/`https` only via `MobileWebURL`), blocking arbitrary schemes.
+
+Verification for `table/v1`, `grid/v1`, and `rich-text/v1` covers Go
+`RenderJSON` wire-key pinning, `nativeui.Runtime` admission, executable Swift
+Foundation checks (`table_grid_richtext_test.go`), `inspect` profile
+alignment, and optimized iOS simulator dylib compilation. A Mac Catalyst
+regression checks that a refresh can replace a preselected grid with a flat
+list of 129 rows and that tapping the last row pushes its destination.
+Interactive iOS Simulator runs, physical iOS devices, VoiceOver, and Dynamic
+Type visual checks are **NOT RUN**.
 
 ## Verification and next-time notes
 

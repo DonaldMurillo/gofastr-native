@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var number, secure, slider, progress, reorder inspectScreen
+		var number, secure, slider, progress, reorder, table, richText inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -782,6 +782,12 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			case "/lists/reorder":
 				reorder = screen
 			}
+			if screen.Pattern == "/gallery/table" {
+				table = screen
+			}
+			if screen.Pattern == "/gallery/rich-text" {
+				richText = screen
+			}
 		}
 		if result.Profile == "win32" || result.Profile == "windows-gpu" || result.Profile == "uikit" {
 			if number.Status != "ok" || number.Outline == nil || number.Outline.Fields["number"] != 2 {
@@ -798,6 +804,14 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			}
 		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
 			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
+		}
+		if result.Profile == "uikit" {
+			if table.Status != "ok" || table.Outline == nil {
+				t.Errorf("uikit did not open the Gallery table: %+v", table)
+			}
+			if richText.Status != "ok" || richText.Outline == nil || richText.Outline.Content != "rich-text" {
+				t.Errorf("uikit did not open the Gallery rich text screen: %+v", richText)
+			}
 		}
 		if result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if reorder.Status != "ok" || reorder.Outline == nil {
@@ -825,7 +839,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 
 func TestInspectTableProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["table/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["table/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "uikit") {
 			t.Errorf("%s: unexpected shared table support", profile.Name)
 		}
 	}
@@ -833,7 +847,7 @@ func TestInspectTableProfiles(t *testing.T) {
 
 func TestInspectGridProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "uikit") {
 			t.Errorf("%s: unexpected collection grid support", profile.Name)
 		}
 	}
@@ -861,7 +875,7 @@ func TestInspectFormAndProgressProfiles(t *testing.T) {
 
 func TestInspectRichTextProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu" || profile.Name == "uikit") {
 			t.Errorf("%s: unexpected rich text support", profile.Name)
 		}
 	}

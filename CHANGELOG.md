@@ -37,6 +37,11 @@ This repository holds two Go modules, tagged separately:
   and one settlement, and cancels on owning screen departure or backgrounding.
   See [typed file services](docs/files-services.md#pdf-previews-and-printing-on-uikit)
   and [UIKit typed files adapter](render/ios/docs/files.md#pdf-previews-and-system-printing).
+- Native iOS UIKit screens (`render/ios`) now support sortable tables
+  (`table/v1`), responsive collection grids (`grid/v1`), and read-only rich
+  text (`rich-text/v1`), advertising all three capabilities in `hello` with
+  clean legacy downgrade for older Go runtimes and updating the `uikit`
+  synthetic `inspect` profile. See [UIKit components](render/ios/docs/components.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
