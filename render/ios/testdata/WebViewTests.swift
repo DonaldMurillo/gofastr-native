@@ -12,10 +12,13 @@ func FixtureStart(_ directory: String, _ origin: String, _ error: inout NSError?
 
 private let callsLock = NSLock()
 private var calls: [String] = []
-private let releaseForm = DispatchSemaphore(value: 0)
+private var releaseForm = DispatchSemaphore(value: 0)
 
 func FixtureBridge(_ message: String) -> String {
-    callsLock.withLock { calls.append(message) }
+    let formGate = callsLock.withLock {
+        calls.append(message)
+        return releaseForm
+    }
     let service: [String: Any]
     switch message {
     case "info", "next": service = ["deviceInfo": ["operation": "info"]]
@@ -25,7 +28,7 @@ func FixtureBridge(_ message: String) -> String {
     case "browser": service = ["browser": ["url": "https://example.invalid/", "dismissLabel": "close"]]
     case "retire": return #"{"status":200,"iosService":{"serviceId":"picker"}}"#
     case "form", "delayed-form":
-        if message == "delayed-form", releaseForm.wait(timeout: .now() + 10) != .success {
+        if message == "delayed-form", formGate.wait(timeout: .now() + 10) != .success {
             return #"{"error":"timeout"}"#
         }
         let html = Data("<body>Form saved</body>".utf8).base64EncodedString()
@@ -40,12 +43,28 @@ func FixtureBridge(_ message: String) -> String {
 }
 
 final class GoSchemeHandler: NSObject, WKURLSchemeHandler {
+    private(set) var held: WKURLSchemeTask?
+
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        let url = task.request.url!
-        if url.path == "/abort" {
-            task.didFailWithError(URLError(.cancelled))
-            return
+        switch task.request.url?.path {
+        case "/hold": held = task
+        case "/abort": task.didFailWithError(URLError(.cancelled))
+        default: respond(to: task)
         }
+    }
+
+    func release(cancel: Bool) throws {
+        let task = try XCTUnwrap(held)
+        held = nil
+        if cancel {
+            task.didFailWithError(URLError(.cancelled))
+        } else {
+            respond(to: task)
+        }
+    }
+
+    private func respond(to task: WKURLSchemeTask) {
+        let url = task.request.url!
         let page = """
         <!doctype html><body><main></main><script>
         \(webViewScripts)
@@ -75,7 +94,9 @@ final class GoSchemeHandler: NSObject, WKURLSchemeHandler {
         task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        if held === task { held = nil }
+    }
 }
 
 @MainActor
@@ -96,7 +117,10 @@ final class WebViewTests: XCTestCase {
     }
 
     override func setUp() async throws {
-        callsLock.withLock { calls.removeAll() }
+        callsLock.withLock {
+            calls.removeAll()
+            releaseForm = DispatchSemaphore(value: 0)
+        }
         try await waitUntil { UIApplication.shared.applicationState == .active }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
@@ -220,6 +244,53 @@ final class WebViewTests: XCTestCase {
         _ = try await script("void go('form');")
         try await waitUntil { self.webView.url?.path == "/saved" && !self.webView.isLoading }
         try await check("document.body.textContent === 'Form saved'")
+    }
+
+    private func holdNavigation() async throws -> GoSchemeHandler {
+        let handler = try XCTUnwrap(webView.configuration.urlSchemeHandler(forURLScheme: appScheme) as? GoSchemeHandler)
+        _ = try await script("window.outgoing = true;")
+        webView.load(URLRequest(url: try XCTUnwrap(URL(string: appOrigin + "/hold"))))
+        try await waitUntil { handler.held != nil && self.webView.isLoading }
+        try await check("window.outgoing === true")
+        return handler
+    }
+
+    func testProvisionalLoadBlocksOutgoingFormAndAdmissionUntilCommit() async throws {
+        let handler = try await holdNavigation()
+        let results = try await script("""
+        window.form = outcome(go('delayed-form'));
+        return [await outcome(admit('info')), await outcome(native({kind:'capabilities'}))];
+        """)
+        XCTAssertEqual(results as? [String], ["gofastr-native: refused", "The screen is changing."])
+        let outgoingCalls = callsLock.withLock { calls }
+        XCTAssertEqual(outgoingCalls, [])
+        if !outgoingCalls.contains("delayed-form") {
+            try await check("(await form) === 'gofastr-native: refused'")
+        }
+        try handler.release(cancel: false)
+        try await waitUntil { self.webView.url?.path == "/hold" && !self.webView.isLoading }
+        try await check("typeof window.outgoing === 'undefined'")
+        let replay = try await script("""
+        const request = {id:'svc', deviceInfo:{operation:'info'}};
+        return await outcome(native({kind:'perform', serviceId:'info', request}));
+        """)
+        XCTAssertEqual(replay as? String, "Native service request was not admitted by the app.")
+        releaseForm.signal()
+        try await check("(await run('next')).deviceInfo.info.platform === 'ios'")
+        try await check("location.pathname === '/hold'")
+        XCTAssertEqual(callsLock.withLock { calls }, ["next"])
+    }
+
+    func testProvisionalCancellationRestoresBothBridgesWithoutOldAdmission() async throws {
+        _ = try await script("window.unused = await admit('info');")
+        let handler = try await holdNavigation()
+        try await check("(await outcome(go('next'))) === 'gofastr-native: refused'")
+        try await check("(await outcome(native({kind:'capabilities'}))) === 'The screen is changing.'")
+        try handler.release(cancel: true)
+        try await waitUntil { !self.webView.isLoading }
+        try await check("window.outgoing === true && (await outcome(native(unused))).includes('not admitted')")
+        try await check("(await run('next')).deviceInfo.info.platform === 'ios'")
+        XCTAssertEqual(callsLock.withLock { calls }, ["info", "next"])
     }
 
     func testAbortedNavigationRejectsPendingServiceAndLateForm() async throws {

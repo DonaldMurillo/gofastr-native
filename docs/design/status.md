@@ -5554,9 +5554,11 @@ network, calendar and location status, contact picker cancellation and browser
 completion. The tests invoked the presented controllers' delegates and checked
 foreground reuse, retirement and navigation revocation. Both handlers refused
 a same-origin iframe and foreign host and port. `GoBridge` now checks the full
-origin before calling Go and rejects stale replies before replacing a document,
-including after an aborted navigation. Physical iPhone, headless Chromium and
-VoiceOver checks for this bridge are **NOT RUN**. See
+origin before calling Go and rejects stale replies before replacing a document.
+Both handlers refused the outgoing page during a held same-origin load and
+resumed after commit or cancellation without restoring stale admissions.
+Physical iPhone, headless Chromium and VoiceOver checks for this bridge are
+**NOT RUN**. See
 [iOS Simulator verification](../webview-hosting.md#ios-simulator-verification).
 
 ## Android composers and dialer

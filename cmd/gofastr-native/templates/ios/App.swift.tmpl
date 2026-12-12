@@ -95,7 +95,15 @@ final class GoWebViewController: UIViewController, WKNavigationDelegate {
 
 extension GoWebViewController {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        services.navigationStarted()
+        services.beginProvisionalNavigation(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        services.endProvisionalNavigation(navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        services.endProvisionalNavigation(navigation)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -144,7 +152,7 @@ final class GoBridge: NSObject, WKScriptMessageHandlerWithReply {
         guard let webView, message.webView === webView,
               origin.permits(mainFrame: message.frameInfo.isMainFrame, scheme: source.protocol,
                              host: source.host, port: source.port, current: webView.url),
-              let generation = services?.currentGeneration,
+              let generation = services?.messageGeneration,
               let msg = message.body as? String else {
             replyHandler(nil, "gofastr-native: refused")
             return

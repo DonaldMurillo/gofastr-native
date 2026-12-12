@@ -115,9 +115,13 @@ final class GofastrWebViewServiceSession {
         return payload
     }
 
-    func navigationStarted() {
+    func advanceGeneration() {
         generation += 1
         admitted = nil
+    }
+
+    func navigationStarted() {
+        advanceGeneration()
         if let pending = active {
             active = nil
             pending.reply?(nil, "The screen changed. The native action was not retried.")

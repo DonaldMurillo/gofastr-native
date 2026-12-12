@@ -71,13 +71,16 @@ Each `perform` message must supply the Go-issued `serviceId` along with a
 service kind, operation, and canonical payload matching the unconsumed Go
 admission for the current document generation, and the host executes the
 Go-admitted payload once before consuming the ID so replays and forged or
-tampered page calls are refused. Provisional navigation increments the
-generation, clears pending admissions and active state, rejects the previous
-document's pending reply once, cancels the active runner, and discards late
-completion callbacks so the previous document's reply is discarded rather than
-settling on a new screen (an EventKit write already received by the OS can
-still commit). Only one native service may run at a time; concurrent calls are
-rejected without cancelling the active task.
+tampered page calls are refused. Only one native service may run at a time;
+concurrent calls are rejected without cancelling the active task.
+
+At provisional navigation start the host revokes pending admissions, rejects
+the previous document's pending reply once and cancels the active runner.
+The outgoing page can still run JavaScript, so both the Go and native service
+handlers refuse new messages until that same navigation commits or fails.
+The committed page, or the surviving page after failure or cancellation,
+gets a fresh generation. Late callbacks cannot settle on it, though an
+EventKit write already received by the OS can still commit.
 
 `GoBridge` also checks the document generation and current origin when a Go
 reply returns to the main thread, before admitting a service or showing a
@@ -106,8 +109,11 @@ the system contact picker and in-app browser and invoke their delegates for
 Cancel and Done. They check dismissal, picker release, foreground reuse,
 retirement, replay, late callbacks, current and stale form replies, and
 rejection of a same-origin iframe and main frames with a different host or
-port. Physical hardware, system button taps, contact selection, permission
-prompts, calendar writes, location fixes and VoiceOver: **NOT RUN** by this suite.
+port. A held same-origin load checks that neither handler accepts outgoing
+messages before commit and that cancellation restores both handlers without
+reviving an unused admission. Physical hardware, system button taps, contact
+selection, permission prompts, calendar writes, location fixes and VoiceOver:
+**NOT RUN** by this suite.
 
 ## Android native snapshots
 
