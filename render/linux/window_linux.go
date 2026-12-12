@@ -91,14 +91,15 @@ type window struct {
 
 // pane is one screen's widgets: the window's, or the sheet's.
 type pane struct {
-	index int // paneMain or paneSheet, the handlers' user data
-	box   uintptr
-	shown content
-	drawn bool
-	// form, list and progress are the screen's form, list and progress
-	// widgets, or nil.
+	index    int // paneMain or paneSheet, the handlers' user data
+	box      uintptr
+	shown    content
+	drawn    bool
 	form     *formWidgets
 	list     *listWidgets
+	table    *tableWidgets
+	grid     *gridWidgets
+	richText *richTextWidgets
 	progress *progressWidgets
 }
 
@@ -214,6 +215,10 @@ var (
 	onPreeditChanged uintptr
 	// onDestroy clears borrowed handles and releases owned references.
 	onDestroy uintptr
+	// onCollection handles table and grid button/toggle signals.
+	onCollection uintptr
+	// onTableOpen handles the Enter shortcut on a selected row toggle.
+	onTableOpen uintptr
 )
 
 // Handler user data.
@@ -445,6 +450,20 @@ func makeHandlers() {
 		if w := current; w != nil {
 			w.handleDestroy(widget, data)
 		}
+	})
+	onCollection = purego.NewCallback(func(widget, data uintptr) {
+		if w := current; w != nil {
+			w.collectionEvent(widget, data)
+		}
+	})
+	onTableOpen = purego.NewCallback(func(widget, args, data uintptr) uintptr {
+		if w := current; w != nil && !w.reconciling {
+			p := w.pane(data)
+			if p != nil && p.table != nil && gtkToggleButtonGetActive(widget) && w.openTableRow(p, p.table.selectButtons[widget]) {
+				return 1
+			}
+		}
+		return 0
 	})
 	onIdle = purego.NewCallback(func(data uintptr) uintptr {
 		runPosted()
@@ -700,14 +719,23 @@ func (w *window) drawPane(p *pane, c content, owner, back uintptr) {
 		return
 	}
 	// Only values changed: typing, a checkpoint, a failed save, a
-	// selection, progress, or the list read again. The widgets stay.
+	// selection, progress, or the list/table/grid/rich-text read again. The widgets stay.
 	p.shown = c
 	w.updateProgress(p, c.Progress)
 	if c.Form != nil {
 		w.updateForm(p, c.Form)
 	}
-	if c.List && p.list != nil {
+	if c.List && c.Grid == nil && p.list != nil {
 		w.updateList(p, c, owner)
+	}
+	if c.Grid != nil && p.grid != nil {
+		w.updateGrid(p, c, owner)
+	}
+	if c.Table != nil && p.table != nil {
+		w.updateTable(p, c.Table, owner)
+	}
+	if c.RichText != nil && p.richText != nil {
+		w.updateRichText(p, c.RichText)
 	}
 }
 
@@ -721,6 +749,10 @@ func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
 	focusInside := focus != 0 && gtkWidgetIsAncestor(focus, p.box)
 	field := w.focusedField(p, focus)
 	query := focusedQuery(p, focus)
+	var tileFocus gridTileFocus
+	if !fresh {
+		tileFocus = p.grid.focusedTile(focus)
+	}
 	if focusInside {
 		gtkWindowSetFocus(owner, 0)
 	}
@@ -734,11 +766,14 @@ func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
 	// sheet does too, since nothing in its window has the focus yet.
 	switch {
 	case !fresh && query >= 0 && focusQuery(p, query):
+	case p.grid.restoreTileFocus(tileFocus):
 	case p.form != nil && fresh && w.focusForm(p, c.Form.focusField()):
 	case p.form != nil && focusInside && w.focusForm(p, field):
 	case p.list != nil && len(c.Rows) > 0 && (fresh || focusInside):
 		gtkListViewScrollTo(p.list.view, 0, listScrollFocus, 0)
 		gtkWidgetGrabFocus(p.list.view)
+	case p.grid != nil && c.Grid != nil && len(c.Grid.Tiles) > 0 && (fresh || focusInside) && w.focusGrid(p):
+	case p.table != nil && c.Table != nil && len(c.Table.Rows) > 0 && (fresh || focusInside) && w.focusTable(p):
 	case (focusInside || fresh && p.index == paneSheet) && back != 0:
 		gtkWidgetGrabFocus(back)
 	}
@@ -878,10 +913,8 @@ func (w *window) tabChanged() {
 
 // setContent rebuilds p's content box for c.
 func (w *window) setContent(p *pane, c content) {
-	w.clearSecureFields(p)
-	w.stopProgressPulse(p)
+	w.teardownPane(p)
 	removeChildren(p.box)
-	p.list, p.form, p.progress = nil, nil, nil
 	margins(p.box, 12, 12)
 	if c.Prompt != "" {
 		gtkBoxAppend(p.box, wrapped(c.Prompt))
@@ -889,14 +922,23 @@ func (w *window) setContent(p *pane, c content) {
 	if c.Progress != nil {
 		w.buildProgress(p, c.Progress)
 	}
-	if c.List {
+	if c.List && c.Grid == nil {
 		w.buildList(p, c)
+	}
+	if c.Grid != nil {
+		w.buildGrid(p, c)
+	}
+	if c.Table != nil {
+		w.buildTable(p, c.Table)
+	}
+	if c.RichText != nil {
+		w.buildRichText(p, c)
 	}
 	if c.Text != "" {
 		text := wrapped(c.Text)
 		gtkLabelSetSelectable(text, true)
 		gtkWidgetSetValign(text, alignStart)
-		if !c.List && c.Form == nil {
+		if !c.List && c.Table == nil && c.RichText == nil && c.Form == nil {
 			scroller := gtkScrolledWindowNew()
 			gtkScrolledWindowSetPolicy(scroller, policyNever, policyAutomatic)
 			gtkScrolledWindowSetChild(scroller, text)

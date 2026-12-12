@@ -50,6 +50,9 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabiliti
 	nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
 	nativeui.CapabilitySlider:          nativeui.SupportAvailable,
 	nativeui.CapabilityProgress:        nativeui.SupportAvailable,
+	nativeui.CapabilityGrid:            nativeui.SupportAvailable,
+	nativeui.CapabilityRichText:        nativeui.SupportAvailable,
+	nativeui.CapabilityTable:           nativeui.SupportAvailable,
 }}
 
 // rendererFor returns the renderer declaration with files/v1 included only

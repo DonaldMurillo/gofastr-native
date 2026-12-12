@@ -362,10 +362,6 @@ func TestRendererAdvertises(t *testing.T) {
 	if _, err := nativeui.Negotiate(nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: renderer.Name, Capabilities: renderer.Capabilities}); err != nil {
 		t.Errorf("the runtime refuses the hello: %v", err)
 	}
-	// Forms are editable (including number, secure-text and slider fields)
-	// and their drafts kept, the window draws progress bars, sheets and
-	// presentations, and the controller watches live lists, so it offers
-	// all of them.
 	for _, capability := range []nativeui.Capability{
 		nativeui.CapabilityEditor,
 		nativeui.CapabilityDrafts,
@@ -376,6 +372,9 @@ func TestRendererAdvertises(t *testing.T) {
 		nativeui.CapabilitySheets,
 		nativeui.CapabilityPresentation,
 		nativeui.CapabilityLive,
+		nativeui.CapabilityTable,
+		nativeui.CapabilityGrid,
+		nativeui.CapabilityRichText,
 	} {
 		if renderer.Capabilities[capability] != nativeui.SupportAvailable {
 			t.Errorf("%s is not advertised", capability)

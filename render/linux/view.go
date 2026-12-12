@@ -103,6 +103,12 @@ type content struct {
 	// selected rows' indexes.
 	Multiple bool
 	Chosen   []int
+	// Grid is the collection grid view when the list declares GridLayout, or nil.
+	Grid *gridView
+	// Table is the screen's sortable table, or nil.
+	Table *tableView
+	// RichText is the screen's read-only rich text, or nil.
+	RichText *richTextView
 	Text     string
 	// Form is the screen's form, drawn as editable widgets, or nil.
 	Form *form
@@ -245,6 +251,15 @@ func mapContent(pane nativeframe.PaneView) content {
 		if c.Multiple {
 			c.Chosen = slices.Clone(list.Chosen)
 		}
+		if list.Grid != nil {
+			c.Grid = mapGrid(list)
+		}
+	}
+	if pane.Table != nil {
+		c.Table = mapTable(pane.Table)
+	}
+	if len(pane.RichText) > 0 {
+		c.RichText = mapRichText(pane.RichText)
 	}
 	if pane.Form != nil {
 		c.Form = mapForm(*pane.Form)
@@ -300,6 +315,24 @@ func (c content) shape() content {
 	for i := range c.Filters {
 		c.Filters[i].Value = ""
 	}
+	if c.Grid != nil {
+		c.Grid = &gridView{
+			MinColumns: c.Grid.MinColumns,
+			MaxColumns: c.Grid.MaxColumns,
+			Multiple:   c.Grid.Multiple,
+			Maximum:    c.Grid.Maximum,
+		}
+	}
+	if c.Table != nil {
+		cols := make([]tableColumn, len(c.Table.Columns))
+		for i, col := range c.Table.Columns {
+			cols[i] = tableColumn{ID: col.ID, Sortable: col.Sortable, Sort: col.Sort}
+		}
+		c.Table = &tableView{Columns: cols}
+	}
+	if c.RichText != nil {
+		c.RichText = &richTextView{}
+	}
 	if c.Form == nil {
 		return c
 	}
@@ -323,7 +356,10 @@ func sameShape(a, b content) bool {
 // then keeps the search entry, the filters and the list widget, so the
 // focus and the caret stay where they are.
 func (c content) requeries(was content) bool {
-	return c.List && was.List && c.Form == nil && was.Form == nil && c.Level == was.Level && c.Route != "" && c.Route == was.Route
+	if c.Form != nil || was.Form != nil || c.Level != was.Level || c.Route == "" || c.Route != was.Route {
+		return false
+	}
+	return (c.List && was.List) || (c.Table != nil && was.Table != nil)
 }
 
 // spliceRange is the change from the rows old to the rows next as one

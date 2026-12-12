@@ -251,11 +251,11 @@ The window, following the GNOME HIG:
 announcements, sheets, presentations, live updates, `clipboard/v1`
 (`write`, plus `read` on Wayland), `open-url/v1` (`open`), `files/v1`
 (with `stream` when a GTK file chooser is available),
-`number-field/v1`,
-`secure-text-field/v1`, `slider/v1`, and `progress/v1`, with legacy `hello`
-downgrade in `render/nativeframe` when an older Go runtime rejects any of the
-four additive control capabilities. Alerts and the leave prompt use
-`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
+`number-field/v1`, `secure-text-field/v1`, `slider/v1`, `progress/v1`,
+`table/v1`, `grid/v1` and
+`rich-text/v1` (with legacy `hello` downgrade in `render/nativeframe` when an
+older Go runtime rejects the newer optional capabilities). Alerts and the leave
+prompt use `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
 their own window (see below).
@@ -306,6 +306,47 @@ NOT RUN for Linux GTK 4 clipboard and external URLs:
   handoff, and `xdg-open` browser launch).
 - Orca screen-reader checks for service status announcements and modal
   sheet focus restoration.
+
+### Tables, collection grids and read-only rich text (GTK 4)
+
+`render/linux` draws `table/v1`, `grid/v1` and `rich-text/v1` through purego
+GTK 4 widgets (zero cgo) in both main panes and modal sheets:
+
+- Sortable tables use a `GtkGrid` header bar with focusable sortable
+  `GtkButton`s (`↑`/`↓` indicators and accessible sort-direction names) above a
+  scrolled row list with single-row `GtkToggleButton` selection and Open
+  buttons for navigable rows. Disabled rows are insensitive and refused; sort
+  order and selection survive same-route refreshes and Back, and reset on route
+  changes. Selection and sort updates keep keyboard focus on the same row or
+  its Open button. Enter on a selected row opens its detail when declared.
+- Collection grids use a responsive `GtkFlowBox` inside a scrolled viewport
+  with plain-text title, subtitle and badge labels, optional list query
+  controls, multi-select `GtkToggleButton`s bounded by `SelectionMax`, and Open
+  buttons for navigable tiles. Selecting past the limit leaves the existing
+  selection intact and resets the rejected toggle. Selection and refresh keep
+  focus on the same tile or its Open button while the control remains available,
+  including when a refresh changes the column count. Refresh also keeps focus
+  in the search field when it has focus.
+- Read-only rich text renders flat `TextSpan` runs in a selectable `GtkLabel`
+  via `gtk_label_set_markup` after escaping XML/Pango characters so literal
+  markup never injects tags and URLs are never auto-linked; text is cleared
+  when absent or on teardown.
+
+Portable unit tests in `render/linux/collections_test.go` and
+`render/nativeframe/hello_downgrade_test.go` cover table sorting (UTF-8 text,
+prefix ordering, signed `int64` numeric comparison with text fallback, stable
+tie-breaks in both directions), header cycling, disabled/busy/modal gating,
+grid column calculation, `SelectionMax`, stale-index safety, Pango markup
+escaping, real Gallery routes (`/gallery/table`, `/lists/grid`,
+`/gallery/rich-text`) through `nativeframe.Controller`, and legacy `hello`
+downgrade. Synthetic inspect profiles match the renderer declaration, and
+`GOOS=linux CGO_ENABLED=0` `go vet` and test binary compilation passed for both
+`amd64` and `arm64`. The GTK 4.18.6 keyboard regression test under Xvfb on
+Linux `amd64` covers Space selection in a table and a searchable grid, a grid
+selection rejected at the limit, focus after sort or refresh including a grid
+column change, and Enter and keypad Enter opening the selected table row.
+Interactive desktop runs on Wayland and X11, Orca screen-reader checks, and
+GTK runtime on Linux `arm64` are **NOT RUN**.
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
@@ -1373,14 +1414,16 @@ fail without the fix:
 
 ### Sortable tables
 
-Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
-Win32 uses a report list view and focusable header buttons. Windows GPU uses
-the virtual table and exposes sort buttons and single-row selection through
-its UI Automation provider. The active header shows an arrow and its
-accessible name spells out the direction. Tab reaches the sortable headers
-and the row list. Enter on a selected row opens its detail when declared.
-See the [table contract](component-contracts.md#sortable-tables) and the
-Gallery's **Sortable table**.
+Win32, Windows GPU and Linux GTK 4 advertise `table/v1` for the shared screen
+contract. Win32 uses a report list view and focusable header buttons. Windows
+GPU uses the virtual table and exposes sort buttons and single-row selection
+through its UI Automation provider. Linux GTK 4 uses purego GTK 4 header
+buttons and a scrolled row list (live Linux desktop and Orca checks are
+**NOT RUN**). The active header shows an arrow and its accessible name spells
+out the direction. Tab reaches the sortable headers and the row list. Enter on
+a selected row opens its detail when declared. See the
+[table contract](component-contracts.md#sortable-tables) and the Gallery's
+**Sortable table**.
 
 Screen readers get a list, not a table, from Windows GPU. Its UI
 Automation provider publishes the table as a list with one list item per
@@ -1430,9 +1473,10 @@ under them.
 
 ### Read-only rich text
 
-Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
-optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
-reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+Win32, Windows GPU and Linux GTK 4 advertise `rich-text/v1` and wrap literal
+text with optional bold spans (live Linux GTK 4 desktop and Orca checks are
+**NOT RUN**). In the Gallery, **Controls → Rich text → Switch hours** reloads
+the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,

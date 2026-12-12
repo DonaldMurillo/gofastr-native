@@ -182,7 +182,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	maps.Copy(windowsGPUOperations, windowsOperations)
 	gtkServices := block(read("render/linux/services_policy.go"), "func (m *serviceManager) desktopServices()", "\n}")
 	gtkServicesBlock := block(gtkServices, "nativeframe.DesktopServices{", "\n\t}")
-	gtkOperations := make(map[string][]string)
+	gtkOperations := map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
 	gtkFieldToOp := map[string][2]string{
 		"ReadClipboard":       {"clipboard/v1", "read"},
 		"ReadClipboardAsync":  {"clipboard/v1", "read"},

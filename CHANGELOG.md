@@ -44,6 +44,11 @@ This repository holds two Go modules, tagged separately:
   foreground and cancellation gating, sanitized helper environments, a single
   URL argument, worker cancellation and join on window close, and cancellation
   on standalone `Controller.Shutdown`.
+- Linux GTK 4 (`render/linux`, purego without cgo) now advertises and renders
+  sortable tables (`table/v1`), responsive collection grids (`grid/v1`), and
+  read-only rich text (`rich-text/v1` with escaped Pango markup and no
+  auto-linking) in main panes and modal sheets, with legacy `hello` capability
+  downgrade in `render/nativeframe` and aligned `gtk` inspect profiles.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
