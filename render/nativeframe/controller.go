@@ -23,6 +23,8 @@ const CheckpointDelay = 250 * time.Millisecond
 // results, so a word typed quickly is one query.
 const SearchDelay = 300 * time.Millisecond
 
+const fileSettlementDelay = 150 * time.Millisecond
+
 // Surface is what the controller needs from a window. Each renderer's
 // window implements it; tests use a recorder.
 type Surface interface {
@@ -1077,6 +1079,14 @@ func (c *Controller) complete(request, fileID string, s *session, retries int, v
 				message = serviceUnconfirmed
 			}
 			c.report(s, &nativeui.ActionError{Code: "unknown", Message: message})
+			return
+		}
+		if fileID != "" && reply.FileID == fileID && reply.Error != nil && reply.Error.Code == "pending" {
+			c.surface.After(fileSettlementDelay, func() {
+				if !s.closed {
+					c.complete(request, fileID, s, 1, values, announcement, drop, keepScreen)
+				}
+			})
 			return
 		}
 		response := reply.Response

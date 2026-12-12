@@ -904,6 +904,11 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	}
 	if record == nil || !record.finished {
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
+		if record != nil && command.FileID != "" && record.resolves == command.FileID {
+			// The result arrived and owns this task. The renderer can wait
+			// for its receipt without resubmitting the continuation.
+			reply.FileID = command.FileID
+		}
 		return reply
 	}
 	if record.admittingClipboard {
