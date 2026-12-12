@@ -277,21 +277,22 @@ operation set. X11 offers clipboard writes and URL handoffs:
   shell, 10 s timeout, cancelled on owner close and shutdown) when
   `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
 
-If a window or sheet is closing during a handoff, an invalid edit stays in
-the draft while the cancelled service settles. The usual leave prompt can
-then keep or discard the draft.
+Window and sheet close cancel a pending handoff or settle the outcome the
+launcher has already reported. If the current draft is invalid, the
+continuation uses the admitted values and the leave prompt can still keep
+or discard the current draft.
 
 Portable Go tests in `render/linux` and `render/nativeframe` cover the
 `gtk` `hello` handshake, clipboard write/read bounds and error mapping,
 external URL validation, `GtkUriLauncher` and `xdg-open` selection and
-fallback, cancellation on window/sheet close without double settlement,
-and draft preservation across main windows and modal sheets. Native GIO
-stream tests cover the byte limit, timeout, and owner cancellation. A parser
-test runs the installed `xdg-open` with a stub browser. `inspect` profile tests
-verify the synthetic `gtk` profile matches `render/linux`.
-`go vet` for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`) and
-cross-compiling the `render/linux` test binary (`GOOS=linux GOARCH=amd64
-CGO_ENABLED=0`) passed.
+fallback, and draft preservation across main windows and modal sheets.
+Close tests cover invalid drafts with the launcher still pending or after
+it reports success, failure, or cancellation. Each result settles once.
+Native GIO stream tests cover the byte limit, timeout, and owner cancellation.
+A parser test runs the installed `xdg-open` with a stub browser. `inspect`
+profile tests verify the synthetic `gtk` profile matches `render/linux`.
+`go vet` and `render/linux` test builds passed for `linux/amd64` and
+`linux/arm64` with `CGO_ENABLED=0`.
 
 NOT RUN for Linux GTK 4 clipboard and external URLs:
 

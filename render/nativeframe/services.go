@@ -271,9 +271,11 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 		maps.Copy(submitted, s.values)
 	}
 	sent := s.revision
+	closing := c.closeAfterService != nil
 	request := requestID()
 	c.send(s, "service-result", func(command *nativeui.Command) {
 		command.RequestID, command.ServiceID, command.ServiceResult, command.Values = request, id, &outcome, submitted
+		command.ServiceClosing = closing
 	}, func(reply nativeui.Reply, err error) {
 		if s.closed {
 			c.servicePending = false
@@ -281,16 +283,15 @@ func (c *Controller) settleService(s *session, values map[string]string, id stri
 			return
 		}
 		if err == nil && reply.Error != nil && reply.Response == nil && reply.Error.Code != "pending" {
-			if s.isForm() && reply.Error.Code == "validation" && len(reply.Error.Fields) != 0 {
+			if !closing && s.isForm() && reply.Error.Code == "validation" && len(reply.Error.Fields) != 0 {
 				// Go rejected the editor values before running the continuation.
-				// Keep the OS outcome and retry settlement after the next edit.
+				// Keep the OS outcome and retry after an edit or on close.
 				retry := func() { c.settleService(s, values, id, outcome, keepScreen) }
-				if s.revision != sent {
+				if s.revision != sent || c.closeAfterService != nil {
 					retry()
 					return
 				}
 				s.retryService = retry
-				c.closeAfterService = nil
 				s.errors = reply.Error.Fields
 				c.notify(s, reply.Error.Message)
 				return
