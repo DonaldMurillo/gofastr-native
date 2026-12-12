@@ -369,18 +369,30 @@ func TestUIKitForegroundReplayPreservesRawNumericDraft(t *testing.T) {
 			if replay := send(command); replay.Response == nil || replay.Response.Announcement != "Finished" || calls != 1 {
 				t.Fatalf("exact replay did not return the cached result: %+v, calls = %d", replay, calls)
 			}
-			changed := command
-			changed.Version, changed.DraftNumbers = nativeui.ProtocolVersion, nil
-			if reply := runtime.Handle(t.Context(), changed); reply.Error == nil || reply.Error.Code != "conflict" {
-				t.Errorf("replay with different entered text did not conflict: %+v", reply)
+			for _, draft := range []map[string]string{{"offset": "01,5"}, nil} {
+				changed := command
+				changed.Version, changed.DraftNumbers = nativeui.ProtocolVersion, draft
+				if reply := runtime.Handle(t.Context(), changed); reply.Error == nil || reply.Error.Code != "conflict" {
+					t.Errorf("replay with draft %v did not conflict: %+v", draft, reply)
+				}
 			}
-			command.Kind, command.Values, command.DraftNumbers = "complete", nil, nil
-			if reply := send(command); reply.Editor == nil || reply.Editor.Values["offset"] != "1,5" || calls != 1 {
+			completion := command
+			completion.Kind, completion.Values, completion.DraftNumbers = "complete", nil, nil
+			if reply := send(completion); reply.Editor == nil || reply.Editor.Values["offset"] != "1,5" || calls != 1 {
 				t.Fatalf("a replay changed the active draft: %+v, calls = %d", reply, calls)
 			}
-			command.Kind = "close"
+
+			// An exact replay must preserve a later checkpoint at the same revision.
+			checkpoint := completion
+			checkpoint.Kind, checkpoint.Values = "checkpoint", map[string]string{"offset": "1,50"}
+			send(checkpoint)
 			send(command)
-			if restored := send(open).Editor; restored == nil || !restored.Restored || restored.Values["offset"] != "1,5" {
+			if reply := send(completion); reply.Editor == nil || reply.Editor.Values["offset"] != "1,50" || calls != 1 {
+				t.Fatalf("an exact replay replaced the checkpoint: %+v, calls = %d", reply, calls)
+			}
+			completion.Kind = "close"
+			send(completion)
+			if restored := send(open).Editor; restored == nil || !restored.Restored || restored.Values["offset"] != "1,50" {
 				t.Fatalf("a replay changed the stored draft: %+v", restored)
 			}
 		})

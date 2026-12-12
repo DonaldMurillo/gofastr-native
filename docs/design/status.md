@@ -1243,11 +1243,13 @@ labels, disabled zero, and validation description. It set values and
 invoked Save for the negative decimal, zero, and empty value.
 UIKit Foundation checks decoded the real Go-marshaled Gallery number screen
 and verified range keyboard selection. A Mac Catalyst test checks checkpoint,
-preview, completion, draft restoration, validation, and save with Go-backed
-file drafts. UIKit sources compiled and linked against the iOS Simulator SDK.
-Windows GPU end-to-end UI Automation, screen-reader speech, interactive iOS
-Simulator UI runs, physical iOS device runs, VoiceOver acceptance, and
-interactive checks on other renderers are **NOT RUN**.
+preview, completion, draft restoration after a service result replay,
+validation, and save with Go-backed file drafts. Go checks that replaying a
+presentation, file, or service result preserves the entered draft and invokes
+the continuation once. UIKit sources compiled and linked against the iOS
+Simulator SDK. Windows GPU end-to-end UI Automation, screen-reader speech,
+interactive iOS Simulator and physical device UI, hardware keyboard and IME,
+VoiceOver, and interactive checks on other renderers are **NOT RUN**.
 
 A search that fires while the keep-or-discard question is open now waits
 for the answer, so the list the person chose a row from is not replaced
