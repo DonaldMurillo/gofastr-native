@@ -52,8 +52,9 @@ Attachment storage is separate from the Notes repository.
 
 ## Stream a file
 
-UIKit, AppKit, Win32, Windows GPU, Linux GTK 4 and native Android advertise the `stream` operation under
-`files/v1`. AppKit, Win32 and Windows GPU also advertise the `drop` operation
+UIKit, AppKit, Win32, Windows GPU, Linux GTK 4 and native Android support
+`stream` under `files/v1`. Linux GPU also offers it after a successful
+[portal probe](#import-multiple-files). AppKit, Win32 and Windows GPU advertise the `drop` operation
 alongside `stream` for single-file pane drops (`Screen.FileDropAction`). Check
 `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
@@ -191,8 +192,15 @@ requests as unsupported.
 
 ## Import multiple files
 
-Native Android, the generated AppKit host, Win32, and Windows GPU advertise `multi-import`
-alongside `stream` under `files/v1`. A custom AppKit stream host enables
+Native Android, [UIKit](#import-multiple-files-on-uikit), the generated AppKit
+host, Win32 and Windows GPU advertise `multi-import` alongside `stream` under
+`files/v1`. Linux GPU offers both operations and bounded Open and Save when
+its prompt-free startup probe finds XDG Desktop Portal `FileChooser` version
+1 or later on the session bus. Only local file URIs are accepted. The GTK 4
+renderer has a separate chooser and supports single-file streams, not batches.
+See [Linux GPU file handling](design/status.md#linux-gpu-window).
+
+A custom AppKit stream host enables
 `multi-import` by passing a `finishMultiImport` callback to
 `GofastrMacFileStreams.init`. Check the renderer contract for
 `FileMultiImportOperation` (`multi-import`) under `files/v1` before offering
@@ -303,11 +311,9 @@ deterministically by relative POSIX name, reusing the multi-import ownership
 and revocation model. Cancelling, failing, or closing the owning window or
 sheet revokes pending snapshots and preserves unsaved form drafts and focus.
 
-Folder selection outside Windows, multi-file selection outside Windows and
-native Android, persistent grants on other renderers, outgoing shares, byte
-progress reporting, and recovery after process death remain in
-[#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
-That issue also tracks resumable background transfers.
+Folder import is Windows-only. Persistent document grants are specific to
+native Android. [Resumable transfers](resumable-transfers.md) run in the
+app process; they do not provide background recovery after process death.
 
 ## File cards in a screen
 

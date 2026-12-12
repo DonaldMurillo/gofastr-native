@@ -1,6 +1,4 @@
-// The chord harp's phone app. It is its own module because it shares the
-// synthesizer with the terminal app in the tui module, which the root module
-// does not depend on.
+// The chord harp's phone app shares its synthesizer with the terminal app.
 module github.com/DonaldMurillo/gofastr-native/examples/chordharp
 
 go 1.27.4

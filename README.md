@@ -1,12 +1,12 @@
 # gofastr-native
 
-Write an app in Go and run it natively: as a phone app on iOS and Android,
-a desktop app on Windows, or a terminal app on macOS, Linux and Windows.
+Write an app in Go and run it on iOS and Android, or on Windows, macOS
+and Linux in a desktop window or a terminal.
 The project is experimental and not ready for production use.
 
 It ships two Go modules:
 
-- **Phone apps** (`github.com/DonaldMurillo/gofastr-native`). Screens and
+- **Phone and desktop apps** (`github.com/DonaldMurillo/gofastr-native`). Screens and
   actions are Go `nativeui` definitions. A bundled renderer draws them with
   UIKit, Android views or a WebView, so apps write no Swift, Java, HTML or
   CSS. Device services (contacts, files, photos, audio, notifications, secure storage,
@@ -15,18 +15,18 @@ It ships two Go modules:
   builds and runs the app with the platforms' command-line tools: no Xcode
   project, no Gradle. It can also run an existing GoFastr web app inside the
   phone app's process, served over an in-memory listener with no socket.
-  The same module includes an experimental GPU desktop renderer with Go-authored
-  views. Try [Log Explorer](examples/logexplorer) on Windows.
+  On desktop, choose native controls (Win32, AppKit or GTK 4), a GPU window
+  or a WebView. The GPU renderer also supports custom Go views; try
+  [Log Explorer](examples/logexplorer).
 - **Terminal apps** (`github.com/DonaldMurillo/gofastr-native/tui`). A
-  terminal UI library written from scratch on the standard library and
-  `golang.org/x/sys`: raw mode and input decoding, a diffing cell renderer,
+  terminal UI library written from scratch on the standard library,
+  `golang.org/x/sys` and `golang.org/x/image`: raw mode and input decoding, a diffing cell renderer,
   Unicode widths, layout, a retained view tree, widgets and images. See
   [`tui/README.md`](tui/README.md).
 
-The two parts don't share an API yet. Phone screens are `nativeui`
-definitions, and terminal apps use `tui/view` and `tui/widget`. A `nativeui`
-renderer built on `tui` would let one set of screens run in both places; it
-has not been written.
+To reuse `nativeui` screens in a terminal, use the root module's
+[terminal renderer](docs/tui-renderer.md). It builds on `tui/view` and
+`tui/widget`, which you can also use directly without importing `nativeui`.
 
 ## Start a phone app
 
@@ -42,7 +42,7 @@ go tool gofastr-native dev --platform android-emu --renderer native --pkg ./hell
 for whatever is missing. `init` creates a module with Go screens, a private
 item store, durable drafts, tests, and the CLI pinned as a `go tool`. It
 never writes into an existing directory. Run from this checkout, the new
-`go.mod` uses it through a `replace`; pass `--native v0.3.0` to require the
+`go.mod` uses it through a `replace`; pass `--native v0.4.0` to require the
 release instead. `dev`
 rebuilds, reinstalls and restarts the app after each change; it is not hot
 reload. Use `--platform ios-sim` for the iOS simulator.
@@ -69,11 +69,11 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | Path | What it shows |
 |---|---|
 | [`examples/starter`](examples/starter) | What `init` generates, kept in the repository. |
-| [`examples/notes`](examples/notes) | One Notes service with phone, web, terminal, and Windows desktop presentations. The desktop editor exercises text fields, validation, and draft recovery. |
+| [`examples/notes`](examples/notes) | One Notes service with phone, web, terminal and desktop presentations. The desktop editor exercises text fields, validation and draft recovery. |
 | [`examples/gallery`](examples/gallery) | Every screen contract `nativeui` supports, one at a time. |
 | [`examples/devicefeatures`](examples/devicefeatures) | Incoming shares, secure storage and widgets through their opt-in APIs, plus Android device and battery snapshots. |
 | [`examples/chordharp`](examples/chordharp) | A chord harp with sound, as a terminal app and as an Android and iOS app that share one Go synthesizer. |
-| [`examples/capture`](examples/capture) | Android video capture with GPS, camera direction, recordings and live WHIP streaming, on the native renderer (keeps running in the background) and the WebView renderer. |
+| [`examples/capture`](examples/capture) | UIKit foreground recording and Android video capture with GPS, camera direction, recordings and live WHIP streaming. |
 | [`examples/dashcam`](examples/dashcam) | A dash cam on Android: loop recording in short files, locks on impact or by hand, and a list of locked clips. |
 | [`examples/stems`](examples/stems) | A stem player for macOS (Windows builds, not yet run): per-track waveforms with a shared playhead, mute, solo, gain and seek. |
 | [`examples/logexplorer`](examples/logexplorer) | A Windows and macOS log viewer that tests a paused viewport and selected record during live replay. |
@@ -84,11 +84,14 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 |---|---|
 | `nativeui/` | Screens and actions defined in Go, routing, and the runtime that coordinates drafts and actions. |
 | `behavior/` | Editor checkpoints and draft storage that do not depend on a renderer. |
-| `device/` | Typed requests for device services: `audio` (and `audio/multitrack`, synced multi-track playback), `contacts`, `deviceinfo`, `files`, `notifications`, `photos`, `securestore`, `sharein`, `sharing`, `widgets`. |
-| `extension/` | The API for libraries that add a screen component or a device adapter, with the built-in `media` and `photos` extensions. |
-| `render/ios/`, `render/android/` | The native renderers: UIKit (Swift) and Android (Java), compiled into the app without Xcode or Gradle. |
+| `device/` | Typed services including files, contacts, audio and video, calendars, notifications, jobs, motion, location, Bluetooth LE, NFC, passkeys, purchases and widgets. See the [service guides](docs/README.md#device-services). |
+| `extension/` | File, component and service APIs, with `arkit`, `barcode`, `camera`, `capture`, `car`, `geocoding`, `health`, `maps`, `media`, `medialibrary`, `nearby`, `offlinemaps`, `photos`, `transfers`, `usb`, `wallet` and `watch`. See the [extension guides](docs/README.md#extensions-and-plugins) for platform limits. |
+| `render/ios/`, `render/android/` | UIKit (Swift) and Android views (Java), compiled into the app without an Xcode project or Gradle. |
 | `render/webview/` | The WebView renderer for the same definitions, with its component styles in `render/webview/mobileui`. |
 | `render/desktop/` | A GoFastr desktop host for Windows, macOS and Linux with composable Go views, custom GPU drawing, and optional Windows controls. |
+| `render/windows/`, `render/macos/`, `render/linux/` | Native Win32, AppKit and GTK 4 windows for `nativeui` screens. |
+| `render/webview2/`, `render/webkitgtk/` | Desktop WebView hosts for Windows and Linux. macOS uses WKWebView. |
+| `render/nativeframe/`, `render/tui/` | Shared screen controller and frames for Win32, GTK, GPU and terminal windows, and the terminal adapter. |
 | `mobilehost/` | Runs a GoFastr app inside the phone app's process, with the native bridge (`bridge.js`). |
 | `cmd/gofastr-native/` | The CLI: `doctor`, `init`, `dev`, `build`, `run`, `inspect`, `extension`. |
 | `cmd/gofastr-devices/` | The devices companion: a window over devices, installed apps and the build history, whose screens are a `nativeui` app (`devicesnative`). |
@@ -119,8 +122,9 @@ and point it at the checkout. `go.work` is gitignored.
 ## Run the tests
 
 CI (`.github/workflows/ci.yml`) runs tidy, gofmt, vet and the tests below for
-each module on Linux, on every pull request and push to `main`. Simulator,
-emulator, Xcode and Android SDK checks stay local. To run the same set
+each module on Linux, on every pull request and push to `main`. macOS CI
+also runs desktop and selected UIKit tests. Interactive simulator, emulator
+and Android SDK checks stay local. To run the Linux checks
 yourself:
 
 ```sh
@@ -146,8 +150,9 @@ signature-exact Android stubs when a working `javac` (JDK 17+) is on
 ## Status
 
 The phone side has run on the iOS 26.5 simulator, on Android emulators and
-in the Chromium phone simulator. It has not run on a physical iPhone or a
-physical Android phone. The terminal library is tested against an
+in the Chromium phone simulator. Chord Harp built, installed, launched and
+played sound on a physical iPhone running iOS 27.2.1. Physical Android:
+**NOT RUN**. The terminal library is tested against an
 in-memory terminal emulator and real ptys on macOS; on Windows it builds
 and passes vet but has not been run. What has been checked, what has not,
 the known gaps and the next steps are in

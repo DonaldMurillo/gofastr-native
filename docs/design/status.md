@@ -1,5 +1,25 @@
 # Status
 
+## v0.4.0 renderer coverage
+
+These are implementation boundaries, not hardware acceptance results. See
+[verification](#what-has-been-verified), [remaining checks](#not-verified-yet)
+and the [implementation log](agent-notes.md).
+
+- iOS UIKit, native Android, macOS AppKit, Win32, Windows GPU, Linux GTK 4
+  and WebView support numeric and secure fields, sliders, progress, rich text,
+  sortable tables, sectioned lists, grids and list reordering.
+- The [terminal renderer](#terminal-nativeui-renderer-rendertui) supports the
+  same set except grids and reordering. It is separate from the standalone
+  terminal library. The Windows-specific GPU controls are not part of the
+  common macOS and Linux GPU profile.
+- UIKit, native Android, WebView, Win32, GTK 4, GPU and TUI advertise
+  `live/v1`. AppKit does not. Check the negotiated operations for services
+  such as [file import](../files-services.md#import-multiple-files); a
+  renderer name alone does not guarantee a picker or provider.
+
+## iOS push inbox
+
 iOS native apps can opt into `push/v1` with `--push` for explicit APNs
 registration, token delivery to Go, no-prompt status, and unregistration.
 `next` and `acknowledge` operate on a 32-entry inbox of remote alerts
@@ -21,9 +41,6 @@ routed note, and a payload with a missing or external route opened the Notes
 list without navigating to it.
 Simulator and physical-device runs with the inbox, APNs token issuance and
 real APNs delivery: **NOT RUN**.
-
-What the project covers today, what has been checked and on what, and what
-is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
 ## UIKit bounded PDF attachment previews and system printing
 
@@ -1828,7 +1845,8 @@ NOT RUN for Linux GTK 4 form and status controls:
 
 ### Sectioned lists
 
-Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4, WebView and
+TUI advertise `sectioned-list/v1`. AppKit renders
 non-selectable `NSTableView` group headers, omits empty sections, and preserves
 selection and keyboard focus by stable row ID across section reorders and
 cross-section moves.
@@ -1992,7 +2010,8 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4, WebView and
+TUI advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
@@ -2015,7 +2034,8 @@ queries against a running GPU window, screen reader checks, interactive iOS
 Simulator UI runs, physical iOS device runs, and VoiceOver acceptance are
 **NOT RUN**.
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView support opt-in collection grids
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4 and WebView
+support opt-in collection grids
 ([desktop](desktop-renderers.md#opt-in-collection-grids),
 [Android](../android.md#collection-grids))
 with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
@@ -2362,9 +2382,11 @@ managed client in Windows PowerShell 5.1 sees every control as a pane):
 
 NOT RUN:
 
-- File pickers, `Refreshable` lists and `Live` updates. The window does
-  not offer them yet; the macOS renderer does not either.
-- A physical phone in the devices app. Only the emulator was used.
+- The original forms run did not exercise file pickers, `Refreshable` lists
+  or `Live` updates. Win32 and [AppKit](#macos-native-renderer-appkit) now
+  have Open and Save As panels. Win32 also implements [live list
+  updates](#live-updates-1); AppKit does not advertise `live/v1`.
+- A physical phone in the Win32 devices app. This run used only the emulator.
 - A screen reader (Narrator or NVDA) and a full Tab-order keyboard pass.
   The UI Automation checks above read names and states; they are not a
   screen reader pass.
@@ -2505,7 +2527,8 @@ fail without the fix:
 
 ### Sortable tables
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `table/v1` for the shared screen
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4, WebView and
+TUI advertise `table/v1` for the shared screen
 contract. AppKit uses a native `NSScrollView` and `NSTableView` with
 `NSTableHeaderView`, horizontal and vertical scrolling, `↑` / `↓` header
 indicators with accessible direction labels and help text, single-row
@@ -2612,7 +2635,8 @@ double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks are
 
 ### Numeric form fields
 
-Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4, WebView and
+TUI advertise `number-field/v1`.
 UIKit and both Windows renderers use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. UIKit selects `numbersAndPunctuation`
@@ -2647,7 +2671,8 @@ under them.
 
 ### Read-only rich text
 
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1` and wrap literal text
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4, WebView and
+TUI advertise `rich-text/v1` and wrap literal text
 with optional bold spans (live Linux GTK 4 desktop and Orca checks are **NOT RUN**). In the Gallery, **Controls → Rich text → Switch
 hours** reloads the notice in place. See the
 [rich text contract](component-contracts.md#read-only-rich-text) and
@@ -2696,7 +2721,8 @@ text selection, and TalkBack checks are **NOT RUN**.
 
 ### Secure text fields
 
-Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`. Win32 and Windows
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4, WebView and
+TUI advertise `secure-text-field/v1`. Win32 and Windows
 GPU mask the input and block copy, cut and reveal. UIKit masks the input by
 default with an optional Show/Hide toggle that re-masks on resign-active,
 background, or screen leave, blocks copy and cut, disables autocorrection and
@@ -2731,7 +2757,8 @@ VoiceOver acceptance are **NOT RUN**.
 
 ### Sliders
 
-Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+Native Android, UIKit, AppKit, Win32, Windows GPU, Linux GTK 4, WebView and
+TUI advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. UIKit uses a stepped
 `UISlider` with exact integer snapping, a live value readout, VoiceOver
 increment/decrement by `step`, and disabled/busy/modal gating. Win32 uses a
@@ -4725,7 +4752,7 @@ trusted iOS WKWebView hosts, with optional Reader mode and dismiss label.
 Native Android uses an installed
 [Custom Tabs provider](../android.md#in-app-browsing) and reports availability
 from package-manager queries. Starter offers **Open docs** in About and from
-the item editor. Android OAuth sign-in remains open in [#111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
+the item editor. Native Android also supports opt-in [OAuth sign-in](../authentication.md).
 Trusted Android WebView hosts also use Custom Tabs when a provider is available.
 Plain browsers advertise the browser service as unavailable.
 
@@ -4771,9 +4798,9 @@ barcode decoding, WebView2, WKWebView, WebKitGTK, Android WebView, physical
 cameras and accessibility are **NOT RUN**.
 
 The mobile Notes bindings now consume one Go screen/action package,
-`notesscreens`, through either UIKit or the generic WebView renderer. The latter
+`notesscreens`, through UIKit, native Android or the generic WebView renderer. The latter
 uses the external `mobileui` design system with iOS/Android modes, not desktop
-entityui screens at phone width. Both renderers support list/editor/About,
+entityui screens at phone width. These renderers support list/editor/About,
 search, create/edit, explicit saves, validation, and draft recovery, with
 documented platform differences.
 
@@ -4784,8 +4811,9 @@ adapters, not separate example products. See [Go presentation behaviors](../pres
 
 The same application also has **Files**: import text/Markdown notes, export a
 note's current buffer, and add/export/remove private attachments on saved notes.
-These use [typed Go file services](../files-services.md), with a 1 MiB transfer
-limit, native iOS document pickers, and an explicit mobile-WebView fallback.
+These use [typed Go file services](../files-services.md), with a 1 MiB limit
+for inline transfers, streamed transfers on supported hosts, native iOS and
+Android document pickers, and an explicit mobile-WebView fallback.
 Saved-note attachments also offer **Choose photo** and **Take photo** through
 [typed photo services](../photos-services.md), normalizing to bounded JPEGs
 without original EXIF/GPS metadata. Native camera acceptance requires a real
@@ -5114,12 +5142,13 @@ contracts cover this path. Provisioned signing, site association, and actual
 UIKit handoff and scene delivery are **NOT RUN**. See [iOS web links](../ios-web-links.md).
 
 Existing whole-GoFastr-web-app hosting remains independent and supported.
-`notesweb` preserves that handwritten web presentation; the terminal adapter
-reuses the same typed service without implementing the mobile screen contract.
+`notesweb` preserves that handwritten web presentation. The original terminal
+presenter reuses the typed service directly; `render/tui` can instead run
+the shared Notes screens through the `nativeui` command contract.
 
 The native prototype uses Go-authored `nativeui` screens and a reusable, bundled
 UIKit or Android renderer selected by `--renderer native`. Apps do not write platform templates
-or wire JSON. No GoFastr code or production dependencies changed.
+or wire JSON.
 UIKit now composes services/installation data without mounting unused web
 screens. It uses `App.Run(ctx, framework.ServicesHost())` for the complete
 listener-free lifecycle and waits on `App.ServicesReady()`. Shared editor
@@ -5191,12 +5220,12 @@ and recovers retired live reads without replaying writes or replacing inputs.
   plugin's Java adapter compiled into a native Android APK. See
   [plugins](../plugins.md).
 
-## Not verified yet
+## Device and companion runs
 
-- Android beyond one Android 14 x86-64 emulator: ARM64 devices, other API
-  levels, TalkBack, and physical camera and microphone. That includes video
-  capture and WHIP streaming over the public internet. The emulator runs
-  that did happen are in [Android builds and acceptance](../android.md).
+- Android 14 emulator coverage is recorded in [Android builds and acceptance](../android.md).
+  The Android 15/API 35 emulator also ran the fresh starter and the Chord Harp
+  companion workflow described here. Neither run establishes physical-device
+  or general service acceptance.
 - `--platform android-device` on a phone: NOT RUN. Installing only on an
   attached phone (never booting an emulator, telling TCP-attached emulators
   apart with `getprop`), `doctor` without an emulator or AVD, and the fixes
@@ -5207,7 +5236,7 @@ and recovers retired live reads without replaying writes or replacing inputs.
   HTTPS, the token and path checks, a `--base-url` path, letting a download
   in progress finish on stop, the iOS manifest's structure, and decoding the
   terminal QR code.
-- A physical iPhone, beyond install and launch. With Xcode 27.2, `run
+- **Physical iPhone: Chord Harp.** With Xcode 27.2, `run
   --platform ios-device` built, signed, installed and launched
   `examples/chordharp` on an iPhone with iOS 27.2.1, connected over the
   local network after USB pairing. `devicectl` reported the install outcome
@@ -5284,8 +5313,8 @@ and recovers retired live reads without replaying writes or replacing inputs.
   apps every 10. An app read that fails keeps the last list and does not
   count as a change. A read cut short when the watch ends is dropped.
   Tested through the runtime's command protocol against a fake source: a
-  new emulator and a new app each answer a watch as changed. The desktop
-  windows watch them (see [nativeui screens in the GPU
+  new emulator and a new app each answer a watch as changed. Win32, GTK 4
+  and GPU windows watch them; AppKit uses manual refresh (see [nativeui screens in the GPU
   window](#nativeui-screens-in-the-gpu-window)). On 9 Dec 2026 the GPU
   window followed the iOS 26.5 simulator booting and shutting down
   without Refresh. A phone plugged in or unplugged, and an app installed
@@ -5312,12 +5341,19 @@ and recovers retired live reads without replaying writes or replacing inputs.
   launch in the background for a refresh task, which connects no scene,
   still starts it before the refresh runs. A scene that iOS disconnects and
   reconnects, and a background-refresh launch: NOT RUN.
-- Extension Swift written for adapter API 2, including the UIKit service
-  extension dispatch (`GofastrServiceExtensions.swift`) and the generated
-  service adapter: not compiled, since no macOS run followed the change. The
-  extension adapters have not run on an emulator or device.
-- On device: whether `gofastr://app` is a secure context (Web Crypto,
-  service workers) and whether `localStorage` persists.
+
+## Not verified yet
+
+- Physical Android, TalkBack, real camera and microphone capture, and WHIP
+  streaming over the public internet: **NOT RUN**. The iPhone Chord Harp run
+  did not test the new UIKit services or VoiceOver.
+- `TestExtensionScaffoldUIKitAdaptersTypecheck` passed on macOS with Xcode:
+  Swift typechecked the generated adapter API 2 file, component and service
+  adapters together with the UIKit renderer and `GofastrServiceExtensions.swift`
+  against the arm64 iPhoneOS SDK. Runtime acceptance of these scaffolds on
+  a simulator or device: **NOT RUN**.
+- On-device secure context checks for `gofastr://app` (Web Crypto and
+  service workers) and `localStorage` persistence: **NOT RUN**.
 
 ## Known gaps
 
@@ -5374,8 +5410,8 @@ scanning when a camera and purpose text are configured. The compiled Android
 barcode adapter also advertises a still-photo mode when a system camera app
 is available. Go, Java and Swift tests cover operation discovery. Runtime
 acceptance for the new iOS image mode is **NOT RUN**.
-`inspect` also covers AppKit, Win32, GTK and GPU using
-[synthetic profiles](../debugging.md#profiles).
+`inspect` covers UIKit, native Android, WebView, AppKit, Win32, GTK and GPU
+using [synthetic profiles](../debugging.md#profiles). TUI has no synthetic profile.
 
 Follow the [milestones and acceptance gates](mobile-roadmap.md#build-order-and-acceptance-gates):
 

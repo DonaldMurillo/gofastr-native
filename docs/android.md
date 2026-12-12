@@ -1345,7 +1345,9 @@ The real Android WebView shell also launches and saves through the Go bridge.
 See the generated acceptance report for the device workflows actually run.
 
 ARM64 libraries compile and pass ELF alignment checks; this does not prove an
-ARM64 device launch. Android 7-13 and Android 15-16 runtime acceptance, physical
+ARM64 device launch. An Android 15/API 35 emulator ran the [fresh starter](developer-workflow.md#fresh-native-starter-acceptance)
+and [devices companion workflow](design/status.md#device-and-companion-runs).
+Full Android 7–13 and Android 15–16 runtime acceptance, physical
 camera/microphone, cloud document providers, notification delivery/reboot/taps,
 TalkBack, hardware IME/composition, and recipient delivery require separate device
 testing. Native Android does not implement Office rendering or cloud sync.

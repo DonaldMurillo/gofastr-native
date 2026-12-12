@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-12 - Releasing both modules together
+- Scope: [release checks](../../RELEASING.md#cutting-a-release) and `render/tui`.
+- Trigger: the root module now imports the separate terminal library.
+- Approach: keep the published `tui` requirement in both the root and Chord Harp modules until the new tag resolves.
+- Evidence: `go.mod` resolves `tui` from a published version with `GOWORK=off`; only Chord Harp replaces it with the local tree.
+- Next time: check the committed candidate with `GOWORK=off go run ./internal/release check vX.Y.Z` before publishing either tag.
+
 ## 2026-12-11 - AppKit Gallery table readiness
 - Scope: `checkTableRendererWiring` in `render/macos/table_test.go`.
 - Trigger: the backend logs `open` before AppKit mounts the list. Selecting a row at that point can fail before the detail screen opens.
@@ -321,7 +328,7 @@ that the waiting payload's deallocator fires before opening the gate.
 - Approach: install over `dev.gofastr.designqa` without wiping data; use a simulator capture to verify startup and record interactive workflows as NOT RUN.
 - Evidence: full Go tests/vet, 143 Node tests, targeted race/public-pin suites, optimized gomobile/UIKit build and `simctl launch` pass; device doctor correctly fails unavailable hardware.
 - Next time: retry native workflow acceptance only with a working UI control surface; never promote compilation, a launch screenshot or cached device records to provider/VoiceOver/IME acceptance.
-- Details: [rendering verification](../rendering-extensions.md#local-validation--november-5-2026); [physical gate](../ios-device-acceptance.md).
+- Details: [rendering verification](../rendering-extensions.md#verification-and-honest-limits); [physical gate](../ios-device-acceptance.md).
 - Status: active.
 
 ## 2026-11-05 - Decoded image dimensions do not prove painted previews
