@@ -1,5 +1,113 @@
 # Implementation notes
 
+## 2026-12-11 - Shared control and print inspection profiles
+- Scope: `cmd/gofastr-native` synthetic renderer profiles.
+- Trigger: shared controls and PDF printing have different renderer sets. `TestInspect` alone misses `TestPrintInspectProfiles`.
+- Approach: compare `inspectSupportsSharedControls` with the capabilities in `inspectProfiles`, then check the `pdf` operation separately.
+- Evidence: the Gallery inspection and print profile tests accept both native Android and AppKit; WebView opens the shared controls without advertising PDF printing.
+- Next time: run `GOWORK=off go test -count=1 ./cmd/gofastr-native -run 'TestInspect|TestPrintInspectProfiles'` after combining renderer changes.
+
+## 2026-12-11 - AppKit window ownership and shutdown
+- Scope: AppKit menus, draft capture and transfer tickets.
+- Trigger: windows share a backend and application menu but have independent command queues and form controls.
+- Approach: route menu ownership on main-window changes. Keep secure input outside draft values. Drain all window queues and release unclaimed admissions without cancelling a copy that never started.
+- Evidence: `TestRendererCompilesAndDecides` checks background menu refresh and secure status-item Close; `TestFileDropRoundTripWithRuntime` distinguishes stop during admission from stop during copy.
+- Next time: check both legacy hello rejection orders and block the main thread during worker shutdown. Wait for the sheet to detach on the main queue after worker stop returns, and for populated rows rather than an open request before selecting a row.
+
+## 2026-12-11 - AppKit menu key equivalents
+- Scope: AppKit application menus and pane focus.
+- Trigger: after the window declines a chord, AppKit can try the same chord against the installed main menu.
+- Approach: override key-equivalent dispatch in managed submenus and reuse the window's shortcut handler. Keep the menu item target for explicit selection.
+- Evidence: `GOWORK=off go test -run 'TestRendererCompilesAndDecides/app-menu' ./render/macos` exercises application dispatch, main-menu fallback and explicit selection.
+- Next time: send a chord displayed in the installed menu through `NSApp.sendEvent` with another pane focused.
+- Status: active.
+
+## 2026-12-11 - AppKit file operation negotiation
+- Scope: AppKit file streams and the Go renderer contract.
+- Trigger: a custom host can use the stream bridge without a batch finalizer.
+- Approach: advertise `multi-import` only when the bridge has a batch finalizer.
+- Evidence: `GOWORK=off go test ./render/macos -run TestRendererCompilesAndDecides` checks the legacy and batch-capable Swift hellos and negotiates the legacy hello in Go.
+- Next time: test optional host callbacks through the emitted hello.
+- Status: active.
+
+## 2026-12-11 - AppKit PDF request lifetime
+
+PDFKit can hold the renderer's worker past the preview deadline. Keep waiting
+bytes in one replaceable slot and release the matching slot on cancellation.
+In `GOWORK=off go test ./render/macos`, gate the running render and check
+that the waiting payload's deallocator fires before opening the gate.
+
+## 2026-12-11 - AppKit print callback outcomes
+- Scope: AppKit PDF printing and service settlement.
+- Trigger: AppKit returns `success == false` for both cancellation and print submission errors.
+- Approach: use the operation's cancelled job disposition to confirm cancellation and keep owner-loss settlement independent.
+- Evidence: programmatic dismissal of an AppKit print sheet returned `NSPrintCancelJob` on macOS 27.2.1. `GOWORK=off go test ./render/macos` drives both outcomes through the bridge and checks the Go commands.
+- Next time: drive the production `didRun` callback when testing outcome classification.
+- Status: active.
+
+## 2026-12-11 - macOS GPU clipboard types and window close
+- Scope: macOS GPU clipboard and URL services.
+- Trigger: the pasteboard can synthesize UTF-8 from RTF, and returning from the window loop bypasses the normal close request. The legacy `NSPasteboard.types` assertion also failed intermittently after a clear, with follow-up checks showing zero items.
+- Approach: use Pasteboard Manager flavor flags to require original plain text. Bind workers to the window context in `screens.runWindow`; cancel the active operation separately before resuming the draft check.
+- Evidence: the private pasteboard test covers RTF-only and EPS-only reads, plain-text writes with both headers, and an AppKit clear followed by an item count of zero and a failed read. The GPU view close test blocks a URL runner and checks cancellation and draft retention.
+- Next time: verify clears against the pasteboard item count and the subsequent read. Exercise the view's close handler while the service is still running.
+- Status: active.
+
+## 2026-12-11 - AppKit secure form input
+- Scope: AppKit password fields, action payloads, and form removal.
+- Trigger: A plaintext editor can expose the value, Swift string equality can skip byte-distinct edits, and Back can reuse the session behind a blank field.
+- Approach: Keep one native secure editor, compare UTF-8 bytes, and clear the mounted form's secure buffer on removal.
+- Evidence: `GOWORK=off go test ./render/macos/...` checks the focused field editor, exact action bytes, and a push and Back with a newer secure edit in flight.
+- Next time: Check the active editor's accessibility value and Copy and Cut validation, then inspect the next action after a form remount.
+- Status: active.
+
+## 2026-12-11 - AppKit selection and detail navigation
+- Scope: AppKit collection grids and ordinary detail and sheet lists.
+- Trigger: Back can revisit a destination after the content grid changes query. Ordinary detail and sheet tables display one highlighted row even when Go supplies several selected IDs.
+- Approach: keep grid selection with the grid session. Apply detail-route synchronization only to table rows and preserve Go's selection values for ordinary detail and sheet actions.
+- Evidence: `GOWORK=off go test ./render/macos -run TestRendererCompilesAndDecides` checks the outgoing selection after Back and on the first detail and sheet actions.
+- Next time: use overlapping row IDs across queries and assert the submitted action payload alongside the visible selection.
+
+## 2026-12-11 - AppKit list refresh and move menus
+
+- **Scope** — Mounted list selection and context-menu moves.
+- **Trigger** — Refresh can leave a detail open for another row or change a move item's neighbor.
+- **Approach** — Keep the pane's reconciled selection. At dispatch, match the move item's displayed instance and full payload against the mounted list.
+- **Evidence** — `GOWORK=off go test ./render/macos -run TestRendererCompilesAndDecides` covers both cases. See [AppKit verification](status.md#macos-native-renderer-appkit).
+- **Next time** — Refresh through the mounted renderer with a different detail open, and activate the original menu item after refreshing.
+- **Status** — Active.
+
+## 2026-12-11 - AppKit status-menu edits and shutdown
+- Scope: AppKit status-menu actions, Close and renderer stop.
+- Trigger: an unset toggle displays off, and a host can wait on shutdown from the main thread.
+- Approach: reconcile pending editable text against the last displayed or reported text. Let each switch, menu and picker report its own edits. Invalidate menu dispatch before queueing AppKit cleanup from a worker.
+- Evidence: `GOWORK=off go test ./render/macos -run 'TestRendererCompilesAndDecides/status'` checks action and leave payloads, clean Close, and worker shutdown with pending main-thread cleanup.
+- Next time: test both enabled and disabled empty controls at the wire boundary and hold the main thread during worker shutdown.
+- Status: active.
+
+## 2026-12-11 - AppKit file-drop admission and stop
+- Scope: AppKit drop callbacks and stream tickets.
+- Trigger: file providers can stall metadata lookups, and a transfer ticket can arrive after the renderer starts stopping.
+- Approach: require both negotiated operations, keep hover on pasteboard shape, validate on the worker, and track tickets on receipt before dispatching the reply to AppKit.
+- Evidence: `GOWORK=off go test ./render/macos/...` checks an omitted contract, a stalled lookup, application-modal admission, and ticket release before backend shutdown. See [AppKit verification](status.md#macos-native-renderer-appkit).
+- Next time: block the backend reply and the copy worker independently. Assert a single release per issued ticket and check that no result command reaches the stopped backend.
+
+## 2026-12-11 - AppKit discard with older runtimes
+- Scope: AppKit close and quit protocol compatibility.
+- Trigger: a dirty primary window stays open when an older runtime treats `discard-on-close` as a plain leave check.
+- Approach: use the runtime's explicit `recoverableCloseDiscard` hello reply flag to choose between `discard-on-close` and `discard`.
+- Evidence: `TestRendererCompilesAndDecides` checks primary close and quit with both legacy hello variants.
+- Next time: test older runtimes that accept the renderer capabilities as well as runtimes that require a downgrade.
+- Status: active.
+
+## 2026-12-11 - AppKit draft recovery after a quit error
+- Scope: AppKit multi-window close and local drafts.
+- Trigger: an earlier discard succeeds and a later draft clear fails during quit.
+- Approach: re-checkpoint all attempted discards before replying to AppKit. A clear can unlink the draft before directory sync reports an error.
+- Evidence: `TestAppKitSecondaryWindowsWithNativeUIRuntime` injects a second-clear error after unlink and checks both dirty editors, both stored drafts, the cancelled quit, and a successful retry.
+- Next time: inject the failure through the draft store so the fixture exercises the runtime's real discard and checkpoint paths.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

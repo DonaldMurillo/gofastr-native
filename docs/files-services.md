@@ -53,9 +53,12 @@ Attachment storage is separate from the Notes repository.
 ## Stream a file
 
 AppKit, Win32, Windows GPU, Linux GTK 4 and native Android advertise the `stream` operation under
-`files/v1`. Check `nativeui.RendererContract(ctx)` and
+`files/v1`. AppKit, Win32 and Windows GPU also advertise the `drop` operation
+alongside `stream` for single-file pane drops (`Screen.FileDropAction`). Check
+`nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
-for `nativeui.SupportAvailable` before offering a stream action.
+(or `nativeui.FileDropOperation`) for `nativeui.SupportAvailable` before offering
+a stream or drop action.
 
 Return a `StreamPick` from an action and register its ID in `Route.Files`.
 The application sets a positive `MaxBytes` for the private snapshot on disk.
@@ -110,6 +113,22 @@ byte limit before streaming it. The Linux renderer requires GTK 4.12 or
 later. It uses the portal-capable `GtkFileDialog` via `purego` and falls back
 to `GtkFileChooserNative` when the `GtkFileDialog` symbols are missing.
 Both choosers filter extensions in the dialog.
+
+On AppKit, a pane or app sheet whose screen sets `Screen.FileDropAction`
+accepts a single local file drop when the renderer and runtime have negotiated
+both `stream` and `drop` under `files/v1`. Drop admission requires the
+front pane and its current editor revision. It is blocked while busy or
+while an alert sheet or standalone application-modal window covers the pane.
+Drag hover checks only the pasteboard payload and pane eligibility. After
+a drop, the worker resolves Finder file references and checks for a regular
+file, rejecting directories, symlinks, Finder aliases, special files,
+disallowed extensions, and oversized files. The worker checks the opened
+file descriptor again before streaming. The owning window or sheet holds
+the cancellable copy sheet, and the live editor draft is preserved on
+success, cancellation, or rejection. Stopping the renderer disables drops,
+cancels an active copy, and releases outstanding stream tickets before
+backend shutdown.
+
 Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy
@@ -167,11 +186,12 @@ requests as unsupported.
 
 ## Import multiple files
 
-Win32, Windows GPU, and native Android advertise `FileMultiImportOperation`
-(`multi-import`) alongside `stream` under `files/v1`. Check the renderer
-contract for `FileMultiImportOperation` (`multi-import`) under `files/v1`
-before offering the action. Return a `MultiPick` and register its ID in
-`Route.Files`.
+Native Android, the generated AppKit host, Win32, and Windows GPU advertise `multi-import`
+alongside `stream` under `files/v1`. A custom AppKit stream host enables
+`multi-import` by passing a `finishMultiImport` callback to
+`GofastrMacFileStreams.init`. Check the renderer contract for
+`FileMultiImportOperation` (`multi-import`) under `files/v1` before offering
+the action. Return a `MultiPick` and register its ID in `Route.Files`.
 
 ```go
 return nativeui.Result{Files: &nativeui.FileRequest{
@@ -184,18 +204,19 @@ return nativeui.Result{Files: &nativeui.FileRequest{
 ```
 
 `MaxFiles` must be 1 through `files.MaxPickedFiles` (32). Both byte limits
-must be positive. The active Win32 window or sheet owns the Open and copy
-dialogs. Windows GPU opens the system picker from its window and shows the
-cancellable copy dialog in that window. The host keeps selected paths and
-rejects the whole selection if any file cannot be copied or the selection
-exceeds a limit. Cancel in either dialog discards all snapshots and keeps the
-editor's draft and focus.
+must be positive. The active AppKit or Win32 window or sheet owns the Open
+panel or dialog and its cancellable copy sheet or dialog. Windows GPU opens
+the system picker from its window and shows the cancellable copy dialog in
+that window. The host keeps selected paths and rejects the whole selection if
+any file cannot be copied or the selection exceeds a limit. Cancelling the
+picker or copy UI discards all snapshots and keeps the editor's draft and
+focus.
 
 The continuation receives `FileResult.Handles` in the order returned by
-the platform picker. Each handle is a private snapshot for the current process. The
-application owns every handle after successful settlement and must close
-each one. The runtime revokes the whole set if the continuation or its
-result fails, or if the owner disappears before settlement.
+the platform picker. Each handle is a private snapshot for the current
+process. The application owns every handle after successful settlement and
+must close each one. The runtime revokes the whole set if the continuation
+or its result fails, or if the owner disappears before settlement.
 
 On native Android, multi-file import uses `Intent.ACTION_OPEN_DOCUMENT` with
 `CATEGORY_OPENABLE` and `EXTRA_ALLOW_MULTIPLE`, deriving advisory
@@ -306,6 +327,39 @@ existing fallback. If a page fails to render, the detail view shows a
 message and retains the file actions.
 The decoder uses [Windows.Data.Pdf](https://learn.microsoft.com/en-us/uwp/api/windows.data.pdf.pdfdocument.loadfromstreamasync).
 
+### PDF previews on macOS
+
+AppKit advertises `pdf-preview/v1` and consumes the same `FilePreview.PDF`
+snapshot (`application/pdf`, 1 MiB or less, matching `FilePreview.File`
+filename, MIME type, and byte length, with a `%PDF-` signature). No device
+path or remote URL is opened.
+
+Inside the owned preview sheet (or detail pane), AppKit renders no PDF on
+display alone; choose **Preview PDF** to start rendering page 1. At most one
+PDF preview is active per renderer/window: activating **Preview PDF** on
+another viewer cancels any in-flight render and clears the prior viewer's
+decoded bytes and page bitmap first. AppKit parses the in-memory document
+with `PDFKit` and rasterizes one page at a time off the main thread into a
+static `NSImage` bitmap so untrusted PDFs never run JavaScript or expose
+interactive annotations or external links. Shared bounds (verified against
+`device/files.MaxBytes` and `render/internal/winhost`) admit up to 1 MiB,
+source page boxes up to 16,384 points per edge, a logical display target up
+to 768 points per edge, rendered bitmaps capped at 2,048 pixels per edge,
+and a 10-second per-page deadline. AppKit also enforces an AppKit-specific
+page-count cap (`maxPageCount = 1000`), which is not a shared Windows bound.
+`PDFKit` parsing and `drawPDFPage` can keep the worker busy past the
+10-second deadline. The deadline cancels the request and discards its late
+result. Each renderer's worker holds one running request and at most one
+waiting request. A newer request replaces the waiting payload, and a
+timeout or dismissal drops its waiting payload immediately. **Previous page**
+and **Next page** controls (disabled at page boundaries), a `Page N of M` label, and
+Left/Right Arrow or Page Up/Page Down keys (only when keyboard focus is
+inside the PDF viewer) navigate pages. Encrypted, password-locked, empty,
+zero-page, corrupt, or out-of-bounds PDFs show a clear unavailable message
+while retaining file metadata and actions. Closing the preview sheet or
+owning window cancels in-flight rendering, releases retained bytes and
+bitmaps, and restores the source screen's draft, selection, and focus.
+
 ### Print a PDF on Windows
 
 Win32 and Windows GPU advertise `print/v1` with the `pdf` operation when the
@@ -414,6 +468,34 @@ transfer without running the continuation. See
 document scanning, native PDF preview, and PDF OCR remain tracked in
 [#93](https://github.com/DonaldMurillo/gofastr-native/issues/93).
 
+### Print a PDF on macOS (AppKit)
+
+AppKit advertises `print/v1` with the `pdf` operation. It uses the same
+`nativeui.PrintRequest`, `Route.Services` continuation, non-committing explicit
+action rule, and 1 MiB / `application/pdf` / `%PDF-` snapshot contract as
+Windows.
+
+Before constructing or presenting print UI, the AppKit adapter validates the
+operation (`pdf`), exact `application/pdf` media type, canonical leaf filename
+(up to 200 UTF-8 bytes without path separators, control characters, traversal,
+or reserved names), strict base64 payload within 1 MiB, `%PDF-` signature, and
+in-memory `PDFDocument(data:)`. It refuses encrypted or locked documents,
+zero-page documents, documents with more than 64 pages, and pages wider or
+taller than 16,384 points with `EffectFailed` without echoing raw PDF bytes.
+
+For a valid document on the foreground owning window or app sheet, AppKit
+builds an `NSPrintOperation` from `PDFDocument` with the filename as
+`jobTitle`, fit pagination, and both print and progress panels enabled, and
+presents it modally as a sheet attached to that owner. A non-foreground owner
+settles as `EffectDenied`, concurrent print requests fail without disturbing
+the active operation, and loss of the owning window or sheet dismisses the
+print sheet and settles once as `EffectCancelled`. An unsuccessful callback
+settles as `EffectCancelled` when AppKit reports a cancelled job disposition.
+An unsuccessful callback with any other disposition settles as `EffectFailed`.
+Completion confirms handoff to macOS printing. Physical printer delivery remains
+unverified. Outcomes keep the mounted editor, live draft, text selection, and
+pane focus in place.
+
 ### Local text recognition on Windows
 
 The Win32 and Windows GPU renderers advertise `ocr/v1` with the `recognize`
@@ -495,7 +577,8 @@ add remote executable presentation or upload attachments to a server.
   type, and size below the note body. **More → Attachments** opens the full list.
   Opening a card shows its detail screen, export, and removal confirmation.
 - Text attachments show literal UTF-8 up to 16 KiB at a valid character boundary.
-  Windows GPU opens PDFs through **Preview PDF**. Export uses the original
+  AppKit renders bounded PDFs in owned preview sheets with `PDFKit`; Win32 and
+  Windows GPU open PDFs through **Preview PDF**. Export uses the original
   stored bytes for every file type.
 - Opening Attachments or a file card preserves unsaved note text. Forward
   navigation requires a durably stored draft and no pending/unknown save;

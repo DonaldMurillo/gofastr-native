@@ -30,6 +30,7 @@ struct MacFilePreview: Decodable {
     let caption: String?
     let previewTitle: String?
     let text: String?
+    let pdf: MacPDFDocument?
 
     var plainText: String? {
         guard let text, !text.isEmpty, text.utf8.count <= 16 * 1024,
@@ -135,7 +136,10 @@ final class MacMediaView: NSScrollView {
         override var isFlipped: Bool { true }
     }
     var onOpen: ((NSButton, String) -> Void)?
+    var pdfWorker = MacPDFWorker()
+    var pdfCoordinator = MacPDFCoordinator()
     private var targets: [NSButton: String] = [:]
+    private var pdfPreviews: [MacPDFPreviewView] = []
     private let cards = NSStackView()
 
     init() {
@@ -166,7 +170,11 @@ final class MacMediaView: NSScrollView {
 
     func contains(_ button: NSButton) -> Bool { targets[button] != nil }
 
+    func clear() { show(nil) }
+
     func show(_ screen: MacScreen?) {
+        for preview in pdfPreviews { preview.cancelAndClear() }
+        pdfPreviews.removeAll()
         targets.removeAll()
         for card in cards.arrangedSubviews { card.removeFromSuperview() }
         if let screen {
@@ -233,6 +241,10 @@ final class MacMediaView: NSScrollView {
                 scroll.borderType = .bezelBorder
                 scroll.heightAnchor.constraint(equalToConstant: 180).isActive = true
                 append(scroll)
+            } else if let pdf = preview.pdf {
+                let viewer = MacPDFPreviewView(pdf: pdf, matching: preview.file, worker: pdfWorker, coordinator: pdfCoordinator)
+                pdfPreviews.append(viewer)
+                append(viewer)
             } else if !imageShown {
                 let notice = preview.file.mediaType.hasPrefix("audio/")
                     ? "Audio playback is unavailable in this window."

@@ -17,7 +17,8 @@ func TestFileSettlementWiring(t *testing.T) {
                     // continuation. Release this admission with no payload.
                     return self.fileResult(.failed, id: id, session: session, column: column, values: values)
                 }`},
-		{"transfer blocks navigation from a clean screen", `private func leave(_ session: MacSession?, _ proceed: @escaping () -> Void, cancelled: @escaping () -> Void) {
+		{"transfer blocks navigation from a clean screen", `private func leave(_ session: MacSession?, _ proceed: @escaping () -> Void,
+                       cancelled: @escaping () -> Void, deferDiscard: (() -> Void)? = nil) {
         guard !busy else { return cancelled() }
         guard let top = session, top.dirty else { return proceed() }`},
 	} {
@@ -193,7 +194,7 @@ func checkFileWiring(in dir: URL) throws {
         }
         answer = callback
     }
-    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel, statusBarHost: FakeStatusBarHost())
     renderer.start(directory: dir.path, title: "Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     func toolbarAction(_ label: String) -> NSToolbarItem? {
@@ -293,7 +294,7 @@ func checkFileTransferBlocksNavigation(in dir: URL) {
     })
     var answer: MacFilePanel.Selection?
     let panel = MacFilePanel { _, _, callback in answer = callback }
-    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel, statusBarHost: FakeStatusBarHost())
     renderer.start(directory: dir.path, title: "Transfer fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer {

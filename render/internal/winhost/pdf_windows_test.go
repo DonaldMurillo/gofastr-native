@@ -5,7 +5,6 @@ import (
 	"errors"
 	"image/color"
 	"testing"
-	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
@@ -13,7 +12,7 @@ import (
 
 func TestWindowsPDFDecoder(t *testing.T) {
 	doc := &files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: fixtures.TwoPagePDF(1536, 768)}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), PDFRenderTimeout)
 	defer cancel()
 	for index, want := range []color.RGBA{{R: 255, A: 255}, {B: 255, A: 255}} {
 		bitmap, count, err := DecodePDF(ctx, doc, uint32(index))

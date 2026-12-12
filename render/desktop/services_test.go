@@ -20,12 +20,18 @@ import (
 func TestScreenServiceActions(t *testing.T) {
 	services := platformServices(nil)
 	windows := runtime.GOOS == "windows"
+	darwin := runtime.GOOS == "darwin"
 	if (services.ReadClipboard != nil) != windows || (services.WriteClipboard != nil) != windows ||
 		(services.ReadClipboardImage != nil) != windows || (services.WriteClipboardImage != nil) != windows ||
 		(services.OpenURL != nil) != windows || (services.KeepAwake != nil) != windows ||
 		(services.ReadDeviceInfo != nil) != windows || (services.ReadDeviceBattery != nil) != windows ||
-		(services.ReadDeviceLocale != nil) != windows {
+		(services.ReadDeviceLocale != nil) != windows ||
+		(services.ReadClipboardAsync != nil) != darwin || (services.WriteClipboardAsync != nil) != darwin ||
+		(services.OpenURLAsync != nil) != darwin {
 		t.Fatalf("unexpected platform services on %s", runtime.GOOS)
+	}
+	if !windows && (services.ShareText != nil || services.ShareFiles != nil || services.PrintPDF != nil || services.RecognizeText != nil) {
+		t.Fatalf("unexpected non-Windows platform services on %s", runtime.GOOS)
 	}
 
 	f := framefixture.NewServices(t)

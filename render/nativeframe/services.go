@@ -115,6 +115,22 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 }
 
+// runsAsync reports whether the handler uses the operation's context.
+func (services DesktopServices) runsAsync(request nativeui.ServiceRequest) bool {
+	switch {
+	case request.OpenURL != nil:
+		return services.OpenURLAsync != nil
+	case request.Clipboard != nil:
+		switch request.Clipboard.Operation {
+		case sharing.ClipboardRead:
+			return services.ReadClipboardAsync != nil
+		case "", sharing.ClipboardWrite:
+			return services.WriteClipboardAsync != nil
+		}
+	}
+	return false
+}
+
 func (services DesktopServices) perform(request nativeui.ServiceRequest, answer func(nativeui.ServiceResult)) {
 	services.performContext(context.Background(), request, answer)
 }
@@ -304,6 +320,7 @@ func (c *Controller) cancelService() {
 	if c.serviceCancel != nil {
 		c.serviceCancel()
 		c.serviceCancel = nil
+		c.serviceAsync = false
 	}
 	c.serviceOwner = nil
 }
@@ -321,6 +338,7 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	c.cancelService()
 	serviceCtx, cancel := context.WithCancel(context.Background())
 	c.serviceCancel = cancel
+	c.serviceAsync = c.services.runsAsync(service)
 	c.serviceOwner = s
 	c.filePending, c.servicePending = false, true
 	c.busy = true
