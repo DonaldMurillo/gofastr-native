@@ -396,7 +396,7 @@ enum ListSectionsReorderChecks {
         precondition(!alternatingList.hasMovableRows)
         precondition(alternatingList.rows.indices.allSatisfy { !alternatingList.canMoveRow(at: $0) })
 
-        var manySections: [[String: Any]] = [["id": "empty", "rows": []]]
+        var manySections: [[String: Any]] = [["id": "empty", "header": "Empty", "rows": []]]
         for (index, row) in alternating.enumerated() {
             manySections.append(["id": "section-\(index)", "header": "Section \(index)", "rows": [row]])
         }
