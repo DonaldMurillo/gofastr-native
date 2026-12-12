@@ -897,6 +897,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidAppear(animated)
         if transientAction { navigationController?.navigationBar.isUserInteractionEnabled = false }
         liveVisible = true
+        updateBack()
         startWatch()
         if screen.list == nil && screen.progress != nil && readFailed { refreshProgress() }
         else { startProgressWatch() }

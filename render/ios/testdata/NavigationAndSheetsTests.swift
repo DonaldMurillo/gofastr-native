@@ -110,7 +110,11 @@ final class NavigationAndSheetsTests: XCTestCase {
         }
     }
 
-    private func checkDraftLeaveAfterResume(pending: Bool, unknown: Bool) async throws {
+    func testResumeDuringAnimatedPopRestoresDraftLeaveControl() async throws {
+        try await checkDraftLeaveAfterResume(pending: false, unknown: false, duringPop: true)
+    }
+
+    private func checkDraftLeaveAfterResume(pending: Bool, unknown: Bool, duringPop: Bool = false) async throws {
         let root = #"{"version":1,"screen":{"route":"/","title":"Notes"}}"#
         let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
             render: { _, _ in root }, dispatch: { _, _, _ in preconditionFailure() },
@@ -156,12 +160,25 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertTrue(leave.isEnabled)
 
         let status = try XCTUnwrap(descendants(controller.view).first { $0.accessibilityIdentifier == "native.status" } as? UILabel)
+        if duringPop {
+            let ready = await withCheckedContinuation { continuation in
+                controller.prepareForNavigation { continuation.resume(returning: $0) }
+            }
+            XCTAssertTrue(ready)
+            let child = UIViewController()
+            navigation.pushViewController(child, animated: false)
+            try await waitUntil { child.viewIfLoaded?.window === window }
+            XCTAssertTrue(navigation.popViewController(animated: true) === child)
+            try await waitUntil { controller.viewIfLoaded?.window === window && navigation.transitionCoordinator != nil }
+        }
         renderer.suspend()
-        try await waitUntil { status.text == "Changed" }
+        try await waitUntil { status.text == "Changed" && !leave.isEnabled }
         XCTAssertTrue(controller.navigationBlocked)
         XCTAssertFalse(leave.isEnabled)
 
+        if duringPop { XCTAssertNotNil(navigation.transitionCoordinator) }
         renderer.resume()
+        if duringPop { try await waitUntil { navigation.transitionCoordinator == nil } }
         XCTAssertTrue(host.active)
         XCTAssertEqual(controller.navigationBlocked, pending || unknown)
         XCTAssertEqual(leave.isEnabled, !pending && !unknown)
