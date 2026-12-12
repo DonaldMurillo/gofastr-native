@@ -6,7 +6,121 @@ struct MobileOption: Decodable {
     let disabled: Bool?
 }
 
+struct MobileNumberRange: Decodable, Equatable {
+    let min: Double
+    let max: Double
+    let step: Double?
+
+    init(min: Double, max: Double, step: Double? = nil) {
+        self.min = min
+        self.max = max
+        self.step = step
+    }
+
+    // Go accepts a period as the decimal separator and validates the remaining syntax.
+    static func wireValue(_ text: String, locale: Locale) -> String {
+        guard let separator = locale.decimalSeparator, !separator.isEmpty, separator != "." else { return text }
+        let canonical = text.replacingOccurrences(of: separator, with: ".")
+        guard canonical.range(of: #"\A-?[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil else { return text }
+        return canonical
+    }
+
+    var allowsNegative: Bool { min < 0 }
+
+    var isIntegerOnly: Bool {
+        guard min.isFinite, max.isFinite else { return false }
+        if let step {
+            return step.isFinite && step > 0 &&
+                step.truncatingRemainder(dividingBy: 1) == 0 &&
+                min.truncatingRemainder(dividingBy: 1) == 0 &&
+                max.truncatingRemainder(dividingBy: 1) == 0
+        }
+        return min == max && min.truncatingRemainder(dividingBy: 1) == 0
+    }
+
+    var keyboardStyle: MobileNumberKeyboardStyle {
+        if allowsNegative { return .numbersAndPunctuation }
+        if isIntegerOnly { return .numberPad }
+        return .decimalPad
+    }
+}
+
+enum MobileNumberKeyboardStyle: Equatable {
+    case decimalPad
+    case numberPad
+    case numbersAndPunctuation
+}
+
+struct MobileSliderRange: Decodable, Equatable {
+    let min: Double
+    let max: Double
+    let step: Int
+
+    init(min: Double, max: Double, step: Int) {
+        self.min = min
+        self.max = max
+        self.step = step
+    }
+
+    var minInt: Int { min.isFinite ? Int(min.rounded()) : 0 }
+    var maxInt: Int { max.isFinite ? Int(max.rounded()) : 1 }
+    var effectiveStep: Int { Swift.max(1, step) }
+    var stepCount: Int {
+        guard maxInt > minInt else { return 0 }
+        return (maxInt - minInt) / effectiveStep
+    }
+
+    func snap(_ raw: Double) -> Int {
+        guard raw.isFinite, maxInt > minInt else { return minInt }
+        let clamped = Swift.min(Double(maxInt), Swift.max(Double(minInt), raw))
+        let index = Int(((clamped - Double(minInt)) / Double(effectiveStep)).rounded())
+        let boundedIndex = Swift.min(stepCount, Swift.max(0, index))
+        return minInt + boundedIndex * effectiveStep
+    }
+
+    func format(_ value: Int) -> String { String(value) }
+
+    func parse(_ text: String, fallback: Int? = nil) -> Int {
+        if let parsed = Int(text), String(parsed) == text,
+           parsed >= minInt, parsed <= maxInt,
+           (parsed - minInt) % effectiveStep == 0 {
+            return parsed
+        }
+        if let parsed = Double(text), parsed.isFinite {
+            return snap(parsed)
+        }
+        return snap(Double(fallback ?? minInt))
+    }
+
+    func incremented(from current: Int) -> Int {
+        Swift.min(maxInt, snap(Double(current)) + effectiveStep)
+    }
+
+    func decremented(from current: Int) -> Int {
+        Swift.max(minInt, snap(Double(current)) - effectiveStep)
+    }
+}
+
+struct MobileProgress: Decodable, Equatable {
+    let label: String
+    let value: Int32
+    let max: Int32
+    var clampedValue: Int32 { Swift.max(0, Swift.min(value, max)) }
+
+    var clampedFraction: Float {
+        max > 0 ? Float(clampedValue) / Float(max) : 0
+    }
+
+    var percentage: Int { Int((Double(clampedFraction) * 100.0).rounded()) }
+
+    var detailText: String { "\(clampedValue) of \(max) (\(percentage)%)" }
+
+    var accessibilityValueText: String { "\(percentage)%, \(clampedValue) of \(max)" }
+}
+
 struct MobileField: Decodable {
+    static let secureTextKind = "secure-text"
+
     let key: String
     let label: String
     let placeholder: String?
@@ -15,7 +129,13 @@ struct MobileField: Decodable {
     let style: String?
     let required: Bool?
     let disabled: Bool?
+    let readOnly: Bool?
     let options: [MobileOption]?
+    let number: MobileNumberRange?
+    let slider: MobileSliderRange?
+
+    var isSecureText: Bool { kind == Self.secureTextKind }
+    var isReadOnly: Bool { readOnly == true }
 }
 
 struct MobileRowAction: Decodable {
@@ -186,5 +306,170 @@ enum MobileFieldDate {
         let formatter = formatter(kind)
         guard let date = formatter.date(from: value), formatter.string(from: date) == value else { return nil }
         return date
+    }
+}
+
+struct MobileSecureFieldStore {
+    struct Entry: Equatable {
+        var value: String
+        var revision: Int
+        var masked: Bool
+    }
+
+    private var entries: [String: Entry] = [:]
+    private var secureKeys: Set<String> = []
+    private var editableKeys: Set<String> = []
+    private var nextRevision = 0
+
+    mutating func register(fields: [MobileField]) {
+        secureKeys = Set(fields.filter(\.isSecureText).map(\.key))
+        editableKeys = Set(fields.filter { $0.isSecureText && $0.disabled != true && $0.readOnly != true }.map(\.key))
+        entries = entries.filter { secureKeys.contains($0.key) }
+        for key in secureKeys {
+            if !editableKeys.contains(key) {
+                entries[key] = Entry(value: "", revision: 0, masked: true)
+            } else if entries[key] == nil {
+                entries[key] = Entry(value: "", revision: 0, masked: true)
+            }
+        }
+    }
+
+    func isSecure(_ key: String) -> Bool { secureKeys.contains(key) }
+
+    func value(for key: String) -> String {
+        guard editableKeys.contains(key) else { return "" }
+        return entries[key]?.value ?? ""
+    }
+
+    func isMasked(for key: String) -> Bool {
+        entries[key]?.masked ?? true
+    }
+
+    mutating func setValue(_ value: String, for key: String) {
+        guard editableKeys.contains(key) else { return }
+        var current = entries[key] ?? Entry(value: "", revision: 0, masked: true)
+        if !current.value.utf8.elementsEqual(value.utf8) {
+            nextRevision += 1
+            current.value = value
+            current.revision = nextRevision
+            entries[key] = current
+        }
+    }
+
+    @discardableResult
+    mutating func toggleMask(for key: String) -> Bool {
+        guard editableKeys.contains(key) else { return true }
+        var current = entries[key] ?? Entry(value: "", revision: 0, masked: true)
+        current.masked.toggle()
+        entries[key] = current
+        return current.masked
+    }
+
+    mutating func remaskAll() {
+        for key in secureKeys {
+            var current = entries[key] ?? Entry(value: "", revision: 0, masked: true)
+            current.masked = true
+            entries[key] = current
+        }
+    }
+
+    mutating func clearAll() {
+        for key in secureKeys {
+            nextRevision += 1
+            entries[key] = Entry(value: "", revision: nextRevision, masked: true)
+        }
+    }
+
+    func snapshotForAction() -> [String: Entry] {
+        var result: [String: Entry] = [:]
+        for key in secureKeys {
+            let entry = entries[key] ?? Entry(value: "", revision: 0, masked: true)
+            if editableKeys.contains(key) {
+                result[key] = entry
+            }
+        }
+        return result
+    }
+
+    func actionValues(merging ordinary: [String: String], snapshot: [String: Entry]) -> [String: String] {
+        var merged = stripSecure(from: ordinary)
+        for (key, entry) in snapshot where editableKeys.contains(key) {
+            merged[key] = entry.value
+        }
+        return merged
+    }
+
+    @discardableResult
+    mutating func clearAccepted(_ snapshot: [String: Entry]) -> Set<String> {
+        var cleared = Set<String>()
+        for (key, submitted) in snapshot {
+            if let current = entries[key], current.revision == submitted.revision,
+               current.value.utf8.elementsEqual(submitted.value.utf8) {
+                nextRevision += 1
+                entries[key] = Entry(value: "", revision: nextRevision, masked: true)
+                cleared.insert(key)
+            }
+        }
+        return cleared
+    }
+
+    func stripSecure(from values: [String: String]) -> [String: String] {
+        values.filter { !secureKeys.contains($0.key) }
+    }
+}
+
+struct MobileHelloNegotiation {
+    static let downgradableCapabilities: Set<String> = [
+        "lifecycle/v1",
+        "number-field/v1",
+        "secure-text-field/v1",
+        "slider/v1",
+        "progress/v1"
+    ]
+
+    private(set) var capabilities: [String: String]
+    private(set) var operations: [String: [String]]
+    private(set) var includeOperations = true
+
+    init(capabilities: [String: String], operations: [String: [String]]) {
+        self.capabilities = capabilities
+        self.operations = operations
+    }
+
+    func helloPayload() -> [String: Any] {
+        var hello: [String: Any] = [
+            "minimum": 1,
+            "maximum": 1,
+            "renderer": "uikit",
+            "capabilities": capabilities
+        ]
+        if includeOperations && !operations.isEmpty {
+            hello["operations"] = operations
+        }
+        return hello
+    }
+
+    mutating func downgradeForInvalidCommand() -> Bool {
+        guard includeOperations else { return false }
+        includeOperations = false
+        for capability in Self.downgradableCapabilities {
+            capabilities.removeValue(forKey: capability)
+            operations.removeValue(forKey: capability)
+        }
+        return true
+    }
+
+    mutating func downgradeForErrorMessage(_ message: String) -> Bool {
+        let prefix = "nativeui: invalid capability \""
+        let suffix = "\""
+        guard message.hasPrefix(prefix), message.hasSuffix(suffix) else { return false }
+        let start = message.index(message.startIndex, offsetBy: prefix.count)
+        let end = message.index(message.endIndex, offsetBy: -suffix.count)
+        guard start < end else { return false }
+        let capability = String(message[start..<end])
+        guard Self.downgradableCapabilities.contains(capability),
+              capabilities.removeValue(forKey: capability) != nil else { return false }
+        operations.removeValue(forKey: capability)
+        return true
     }
 }

@@ -12,11 +12,11 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
-  strict `number-field/v1` requirement. Win32 and Windows GPU advertise it.
+  strict `number-field/v1` requirement. UIKit, Win32 and Windows GPU advertise it.
   Negotiated renderers without that capability refuse these screens.
   Slider fields require `Slider *nativeui.SliderRange`. On the wire,
   `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
-  `slider/v1` requirement.
+  `slider/v1` requirement. UIKit, Win32 and Windows GPU advertise it.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
@@ -165,6 +165,11 @@ exact string, including trailing zeros and partial edits such as `-1.`. The
 action rejects a partial value. The person can correct it or, for an optional
 field, clear it.
 
+UIKit sends a complete decimal in the current locale with a period for Go
+validation and dispatch. A checkpoint or a non-committing action keeps the
+entered separator in the draft. For example, Preview submits `1.5` to the
+handler and reopening the draft restores `1,5` in a comma-decimal locale.
+
 Number fields are available in forms. Collection filters use the existing
 field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
@@ -205,8 +210,12 @@ text. `Required` rejects empty or whitespace-only input. Submission preserves
 the exact text, including leading and trailing spaces. A disabled field is
 unavailable, and a read-only field can take focus. Both refuse edits.
 
-Go adds the strict `secure-text-field/v1` requirement. Win32 and Windows GPU
-mask committed text, allow keyboard paste and block copy, cut and reveal.
+Go adds the strict `secure-text-field/v1` requirement. UIKit, Win32 and Windows GPU
+advertise it. Win32 and Windows GPU mask committed text, allow keyboard paste
+and block copy, cut and reveal; UIKit masks input by default with an optional
+Show/Hide toggle that re-masks on resign-active, background, or screen leave,
+disables autocorrection and smart punctuation, blocks copy and cut, and omits
+the value from accessibility properties.
 Windows GPU takes direct keyboard characters without opening an input-method
 composition session. Other renderers refuse the form. The accessibility
 element identifies the input as a password field and omits its value.
@@ -244,7 +253,9 @@ one step. Right and Up add one step. Home and End select Min and Max. Win32's
 Page Down and Page Up also move one step. Dragging snaps to the nearest step.
 UI Automation exposes the slider's name, bounds, value, and small change in
 the same units as the form. Disabled sliders expose their current value as
-read-only. Only the two Windows renderers advertise `slider/v1`. The legacy
+read-only. UIKit uses a stepped `UISlider` with a live value readout and
+VoiceOver `accessibilityIncrement`/`accessibilityDecrement` stepping by `step`.
+UIKit, Win32 and Windows GPU advertise `slider/v1`. The legacy
 WebView page and action endpoint return an unavailable response for a slider
 screen.
 

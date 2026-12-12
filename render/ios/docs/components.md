@@ -8,9 +8,34 @@ are embedded unchanged by `sources.go`; no production dependencies are added.
 ## Controls and list state
 
 `GofastrComponents.swift` contains binding-independent component DTOs, stable-ID
-selection state, strict local-route normalization, date/time formatting, and
-bounded navigation metadata. `GofastrFieldControl.swift` supplies `UISwitch`,
-`UIMenu` selection with disabled options, and native compact `UIDatePicker`s.
+selection state, strict local-route normalization, date/time formatting,
+numeric/slider range and progress helpers, volatile secure-field state, legacy
+`hello` capability downgrade logic, and bounded navigation metadata.
+`GofastrFieldControl.swift` supplies `UISwitch`, `UIMenu` selection with
+disabled options, and native compact `UIDatePicker`s.
+`GofastrFormControls.swift` supplies native UIKit controls for `number-field/v1`
+(`UITextField` with range-aware `decimalPad`, `numberPad`, or
+`numbersAndPunctuation` keyboard), `secure-text-field/v1` (masked `UITextField`
+with autocorrection/smart-punctuation disabled, copy/cut blocked, optional
+Show/Hide toggle, volatile-only memory excluded from drafts and checkpoints,
+automatic re-masking on resign-active, background, or leave, and nil
+accessibility value/hint), `slider/v1`
+(stepped `UISlider` with exact integer snapping, live value readout, VoiceOver
+increment/decrement by `step`, and disabled/busy/modal gating), and
+`progress/v1` (determinate `UIProgressView` for the shared zero-to-`Max` unit
+count, updated in place across refreshes while retaining unchanged navigation
+actions). Go requires a positive maximum. If reopening a live progress screen
+fails, UIKit retains the last snapshot and pauses automatic reads. Returning to
+the screen or foregrounding it allows another watch. A successful action
+refresh can also resume live reads.
+
+Numeric controls send Go a period for a complete localized decimal and
+retain the entered separator in checkpoints and non-committing drafts.
+
+Secure fields submit their exact UTF-8 bytes. An accepted action or an admitted
+commit with an unknown outcome clears and re-masks only the submitted revision.
+Edits made after submission and input rejected before admission stay available.
+Leaving or unmounting the screen clears all secure values.
 Date/time use a POSIX locale, Gregorian calendar, and fixed GMT formatter solely
 to encode calendar strings (`yyyy-MM-dd` / `HH:mm`), not timestamps, timezones,
 or notifications. Empty dates/times have explicit Set and optional Clear buttons;
@@ -110,10 +135,9 @@ Go route entry as `openURL`.
 such as `URL(string: "/notes")` are also supported by `openURL`. HTTP(S), file and other
 external-service schemes, userinfo, ports, fragments, nonlocal paths, traversal,
 encoded slashes/control characters, and malformed/bounded-out input return false.
-No bootstrap domain validator is required: a synchronous, read-only backend
-render preflight checks the registered route/current screen and supported required
-capabilities before acceptance. Only this infrequent URL admission can synchronously
-enter Go; typing/filter updates never do. New destinations then use `host.open`
+Synchronous, read-only backend render preflight checks the registered route and
+its current screen requirements against the capabilities accepted by `hello`.
+Only URL admission synchronously enters Go. New destinations then use `host.open`
 and the existing authoritative draft/leave policy. A retained route/semantic draft
 reuses its controller rather than opening a second editor for the same draft.
 
@@ -121,9 +145,10 @@ The Bool means **validated URL admitted**, not a promise that an asynchronous
 checkpoint, fresh Go open, or OS transition finished. Later failures are reported
 without retrying writes. Malformed, unregistered, unsupported, stopped, or currently
 blocked targets return false, rather than launching another app or faking a screen.
-One validated cold-start target is queued until host negotiation/tab restoration
-finish; another URL while that slot is occupied returns false. URL handling requires
-the versioned command backend; legacy render/dispatch applications return false.
+During cold start, the advertised capabilities allow one URL to queue. After
+negotiation and tab restoration, the renderer rechecks the route against the
+accepted capabilities before opening it. An occupied slot or a backend without
+versioned commands returns false.
 
 The renderer observes will-resign-active/did-enter-background to call `suspend()`,
 did-become-active to call `resume()`, and will-terminate for a best-effort checkpoint.
@@ -138,9 +163,12 @@ contract, and limits in [native reliability](reliability.md).
 
 ## Accessibility identifiers
 
-- `native.field.<key>`: actual text view/text field/switch/select/date/time input.
+- `native.field.<key>`: actual text view/text field/number field/secure field/slider/switch/select/date/time input.
+- `native.field.<key>.toggle`: Show/Hide visibility toggle for an editable secure text field (`Show <label>` / `Hide <label>`).
+- `native.field.<key>.value`: visual value readout beside a slider (excluded from VoiceOver duplication because the slider exposes `accessibilityValue`).
 - `native.field.<key>.error`: inline field validation label.
 - `native.field.<key>.set` / `.clear`: explicit date/time value controls.
+- `native.progress`: read-only progress indicator container carrying task label and status/percentage value.
 - `native.tab.<id>`: tab bar item.
 - `native.row.<row>`: stable record cell; `native.select.<row>`: selection checkbox.
 - `native.selection-mode`: Select/Done toolbar button.
@@ -163,8 +191,8 @@ simulator dylib compile/link catches Swift definite-
 initialization and UIKit API errors that `-typecheck` can miss. Run:
 
 ```sh
-go test ./cmd/gofastr-native ./render/ios
-go vet ./cmd/gofastr-native ./render/ios
+GOWORK=off go test ./cmd/gofastr-native ./render/ios ./nativeui
+GOWORK=off go vet ./...
 ```
 
 November 5 parent acceptance also built/bound/linked/installed/launched the app
@@ -174,7 +202,17 @@ tree because the empty message is a real cell; background/zero-row footer labels
 did not suffice. Public compose/share tab symbols now map to actual SF Symbols.
 See [measured acceptance and limits](../../../docs/design/mobile-components.md#verification).
 Actual native swipes, cold/warm URL delivery past the OS confirmation, VoiceOver,
-physical devices, IME, and rotation remain unverified. Native Android is deferred.
+physical devices, IME, and rotation remain unverified. For `number-field/v1`,
+`secure-text-field/v1`, `slider/v1`, and `progress/v1`, `form_controls_test.go`
+exercises Go-marshaled Gallery screens in executable Foundation Swift checks.
+It also checks byte-distinct secure edits, validation and unknown action
+settlement, and preflight rejection of a route that Go refuses after a
+capability downgrade. Mac Catalyst tests exercise the UIKit controller and
+host preflight, plus localized draft reopening and progress watch pausing
+against the Go runtime. The UIKit controls compile and link against the iOS
+Simulator SDK with optimization. Interactive iOS Simulator and physical device
+UI, VoiceOver, and hardware keyboard/IME checks are **NOT RUN**. Native Android
+is deferred.
 
 ### 2026-11-05 — component and restoration maintenance
 - Scope: UIKit components/navigation.

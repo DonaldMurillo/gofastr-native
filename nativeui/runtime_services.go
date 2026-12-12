@@ -246,7 +246,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	digest := sha256.Sum256(encoded)
 	fingerprint := "service-result:" + hex.EncodeToString(digest[:])
 	if previous := session.actions[command.RequestID]; previous != nil {
-		if previous.action != fingerprint || !maps.Equal(previous.values, command.Values) {
+		if !previous.matchesContinuation(command, fingerprint) {
 			reply.Error = commandFailure("conflict", "A service result identity cannot be reused for different input.")
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This service result is already running.")
@@ -302,7 +302,8 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("conflict", "The admitted service target cannot change.")
 		return reply
 	}
-	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
+	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
+		sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
 	definition, screen := pending.definition, session.screen
 	session.mu.Unlock()

@@ -12,6 +12,16 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- UIKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
+  `progress/v1` with native `UITextField` numeric and masked controls, stepped
+  `UISlider` controls with VoiceOver adjustment, and determinate indicators
+  with `UIProgressView`. Secure inputs preserve the entered UTF-8 bytes, stay
+  in volatile memory, remain excluded from drafts and checkpoints, and block
+  copy and cut. They re-mask on resign-active, background, or leave. Submitted
+  values clear on acceptance or an admitted unknown commit outcome, and all
+  secure values clear on unmount. Local URL preflight uses the capabilities
+  accepted by the Go runtime after any compatibility retries. See
+  [UIKit controls](render/ios/docs/components.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
