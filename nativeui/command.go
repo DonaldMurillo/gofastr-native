@@ -1,7 +1,10 @@
 package nativeui
 
 import (
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
@@ -9,34 +12,41 @@ import (
 // Command is a local renderer request. Connection and instance IDs are issued
 // by Runtime; caller revisions order buffer checkpoints, not repository writes.
 type Command struct {
-	Version         int                 `json:"version"`
-	Kind            string              `json:"kind"`
-	Connection      string              `json:"connection,omitempty"`
-	Instance        string              `json:"instance,omitempty"`
-	RequestID       string              `json:"requestId,omitempty"`
-	Route           string              `json:"route,omitempty"`
-	Action          string              `json:"action,omitempty"`
-	Values          map[string]string   `json:"values,omitempty"`
-	Revision        uint64              `json:"revision"`
-	Choice          string              `json:"choice,omitempty"`
-	Hello           *Hello              `json:"hello,omitempty"`
-	Receipt         *EffectReceipt      `json:"receipt,omitempty"`
-	PresentationID  string              `json:"presentationId,omitempty"`
-	Selected        []string            `json:"selected,omitempty"`
-	FileID          string              `json:"fileId,omitempty"`
-	FileResult      *FileResult         `json:"fileResult,omitempty"`
-	ServiceID       string              `json:"serviceId,omitempty"`
-	ServiceResult   *ServiceResult      `json:"serviceResult,omitempty"`
-	DataVersion     string              `json:"dataVersion,omitempty"`
-	Lifecycle       LifecycleState      `json:"lifecycle,omitempty"`
-	NetworkChange   *network.Result     `json:"networkChange,omitempty"`
-	BatteryChange   *deviceinfo.Battery `json:"batteryChange,omitempty"`
-	LocaleChange    *deviceinfo.Locale  `json:"localeChange,omitempty"`
-	ThermalChange   *deviceinfo.Thermal `json:"thermalChange,omitempty"`
-	EventGeneration uint64              `json:"eventGeneration,omitempty"`
+	Version                 int                         `json:"version"`
+	Kind                    string                      `json:"kind"`
+	Connection              string                      `json:"connection,omitempty"`
+	Instance                string                      `json:"instance,omitempty"`
+	RequestID               string                      `json:"requestId,omitempty"`
+	Route                   string                      `json:"route,omitempty"`
+	Action                  string                      `json:"action,omitempty"`
+	Values                  map[string]string           `json:"values,omitempty"`
+	Revision                uint64                      `json:"revision"`
+	Choice                  string                      `json:"choice,omitempty"`
+	Hello                   *Hello                      `json:"hello,omitempty"`
+	Receipt                 *EffectReceipt              `json:"receipt,omitempty"`
+	PresentationID          string                      `json:"presentationId,omitempty"`
+	Selected                []string                    `json:"selected,omitempty"`
+	FileID                  string                      `json:"fileId,omitempty"`
+	FileResult              *FileResult                 `json:"fileResult,omitempty"`
+	ServiceID               string                      `json:"serviceId,omitempty"`
+	ServiceResult           *ServiceResult              `json:"serviceResult,omitempty"`
+	DataVersion             string                      `json:"dataVersion,omitempty"`
+	Lifecycle               LifecycleState              `json:"lifecycle,omitempty"`
+	NetworkChange           *network.Result             `json:"networkChange,omitempty"`
+	BatteryChange           *deviceinfo.Battery         `json:"batteryChange,omitempty"`
+	LocaleChange            *deviceinfo.Locale          `json:"localeChange,omitempty"`
+	ThermalChange           *deviceinfo.Thermal         `json:"thermalChange,omitempty"`
+	AudioRouteChange        *audio.Route                `json:"audioRouteChange,omitempty"`
+	AudioInterruptionChange *audio.Interruption         `json:"audioInterruptionChange,omitempty"`
+	EventGeneration         uint64                      `json:"eventGeneration,omitempty"`
+	GeofenceEvent           *location.GeofenceEvent     `json:"geofenceEvent,omitempty"`
+	MediaControl            *mediacontrols.ControlEvent `json:"mediaControl,omitempty"`
+	MediaUpdateID           string                      `json:"mediaUpdateId,omitempty"`
 
 	Acceleration    *motion.Acceleration    `json:"acceleration,omitempty"`
 	AngularVelocity *motion.AngularVelocity `json:"angularVelocity,omitempty"`
+	Heading         *motion.Heading         `json:"heading,omitempty"`
+	Pressure        *motion.Pressure        `json:"pressure,omitempty"`
 
 	// DraftNumbers carries entered text for writable number fields whose Values
 	// entries were normalized for submission. Hello replies advertise support.
@@ -98,7 +108,26 @@ type Reply struct {
 	// Older runtimes can echo operation names without implementing them.
 	ThermalEvents bool          `json:"thermalEvents,omitempty"`
 	ThermalWatch  *ThermalWatch `json:"thermalWatch,omitempty"`
-	MotionWatch   *MotionWatch  `json:"motionWatch,omitempty"`
+	// AudioEvents confirms the app runtime implements audio observation commands.
+	// Older runtimes can echo operation names without implementing them.
+	AudioEvents            bool                    `json:"audioEvents,omitempty"`
+	AudioRouteWatch        *AudioRouteWatch        `json:"audioRouteWatch,omitempty"`
+	AudioInterruptionWatch *AudioInterruptionWatch `json:"audioInterruptionWatch,omitempty"`
+	// GeofenceEvents confirms the app runtime implements geofence event commands.
+	// Older runtimes can echo operation names without implementing them.
+	GeofenceEvents bool           `json:"geofenceEvents,omitempty"`
+	GeofenceWatch  *GeofenceWatch `json:"geofenceWatch,omitempty"`
+	// MediaControlEvents confirms the app runtime implements media-control event commands.
+	// Older runtimes can echo operation names without implementing them.
+	MediaControlEvents   bool                 `json:"mediaControlEvents,omitempty"`
+	MediaControlsUpdates bool                 `json:"mediaControlsUpdates,omitempty"`
+	MediaControlsUpdate  *mediaControlsUpdate `json:"mediaControlsUpdate,omitempty"`
+	MediaControlsWatch   *MediaControlsWatch  `json:"mediaControlsWatch,omitempty"`
+	MotionWatch          *MotionWatch         `json:"motionWatch,omitempty"`
+
+	// RecoverableCloseDiscard confirms that leave(discard-on-close) retains
+	// the restored editor baseline for a recovery checkpoint.
+	RecoverableCloseDiscard bool `json:"recoverableCloseDiscard,omitempty"`
 }
 
 // NetworkWatch tells the renderer whether Go wants a foreground observation.
@@ -120,10 +149,30 @@ type LocaleWatch NetworkWatch
 // observation. The generation fences callbacks from a stopped observer.
 type ThermalWatch NetworkWatch
 
+// AudioRouteWatch tells the renderer whether Go wants a foreground audio
+// output route observation. The generation fences callbacks from a stopped
+// observer.
+type AudioRouteWatch NetworkWatch
+
+// AudioInterruptionWatch tells the renderer whether Go wants a foreground
+// audio focus interruption observation. The generation fences callbacks from a
+// stopped observer.
+type AudioInterruptionWatch NetworkWatch
+
+// GeofenceWatch tells the renderer whether Go wants geofence transition
+// deliveries. The generation fences deliveries from a stopped observer.
+type GeofenceWatch NetworkWatch
+
+// MediaControlsWatch tells the renderer whether Go wants remote media control
+// commands. The generation fences callbacks from a stopped observer.
+type MediaControlsWatch NetworkWatch
+
 // MotionWatch carries the demand cursor and the lease for each active sensor.
 // A zero lease means no listener is needed for that sensor.
 type MotionWatch struct {
 	Generation    uint64 `json:"generation"`
 	Accelerometer uint64 `json:"accelerometer"`
 	Gyroscope     uint64 `json:"gyroscope"`
+	Compass       uint64 `json:"compass"`
+	Barometer     uint64 `json:"barometer"`
 }

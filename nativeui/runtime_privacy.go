@@ -70,7 +70,8 @@ func (export *revokedExport) settle(command Command, reply Reply) Reply {
 		outcome := command.FileResult
 		if command.FileID != export.fileID || command.RequestID == "" || len(command.RequestID) > 128 ||
 			len(command.Values) != 0 || len(command.DraftNumbers) != 0 ||
-			outcome == nil || outcome.File != nil || outcome.Handle != nil || outcome.Handles != nil {
+			outcome == nil || outcome.File != nil || outcome.Handle != nil || outcome.Handles != nil ||
+			outcome.Bookmark != nil || outcome.Bookmarks != nil || outcome.GrantStatus != "" {
 			reply.Error = commandFailure("invalid_request", "A status-only result for this export is required.")
 			return reply
 		}

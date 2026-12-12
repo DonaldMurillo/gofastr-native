@@ -72,6 +72,48 @@ func TestMultiFileImportBridgeEnforcesSelectionLimit(t *testing.T) {
 	}
 }
 
+func TestMultiFileImportBridgeRejectsUnfinishedFile(t *testing.T) {
+	id, dir := t.Name(), t.TempDir()
+	task := ClaimMultiImport(id, 2, 8, 16, func(string, string) error { return nil })
+	defer Release(id)
+	if err := BeginImport(id, dir, "a.txt", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteImport(id, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishImport(id); err != nil {
+		t.Fatal(err)
+	}
+	firstScratch := task.multi.finished[0].blob.file
+
+	if err := BeginImport(id, dir, "b.txt", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteImport(id, []byte("part")); err != nil {
+		t.Fatal(err)
+	}
+	openScratch := task.imported.blob.file
+
+	if err := FinishMultiImport(id); err == nil {
+		t.Fatal("FinishMultiImport succeeded while a file was still open")
+	}
+	if handles := task.BorrowMultiImport(); handles != nil {
+		t.Fatalf("unfinished multi-import published %d handles", len(handles))
+	}
+
+	Release(id)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("scratch files survived release: %v, %v", entries, err)
+	}
+	if _, err := firstScratch.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("finished scratch descriptor survived release: %v", err)
+	}
+	if _, err := openScratch.ReadAt(make([]byte, 1), 0); !errors.Is(err, os.ErrClosed) || task.imported != nil {
+		t.Fatalf("open scratch descriptor survived release: %v", err)
+	}
+}
+
 func TestStreamExportCancelUnblocksRead(t *testing.T) {
 	id := t.Name()
 	reader, writer := io.Pipe()

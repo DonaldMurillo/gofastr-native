@@ -24,8 +24,16 @@ import (
 const playBillingCompileSDK = 35 // androidx.core:core:1.15.0 AAR metadata
 
 type playBillingConfig struct {
-	LicenseKey string   `json:"licenseKey"`
-	Products   []string `json:"nonConsumables"`
+	LicenseKey    string   `json:"licenseKey"`
+	Products      []string `json:"nonConsumables,omitempty"`
+	Subscriptions []string `json:"subscriptions,omitempty"`
+}
+
+func (c playBillingConfig) CatalogIDs() []string {
+	ids := make([]string, 0, len(c.Products)+len(c.Subscriptions))
+	ids = append(ids, c.Products...)
+	ids = append(ids, c.Subscriptions...)
+	return ids
 }
 
 var playProductID = regexp.MustCompile(`^[a-z0-9][a-z0-9._]{0,99}$`)
@@ -54,13 +62,14 @@ func readPlayBillingConfig(file string) (playBillingConfig, error) {
 		return config, errors.New("licenseKey must be a 2048-bit RSA Google Play licensing public key")
 	}
 	config.LicenseKey = base64.StdEncoding.EncodeToString(der)
-	if len(config.Products) == 0 || len(config.Products) > iap.MaxProductIDs {
-		return config, fmt.Errorf("nonConsumables must contain 1 to %d Play product IDs", iap.MaxProductIDs)
+	all := config.CatalogIDs()
+	if len(all) == 0 || len(all) > iap.MaxProductIDs {
+		return config, fmt.Errorf("nonConsumables and subscriptions must contain 1 to %d Play product IDs", iap.MaxProductIDs)
 	}
-	seen := make(map[string]bool, len(config.Products))
-	for _, id := range config.Products {
+	seen := make(map[string]bool, len(all))
+	for _, id := range all {
 		if !playProductID.MatchString(id) || seen[id] {
-			return config, errors.New("nonConsumables contains an invalid or duplicate Play product ID")
+			return config, errors.New("Play Billing catalog contains an invalid or duplicate Play product ID")
 		}
 		seen[id] = true
 	}

@@ -53,6 +53,13 @@ The GPU renderer lists its compiled component adapters in `hello.components`.
 The runtime advertises their capabilities when the app registered the
 corresponding component libraries.
 
+A successful `hello` reply with `recoverableCloseDiscard: true` advertises
+`leave` with the `discard-on-close` choice. This clears the stored draft
+and retains the restored editor's original baseline for a recovery
+`checkpoint` if closing is cancelled. Use `discard` when the reply omits
+the flag or sets it to false. The renderer's `secondary-windows/v1`
+capability is negotiated independently.
+
 The same route can have distinct instances. Reusing a request ID with different
 input is rejected. Stale revisions and foreign connection/instance IDs are
 rejected. A newer editor on the same window connection takes ownership of its

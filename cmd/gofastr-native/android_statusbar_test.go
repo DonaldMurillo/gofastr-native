@@ -120,6 +120,7 @@ func TestAndroidStatusBarActivityAdmission(t *testing.T) {
 		"Activity.java": `package android.app;
 public class Activity {
     public int pauses, destroys, topResumedChanges;
+    public boolean isFinishing() { return false; }
     protected void onPause() { pauses++; }
     protected void onDestroy() { destroys++; }
     public void onTopResumedActivityChanged(boolean topResumed) { topResumedChanges++; }
@@ -173,12 +174,21 @@ public class StatusBarActivityChecks extends Activity {
         void invalidate() {}
     }
     final class Events {
+        void audioVisibility(boolean visible) {}
         void motionVisibility(boolean visible) {}
         void close() {}
     }
     final class Orientation {
         String run(String operation, long lease) { return "cancelled"; }
         void release() {}
+    }
+    final class MainHandler {
+        void removeCallbacks(Runnable r) {}
+    }
+    final MainHandler main = new MainHandler();
+    final Runnable geofenceMaintenance = () -> {};
+    final class PdfPreviewCoordinator {
+        void closeActive() {}
     }
     final class Services {
         final StatusBarActivityChecks host = StatusBarActivityChecks.this;
@@ -207,6 +217,7 @@ public class StatusBarActivityChecks extends Activity {
     private final Orientation orientation = new Orientation();
     private final Window window = new Window();
     private final StatusBar statusBar = new StatusBar(window, () -> false);
+    private final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
 
     void stopWatch() {}
     void checkpoint(Frame frame, Object done) {}

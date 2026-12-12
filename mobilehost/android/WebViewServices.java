@@ -367,8 +367,7 @@ public final class WebViewServices {
     private boolean available(String operation) {
         try {
             if (CONTACT_PHONE.equals(operation)) return Contacts.supportsSinglePhone(host);
-            if (CLIPBOARD_READ.equals(operation)) return new ClipboardAccess(host).operations().contains("read");
-            if (CLIPBOARD_WRITE.equals(operation)) return new ClipboardAccess(host).operations().contains("write");
+            if (CLIPBOARD_READ.equals(operation) || CLIPBOARD_WRITE.equals(operation)) return new ClipboardText(host).manager != null;
             if (SHARE_TEXT.equals(operation)) return shareTextAvailable(host);
             if (OPEN_URL.equals(operation)) return host.getPackageManager() != null;
             if (BROWSER_OPEN.equals(operation)) return Browser.available(host);
@@ -397,7 +396,7 @@ public final class WebViewServices {
                 startBrowser(page, pending);
                 return;
             } else if (CLIPBOARD_READ.equals(pending.operation)) {
-                result = new ClipboardAccess(host).perform(pending.payload, pending.clipboardOwner);
+                result = new ClipboardText(host).perform(pending.payload, pending.clipboardOwner);
             } else if (CLIPBOARD_WRITE.equals(pending.operation)) {
                 result = performClipboardWrite(pending.payload);
             } else if (OPEN_URL.equals(pending.operation)) {
@@ -428,7 +427,7 @@ public final class WebViewServices {
         if (!validBoundedText(text, MAX_TEXT_BYTES)) {
             return JSON.object("status", "failed", "message", "Clipboard text is invalid or exceeds 64 KiB.");
         }
-        return new ClipboardAccess(host).perform(request, null);
+        return new ClipboardText(host).perform(request, null);
     }
 
     private JSONObject performOpenURL(JSONObject request) {

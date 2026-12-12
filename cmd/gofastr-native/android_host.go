@@ -210,7 +210,9 @@ func (a app) AndroidExtensionPermissions() []string {
 		"android.permission.INTERNET":             true, "android.permission.POST_NOTIFICATIONS": true,
 		"android.permission.RECEIVE_BOOT_COMPLETED": true, "android.permission.RECORD_AUDIO": a.MicrophoneUsage != "",
 		"android.permission.USE_BIOMETRIC": a.SecureStorage && a.BiometricUsage != "", "android.permission.ACCESS_NETWORK_STATE": a.NetworkStatus || len(a.AndroidBackgroundJobs) > 0,
-		"android.permission.CAMERA": a.ARCoreAAR != "", "android.permission.BLUETOOTH_SCAN": a.BluetoothLE}
+		"android.permission.CAMERA": a.ARCoreAAR != "", "android.permission.BLUETOOTH_SCAN": a.BluetoothLE, "android.permission.NFC": a.AndroidNFC, "android.permission.BLUETOOTH_CONNECT": a.BluetoothLE,
+		"android.permission.FOREGROUND_SERVICE":                a.AndroidBackgroundAudio,
+		"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK": a.AndroidBackgroundAudio}
 	var permissions []string
 	for _, definition := range a.Extensions {
 		if definition.manifest.Android == nil {

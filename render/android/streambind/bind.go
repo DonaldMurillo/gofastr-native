@@ -20,7 +20,8 @@ func WriteImport(id string, data []byte, count int) error {
 	return filebridge.WriteImport(id, data[:count])
 }
 
-func FinishImport(id string) error { return filebridge.FinishImport(id) }
+func FinishImport(id string) error      { return filebridge.FinishImport(id) }
+func FinishMultiImport(id string) error { return filebridge.FinishMultiImport(id) }
 func ReadExport(id string, data []byte) (int, error) {
 	return filebridge.ReadExport(id, data)
 }

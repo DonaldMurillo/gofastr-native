@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             writeImport: { id, data in try checkFileBridge { MacfilebindWriteImport(id, data, $0) } },
             finishImport: { id in try checkFileBridge { MacfilebindFinishImport(id, $0) } },
+            finishMultiImport: { id in try checkFileBridge { MacfilebindFinishMultiImport(id, $0) } },
             readExport: { id in
                 var error: NSError?
                 let data = MacfilebindReadExport(id, &error)

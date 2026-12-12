@@ -17,7 +17,6 @@ import android.widget.*;
 import org.json.*;
 import java.io.*;
 import java.util.*;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** One foreground device operation, settled once through the Go-owned task ID. */
@@ -26,15 +25,22 @@ public final class Services {
     private final SecureStorage secureStorage;
     private final DeviceLocation location;
     private final BluetoothLE bluetoothLE;
+    private final NfcReader nfc;
     private final CalendarEvents calendar;
     private final Speech speech;
     private final Browser browser;
     private final OAuthLogin oauth;
+    private final Passkeys passkeys;
     private final IAP iap;
     private final Contacts contacts;
     private final ClipboardAccess clipboard;
+    final MediaControls mediaControls;
+    private final PhotoLibrary photoLibrary;
+    private final DocumentBookmarks bookmarks;
     private final StreamFiles.Bridge fileBridge;
+    private final MultiImport multiImport;
     private final DocumentScan documentScan;
+    private final PdfPrint pdfPrint;
     private StreamFiles stream;
     private AlertDialog streamDialog;
     private String streamId;
@@ -53,17 +59,34 @@ public final class Services {
     private long recordingStarted;
     private int maximumDuration,maximumBytes;
     private boolean recordingFinishing,disposed,foreground;
+    private AppEventRelay.GeofenceRelay geofenceRelay;
     final WindowBrightness brightness = new WindowBrightness();
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
-    private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
+    private static final int AR_ACTIVITY=408, MULTI_PICK=409;
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.multiImport=new MultiImport(fileBridge,new MultiImport.Host(){
+        @Override public void launchPicker(Intent intent){activityCode=MULTI_PICK;host.startActivityForResult(intent,MULTI_PICK);}
+        @Override public boolean canCopyFor(Object owner){return host.ownsForegroundFileTask(owner);}
+        @Override public Runnable showProgress(String title,Runnable onCancel){ProgressBar progress=new ProgressBar(host);progress.setIndeterminate(true);AlertDialog dialog=new AlertDialog.Builder(host).setTitle(title).setView(progress).setCancelable(true).setNegativeButton("Cancel",(d,which)->onCancel.run()).setOnCancelListener(d->onCancel.run()).show();return dialog::dismiss;}
+        @Override public ContentResolver contentResolver(){return host.getContentResolver();}
+        @Override public String cacheDirectory(){return host.getCacheDir().getAbsolutePath();}
+        @Override public void runOnWorker(Runnable task){host.workers.execute(task);}
+        @Override public void runOnMain(Runnable task){host.main.post(task);}
+    });this.documentScan=new DocumentScan(host,fileBridge,state);this.pdfPrint=new PdfPrint(host);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.nfc=new NfcReader(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.passkeys=new Passkeys(host,host.main::post,host.passkeyRPIDs());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers,host.contactsProviderEnabled());this.clipboard=new ClipboardAccess(host,host.workers,host.main::post);this.photoLibrary=new PhotoLibrary(host,host.workers);this.bookmarks=new DocumentBookmarks(host,fileBridge,host.workers);this.mediaControls=new MediaControls(host,host::backgroundAudioEnabled);TransferProvider.clean(host);PdfPrint.cleanTempFiles(host.getCacheDir());}
+    void setGeofenceRelay(AppEventRelay.GeofenceRelay relay) { this.geofenceRelay = relay; }
     boolean supportsFileStreams() { return fileBridge != null; }
+    boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
+    void cancelContacts() { contacts.cancel(); }
+    boolean supportsDocumentBookmarks() { return fileBridge != null && DocumentBookmarks.available(host); }
+    void fileSettled(String id) { multiImport.settled(id); }
+    void cancelPrint() { pdfPrint.cancel(); }
     boolean supportsOAuth() { return oauth.available(host); }
+    boolean supportsPasskeys() { return passkeys.available(); }
     boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
     void cancelOAuth() { oauth.cancel(); }
+    void cancelPasskeys() { passkeys.cancel(); }
     List<String> iapOperations() { return iap == null ? Collections.emptyList() : iap.operations(); }
     List<String> clipboardOperations() { return clipboard.operations(); }
     public boolean busy(){return result!=null;}
@@ -74,7 +97,17 @@ public final class Services {
             extensionAction.close();
             extensionAction = null;
         }
-        if(fileTask){JSONObject file=outcome.optJSONObject("file");outcome=JSON.object("status",outcome.optString("status","failed"));if(file!=null)GofastrActivity.put(outcome,"file",file);}
+        if(fileTask){
+            JSONObject file=outcome.optJSONObject("file");
+            JSONObject bookmark=outcome.optJSONObject("bookmark");
+            JSONArray bookmarkList=outcome.optJSONArray("bookmarks");
+            String grantStatus=outcome.optString("grantStatus","");
+            outcome=JSON.object("status",outcome.optString("status","failed"));
+            if(file!=null)GofastrActivity.put(outcome,"file",file);
+            if(bookmark!=null)GofastrActivity.put(outcome,"bookmark",bookmark);
+            if(bookmarkList!=null)GofastrActivity.put(outcome,"bookmarks",bookmarkList);
+            if(!grantStatus.isEmpty())GofastrActivity.put(outcome,"grantStatus",grantStatus);
+        }
         Consumer<JSONObject> callback=result;result=null;activeExtension=null;picked=null;arActivity=null;permissionGranted=null;activityCode=0;
         stream=null;
         if(streamDialog!=null){streamDialog.dismiss();streamDialog=null;}
@@ -108,10 +141,21 @@ public final class Services {
         host.workers.execute(()->{try{JSONObject value=operation.get();host.main.post(()->finish(value));}catch(Exception e){host.main.post(()->failed(e));}});
     }
     interface ThrowingSupplier {JSONObject get() throws Exception;}
+    public void files(String id,JSONObject request,Consumer<JSONObject> callback) {
+        files(id,request,false,null,callback);
+    }
     public void files(String id,JSONObject request,boolean admittedAction,Object owner,Consumer<JSONObject> callback) {
         if(!begin(callback))return;
         fileTask=true;
         try {
+            if (DocumentBookmarks.handles(request)) {
+                bookmarks.perform(id, request, admittedAction && foreground, owner, taskCallback(this::finish));
+                return;
+            }
+            if (request.has("multiPick")) {
+                multiImport.start(id, request.optJSONObject("multiPick"), admittedAction && foreground, owner, taskCallback(this::finish));
+                return;
+            }
             JSONObject scan = request.optJSONObject("documentScan");
             if (scan != null) {
                 documentScan.start(id, scan.optLong("maxPages", -1), scan.optLong("maxBytes", -1), admittedAction, owner,
@@ -218,13 +262,17 @@ public final class Services {
         finish(brightness.perform(request, host.getWindow(), generation));
     }
     public void run(JSONObject request,Consumer<JSONObject> callback) {
-        run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, callback);
+        run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, -1, callback);
     }
-    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,Consumer<JSONObject> callback) {
+    void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,ClipboardAccess.Owner clipboardOwner,long orientationLease,long actionGeneration,Consumer<JSONObject> callback) {
+        if (request.has("bluetoothLE") && (!admittedAction || !foreground)) {
+            callback.accept(BluetoothLE.cancelled());
+            return;
+        }
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
-            else if(request.has("clipboard")) finish(clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner));
+            else if(request.has("clipboard")) clipboard.perform(request.getJSONObject("clipboard"),clipboardOwner,taskCallback(this::finish));
             else if(request.has("openURL")) openURL(request.getJSONObject("openURL").optString("url"));
             else if(request.has("handoff")) finish(SystemHandoff.open(host, request.optJSONObject("handoff"), foreground && !disposed));
             else if(request.has("appSettings")) finish(AppSettings.perform(host, request.getJSONObject("appSettings"), admittedAction && foreground));
@@ -237,6 +285,11 @@ public final class Services {
                 JSONObject authentication=request.optJSONObject("authentication");
                 if(authentication==null) finish(outcome("failed", "The sign-in request is invalid."));
                 else oauth.open(authentication, admittedAction && foreground, taskCallback(this::finish));
+            }
+            else if(request.has("passkey")) {
+                JSONObject passkey=request.optJSONObject("passkey");
+                if(passkey==null) finish(outcome("failed", "The passkey request is invalid."));
+                else passkeys.run(passkey, admittedAction && foreground, owner, taskCallback(this::finish));
             }
             else if(request.has("storeReview")) {
                 finish(StoreReview.request(host, request.optJSONObject("storeReview"), admittedAction && foreground));
@@ -256,9 +309,11 @@ public final class Services {
                 String status = host.requestOrientation(request.getJSONObject("orientation").optString("operation"), orientationLease);
                 finish(outcome(status, "completed".equals(status) ? "App orientation request accepted." : ""));
             }
+            else if(request.has("print")) pdfPrint.start(request.optJSONObject("print"), admittedAction, owner, taskCallback(this::finish));
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
             else if(request.has("audio")) record(request.getJSONObject("audio"));
+            else if(request.has("mediaControls")) mediaControls.perform(request.optJSONObject("mediaControls"), admittedAction && foreground, taskCallback(this::finish));
             else if(request.has("speech")) speech(request.getJSONObject("speech"));
             else if(request.has("network")) {
                 if(!host.networkStatusEnabled()){finish(outcome("unsupported","Network status is disabled."));return;}
@@ -271,9 +326,15 @@ public final class Services {
             }
             else if(request.has("location")) {
                 if(!host.locationEnabled()){finish(outcome("unsupported","Location is disabled."));return;}
-                location.perform(request.getJSONObject("location"),this::finish);
+                JSONObject loc = request.getJSONObject("location");
+                if(Geofences.isGeofenceOperation(loc)) {
+                    finish(Geofences.perform(host, loc, host.geofencesEnabled(), admittedAction && foreground));
+                } else {
+                    location.perform(loc,this::finish);
+                }
             }
             else if(request.has("bluetoothLE")) bluetoothLE.perform(request.getJSONObject("bluetoothLE"),owner,taskCallback(this::finish));
+            else if(request.has("nfc")) nfc.perform(request.getJSONObject("nfc"),admittedAction,owner,taskCallback(this::finish));
             else if(request.has("secureStorage")) {
                 if(!host.secureStorageEnabled()){finish(outcome("unsupported","Secure storage is disabled."));return;}
                 JSONObject secure=request.getJSONObject("secureStorage");
@@ -301,9 +362,14 @@ public final class Services {
             else if(request.has("iap")) {
                 JSONObject operation=request.getJSONObject("iap");
                 if(!iapOperations().contains(operation.optString("operation"))){finish(outcome("unsupported","This purchase operation is unavailable."));return;}
-                iap.perform(operation,taskCallback(this::finish));
+                iap.perform(operation, host.foregroundAction(owner, actionGeneration), taskCallback(this::finish));
             }
-            else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),taskCallback(this::finish));
+            else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),admittedAction && foreground,owner,taskCallback(this::finish));
+            else if(request.has("savePhoto")) {
+                JSONObject savePhoto = request.optJSONObject("savePhoto");
+                if (savePhoto == null) finish(outcome("failed", "The photo save request is invalid."));
+                else photoLibrary.save(savePhoto, admittedAction && foreground, taskCallback(this::finish));
+            }
             else if(request.has("extension")) {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
                 Extensions.Factory factory=Extensions.get(name);
@@ -449,10 +515,10 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || documentScan.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
-    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;bluetoothLE.pause();documentScan.pause();Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.onPause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.onStop();}
+    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || nfc.cancel() || bookmarks.cancel() || pdfPrint.cancel() || documentScan.cancel() || contacts.cancel())return true;if(multiImport.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    void resume(){foreground=true;if(geofenceRelay!=null)geofenceRelay.foreground(true);bluetoothLE.resume();documentScan.resume();pdfPrint.resume();multiImport.resume();contacts.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
+    void pause(){foreground=false;if(geofenceRelay!=null)geofenceRelay.foreground(false);bluetoothLE.pause();nfc.pause();bookmarks.pause();documentScan.pause();pdfPrint.pause();multiImport.pause();mediaControls.pause();contacts.pause();Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.onPause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();bluetoothLE.closeSessions();browser.stopped();mediaControls.stopped();contacts.stopped();Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.onStop();}
     void foregroundScreenLost() {
         Extensions.ForegroundAction action = extensionAction;
         extensionAction = null;
@@ -463,15 +529,24 @@ public final class Services {
     void ownerLost(Object owner) {
         if (extensionAction != null && extensionAction.owner == owner) foregroundScreenLost();
         bluetoothLE.ownerLost(owner);
+        nfc.ownerLost(owner);
+        passkeys.ownerLost(owner);
+        bookmarks.ownerLost(owner);
         documentScan.ownerLost(owner);
+        pdfPrint.ownerLost(owner);
+        multiImport.ownerLost(owner);
+
+        contacts.ownerLost(owner);
         Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.ownerLost(owner);
     }
     void save(Bundle state){browser.save(state);documentScan.save(state);}
-    void dispose(){disposed=true;foregroundScreenLost();brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();Extensions.ServiceFactory ext=activeExtension;activeExtension=null;if(ext!=null)ext.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;foregroundScreenLost();clipboard.dispose();if(geofenceRelay!=null){geofenceRelay.stop();geofenceRelay=null;}brightness.invalidate();documentScan.dispose();pdfPrint.dispose();bluetoothLE.dispose();bookmarks.dispose();nfc.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();passkeys.dispose();browser.dispose();mediaControls.dispose();Extensions.ServiceFactory ext=activeExtension;activeExtension=null;if(ext!=null)ext.dispose();if(iap!=null)iap.close();multiImport.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;
         if(contacts.activityResult(code,status,data))return;
+        if(bookmarks.activityResult(code,status,data))return;
+        if(code==MULTI_PICK){if(code==activityCode)activityCode=0;if(multiImport.onActivityResult(status,data))return;}
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(CalendarEvents.editorClosed());return;}
         if(code==SHARE){finish(outcome(status==Activity.RESULT_OK?"completed":"cancelled","Share sheet closed. Android does not confirm delivery."));return;}
@@ -488,6 +563,7 @@ public final class Services {
     }
     void permissionsResult(int code,int[] grants) {
         if(documentScan.permissionsResult(code,grants))return;
+        if(contacts.permissionsResult(code,grants))return;
         bluetoothLE.permissionsResult(code,grants);
         if(code==CalendarEvents.PERMISSION_REQUEST){calendar.permissionsResult(grants);return;}
         if(code==DeviceLocation.PERMISSION_REQUEST){if(result!=null)location.permissionsResult(grants);return;}

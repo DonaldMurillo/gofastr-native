@@ -85,7 +85,9 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This presentation response is already running.")
 		} else {
-			reply.Response, reply.Error = &previous.response, previous.failure
+			response := previous.response
+			response.Service = actionService(response.Service, session.contract.Renderer)
+			reply.Response, reply.Error = &response, previous.failure
 		}
 		return reply
 	}
@@ -162,6 +164,8 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 			record.failure = commandFailure("unknown", "The operation outcome is unknown. Inspect the data before trying again; it was not retried.")
 		}
 	}
-	reply.Response, reply.Error, reply.Editor = &record.response, record.failure, runtime.editorState(session)
+	observed := record.response
+	observed.Service = actionService(observed.Service, session.contract.Renderer)
+	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }

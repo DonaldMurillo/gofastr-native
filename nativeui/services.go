@@ -23,10 +23,14 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
+	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/push"
 	"github.com/DonaldMurillo/gofastr-native/device/refresh"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -49,18 +53,21 @@ type ServiceRequest struct {
 	Brightness     *brightness.Request     `json:"brightness,omitempty"`
 	Push           *push.Request           `json:"push,omitempty"`
 	BluetoothLE    *bluetoothle.Request    `json:"bluetoothLE,omitempty"`
+	NFC            *nfc.Request            `json:"nfc,omitempty"`
 	Browser        *browser.Request        `json:"browser,omitempty"`
 	Contacts       *contacts.Request       `json:"contacts,omitempty"`
 	ID             string                  `json:"id"`
 	Notification   *notifications.Request  `json:"notification,omitempty"`
 	Share          *sharing.Request        `json:"share,omitempty"`
 	Print          *PrintRequest           `json:"print,omitempty"`
+	SavePhoto      *photos.SaveRequest     `json:"savePhoto,omitempty"`
 	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
 	OpenURL        *links.Open             `json:"openURL,omitempty"`
 	Handoff        *handoff.Request        `json:"handoff,omitempty"`
 	AppSettings    *settings.Request       `json:"appSettings,omitempty"`
 	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
 	Audio          *audio.Request          `json:"audio,omitempty"`
+	MediaControls  *mediacontrols.Request  `json:"mediaControls,omitempty"`
 	Speech         *speech.Request         `json:"speech,omitempty"`
 	StatusBar      *statusbar.Request      `json:"statusBar,omitempty"`
 	StoreReview    *storereview.Request    `json:"storeReview,omitempty"`
@@ -74,6 +81,7 @@ type ServiceRequest struct {
 	OCR            *ocr.Request            `json:"ocr,omitempty"`
 	AR             *ar.Request             `json:"ar,omitempty"`
 	Authentication *authentication.Request `json:"authentication,omitempty"`
+	Passkey        *passkeys.Request       `json:"passkey,omitempty"`
 	Refresh        *refresh.Request        `json:"refresh,omitempty"`
 	BackgroundJob  *jobs.Request           `json:"backgroundJob,omitempty"`
 	IAP            *iap.Request            `json:"iap,omitempty"`
@@ -89,6 +97,7 @@ type ServiceResult struct {
 	DeviceInfo     *deviceinfo.Result     `json:"deviceInfo,omitempty"`
 	Push           *push.State            `json:"push,omitempty"`
 	BluetoothLE    *bluetoothle.Result    `json:"bluetoothLE,omitempty"`
+	NFC            *nfc.Result            `json:"nfc,omitempty"`
 	Contacts       *contacts.Selection    `json:"contacts,omitempty"`
 	Status         EffectStatus           `json:"status"`
 	Message        string                 `json:"message,omitempty"`
@@ -107,6 +116,7 @@ type ServiceResult struct {
 	OCR            *ocr.Result            `json:"ocr,omitempty"`
 	AR             *ar.Result             `json:"ar,omitempty"`
 	Authentication *authentication.Result `json:"authentication,omitempty"`
+	Passkey        *passkeys.Result       `json:"passkey,omitempty"`
 	Refresh        *refresh.State         `json:"refresh,omitempty"`
 	BackgroundJob  *jobs.State            `json:"backgroundJob,omitempty"`
 	IAP            *iap.Result            `json:"iap,omitempty"`
@@ -118,6 +128,13 @@ type ServiceResult struct {
 
 	// Clipboard is present only after a completed read.
 	Clipboard *sharing.ClipboardResult `json:"clipboard,omitempty"`
+	// SavePhoto is present only after a completed photo-library save.
+	SavePhoto *photos.SaveResult `json:"savePhoto,omitempty"`
+
+	// MediaControls is available after a supported background publication completes.
+	MediaControls *MediaControlsPublication `json:"-"`
+	// MediaControlsID is the renderer's opaque session identifier.
+	MediaControlsID string `json:"mediaControlsId,omitempty"`
 }
 
 // ServiceRespond receives every validated outcome, including cancellation.
@@ -128,7 +145,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.SavePhoto != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.MediaControls != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -147,7 +164,15 @@ func (request ServiceRequest) Validate() error {
 		}
 		return request.Brightness.Validate()
 	case request.BluetoothLE != nil:
+		if request.Commit {
+			return errors.New("nativeui: Bluetooth LE cannot commit editor state")
+		}
 		return request.BluetoothLE.Validate()
+	case request.NFC != nil:
+		if request.Commit {
+			return errors.New("nativeui: NFC tag reading cannot commit editor state")
+		}
+		return request.NFC.Validate()
 	case request.Browser != nil:
 		return request.Browser.Validate()
 	case request.Contacts != nil:
@@ -169,6 +194,11 @@ func (request ServiceRequest) Validate() error {
 			return errors.New("nativeui: printing cannot commit editor state")
 		}
 		return request.Print.Validate()
+	case request.SavePhoto != nil:
+		if request.Commit {
+			return errors.New("nativeui: photo save cannot commit editor state")
+		}
+		return request.SavePhoto.Validate()
 	case request.Clipboard != nil:
 		return request.Clipboard.Validate()
 	case request.OpenURL != nil:
@@ -189,11 +219,22 @@ func (request ServiceRequest) Validate() error {
 	case request.Calendar != nil:
 		return request.Calendar.Validate()
 	case request.Widget != nil:
+		if hasWidgetActions(&request) && request.Commit {
+			return errors.New("nativeui: widget actions cannot commit editor state")
+		}
 		return request.Widget.Validate()
 	case request.Location != nil:
+		if request.Location.IsGeofence() && request.Commit {
+			return errors.New("nativeui: geofence operations cannot commit editor state")
+		}
 		return request.Location.Validate()
 	case request.Authentication != nil:
 		return request.Authentication.Validate()
+	case request.Passkey != nil:
+		if request.Commit {
+			return errors.New("nativeui: passkey requests cannot commit editor state")
+		}
+		return request.Passkey.Validate()
 	case request.Refresh != nil:
 		return request.Refresh.Validate()
 	case request.BackgroundJob != nil:
@@ -207,6 +248,11 @@ func (request ServiceRequest) Validate() error {
 			return errors.New("nativeui: status-bar appearance cannot commit editor state")
 		}
 		return request.StatusBar.Validate()
+	case request.MediaControls != nil:
+		if request.Commit {
+			return errors.New("nativeui: media controls cannot commit editor state")
+		}
+		return request.MediaControls.Validate()
 	case request.StoreReview != nil:
 		if request.Commit {
 			return errors.New("nativeui: store review cannot commit editor state")
@@ -237,6 +283,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityWindowBrightness
 	case request.BluetoothLE != nil:
 		return CapabilityBluetoothLE
+	case request.NFC != nil:
+		return CapabilityNFC
 	case request.Browser != nil:
 		return CapabilityBrowser
 	case request.Contacts != nil:
@@ -250,6 +298,9 @@ func (request ServiceRequest) capability() Capability {
 	case request.Push != nil:
 		return CapabilityPush
 	case request.Notification != nil:
+		if len(request.Notification.Actions) > 0 {
+			return CapabilityNotificationActions
+		}
 		if request.Notification.Repeat != "" {
 			return CapabilityRepeatingNotifications
 		}
@@ -258,6 +309,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilitySharing
 	case request.Print != nil:
 		return CapabilityPrint
+	case request.SavePhoto != nil:
+		return CapabilityPhotos
 	case request.Orientation != nil:
 		return CapabilityScreenOrientation
 	case request.Clipboard != nil:
@@ -277,6 +330,9 @@ func (request ServiceRequest) capability() Capability {
 	case request.Calendar != nil:
 		return CapabilityCalendar
 	case request.Widget != nil:
+		if hasWidgetActions(&request) {
+			return CapabilityWidgetActions
+		}
 		return CapabilityWidgets
 	case request.Location != nil:
 		return CapabilityLocation
@@ -285,6 +341,8 @@ func (request ServiceRequest) capability() Capability {
 			return CapabilitySignInWithApple
 		}
 		return CapabilityOAuthWebLogin
+	case request.Passkey != nil:
+		return CapabilityPasskeys
 	case request.Refresh != nil:
 		return CapabilityBackgroundRefresh
 	case request.BackgroundJob != nil:
@@ -298,6 +356,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilitySpeechRecognition
 	case request.StatusBar != nil:
 		return CapabilityStatusBar
+	case request.MediaControls != nil:
+		return CapabilityMediaControls
 	case request.StoreReview != nil:
 		return CapabilityStoreReview
 	case request.Extension != nil:
@@ -314,6 +374,18 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if request.Brightness != nil && outcome.Permission != "" {
 		return errors.New("nativeui: window brightness has no permission result")
 	}
+	if request.Passkey != nil && outcome.Permission != "" {
+		return errors.New("nativeui: passkey outcomes cannot report permission")
+	}
+	if request.MediaControls != nil && outcome.Permission != "" {
+		return errors.New("nativeui: media controls cannot report permission")
+	}
+	if outcome.MediaControlsID != "" && (request.MediaControls == nil ||
+		request.MediaControls.Operation != mediacontrols.Publish || !request.MediaControls.BackgroundAudio ||
+		request.MediaControls.State == mediacontrols.StateStopped || outcome.Status != EffectCompleted ||
+		!uitext.Plain(outcome.MediaControlsID, 64)) {
+		return errors.New("nativeui: unexpected media controls publication")
+	}
 	if request.StoreReview != nil && outcome.Permission != "" {
 		return errors.New("nativeui: store review outcomes cannot report permission")
 	}
@@ -326,6 +398,9 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	clipboardRead := request.Clipboard != nil && request.Clipboard.IsRead()
 	if outcome.Clipboard != nil && (!clipboardRead || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: only a completed clipboard read may return content")
+	}
+	if outcome.SavePhoto != nil && (request.SavePhoto == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected photo save content")
 	}
 	if outcome.AppSettings != nil && (request.AppSettings == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected app settings handoff")
@@ -360,6 +435,12 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.BluetoothLE != nil && (request.BluetoothLE == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected Bluetooth LE content")
 	}
+	if outcome.NFC != nil && (request.NFC == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected NFC content")
+	}
+	if request.NFC != nil && outcome.Permission != "" {
+		return errors.New("nativeui: NFC outcomes cannot report permission")
+	}
 	if outcome.OCR != nil && (request.OCR == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected recognized text")
 	}
@@ -372,10 +453,10 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	if outcome.Push != nil && outcome.Status != EffectCompleted {
 		return errors.New("nativeui: unsuccessful service cannot return device content")
 	}
-	if (outcome.Calendar != nil && request.Calendar == nil) || (outcome.Contacts != nil && request.Contacts == nil) || (outcome.IncomingShare != nil && request.IncomingShare == nil) || (outcome.SecureStorage != nil && request.SecureStorage == nil) || (outcome.Widget != nil && request.Widget == nil) || (outcome.Authentication != nil && request.Authentication == nil) || (outcome.Refresh != nil && request.Refresh == nil) || (outcome.IAP != nil && request.IAP == nil) {
+	if (outcome.Calendar != nil && request.Calendar == nil) || (outcome.Contacts != nil && request.Contacts == nil) || (outcome.IncomingShare != nil && request.IncomingShare == nil) || (outcome.SecureStorage != nil && request.SecureStorage == nil) || (outcome.Widget != nil && request.Widget == nil) || (outcome.Authentication != nil && request.Authentication == nil) || (outcome.Passkey != nil && request.Passkey == nil) || (outcome.Refresh != nil && request.Refresh == nil) || (outcome.IAP != nil && request.IAP == nil) {
 		return errors.New("nativeui: service result contains unrelated device content")
 	}
-	if outcome.Status != EffectCompleted && (outcome.Contacts != nil || outcome.IncomingShare != nil || outcome.SecureStorage != nil || outcome.Widget != nil || outcome.Authentication != nil || outcome.Calendar != nil || outcome.Refresh != nil || outcome.IAP != nil) {
+	if outcome.Status != EffectCompleted && (outcome.Contacts != nil || outcome.IncomingShare != nil || outcome.SecureStorage != nil || outcome.Widget != nil || outcome.Authentication != nil || outcome.Passkey != nil || outcome.Calendar != nil || outcome.Refresh != nil || outcome.IAP != nil) {
 		return errors.New("nativeui: unsuccessful service cannot return device content")
 	}
 	for _, text := range []string{outcome.Message, outcome.Permission, outcome.Identifier} {
@@ -443,10 +524,22 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 			}
 		}
 		if request.BluetoothLE != nil {
-			if outcome.BluetoothLE == nil {
+			result := outcome.BluetoothLE
+			if result == nil && (request.BluetoothLE.Operation == bluetoothle.Disconnect || request.BluetoothLE.Operation == bluetoothle.Write) {
+				result = &bluetoothle.Result{}
+			}
+			if result == nil {
 				return errors.New("nativeui: Bluetooth LE result is required")
 			}
-			if err := request.BluetoothLE.Accept(*outcome.BluetoothLE); err != nil {
+			if err := request.BluetoothLE.Accept(*result); err != nil {
+				return err
+			}
+		}
+		if request.NFC != nil {
+			if outcome.NFC == nil {
+				return errors.New("nativeui: NFC result is required")
+			}
+			if err := request.NFC.Accept(*outcome.NFC); err != nil {
 				return err
 			}
 		}
@@ -513,6 +606,11 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return err
 			}
 		}
+		if request.Passkey != nil {
+			if err := request.Passkey.Accept(outcome.Passkey); err != nil {
+				return err
+			}
+		}
 		if request.Refresh != nil {
 			if outcome.Refresh == nil {
 				return errors.New("nativeui: background refresh result is required")
@@ -534,6 +632,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: in-app purchase result is required")
 			}
 			if err := request.IAP.Accept(*outcome.IAP); err != nil {
+				return err
+			}
+		}
+		if request.SavePhoto != nil {
+			if outcome.SavePhoto == nil {
+				return errors.New("nativeui: photo save result is required")
+			}
+			if err := request.SavePhoto.Accept(*outcome.SavePhoto); err != nil {
 				return err
 			}
 		}
@@ -564,6 +670,10 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 		return errors.New("nativeui: only successful audio may return bytes or duration")
 	}
 	return nil
+}
+
+func hasWidgetActions(request *ServiceRequest) bool {
+	return request != nil && request.Widget != nil && request.Widget.Snapshot != nil && len(request.Widget.Snapshot.Actions) > 0
 }
 
 func cloneService(request *ServiceRequest) *ServiceRequest {

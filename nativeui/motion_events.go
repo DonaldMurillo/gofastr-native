@@ -2,7 +2,6 @@ package nativeui
 
 import (
 	"context"
-	"math"
 
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
 )
@@ -21,6 +20,22 @@ func (events *AppEvents) SubscribeAccelerometer() (<-chan motion.Acceleration, f
 // Cancel is safe to call twice.
 func (events *AppEvents) SubscribeGyroscope() (<-chan motion.AngularVelocity, func()) {
 	return subscribeMotion(events, &events.motion.angularVelocity)
+}
+
+// SubscribeCompass receives magnetic heading samples while a supporting
+// native Android activity is resumed and focused. A slow reader receives
+// the newest pending sample. Cancel discards pending samples and closes the channel.
+// Cancel is safe to call twice.
+func (events *AppEvents) SubscribeCompass() (<-chan motion.Heading, func()) {
+	return subscribeMotion(events, &events.motion.heading)
+}
+
+// SubscribeBarometer receives atmospheric pressure samples while a supporting
+// native Android activity is resumed and focused. A slow reader receives
+// the newest pending sample. Cancel discards pending samples and closes the channel.
+// Cancel is safe to call twice.
+func (events *AppEvents) SubscribeBarometer() (<-chan motion.Pressure, func()) {
+	return subscribeMotion(events, &events.motion.pressure)
 }
 
 func subscribeMotion[T comparable](events *AppEvents, stream *latestEvent[T]) (<-chan T, func()) {
@@ -45,6 +60,8 @@ func (events *AppEvents) updateMotionDemand() {
 type motionEvents struct {
 	acceleration    latestEvent[motion.Acceleration]
 	angularVelocity latestEvent[motion.AngularVelocity]
+	heading         latestEvent[motion.Heading]
+	pressure        latestEvent[motion.Pressure]
 }
 
 func (events *motionEvents) close() {
@@ -54,11 +71,19 @@ func (events *motionEvents) close() {
 	for ch := range events.angularVelocity.subscribers {
 		events.angularVelocity.cancel(ch)
 	}
+	for ch := range events.heading.subscribers {
+		events.heading.cancel(ch)
+	}
+	for ch := range events.pressure.subscribers {
+		events.pressure.cancel(ch)
+	}
 }
 
 type motionSource struct {
 	accelerometer motionSensor
 	gyroscope     motionSensor
+	compass       motionSensor
+	barometer     motionSensor
 	generation    uint64
 	changed       chan struct{}
 	waiting       bool
@@ -76,12 +101,16 @@ func newMotionSource(contract Contract) *motionSource {
 	}
 	accelerometer := contract.OperationSupport(CapabilityMotion, motion.Accelerometer) == SupportAvailable
 	gyroscope := contract.OperationSupport(CapabilityMotion, motion.Gyroscope) == SupportAvailable
-	if !accelerometer && !gyroscope {
+	compass := contract.OperationSupport(CapabilityMotion, motion.Compass) == SupportAvailable
+	barometer := contract.OperationSupport(CapabilityMotion, motion.Barometer) == SupportAvailable
+	if !accelerometer && !gyroscope && !compass && !barometer {
 		return nil
 	}
 	return &motionSource{
 		accelerometer: motionSensor{available: accelerometer},
 		gyroscope:     motionSensor{available: gyroscope},
+		compass:       motionSensor{available: compass},
+		barometer:     motionSensor{available: barometer},
 		generation:    1,
 		changed:       make(chan struct{}),
 	}
@@ -96,8 +125,15 @@ func (events *motionEvents) updateDemand(source *appEventSource) {
 	next := m.generation + 1
 	a := m.accelerometer.update(foreground && len(events.acceleration.subscribers) > 0, next)
 	g := m.gyroscope.update(foreground && len(events.angularVelocity.subscribers) > 0, next)
-	events.discard(a && m.accelerometer.lease == 0, g && m.gyroscope.lease == 0)
-	if a || g {
+	c := m.compass.update(foreground && len(events.heading.subscribers) > 0, next)
+	b := m.barometer.update(foreground && len(events.pressure.subscribers) > 0, next)
+	events.discard(
+		a && m.accelerometer.lease == 0,
+		g && m.gyroscope.lease == 0,
+		c && m.compass.lease == 0,
+		b && m.barometer.lease == 0,
+	)
+	if a || g || c || b {
 		m.generation = next
 		close(m.changed)
 		m.changed = make(chan struct{})
@@ -119,11 +155,16 @@ func (sensor *motionSensor) update(wanted bool, next uint64) bool {
 func (events *motionEvents) remove(source *motionSource) {
 	if source != nil {
 		close(source.changed)
-		events.discard(source.accelerometer.lease != 0, source.gyroscope.lease != 0)
+		events.discard(
+			source.accelerometer.lease != 0,
+			source.gyroscope.lease != 0,
+			source.compass.lease != 0,
+			source.barometer.lease != 0,
+		)
 	}
 }
 
-func (events *motionEvents) discard(acceleration, angularVelocity bool) {
+func (events *motionEvents) discard(acceleration, angularVelocity, heading, pressure bool) {
 	if acceleration {
 		for ch := range events.acceleration.subscribers {
 			discardPending(ch)
@@ -131,6 +172,16 @@ func (events *motionEvents) discard(acceleration, angularVelocity bool) {
 	}
 	if angularVelocity {
 		for ch := range events.angularVelocity.subscribers {
+			discardPending(ch)
+		}
+	}
+	if heading {
+		for ch := range events.heading.subscribers {
+			discardPending(ch)
+		}
+	}
+	if pressure {
+		for ch := range events.pressure.subscribers {
 			discardPending(ch)
 		}
 	}
@@ -179,39 +230,70 @@ func (events *AppEvents) handleMotion(ctx context.Context, command Command, repl
 		}
 	}
 	reply.MotionWatch = &MotionWatch{
-		Generation: m.generation, Accelerometer: m.accelerometer.lease, Gyroscope: m.gyroscope.lease,
+		Generation:    m.generation,
+		Accelerometer: m.accelerometer.lease,
+		Gyroscope:     m.gyroscope.lease,
+		Compass:       m.compass.lease,
+		Barometer:     m.barometer.lease,
 	}
 	return reply
 }
 
 func (events *motionEvents) publish(source *motionSource, command Command) *ActionError {
+	count := 0
+	for _, present := range []bool{
+		command.Acceleration != nil,
+		command.AngularVelocity != nil,
+		command.Heading != nil,
+		command.Pressure != nil,
+	} {
+		if present {
+			count++
+		}
+	}
+	if count != 1 {
+		return commandFailure("invalid_request", "Expected one motion sensor sample.")
+	}
 	switch {
-	case command.Acceleration != nil && command.AngularVelocity == nil:
+	case command.Acceleration != nil:
 		sample := *command.Acceleration
-		if err := source.accelerometer.accept(command.EventGeneration, sample.TimestampNanos, sample.X, sample.Y, sample.Z); err != nil {
+		if err := source.accelerometer.accept(command.EventGeneration, sample.TimestampNanos, sample.Validate() == nil); err != nil {
 			return err
 		}
 		events.acceleration.offer(sample)
-	case command.AngularVelocity != nil && command.Acceleration == nil:
+	case command.AngularVelocity != nil:
 		sample := *command.AngularVelocity
-		if err := source.gyroscope.accept(command.EventGeneration, sample.TimestampNanos, sample.X, sample.Y, sample.Z); err != nil {
+		if err := source.gyroscope.accept(command.EventGeneration, sample.TimestampNanos, sample.Validate() == nil); err != nil {
 			return err
 		}
 		events.angularVelocity.offer(sample)
-	default:
-		return commandFailure("invalid_request", "Expected one motion sensor sample.")
+	case command.Heading != nil:
+		sample := *command.Heading
+		if err := source.compass.accept(command.EventGeneration, sample.TimestampNanos, sample.Validate() == nil); err != nil {
+			return err
+		}
+		if sample.Degrees == 0 {
+			sample.Degrees = 0
+		}
+		events.heading.offer(sample)
+	case command.Pressure != nil:
+		sample := *command.Pressure
+		if err := source.barometer.accept(command.EventGeneration, sample.TimestampNanos, sample.Validate() == nil); err != nil {
+			return err
+		}
+		events.pressure.offer(sample)
 	}
 	return nil
 }
 
-func (sensor *motionSensor) accept(lease uint64, timestamp int64, x, y, z float64) *ActionError {
+func (sensor *motionSensor) accept(lease uint64, timestamp int64, valid bool) *ActionError {
 	if !sensor.available {
 		return commandFailure("unsupported", "This motion sensor is unavailable.")
 	}
 	if sensor.lease == 0 || lease != sensor.lease {
 		return commandFailure("stale", "This motion observation has ended.")
 	}
-	if timestamp <= 0 || !finiteMotionValue(x) || !finiteMotionValue(y) || !finiteMotionValue(z) {
+	if !valid {
 		return commandFailure("invalid_request", "Invalid motion sample.")
 	}
 	if timestamp <= sensor.last {
@@ -219,8 +301,4 @@ func (sensor *motionSensor) accept(lease uint64, timestamp int64, x, y, z float6
 	}
 	sensor.last = timestamp
 	return nil
-}
-
-func finiteMotionValue(value float64) bool {
-	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
