@@ -92,4 +92,15 @@ func TestIOSTransfersSwiftPolicy(t *testing.T) {
 	if out, err := exec.Command(binary, dir).CombinedOutput(); err != nil {
 		t.Fatalf("run Swift policy checks: %v\n%s", err, out)
 	}
+	raw, err := os.ReadFile(filepath.Join(dir, "status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := transfers.DecodeResult(string(raw))
+	if err != nil {
+		t.Fatalf("decode restored Swift status: %v", err)
+	}
+	if err := (transfers.Request{Operation: transfers.Status}).Accept(result); err != nil {
+		t.Fatalf("accept restored Swift status: %v", err)
+	}
 }

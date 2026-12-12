@@ -11,6 +11,10 @@ crash-recovery cleanup without changing `nativeui` or core renderer packages.
   commands, delegate callbacks and checkpoint writes. Pausing or cancelling
   invalidates the task's session. After process death, the first command
   reconciles staging with the saved records and removes orphaned parts.
+  Before renaming a verified download, UIKit saves its size and SHA-256.
+  If interrupted at that point, it checks the staged file again before
+  renaming it. If the rename already succeeded, it verifies the destination
+  against the same checkpoint before reporting completion.
   Use `status` and explicitly `resume` paused transfers. There is no
   background session or automatic retry.
 - **In-process worker pool**: On native Android, transfers execute on two

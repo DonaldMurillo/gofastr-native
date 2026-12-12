@@ -768,11 +768,13 @@ eligible network. The manifest declares `INTERNET` and `ACCESS_NETWORK_STATE`.
 
 On UIKit, `GofastrTransfers.swift` runs the same six operations on a serial
 queue with ephemeral `URLSession` tasks. Downloads check actual bytes and
-range boundaries before SHA-256 verification and atomic promotion. Uploads
+range boundaries, then checkpoint the verified size and SHA-256 before atomic
+promotion. If interrupted during promotion, the adapter verifies the staged
+file or destination against that checkpoint to finish the download. Uploads
 send a verified private snapshot from byte zero. The adapter stores JSON
-checkpoints under Application Support, drops authorization headers on disk,
-and recovers interrupted work as paused for explicit resume. Transfers that
-lost credentials require a new enqueue. The macOS job includes a Swift
+checkpoints under Application Support and drops authorization headers on disk.
+Interrupted network requests pause for explicit resume or require a new
+enqueue if they lost credentials. The macOS job includes a Swift
 fixture with intercepted requests and an iOS SDK build with the UIKit host.
 Live iOS Simulator and physical iPhone transfers are **NOT RUN**.
 See [resumable transfers](../resumable-transfers.md).
