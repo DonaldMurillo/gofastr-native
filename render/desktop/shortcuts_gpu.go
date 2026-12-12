@@ -4,13 +4,9 @@ package desktop
 
 import "github.com/hajimehoshi/ebiten/v2"
 
-func (w *gpuWindow) handleScreenShortcuts() bool {
-	if w.current.shortcut == nil || w.openMenu != "" || w.openChoice != "" ||
+func (w *gpuWindow) handleScreenShortcuts(letter byte, shift bool) bool {
+	if letter == 0 || w.current.shortcut == nil || w.openMenu != "" || w.openChoice != "" ||
 		w.text.preedit != "" || !gpuKeyboard.focused() {
-		return false
-	}
-	letter, shift := screenShortcut(shortcutKey)
-	if letter == 0 {
 		return false
 	}
 	var dialog string
@@ -24,9 +20,9 @@ func (w *gpuWindow) handleScreenShortcuts() bool {
 	return true
 }
 
-// screenShortcut maps the host's primary modifier to nativeui's Ctrl+
-// spelling. A zero letter leaves the event with the window.
-func screenShortcut(primary ebiten.Key) (byte, bool) {
+// shortcutChord resolves the layout letter once for editing and screen
+// actions. A zero letter means there is no shortcut this frame.
+func shortcutChord(primary ebiten.Key) (byte, bool) {
 	pressed := gpuKeyboard.pressed
 	other := ebiten.KeyMeta
 	if primary == ebiten.KeyMeta {

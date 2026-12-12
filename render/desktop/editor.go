@@ -341,6 +341,8 @@ var gpuKeyboard = struct {
 	pressed           func(ebiten.Key) bool
 	appendJustPressed func([]ebiten.Key) []ebiten.Key
 	keyName           func(ebiten.Key) string
+	readClipboard     func() (string, bool)
+	writeClipboard    func(string) bool
 	update            func(*textinput.Composer) (bool, error)
 }{
 	focused:           ebiten.IsFocused,
@@ -349,10 +351,12 @@ var gpuKeyboard = struct {
 	pressed:           ebiten.IsKeyPressed,
 	appendJustPressed: inpututil.AppendJustPressedKeys,
 	keyName:           ebiten.KeyName,
+	readClipboard:     readClipboard,
+	writeClipboard:    writeClipboardText,
 	update:            (*textinput.Composer).Update,
 }
 
-func (w *gpuWindow) inputKeys() bool {
+func (w *gpuWindow) inputKeys(letter byte) bool {
 	item, ok := w.scene.find(w.scene.focus)
 	if !ok || !item.isText() || !item.focusable() || !gpuKeyboard.focused() {
 		w.confirmInput()
@@ -373,7 +377,7 @@ func (w *gpuWindow) inputKeys() bool {
 			w.err = err
 			return true
 		}
-		if handled {
+		if handled || w.text.preedit != "" {
 			return true
 		}
 	}
@@ -393,19 +397,19 @@ func (w *gpuWindow) inputKeys() bool {
 		w.revealCaret(item)
 	}
 	switch {
-	case ctrl && just(ebiten.KeyA):
+	case letter == 'A':
 		restart()
 		b.selectAll()
 		w.revealCaret(item)
-	case ctrl && just(ebiten.KeyC):
+	case letter == 'C':
 		w.copyMessage(item.clipboardSelection(start, end))
-	case ctrl && just(ebiten.KeyX):
+	case letter == 'X':
 		if value := item.clipboardSelection(start, end); value != "" && item.editable() && w.copyText(value) {
 			restart()
 			w.replaceInput(item, start, end, "")
 		}
-	case ctrl && just(ebiten.KeyV):
-		if value, ok := readClipboard(); ok && item.editable() {
+	case letter == 'V':
+		if value, ok := gpuKeyboard.readClipboard(); ok && item.editable() {
 			restart()
 			w.replaceInput(item, start, end, value)
 		}

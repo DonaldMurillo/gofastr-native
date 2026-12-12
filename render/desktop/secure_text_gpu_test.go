@@ -231,7 +231,7 @@ func useTestKeyboard(t *testing.T) *testKeyboard {
 // frame runs one keyboard frame with chars typed or key just pressed.
 func (k *testKeyboard) frame(w *gpuWindow, chars string, key ebiten.Key, pressed bool) bool {
 	k.chars, k.key, k.pressed = []rune(chars), key, pressed
-	return w.inputKeys()
+	return w.inputKeys(0)
 }
 
 func TestGPUSecureFieldKeyboardLoopSkipsTheInputMethod(t *testing.T) {
