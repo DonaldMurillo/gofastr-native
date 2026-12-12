@@ -882,6 +882,16 @@ func appendDraftText(values map[string]string, edit *DraftAppend) *ActionError {
 
 func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply, reconcileAppend bool) Reply {
 	record := session.actions[command.RequestID]
+	// file-result claims the ticket and records the request under this lock
+	// before running a continuation. Only an undelivered result can leave
+	// the matching ticket unclaimed with no receipt.
+	if pending := session.files; record == nil && pending != nil && pending.id == command.FileID &&
+		!pending.resolved && command.RequestID != "" && len(command.RequestID) <= 128 {
+		runtime.releaseFiles(session)
+		reply.Editor = runtime.editorState(session)
+		reply.Error = commandFailure("unknown", "The file result was not received. The operation was not retried.")
+		return reply
+	}
 	if record == nil || !record.finished {
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
 		return reply

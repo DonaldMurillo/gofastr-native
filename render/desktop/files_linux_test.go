@@ -420,18 +420,7 @@ func TestLinuxPortalFolderRollback(t *testing.T) {
 			if (reason == "cancel" || reason == "growth" || reason == "swap directory") && !changed {
 				t.Fatal("did not reach copy")
 			}
-			if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
-				t.Fatalf("scratch entries = %v, %v", entries, err)
-			}
-			// Linux unlinks each snapshot on creation. Check open descriptors too.
-			fds, err := os.ReadDir("/proc/self/fd")
-			check(err)
-			for _, fd := range fds {
-				target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
-				if strings.HasPrefix(target, scratch+"/") {
-					t.Fatal("snapshot descriptor survived rollback")
-				}
-			}
+			checkFolderSnapshots(t, scratch, 0)
 		})
 	}
 }

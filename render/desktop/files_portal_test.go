@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -801,6 +802,33 @@ func TestPortalCancellationCallsRequestClose(t *testing.T) {
 	})
 }
 
+func checkFolderSnapshots(t *testing.T, dir string, want int) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := len(entries)
+	// Unix unlinks each snapshot immediately. Linux exposes the open files.
+	if runtime.GOOS == "linux" {
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fd := range fds {
+			target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
+			if strings.HasPrefix(target, dir+"/") {
+				count++
+			}
+		}
+	} else if runtime.GOOS != "windows" {
+		want = 0
+	}
+	if count != want {
+		t.Fatalf("scratch files or open descriptors = %d, want %d", count, want)
+	}
+}
+
 func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 	inputDir := t.TempDir()
 	dataDir := t.TempDir()
@@ -849,13 +877,16 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		}
 	}
 	var (
-		folderNames     []string
-		gotContract     nativeui.Contract
-		importedDoc     *files.Document
-		streamedBody    string
-		multiNames      []string
-		multiBodies     []string
-		commandPayloads []string
+		folderNames       []string
+		folderCalls       int
+		fileResultTimeout string
+		timedOutTicket    string
+		gotContract       nativeui.Contract
+		importedDoc       *files.Document
+		streamedBody      string
+		multiNames        []string
+		multiBodies       []string
+		commandPayloads   []string
 	)
 	app, err := nativeui.New("/", nativeui.Route{
 		Path: "/",
@@ -909,7 +940,7 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 				}}, nil
 			},
 			"folder": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-				return nativeui.Result{Files: &nativeui.FileRequest{ID: "folder", FolderPick: &files.FolderPick{
+				return nativeui.Result{Files: &nativeui.FileRequest{ID: "folder", Commit: true, FolderPick: &files.FolderPick{
 					Title: "Choose folder", Extensions: []string{".css"}, Recursive: true, MaxFiles: 2, MaxBytes: 6, MaxTotalBytes: 11,
 				}}}, nil
 			},
@@ -940,6 +971,7 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 				return nativeui.Result{Announcement: "Streamed"}, nil
 			},
 			"folder": func(_ context.Context, _ nativeui.Request, res nativeui.FileResult) (nativeui.Result, error) {
+				folderCalls++
 				for _, h := range res.Handles {
 					folderNames = append(folderNames, h.Info().Name)
 					h.Close()
@@ -985,6 +1017,19 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 			var cmd nativeui.Command
 			if err := json.Unmarshal([]byte(payload), &cmd); err != nil {
 				t.Fatal(err)
+			}
+			if cmd.Kind == "file-result" && fileResultTimeout != "" {
+				if timedOutTicket != "" || cmd.FileResult.Status != nativeui.EffectCompleted || filebridge.Check(cmd.FileID) != nil {
+					t.Fatalf("expected one successful folder delivery attempt, got %+v", cmd)
+				}
+				timedOutTicket = cmd.FileID
+				checkFolderSnapshots(t, dataDir, 2)
+				if fileResultTimeout == "after dispatch" {
+					if _, err := backend.CommandJSON(t.Context(), payload); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return "", context.DeadlineExceeded
 			}
 			return backend.CommandJSON(context.Background(), payload)
 		},
@@ -1065,9 +1110,24 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		t.Fatalf("multi-import got names=%v bodies=%v", multiNames, multiBodies)
 	}
 
-	runAction("folder", "file://LOCALHOST/virtual/folder")
-	if !slices.Equal(folderNames, []string{"a.css", "sub/b.c\u017fs"}) {
-		t.Fatalf("folder handles = %v", folderNames)
+	for _, timing := range []string{"before dispatch", "after dispatch"} {
+		folderCalls, folderNames = 0, nil
+		fileResultTimeout, timedOutTicket = timing, ""
+		runAction("folder", "file://LOCALHOST/virtual/folder")
+		want := 0
+		if timing == "after dispatch" {
+			want = 1
+		}
+		if timedOutTicket == "" || filebridge.Check(timedOutTicket) == nil || folderCalls != want || len(folderNames) != 2*want {
+			t.Fatalf("timeout %s: ticket=%q, calls=%d, handles=%v", timing, timedOutTicket, folderCalls, folderNames)
+		}
+		checkFolderSnapshots(t, dataDir, 0)
+		fileResultTimeout, folderNames = "", nil
+		runAction("folder", "file://LOCALHOST/virtual/folder")
+		if folderCalls != want+1 || !slices.Equal(folderNames, []string{"a.css", "sub/b.c\u017fs"}) {
+			t.Fatalf("next picker after timeout %s: calls=%d, handles=%v", timing, folderCalls, folderNames)
+		}
+		checkFolderSnapshots(t, dataDir, 0)
 	}
 	// Host filesystem paths must never cross into the Go runtime protocol.
 	for _, payload := range commandPayloads {

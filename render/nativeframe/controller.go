@@ -1025,7 +1025,7 @@ func (c *Controller) runAction(s *session, id string, extra map[string]string, d
 					c.changed()
 				}
 			}
-			c.complete(request, s, 1, values, "", drop, false)
+			c.complete(request, "", s, 1, values, "", drop, false)
 		}
 	})
 }
@@ -1050,20 +1050,23 @@ func encodeSelection(ids []string) string {
 // complete asks again once against the newest one, and otherwise reports
 // that the result could not be confirmed instead of replacing newer typing.
 //
+// fileID identifies the task to release if its result never arrived.
 // values are what the action sent, including the list selection for any
 // foreground effect it opens. complete itself sends the live buffer.
 // announcement is a host outcome to show once the runtime settles it.
 // keepScreen preserves the open page and editor for print outcomes.
-func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string, drop fileStream, keepScreen bool) {
+func (c *Controller) complete(request, fileID string, s *session, retries int, values map[string]string, announcement string, drop fileStream, keepScreen bool) {
 	sent := s.revision
-	c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(reply nativeui.Reply, err error) {
+	c.send(s, "complete", func(command *nativeui.Command) {
+		command.RequestID, command.FileID = request, fileID
+	}, func(reply nativeui.Reply, err error) {
 		if s.closed {
 			return
 		}
 		settlingService := c.servicePending
 		if err != nil {
-			if settlingService && retries > 0 {
-				c.complete(request, s, retries-1, values, announcement, drop, keepScreen)
+			if (settlingService || fileID != "") && retries > 0 {
+				c.complete(request, fileID, s, retries-1, values, announcement, drop, keepScreen)
 				return
 			}
 			c.filePending, c.servicePending = false, false
@@ -1088,7 +1091,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			return
 		}
 		if outdated && !issuedService && retries > 0 {
-			c.complete(request, s, retries-1, values, announcement, drop, keepScreen)
+			c.complete(request, fileID, s, retries-1, values, announcement, drop, keepScreen)
 			return
 		}
 		c.filePending, c.servicePending = false, false
@@ -1244,7 +1247,7 @@ func (c *Controller) fileResult(s *session, values map[string]string, id string,
 		}
 		// Read completion even if the acknowledgement was lost. Never resubmit
 		// an outcome that might already have run the continuation.
-		c.complete(request, s, 1, values, announcement, nil, false)
+		c.complete(request, id, s, 1, values, announcement, nil, false)
 	})
 }
 
@@ -1278,7 +1281,7 @@ func (c *Controller) present(s *session, values map[string]string, presentation 
 				c.busy, c.status = false, ""
 				c.report(s, reply.Error)
 			default:
-				c.complete(request, s, 1, values, "", nil, false)
+				c.complete(request, "", s, 1, values, "", nil, false)
 			}
 		})
 	})
