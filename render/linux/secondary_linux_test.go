@@ -17,12 +17,21 @@ func (w *window) register(t *testing.T) {
 	t.Cleanup(func() { delete(windows, w.id) })
 }
 
-func TestGTKSecondaryWindows(t *testing.T) {
+type gtkWindowTest struct {
+	main   *window
+	lib    uintptr
+	parent func(uintptr) uintptr
+	wait   func(string, func() bool)
+	answer func(*window, string)
+}
+
+func newGTKWindowTest(t *testing.T, app App) gtkWindowTest {
+	t.Helper()
 	if os.Getenv("GOFASTR_GTK_TEST") != "1" {
 		t.Skip("set GOFASTR_GTK_TEST=1 on an isolated display")
 	}
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
 	if err := loadGTK(); err != nil {
 		t.Fatal(err)
 	}
@@ -31,29 +40,20 @@ func TestGTKSecondaryWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer purego.Dlclose(lib)
+	t.Cleanup(func() { purego.Dlclose(lib) })
 	var register func(app, cancellable, failure uintptr) bool
 	var iterate func(context uintptr, block bool) bool
-	var closeWindow func(win uintptr)
-	var activate func(group uintptr, name string, target uintptr)
-	var lookup func(group uintptr, name string) uintptr
 	var toplevels func() uintptr
 	var count func(model uintptr) uint32
 	var item func(model uintptr, index uint32) uintptr
-	var parent, windowGroup func(win uintptr) uintptr
+	var parent func(win uintptr) uintptr
 	var buttonLabel func(widget uintptr) string
 	var click func(widget uintptr, signal string)
-	var alloc func(n uintptr) unsafe.Pointer
-	var weakInit func(ref unsafe.Pointer, object uintptr)
-	var weakGet func(ref unsafe.Pointer) uintptr
-	var weakClear func(ref unsafe.Pointer)
 	for _, sym := range []gtkSymbol{
 		{&register, "g_application_register"}, {&iterate, "g_main_context_iteration"},
-		{&closeWindow, "gtk_window_close"}, {&activate, "g_action_group_activate_action"}, {&lookup, "g_action_map_lookup_action"},
 		{&toplevels, "gtk_window_get_toplevels"}, {&count, "g_list_model_get_n_items"}, {&item, "g_list_model_get_item"},
-		{&parent, "gtk_window_get_transient_for"}, {&windowGroup, "gtk_window_get_group"},
+		{&parent, "gtk_window_get_transient_for"},
 		{&buttonLabel, "gtk_button_get_label"}, {&click, "g_signal_emit_by_name"},
-		{&alloc, "g_malloc0"}, {&weakInit, "g_weak_ref_init"}, {&weakGet, "g_weak_ref_get"}, {&weakClear, "g_weak_ref_clear"},
 	} {
 		if err := bind(lib, sym.fn, sym.name); err != nil {
 			t.Fatal(err)
@@ -71,32 +71,19 @@ func TestGTKSecondaryWindows(t *testing.T) {
 			}
 		}
 	}
-	f := newWindowFixture(t)
 	group := &application{}
-	gapp := gtkApplicationNew(cString(f.ID), 0)
-	defer gObjectUnref(gapp)
+	gapp := gtkApplicationNew(cString(app.ID), 0)
+	t.Cleanup(func() { gObjectUnref(gapp) })
 	connect(gapp, "activate", onActivate, 0)
 	if !register(gapp, 0, 0) {
 		t.Fatal("register GTK application")
 	}
-	main := newAppWindow(group, nextID(), gapp, f.App, t.TempDir(), "")
-	defer func() {
+	main := newAppWindow(group, nextID(), gapp, app, t.TempDir(), "")
+	t.Cleanup(func() {
 		for _, w := range windows {
 			w.destroy()
 		}
-	}()
-	main.activate()
-	wait("primary", main.controller.Started)
-	open := func(w *window, route string) *window {
-		t.Helper()
-		activate(w.win, "menu", gVariantNewString(fmt.Sprintf("%d:window", w.menuGeneration)))
-		child := windows[group.routes[route]]
-		if child == nil {
-			t.Fatalf("menu did not open %s", route)
-		}
-		wait(route, func() bool { return child.controller.Started() && gtkWidgetGetMapped(child.win) })
-		return child
-	}
+	})
 	// Exercise the actual GtkAlertDialog response and its transient parent.
 	answer := func(w *window, label string) {
 		t.Helper()
@@ -127,6 +114,43 @@ func TestGTKSecondaryWindows(t *testing.T) {
 			gObjectUnref(win)
 		}
 		t.Fatalf("no %q button over the requesting window", label)
+	}
+	return gtkWindowTest{main: main, lib: lib, parent: parent, wait: wait, answer: answer}
+}
+
+func TestGTKSecondaryWindows(t *testing.T) {
+	f := newWindowFixture(t)
+	test := newGTKWindowTest(t, f.App)
+	main, wait, answer := test.main, test.wait, test.answer
+	group, gapp := main.group, main.gapp
+	var closeWindow func(win uintptr)
+	var activate func(group uintptr, name string, target uintptr)
+	var lookup func(group uintptr, name string) uintptr
+	var windowGroup func(win uintptr) uintptr
+	var alloc func(n uintptr) unsafe.Pointer
+	var weakInit func(ref unsafe.Pointer, object uintptr)
+	var weakGet func(ref unsafe.Pointer) uintptr
+	var weakClear func(ref unsafe.Pointer)
+	for _, sym := range []gtkSymbol{
+		{&closeWindow, "gtk_window_close"}, {&activate, "g_action_group_activate_action"}, {&lookup, "g_action_map_lookup_action"},
+		{&windowGroup, "gtk_window_get_group"},
+		{&alloc, "g_malloc0"}, {&weakInit, "g_weak_ref_init"}, {&weakGet, "g_weak_ref_get"}, {&weakClear, "g_weak_ref_clear"},
+	} {
+		if err := bind(test.lib, sym.fn, sym.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	main.activate()
+	wait("primary", main.controller.Started)
+	open := func(w *window, route string) *window {
+		t.Helper()
+		activate(w.win, "menu", gVariantNewString(fmt.Sprintf("%d:window", w.menuGeneration)))
+		child := windows[group.routes[route]]
+		if child == nil {
+			t.Fatalf("menu did not open %s", route)
+		}
+		wait(route, func() bool { return child.controller.Started() && gtkWidgetGetMapped(child.win) })
+		return child
 	}
 	// An extra reference to an action, a controller or a pane keeps its
 	// signal closures alive. Observe their disposal without retaining them.
@@ -178,7 +202,7 @@ func TestGTKSecondaryWindows(t *testing.T) {
 	wait("nested window close", func() bool { return len(windows) == 2 })
 	activate(child.win, "run", gVariantNewString("sheet"))
 	wait("secondary sheet", func() bool { return child.sheet != nil })
-	if main.sheet != nil || !main.appMenu.Enabled || child.appMenu.Enabled || parent(child.sheet.win) != child.win {
+	if main.sheet != nil || !main.appMenu.Enabled || child.appMenu.Enabled || test.parent(child.sheet.win) != child.win {
 		t.Fatal("sheet changed another window's menu or parent")
 	}
 	closeWindow(child.sheet.win)

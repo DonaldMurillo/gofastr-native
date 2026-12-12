@@ -1853,7 +1853,9 @@ are **NOT RUN**.
 
 ### GTK secondary windows
 
-GTK negotiates `secondary-windows/v1`. A declared `Action.WindowRoute`
+GTK negotiates `secondary-windows/v1`. If an older runtime rejects that
+capability as invalid, GTK retries without it and opens the primary
+window in single-window mode. A declared `Action.WindowRoute`
 opens a separate window or brings its existing window forward. The limit
 is eight secondary windows, including opens in progress. Each controller
 has its own runtime connection and navigation stack. Open connections
@@ -1871,6 +1873,11 @@ Keep Editing and Discard Changes on the owning window. Weak references
 confirmed release of the window, content box, four actions and both drop
 controllers across repeated closes. The last close left no runtime
 connections or sessions and stopped the app once.
+
+The GTK close test clears a required URL while a simulated launcher is
+running. After a successful handoff, closing settles the result once.
+Keep Editing preserves the empty field and Discard Changes closes the
+window on the next attempt.
 
 Multi-window interaction with a desktop window manager on Wayland or X11
 and Orca checks are **NOT RUN**.

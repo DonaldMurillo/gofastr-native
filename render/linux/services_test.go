@@ -703,7 +703,7 @@ printf '%s\n' "$1"
 	}
 }
 
-func startGTKServiceEditors(t *testing.T, run func(func() func()), calls *[]framefixture.ServiceCall) (*nativeframe.Controller, *linuxServiceSurface, *fakeServiceBackend) {
+func gtkServiceApp(t *testing.T, calls *[]framefixture.ServiceCall) App {
 	t.Helper()
 	// Build a nativeui app with both a main draft-backed editor and a modal sheet
 	// draft-backed editor that each invoke clipboard write, clipboard read, and open-url.
@@ -773,7 +773,7 @@ func startGTKServiceEditors(t *testing.T, run func(func() func()), calls *[]fram
 		t.Fatal(err)
 	}
 	var rt *nativeui.Runtime
-	app := nativeframe.App{
+	return App{
 		Name: "GTK Services", ID: "dev.gofastr.gtkservices",
 		Start: func(dir string) error {
 			drafts, err := behavior.NewFileDraftStore(filepath.Join(dir, "drafts"))
@@ -787,7 +787,11 @@ func startGTKServiceEditors(t *testing.T, run func(func() func()), calls *[]fram
 		Root:    built.Root,
 		Command: func(payload string) (string, error) { return rt.CommandJSON(context.Background(), payload) },
 	}
+}
 
+func startGTKServiceEditors(t *testing.T, run func(func() func()), calls *[]framefixture.ServiceCall) (*nativeframe.Controller, *linuxServiceSurface, *fakeServiceBackend) {
+	t.Helper()
+	app := gtkServiceApp(t, calls)
 	backend := newFakeServiceBackend()
 	manager := newServiceManager(backend)
 	t.Cleanup(manager.shutdown)
