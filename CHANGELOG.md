@@ -84,6 +84,116 @@ This repository holds two Go modules, tagged separately:
   window or quitting checks all windows before closing any. A cancellation
   leaves every window and connection open. See
   [secondary windows on AppKit](docs/design/desktop-renderers.md#secondary-windows-on-appkit).
+- `extension/camera` adds the compiled `gofastr.camera/v1` reusable camera
+  controls component with bounded `zoom`, `torch`, `focus`, and `exposure`
+  controls and a native Android Camera2 adapter (`GofastrCamera.java` and
+  `CameraControlState.java`, API 24+ with `CONTROL_ZOOM_RATIO` on API 30+ and
+  `SCALER_CROP_REGION` fallback on API 24–29). See
+  [camera controls](docs/camera-controls.md).
+- Added the compiled `extension/health` service extension (`gofastr.health/v1`,
+  adapter API 2) with per-type authorization (`status`, `authorize`), bounded
+  time-window queries (`read`, up to 31 days and 64 records), and validated
+  record writes (`write`) for `steps`, `heart-rate`, `weight`, and `sleep`,
+  backed by a zero-dependency Android 14+ Health Connect adapter
+  (`GofastrHealth.java` and `HealthConnectPolicy.java`). Android extension
+  manifests now also validate `android.permission.health.*` permissions. See
+  [health data service extension](docs/health.md).
+- Opt-in compiled service extension `extension/usb` (`gofastr.usb/v1`, adapter
+  API 2) for bounded foreground USB and serial accessory discovery and bulk
+  IN/OUT I/O on native Android via `UsbManager` (`GofastrUSB.java` and
+  `USBPolicy.java`). Discovery matches 1 to 8 unique filters without requesting
+  permission, assigns opaque process-scoped `usb-` device and `usbs-` session
+  IDs without exposing raw USB serial numbers or device paths, caps open
+  sessions at 4 and transfers at 4096 bytes / 5000 ms. Opening requires a
+  current foreground action and uses a protected, request-specific permission
+  callback. Pause closes established sessions and defers newly granted opens
+  until the requesting Activity resumes. See
+  [USB and serial accessories](docs/usb-accessories.md).
+- Added the compiled `extension/nearby` (`gofastr.nearby/v1`) bounded
+  local-network peer discovery and advertisement service extension with a
+  native Android `NsdManager` (DNS-SD / mDNS) adapter (`GofastrNearby.java` and
+  `NearbyPolicy.java`). Supports foreground-only `discover` (1 to 15 s, up to
+  32 opaque `peer-...` IDs, bounded TXT attributes), `advertise` (opaque
+  `adv-...` registration ID with OS-deduplicated name), and `stop-advertise`,
+  with automatic teardown on pause, stop, owner loss, or disposal. See
+  [nearby peer discovery](docs/nearby-peers.md).
+- Added the `extension/watch` (`gofastr.watch/v1`) compiled service extension
+  with a zero-dependency native Android adapter (`GofastrWatch.java` and
+  `WatchCompanionPolicy.java`). Apps opt in through
+  `nativeui.NewWithExtensions` for no-prompt companion `status`, monotonic
+  app-owned `update-state` persistence, bounded foreground `send-message`, and
+  an at-least-once 32-entry FIFO inbound inbox (`next-message` and
+  `acknowledge`), with an injectable transport seam for Wear OS Data Layer
+  bridges. See [watch companion](docs/watch-companion.md).
+- Added the `extension/car` (`gofastr.car/v1`, adapter API 2) compiled service
+  extension for CarPlay and Android Auto distraction-optimized templates
+  (`list`, `grid`, `message`, `pane`), 5-deep stack management (`status`,
+  `set-root`, `push`, `pop`, `pop-to-root`, `update`), action-ID allowlist
+  enforcement, and a 32-entry FIFO session/action inbox (`next-event`,
+  `acknowledge`). Includes a zero-dependency native Android adapter
+  (`GofastrCar.java`, `CarTemplatePolicy.java`) compiling against standard
+  Android SDK API 24+ with an injectable `CarHostBridge` seam for Car App
+  Library integration. Android Auto DHU, CarPlay Simulator, physical head-unit
+  hardware, and voice/rotary accessibility checks are NOT RUN. See
+  [car templates](docs/car-templates.md).
+- Added the `extension/wallet` (`gofastr.wallet/v1`) compiled service extension
+  for bounded wallet payment flows (`can-pay` no-UI readiness and `pay`
+  explicit foreground payment sheet) with registration-time merchant, gateway,
+  and `test`/`production` environment configuration (`wallet.Config` /
+  `WalletPolicy.ProviderConfig`), explicit foreground user-action admission in
+  Go (`extension.Definition.RequiresExplicitAction`) and Android
+  (`Extensions.ServiceFactory`), ISO 4217 currency/minor-unit exponent
+  validation, exact Google Pay price formatting, ISO 3166-1 alpha-2 country
+  validation, line-item total checks, fixed non-sensitive errors, and
+  redaction helpers. Android apps supply a Google Pay provider through
+  `GofastrWallet.installProvider(config, provider)`. An in-flight payment can
+  complete after host pause or stop. A finishing or destroyed host, loss of
+  the initiating screen, or disposal cancels the payment. iOS and WebView
+  settle wallet requests as `unsupported`. Completing a wallet sheet returns
+  a token for backend authorization and capture. See
+  [wallet payments](docs/wallet-payments.md).
+- Opt-in compiled service extension `extension/transfers` (`gofastr.transfers/v1`,
+  adapter API 2) adds bounded, resumable in-process file downloads and uploads
+  (`enqueue`, `status`, `pause`, `resume`, `cancel`, and `cleanup`) with a
+  process-wide native Android adapter running on bounded worker threads while
+  the app process is alive (not a foreground service or system background job).
+  Downloads send `If-Range` only to the URL that supplied the strong validator.
+  A partial response must fill its declared range and reach a known total before
+  atomic promotion. Downloads verify optional SHA-256 checksums and strip all
+  caller-supplied headers on cross-origin redirects. Upload retries start at
+  byte 0 because plain `PUT` has no server offset-query protocol. Enforces
+  at most 8 tracked transfers, 64 MiB per transfer, `https://`-only
+  credential-free URLs, a 13-header forbidden-header denylist, and start-time
+  metered-network checks via `ConnectivityManager`. See
+  [resumable transfers](docs/resumable-transfers.md).
+- Added the `extension/geocoding` compiled service extension
+  (`gofastr.geocoding/v1`) for bounded forward and reverse geocoding with a
+  zero-dependency native Android `android.location.Geocoder` adapter
+  (`GofastrGeocoding.java` and `GeocodingPolicy.java`, API 33+ async
+  `GeocodeListener` with API 24–32 background-executor fallback). Discovery
+  checks `Geocoder.isPresent()` without network lookups and declares only
+  `android.permission.INTERNET` (no location permissions; forward queries and
+  reverse coordinates are sent to the platform geocoder backend). On API 24–32,
+  lookups that settle while queued are skipped. See
+  [geocoding](docs/geocoding.md).
+- Added the `extension/offlinemaps` (`gofastr.offlinemaps/v1`) compiled service
+  extension with a zero-dependency native Android API 24+ adapter for bounded
+  offline raster map tile-pack storage (`download`, `list`, `status`, `delete`,
+  and `clear`; storage only for now — no renderer reads packs yet). Enforces
+  opaque pack IDs, strict HTTPS `{z}/{x}/{y}` templates without URL userinfo,
+  required attribution, Slippy Map tile-count limits (up to 512 tiles and 32 MiB
+  per pack, 256 KiB per tile, 8 packs), PNG/JPEG/WebP magic-byte validation,
+  metered-network gating, a resumed-activity download gate, process-wide policy
+  locking per storage root, path-free I/O error messages, and atomic `.tmp`
+  staging cleanup. See [offline maps](docs/offline-maps.md).
+- Native Android apps can compile in `extension/medialibrary`
+  (`gofastr.medialibrary/v1`, adapter API 2) for bounded read-only
+  `MediaStore` album and paginated item inspection, bounded thumbnail export
+  (up to 36 KiB / 512 px), scoped system-picker staging (`pick-media` /
+  `release`), and runtime permission status (`access-status`, including
+  Android 14+ partial access) using process-scoped opaque IDs without exposing
+  OS paths or `content://` URIs. iOS and WebView settle as `unsupported`. See
+  [media library](docs/media-library.md).
 - The Linux GTK 4 renderer (`render/linux`) advertises `clipboard/v1`
   (`write`, plus `read` on Wayland) over `GdkClipboard` and `open-url/v1`
   (`open`) over GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback,

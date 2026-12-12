@@ -10,8 +10,46 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/extension"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
+
+func TestAndroidUSBReceiverPermissionManifest(t *testing.T) {
+	a := nativeApp(t).forAndroid(34)
+	permission := a.ID + ".GOFASTR_USB_PERMISSION"
+	for _, config := range []struct {
+		name, renderer string
+		usb, want      bool
+	}{
+		{"native with USB", "native", true, true},
+		{"native without USB", "native", false, false},
+		{"WebView with USB", "webview", true, false},
+	} {
+		t.Run(config.name, func(t *testing.T) {
+			a.Renderer = config.renderer
+			a.Extensions = nil
+			if config.usb {
+				a.Extensions = []compiledExtension{{manifest: extension.Manifest{
+					Name: "gofastr.usb/v1", Android: &extension.Android{Factory: "GofastrUSB"},
+				}}}
+			}
+			manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wellFormed(t, "Android manifest", manifest)
+			declaration := `<permission android:name="` + permission + `" android:protectionLevel="signature" />`
+			usage := `<uses-permission android:name="` + permission + `" />`
+			if config.want {
+				if bytes.Count(manifest, []byte(declaration)) != 1 || bytes.Count(manifest, []byte(usage)) != 1 {
+					t.Fatalf("expected one signature permission declaration and usage for %s", permission)
+				}
+			} else if bytes.Contains(manifest, []byte(permission)) {
+				t.Fatalf("unexpected USB callback permission %s", permission)
+			}
+		})
+	}
+}
 
 func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	sdk, err := findAndroidSDK(false)
