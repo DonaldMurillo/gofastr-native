@@ -56,7 +56,10 @@ func TestResultPolicy(t *testing.T) {
 	}{
 		{Request{ReadInfo}, Result{Info: &info}},
 		{Request{ReadInfo}, Result{Info: &Info{Platform: "ios", Locale: "zh-Hant-TW"}}},
+		{Request{ReadInfo}, Result{Info: &Info{Platform: "windows", Manufacturer: "Contoso", Model: "Workstation", OSVersion: "10.0.22631", Locale: "en-US", AppVersion: "1.0.0"}}},
+		{Request{ReadInfo}, Result{Info: &Info{Platform: "windows", Locale: "und"}}},
 		{Request{ReadBattery}, Result{Battery: &battery}},
+		{Request{ReadBattery}, Result{Battery: &Battery{State: UnknownState, PowerSource: AC}}},
 		{Request{ReadBattery}, Result{Battery: &Battery{LevelKnown: true, Level: 100, State: Full, PowerSource: AC}}},
 	} {
 		if err := test.request.Accept(test.result); err != nil {
@@ -75,6 +78,7 @@ func TestResultPolicy(t *testing.T) {
 	}
 	for _, mutate := range []func(*Info){
 		func(i *Info) { i.Platform = "web" }, func(i *Info) { i.APILevel = -1 }, func(i *Info) { i.Platform = "ios" },
+		func(i *Info) { i.Platform = "windows" },
 		func(i *Info) { i.Model = "bad\nmodel" }, func(i *Info) { i.AppVersion = strings.Repeat("a", 129) },
 		func(i *Info) { i.Locale = "" }, func(i *Info) { i.Locale = "en_US" }, func(i *Info) { i.Manufacturer = "\x00" },
 	} {

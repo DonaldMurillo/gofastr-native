@@ -492,6 +492,36 @@ func TestPresentationResultAnnouncesChoice(t *testing.T) {
 	}
 }
 
+func TestOCRActionFollowsNegotiatedSupport(t *testing.T) {
+	const path = "/device/ocr"
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, renderer string
+		operations     map[nativeui.Capability][]string
+		wantAction     bool
+	}{
+		{"gpu available", "gpu", map[nativeui.Capability][]string{nativeui.CapabilityOCR: {ocr.Recognize}}, true},
+		{"win32 available", "win32", map[nativeui.Capability][]string{nativeui.CapabilityOCR: {ocr.Recognize}}, true},
+		{"win32 unavailable", "win32", nil, false},
+		{"appkit ignored", "appkit", map[nativeui.Capability][]string{nativeui.CapabilityOCR: {ocr.Recognize}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := connectOperations(t, app, tc.renderer, everything(), tc.operations)
+			opened := s.send(nativeui.Command{Kind: "open", Route: path})
+			if opened.Error != nil {
+				t.Fatalf("open %s: %+v", path, opened.Error)
+			}
+			hasAction := slices.ContainsFunc(opened.Screen.Actions, func(a nativeui.Action) bool { return a.ID == ocr.Recognize })
+			if hasAction != tc.wantAction {
+				t.Fatalf("hasAction = %t, want %t (actions %+v)", hasAction, tc.wantAction, opened.Screen.Actions)
+			}
+		})
+	}
+}
+
 func fileDocument(name, mediaType, body string) *files.Document {
 	return &files.Document{Name: name, MediaType: mediaType, Data: []byte(body)}
 }

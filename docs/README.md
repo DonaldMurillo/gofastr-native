@@ -15,6 +15,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 ## Screens and behavior
 
 - [One screen set, two renderers](shared-mobile-screens.md): how `nativeui` definitions reach UIKit, Android and the WebView.
+- [Terminal renderer](tui-renderer.md): rendering `nativeui` screens in the terminal through `render/tui`.
 - [Go-defined native presentation](native-presentation.md): writing screens in Go.
 - [Runtime and built-in services](mobile-runtime.md)
 - [Application lifecycle](mobile-lifecycle.md)
