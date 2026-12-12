@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-11 - AppKit Gallery table readiness
+- Scope: `checkTableRendererWiring` in `render/macos/table_test.go`.
+- Trigger: the backend logs `open` before AppKit mounts the list. Selecting a row at that point can fail before the detail screen opens.
+- Approach: wait for the visible table to contain its row and for the renderer to be idle. Select the row in that same table.
+- Evidence: `TestRendererCompilesAndDecides` passed with `GOWORK=off go test -count=1 ./render/macos/...` on Apple silicon.
+- Next time: wait for the control being exercised, not just the request log.
+
 ## 2026-12-11 - UIKit reorder toolbar identity
 - Scope: [UIKit list controls](../../render/ios/docs/components.md).
 - Trigger: caching only declared actions and selection mode left the Reorder button unchanged in edit mode.
