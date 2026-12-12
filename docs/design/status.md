@@ -78,6 +78,19 @@ Interactive iOS Simulator PDF preview and system print
 sheet, physical iOS device PDF preview and AirPrint, and VoiceOver checks are
 **NOT RUN**.
 
+## Foreground settlement and privacy lock
+
+Locking a protected editor during service authorization expires the reply and
+clears the retained editor, even when authorization fails. Android dismisses
+the locked frame's presentation without sending a choice. UIKit cancels a
+streamed picker if the scene suspended after dispatch but resumed before the
+initial reply. The [runtime receipt limit](../mobile-runtime.md) leaves room
+to settle the final file or presentation task without evicting prior requests.
+
+Go command tests, an Android JVM dialog fixture and a Mac Catalyst command
+test cover these cases. Interactive device and accessibility checks for these
+changes: **NOT RUN**.
+
 ## UIKit multi-file streamed import
 
 Native iOS UIKit advertises `multi-import` alongside `stream` under `files/v1`

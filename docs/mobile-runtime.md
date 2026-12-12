@@ -102,9 +102,12 @@ for conditional cleanup, clean residue does not override fresh repository data,
 and canonical draft-key migration stores the new key first. See
 [reliability guarantees and fault coverage](design/mobile-reliability.md).
 
-The default runtime retains at most 128 connections/screens, 64 action records
-per screen, and expires idle sessions after 30 minutes. Limits are configurable
-within documented constructor bounds. JSON commands are capped at 8 MiB.
+The default runtime retains at most 128 connections/screens and expires idle
+sessions after 30 minutes. Each screen stops accepting new actions at 64
+records. One additional record is reserved for the last file or presentation
+result, including cancellation. Once used, the screen must be reopened before
+another task can start. Services require room for their result within the 64
+records before admission. JSON commands are capped at 8 MiB.
 Request deduplication is in-memory and bounded: it is **not exactly-once writes
 across crashes**. A recovered pending save remains uncertain. Inspect saved
 data rather than automatically resubmitting it. There is no built-in conflict

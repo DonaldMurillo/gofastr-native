@@ -258,7 +258,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)`,
 			`send("action", extra: ["requestId": request, "action": action, "values": submissionValues], numbers: numbers)`,
 			`if reply.acceptsSecureSubmission`,
-			`self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration, secureSnapshot: secureSnapshot, numbers: settlementNumbers)`,
+			`secureSnapshot: secureSnapshot, numbers: settlementNumbers, fileGeneration: fileGeneration)`,
 			`if let secureSnapshot, reply.acceptsSecureSubmission`,
 			`MobileNumberTextField(field`, `MobileSecureTextControl(field)`, `MobileSliderControl(field)`, `MobileProgressView()`,
 			`slider.configure(field, enabled: field.disabled != true && !modalOrBusy)`,

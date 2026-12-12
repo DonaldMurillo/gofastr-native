@@ -7,6 +7,13 @@
 - Evidence: `go.mod` resolves `tui` from a published version with `GOWORK=off`; only Chord Harp replaces it with the local tree.
 - Next time: check the committed candidate with `GOWORK=off go run ./internal/release check vX.Y.Z` before publishing either tag.
 
+## 2026-12-12 - Foreground admission and privacy lock
+- Scope: [runtime receipts](../mobile-runtime.md), [Android dialogs](../android.md) and [UIKit files](../../render/ios/docs/files.md).
+- Trigger: reauthorization releases the session lock. A privacy lock can revoke an active editor before the authorization result is known.
+- Approach: check revocation before handling either result, retire dialogs by frame identity, and carry the dispatch generation through recovery reads. Budget a result before issuing a task, not when the result arrives.
+- Evidence: `TestLockDuringProtectedServiceAdmission`, `TestAndroidPrivacyLockDismissesOwnedPresentation`, `TestUIKitSuspensionBeforeStreamActionReply` and `TestForegroundSettlementAtActionLimit` exercise these boundaries.
+- Next time: hold the initial reply across suspension and test both cancellation and replay at ledger capacity.
+
 ## 2026-12-11 - AppKit Gallery table readiness
 - Scope: `checkTableRendererWiring` in `render/macos/table_test.go`.
 - Trigger: the backend logs `open` before AppKit mounts the list. Selecting a row at that point can fail before the detail screen opens.

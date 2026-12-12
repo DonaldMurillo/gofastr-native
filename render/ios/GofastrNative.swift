@@ -2827,11 +2827,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             pendingCheckpoint?.cancel()
             let request = UUID().uuidString
             let actionGeneration = host.foregroundGeneration
+            let fileGeneration = host.filePresentationGeneration
             let clipboardGeneration = host.foreground.clipboardGeneration
             send("action", extra: ["requestId": request, "action": action, "values": submissionValues], numbers: numbers) { [weak self] result in
                 guard let self else { return }
                 guard case .success(let reply) = result else {
-                    self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration, secureSnapshot: secureSnapshot, numbers: settlementNumbers)
+                    self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration,
+                                  secureSnapshot: secureSnapshot, numbers: settlementNumbers, fileGeneration: fileGeneration)
                     return
                 }
                 if let error = reply.error, reply.response == nil {
@@ -2845,7 +2847,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if reply.acceptsSecureSubmission {
                     self.clearAcceptedSecureFields(secureSnapshot)
                 }
-                self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration, numbers: reply.editor?.pending == true ? numbers : settlementNumbers)
+                self.complete(request, clipboardGeneration: clipboardGeneration, actionGeneration: actionGeneration,
+                              numbers: reply.editor?.pending == true ? numbers : settlementNumbers, fileGeneration: fileGeneration)
             }
             return
         }
@@ -2934,6 +2937,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         let clipboardGeneration = host.foreground.clipboardGeneration
+        let fileGeneration = host.filePresentationGeneration
         setBusy(true)
         let (submitted, numbers) = formSubmission()
         send("respond", extra: ["requestId": request, "presentationId": presentationID, "choice": choice, "selected": selected, "values": submitted], numbers: numbers) { [weak self] result in
@@ -2943,7 +2947,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 if error.code == "validation" || error.code == "stale" {
                     self.host.foreground.reject(presentationID, message: self.failureMessage(error, editor: reply.editor))
                 } else if error.code == "unknown" || error.code == "internal" || error.code == "pending" {
-                    self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID, numbers: self.host.supportsDraftNumbers ? numbers : [:])
+                    self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID,
+                                  numbers: self.host.supportsDraftNumbers ? numbers : [:], fileGeneration: fileGeneration)
                 } else {
                     self.finishForeground(presentationID) {
                         self.setBusy(false)
@@ -2952,7 +2957,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 return
             }
-            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID, numbers: self.host.supportsDraftNumbers ? numbers : [:])
+            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: presentationID,
+                          numbers: self.host.supportsDraftNumbers ? numbers : [:], fileGeneration: fileGeneration)
         }
     }
 
@@ -2961,6 +2967,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         let clipboardGeneration = host.foreground.clipboardGeneration
+        let fileGeneration = host.filePresentationGeneration
         if !privacyRevoked { setBusy(true) }
         let submitted: [String: String]
         let numbers: NumberSubmission
@@ -2982,18 +2989,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,
-                          numbers: self.host.supportsDraftNumbers ? numbers : [:], fileRejection: rejection, exportInstance: exportInstance)
+                          numbers: self.host.supportsDraftNumbers ? numbers : [:], fileRejection: rejection,
+                          fileGeneration: fileGeneration, exportInstance: exportInstance)
         }
     }
 
     private func serviceResult(_ identifier: String, result: MobileServiceResult, clipboardGeneration: Int?, commits: Bool) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
+        let fileGeneration = host.filePresentationGeneration
         setBusy(true)
         let (submitted, numbers) = formSubmission()
         send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted], numbers: numbers) { [weak self] _ in
             guard let self else { return }
-            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, numbers: self.host.supportsDraftNumbers || commits ? numbers : [:])
+            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,
+                          numbers: self.host.supportsDraftNumbers || commits ? numbers : [:], fileGeneration: fileGeneration)
         }
     }
 
@@ -3027,9 +3037,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func complete(_ request: String, clipboardGeneration: Int?, foregroundID: String? = nil, actionGeneration: Int? = nil,
                           secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil,
                           numbers: NumberSubmission = [:], remainingReads: Int = 1,
-                          fileRejection: MobileFailure? = nil, fileGeneration: Int? = nil, exportInstance: String? = nil) {
+                          fileRejection: MobileFailure? = nil, fileGeneration: Int, exportInstance: String? = nil) {
         guard instance != nil || exportInstance != nil else { return }
-        let fileGeneration = fileGeneration ?? host.filePresentationGeneration
         if !privacyRevoked { checkpointDeferral.begin() }
         var current = privacyRevoked ? [:] : values
         // Give Go both representations when the control still matches the submission.
