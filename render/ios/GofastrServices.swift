@@ -506,6 +506,7 @@ struct MobileServiceResult: Codable {
     var deviceInfo: MobileDeviceInfoResult?
     var storeReview: MobileStoreReviewResult?
     var transcript: String?
+    var speechCapabilities: MobileSpeechStatus?
     /// A completed service extension's JSON result, sent as "extension".
     var extensionResult: String?
     var clipboard: MobileClipboardResult? = nil
@@ -523,6 +524,7 @@ struct MobileServiceResult: Codable {
             if let network, let data = try? JSONEncoder().encode(network), let encoded = try? JSONSerialization.jsonObject(with: data) { value["network"] = encoded }
             if let deviceInfo, let data = try? JSONEncoder().encode(deviceInfo), let encoded = try? JSONSerialization.jsonObject(with: data) { value["deviceInfo"] = encoded }
             if let transcript { value["transcript"] = transcript }
+            if let speechCapabilities, let data = try? JSONEncoder().encode(speechCapabilities), let encoded = try? JSONSerialization.jsonObject(with: data) { value["speechCapabilities"] = encoded }
             if let contacts, let data = try? JSONEncoder().encode(contacts), let encoded = try? JSONSerialization.jsonObject(with: data) { value["contacts"] = encoded }
             if let scan { value["scan"] = scan.wire }
             if let ar { value["ar"] = ar.wire }

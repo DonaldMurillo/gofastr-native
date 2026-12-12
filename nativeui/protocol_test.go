@@ -113,6 +113,7 @@ func TestNegotiateAcceptsEveryBuiltInCapability(t *testing.T) {
 		CapabilitySheets,
 		CapabilitySignInWithApple,
 		CapabilitySpeechRecognition,
+		CapabilitySpeechPolicy,
 		CapabilityStatusBar,
 		CapabilityStoreReview,
 		CapabilityTextToSpeech,

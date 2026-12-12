@@ -142,20 +142,33 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "This window cannot change app brightness.")
 		return
 	}
-	if request := definition.Speech; request != nil && session.contract.Renderer != "android" {
-		windowsTTS := (session.contract.Renderer == "win32" || session.contract.Renderer == "gpu") &&
-			request.Operation == speech.Speak &&
-			session.contract.OperationSupport(CapabilityTextToSpeech, string(speech.Speak)) == SupportAvailable
-		if !windowsTTS {
-			message := "Speech services require a supporting native renderer."
-			if request.Operation == speech.Speak {
-				message = "Text-to-speech is unavailable in this window."
-			}
-			reply.Error = commandFailure("unsupported", message)
+	if request := definition.Speech; request != nil {
+		contract := session.contract
+		mobile := contract.Renderer == "android" || contract.Renderer == "uikit"
+		// UIKit previously refused speech. Rebuilding the host must not opt
+		// existing callers into a potentially networked provider.
+		if contract.Renderer == "uikit" && !request.IsStatus() && request.Policy == "" {
+			reply.Error = commandFailure("unsupported", "UIKit speech requires an explicit processing policy.")
 			return
 		}
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Text-to-speech requests require an explicit screen action.")
+		if (contract.Renderer == "uikit" || request.IsStatus() || request.Policy == speech.RequireOnDevice) &&
+			(!mobile || contract.Capabilities[CapabilitySpeechPolicy] != SupportAvailable) {
+			reply.Error = commandFailure("unsupported", "This window cannot enforce speech policy.")
+			return
+		}
+		windowsTTS := (contract.Renderer == "win32" || contract.Renderer == "gpu") && request.Operation == speech.Speak
+		available := request.IsStatus() || contract.OperationSupport(definition.capability(), string(request.Operation)) == SupportAvailable
+		if contract.Renderer == "android" {
+			// Android advertises capabilities without operation lists. Keep
+			// the legacy provider check for requests that allow fallback.
+			available = request.Policy != speech.RequireOnDevice || contract.Capabilities[definition.capability()] == SupportAvailable
+		}
+		if (!mobile && !windowsTTS) || !available {
+			reply.Error = commandFailure("unsupported", "This speech operation is unavailable in this window.")
+			return
+		}
+		if contract.Renderer != "android" && (record.resolves != "" || record.dropRevision != nil) {
+			reply.Error = commandFailure("invalid_request", "Speech requests require an explicit screen action.")
 			return
 		}
 	}

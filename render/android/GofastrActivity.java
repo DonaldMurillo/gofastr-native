@@ -200,7 +200,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("slider/v1", "available");
                 caps.put("progress/v1", "available");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
-                caps.put("speech-recognition/v1", microphoneEnabled() && android.speech.SpeechRecognizer.isRecognitionAvailable(this) ? "available" : "unavailable");
+                caps.put("speech-policy/v1", "available");
+                caps.put("speech-recognition/v1", microphoneEnabled() && (android.speech.SpeechRecognizer.isRecognitionAvailable(this) || Speech.hasLocalRecognizer(this)) ? "available" : "unavailable");
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
                 caps.put("location/v1", locationEnabled() ? "available" : "unavailable");
                 caps.put("secure-storage/v1", secureStorageEnabled() ? "available" : "unavailable");

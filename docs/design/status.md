@@ -5133,11 +5133,15 @@ exited before boot because it did not support the launcher's `-no-metrics`
 argument. Physical-device and accessibility acceptance are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
-single-utterance dictation through native Android. The Go screen runtime
-refuses both speech operations for UIKit. Executable Swift checks cover the
-UIKit adapter's wire format, authorization, denial, cancellation and
-backgrounding with a mocked provider. iOS simulator and physical-device
-acceptance for snapshots and speech are **NOT RUN**.
+single-utterance dictation on native Android and UIKit. `speech-policy/v1`
+adds no-prompt provider snapshots and per-request preferred or required
+local processing. UIKit requires an explicit policy for playback and
+dictation. Android can discover recognizers without recording permission.
+[Offline limits](../speech.md#processing-policy) depend
+on the recognizer, language assets and voice. Executable Java and Swift
+checks cover dispatch without remote retry; UIKit checks also read real
+provider metadata under Mac Catalyst. Mobile UI, physical-device microphone,
+audible playback and offline language-pack acceptance are **NOT RUN**.
 
 The [Notes integrations](../../examples/notes/docs/device-features.md) add reviewed shared
 imports, explicitly selected note widgets, and biometric-protected text notes.

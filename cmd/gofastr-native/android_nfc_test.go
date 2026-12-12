@@ -226,7 +226,10 @@ class NfcHelloAdvertisementChecks {
         static boolean available(Object host) { return false; }
         static List<String> operations() { return List.of("request"); }
     }
-    static class Speech { static boolean canSpeak(Object host) { return false; } }
+    static class Speech {
+        static boolean canSpeak(Object host) { return false; }
+        static boolean hasLocalRecognizer(Object host) { return false; }
+    }
     static class OAuthLogin {
         static final String CAPABILITY = "oauth-web-login/v1";
         static final String OPERATION = "login";
