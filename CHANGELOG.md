@@ -36,6 +36,10 @@ This repository holds two Go modules, tagged separately:
   and HTTPS-stream validation, and a native Android `VideoPlayer` adapter with
   transient audio focus, TalkBack descriptions, and deterministic fenced
   release. See [foreground video playback](docs/video.md).
+- Native Android advertises `rich-text/v1` and renders read-only `Screen.RichText`
+  literal spans with optional bold emphasis in a selectable `TextView` that
+  updates in place on refresh. See the
+  [rich text contract](docs/design/component-contracts.md#read-only-rich-text).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

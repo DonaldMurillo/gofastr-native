@@ -48,7 +48,7 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   in order for an opt-in Windows notification-area icon. Each entry names a
   distinct action declared by the same screen and uses a plain-text label.
 - `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
-  bold emphasis. Win32 and Windows GPU advertise `rich-text/v1`.
+  bold emphasis. Native Android, Win32, and Windows GPU advertise `rich-text/v1`.
 - `nativeui.Screen.Video` holds a bounded `*video.Player` (`device/video`) for
   foreground playback of either a relative app-private `.mp4`/`.webm`/`.m4v`
   file or a credential-free `https://` stream. Go adds a strict `video/v1`
@@ -201,8 +201,9 @@ markup displays literally. The span model has no editing, links or inline media.
 Go adds a strict `rich-text/v1` requirement. Renderers without that capability
 refuse the screen. Keep using `Screen.Text` for a plain-text screen. A screen
 can contain one of `Text`, `RichText`, `Form`, `List` or `FilePreview`.
-Both Windows renderers allow selection and copying and expose the text to
-UI Automation. In the Gallery, open **Controls → Rich text** and choose
+Native Android, Win32, and Windows GPU allow selection and copying and expose
+the text to platform accessibility services (Android `TextView` / TalkBack and
+Windows UI Automation). In the Gallery, open **Controls → Rich text** and choose
 **Switch hours** to refresh the notice.
 
 ### Secure text fields

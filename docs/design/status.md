@@ -1337,9 +1337,9 @@ under them.
 
 ### Read-only rich text
 
-Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
-optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
-reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+Native Android, Win32, and Windows GPU advertise `rich-text/v1` and wrap literal
+text with optional bold spans. In the Gallery, **Controls → Rich text → Switch
+hours** reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,
@@ -1356,6 +1356,19 @@ Windows GPU exposes the text as a read-only value rather than a text
 pattern, so screen-reader navigation by word or line can differ from Win32.
 Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
 **NOT RUN**.
+
+On Android, `render/android/RichText.java` formats literal spans into a
+read-only, selectable `TextView` (`SpannableStringBuilder` and `StyleSpan`) with
+auto-linking disabled, retains the mounted view and clamps active selection
+across in-place refreshes, clears retained text when a protected screen locks,
+and downgrades in `GofastrActivity.connect` against older Go runtimes that
+reject `rich-text/v1`. JVM fixture checks compile unmodified `RichText.java`
+against Go-marshaled `nativeui.Screen` JSON (including the Gallery notice before
+and after **Switch hours**, literal HTML/RTF/URL text, supplementary Unicode
+offsets, adjacent bold coalescing, the 64-span bound, and malformed inputs), and
+SDK compilation checks compile the renderer against Android SDK APIs and
+generated Go bindings. Android emulator runs, physical-device typography and
+text selection, and TalkBack checks are **NOT RUN**.
 
 ### Secure text fields
 

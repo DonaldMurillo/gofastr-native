@@ -130,6 +130,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("table/v1", "available");
                 caps.put(Grids.CAPABILITY, "available");
                 caps.put(VideoPlayer.CAPABILITY, "available");
+                caps.put(RichText.CAPABILITY, "available");
                 boolean storeReview = StoreReview.available(this);
                 caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("text-to-speech/v1", Speech.canSpeak(this) ? "available" : "unavailable");
@@ -349,6 +350,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(frame==current)lockedDestination=protection.optString("lockRoute");
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
+                frame.richText.clear(frame.richTextView);frame.richTextView=null;
                 frame.controls.clear();frame.values.clear();frame.editor=null;frame.tableView=null;
                 frame.deferredResponse=null;frame.deferredReply=null;
                 frame.screen=JSON.object("route",protection.optString("lockRoute"),"title","Locked","text","Protected note locked.");
@@ -469,6 +471,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, "table/v1", message)) continue;
                 if (omitUnknownCapability(hello, Grids.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, VideoPlayer.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, RichText.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
@@ -482,6 +485,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("table/v1");
                     advertised.remove(Grids.CAPABILITY);
                     omitVideo(hello);
+                    advertised.remove(RichText.CAPABILITY);
                     omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
@@ -499,6 +503,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("background-jobs/v1");
             advertised.remove("table/v1");
             advertised.remove(VideoPlayer.CAPABILITY);
+            advertised.remove(RichText.CAPABILITY);
             omitMotion(hello);
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
@@ -1054,7 +1059,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String lastHandoff = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBar;
-        ScrollView scroll; LinearLayout content,rows,media,detailsPanel; TextView status;Button detailsToggle;
+        ScrollView scroll; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
+        final RichText richText=new RichText();
         final Map<String,View> controls=new LinkedHashMap<>();
         final Map<String,ComponentSlot> components=new LinkedHashMap<>();
         MediaContent legacy;
@@ -1283,6 +1289,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 tableView=null;
             }
             if(!screen.optString("text").isEmpty()) {TextView body=text(screen.optString("text"),18);body.setTextIsSelectable(true);rows.addView(body);}
+            JSONArray rich=screen.optJSONArray("richText");
+            if(rich!=null && rich.length()>0) {
+                if(richTextView==null) {
+                    richTextView=text("",18);
+                    richTextView.setAutoLinkMask(0);
+                    richTextView.setLinksClickable(false);
+                    richTextView.setTextIsSelectable(true);
+                    identify(richTextView,RichText.VIEW_ID);
+                    int at=content.indexOfChild(media);
+                    content.addView(richTextView,at>=0?at:content.getChildCount(),new LinearLayout.LayoutParams(-1,-2));
+                }
+                richText.bind(richTextView,rich);
+            } else if(richTextView!=null) {
+                richText.clear(richTextView);
+            }
             reconcileComponents();
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
         }
