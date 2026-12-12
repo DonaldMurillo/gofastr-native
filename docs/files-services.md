@@ -637,6 +637,13 @@ operation.
   `file-result` requires the issuing connection, screen, request identity, and
   that exact pending ID. There is one foreground slot per connection, shared
   with alerts/dialogs/sheets. Close/expiry releases it.
+- A committing import requires a resolved save outcome at ticket issuance
+  and when the result arrives. A pending or unknown save returns
+  `save_pending` or `save_unknown` and releases any staged files.
+  Unsaved edits alone do not block an import.
+- The desktop controller includes the `fileId` in `complete`. If the result
+  never arrived, the runtime releases the matching unclaimed task and its
+  snapshots. A late completion leaves a running continuation alone.
 - Accepted results are deduplicated by request identity plus content fingerprint.
   Only `complete` may be retried to observe settlement. Changed input under an
   existing identity is rejected; an accepted continuation never executes twice

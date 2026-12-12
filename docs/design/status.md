@@ -4633,7 +4633,11 @@ The scan accepts at most 8,192 entries and four subdirectory levels. It
 checks file identity and size again at copy time. Each chunk counts toward
 the per-file and batch budgets. Only a complete batch reaches the
 continuation, sorted by relative POSIX name. A changed screen revision,
-cancellation or failed copy revokes the batch.
+cancellation or failed copy revokes the batch. A pending or unknown save
+blocks committing imports. The runtime checks before issuing a ticket
+and again before handing files to the continuation. If delivery times out,
+the desktop requests completion with the ticket ID. The runtime revokes an
+unclaimed batch or returns the recorded result without repeating the import.
 
 Portable unit tests (`files_portal_test.go`) check prompt-free availability
 discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
