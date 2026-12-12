@@ -295,7 +295,7 @@ func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
 			`downgraded.downgrade(commandError: error.localizedDescription)`,
 			`downgraded.downgrade(replyErrorMessage: message)`,
-			`self.negotiatedCapabilities = reply.contract.map`,
+			`self.negotiatedCapabilities = reply.acceptedCapabilities(negotiation)`,
 			`guard let target = host.routeScreen(route) else { return false }`,
 			`if let target = route { _ = openLocalRoute(target) }`,
 			`func numberOfSections(in tableView: UITableView) -> Int`,
@@ -490,6 +490,20 @@ enum ListSectionsReorderChecks {
         precondition(MobileResponse.routeScreen(from: fixture.reorder, available: ["list-reorder/v1"]) != nil)
         precondition(MobileResponse.routeScreen(from: fixture.reorder, available: []) == nil)
 
+        // A route admitted for queuing before hello is checked again with the effective capabilities.
+        let offered = MobileHelloNegotiation(capabilities: baseCaps, operations: baseOps)
+        let cold = MobileResponse.routeScreen(from: fixture.sectioned, available: offered.availableCapabilities)
+        precondition(cold != nil)
+        var downgraded = offered
+        precondition(downgraded.downgrade(replyErrorMessage: #"nativeui: invalid capability "sectioned-list/v1""#))
+        let legacy = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"connection":"legacy"}"#.utf8))
+        precondition(MobileResponse.routeScreen(from: fixture.sectioned, available: legacy.acceptedCapabilities(downgraded)) == nil)
+        let effective = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"connection":"modern","contract":{"capabilities":{"sectioned-list/v1":"unavailable"}}}"#.utf8))
+        precondition(MobileResponse.routeScreen(from: fixture.sectioned, available: effective.acceptedCapabilities(offered)) == nil)
+        let supported = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"connection":"modern","contract":{"capabilities":{"sectioned-list/v1":"available"}}}"#.utf8))
+        precondition(MobileResponse.routeScreen(from: fixture.sectioned, available: supported.acceptedCapabilities(offered))?.route == cold?.route)
+
+
         // 3. Reorderable list decoding, adjacent moves, drag clamping, boundaries, guards, and authoritative rollback/reconcile.
         let reorderResp = try decoder.decode(MobileResponse.self, from: Data(fixture.reorder.utf8))
         let reorderList = reorderResp.screen!.list!
@@ -603,39 +617,7 @@ import UIKit
 
 @main
 enum ReorderNavigationChecks {
-    private static func checkColdLink(legacy: Bool, allowed: Bool) {
-        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" }, render: { route, _ in
-            precondition(route == "/steps")
-            return #"{"version":1,"screen":{"route":"/steps","title":"Steps","requires":[{"capability":"sectioned-list/v1"}]}}"#
-        }, dispatch: { _, _, _ in preconditionFailure("Unexpected dispatch") }, command: { wire in
-            let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
-            precondition(request["kind"] as? String == "hello")
-            let hello = request["hello"] as! [String: Any]
-            let capabilities = hello["capabilities"] as! [String: String]
-            if legacy && capabilities["sectioned-list/v1"] != nil {
-                return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid capability \"sectioned-list/v1\""}} "#
-            }
-            if legacy { return #"{"version":1,"connection":"fixture"}"# }
-            let state = allowed ? "available" : "unavailable"
-            return #"{"version":1,"connection":"fixture","contract":{"capabilities":{"sectioned-list/v1":"\#(state)"}}}"#
-        }))
-        let queued = host.routeScreen("/steps")?.route
-        precondition(queued == "/steps", "Valid cold link was not queued")
-        var connected = false
-        host.connect { result in
-            if case .success(let reply) = result, reply.connection == "fixture", reply.error == nil { connected = true }
-        }
-        let deadline = Date().addingTimeInterval(5)
-        while !connected && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        precondition(connected)
-        precondition((queued.flatMap { host.routeScreen($0) } != nil) == allowed,
-                     "A queued link must respect the successful hello")
-    }
-
     static func main() throws {
-        checkColdLink(legacy: true, allowed: false)
-        checkColdLink(legacy: false, allowed: false)
-        checkColdLink(legacy: false, allowed: true)
         let parent = UIViewController()
         parent.title = "Previous screen"
         let navigation = UINavigationController(rootViewController: parent)
