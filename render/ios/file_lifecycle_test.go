@@ -157,11 +157,12 @@ enum FilePickerLifecycleChecks {
         task.finish(restoreFocus: false) {}
     }
 
-    static func publishedExport(to folder: URL, removeOwner: Bool) {
+    static func publishedExport(to folder: URL, removeOwner: Bool, lockOwner: Bool = false) {
         let ticket = FileTicket()
         let foreground = MobileForegroundCoordinator()
         var source: UIViewController? = UIViewController()
-        let export = MobileStreamExport(name: removeOwner ? "removed.txt" : "unprotected.txt", mediaType: "text/plain")
+        let name = removeOwner ? "removed.txt" : (lockOwner ? "locked.txt" : "unprotected.txt")
+        let export = MobileStreamExport(name: name, mediaType: "text/plain")
         let saved = folder.appendingPathComponent(export.name)
         var statuses: [MobileFileStatus] = []
         let identifier = "publish-ticket"
@@ -180,7 +181,13 @@ enum FilePickerLifecycleChecks {
             Thread.sleep(forTimeInterval: 0.01)
         }
         precondition(FileManager.default.fileExists(atPath: saved.path) && statuses.isEmpty)
-        if removeOwner {
+        precondition(foreground.isPublishingExport(ownedBy: source!))
+        if lockOwner {
+            foreground.suspendFileStreams()
+            precondition(foreground.isPublishingExport(ownedBy: source!),
+                         "Revoking the owner must leave a claimed export able to report its status")
+            source = nil
+        } else if removeOwner {
             foreground.cancelFileStream(ownedBy: source!)
             source = nil
         } else {
@@ -238,6 +245,7 @@ enum FilePickerLifecycleChecks {
         case "published-export":
             publishedExport(to: directory, removeOwner: false)
             publishedExport(to: directory, removeOwner: true)
+            publishedExport(to: directory, removeOwner: false, lockOwner: true)
         default: preconditionFailure("unknown file lifecycle case")
         }
     }

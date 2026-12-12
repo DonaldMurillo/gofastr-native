@@ -39,6 +39,10 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
         model.isStream && source === controller
     }
 
+    var isPublishingExport: Bool {
+        model.streamExport != nil && state.phase != .finished && stream?.isPublishing == true
+    }
+
     func suspendForBackground() {
         // Once submitted, completion needs the live transfer until Go admits it.
         guard state.phase != .reported else { return }

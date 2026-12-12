@@ -32,6 +32,11 @@ func newStreamFixture(t *testing.T, protected bool, request FileRequest, respond
 // failed, or the completion that issued the stream.
 func openStreamFixture(t *testing.T, protected bool, request FileRequest, respond FileRespond, operations ...string) (*streamFixture, Reply) {
 	t.Helper()
+	return openStreamFixtureFor(t, "android", protected, request, respond, operations...)
+}
+
+func openStreamFixtureFor(t *testing.T, renderer string, protected bool, request FileRequest, respond FileRespond, operations ...string) (*streamFixture, Reply) {
+	t.Helper()
 	request.ID = "go"
 	screen := Screen{Title: "Files", Text: "Stream", Actions: []Action{{ID: "go", Label: "Go"}}}
 	if protected {
@@ -53,7 +58,7 @@ func openStreamFixture(t *testing.T, protected bool, request FileRequest, respon
 		t.Fatal(err)
 	}
 	f := &streamFixture{t: t, runtime: runtime}
-	hello := f.send(Command{Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "android",
+	hello := f.send(Command{Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
 		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
 			CapabilityFiles: SupportAvailable, CapabilityPrivacy: SupportAvailable},
 		Operations: map[Capability][]string{CapabilityFiles: append([]string{FileStreamOperation}, operations...)}}})
@@ -127,6 +132,86 @@ func TestStreamExportSettlesOnlyAfterCleanEOF(t *testing.T) {
 	}
 	if filebridge.Check(f.transfer) == nil {
 		t.Fatal("adapter access survived settlement")
+	}
+}
+
+func TestUIKitLockedExportSettlesStatusWithoutKeepingProtectedContent(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		readToEOF    bool
+		status       EffectStatus
+		announcement string
+	}{
+		{"published", true, EffectCompleted, "File saved"},
+		{"failed-move", true, EffectFailed, "File access failed"},
+		{"never-started", false, EffectCompleted, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := FileRequest{StreamExport: &files.StreamExport{Name: "out.txt", MediaType: "text/plain",
+				Open: func(context.Context) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("private")), nil }}}
+			f, issued := openStreamFixtureFor(t, "uikit", true, request, nil)
+			if issued.Error != nil || f.transfer == "" {
+				t.Fatalf("export not issued: %+v", issued)
+			}
+			if test.readToEOF {
+				buf := make([]byte, filebridge.ChunkSize)
+				for {
+					n, err := filebridge.ReadExport(f.transfer, buf)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if n == 0 {
+						break
+					}
+				}
+			}
+			if reply := f.send(Command{Kind: "lock", Connection: f.connection}); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			session := f.runtime.sessions[f.instance]
+			if !session.closed || session.screen.Text != "" || session.files != nil || len(session.actions) != 0 ||
+				filebridge.Check(f.transfer) == nil {
+				t.Fatal("lock did not immediately scrub the screen and revoke the transfer")
+			}
+			if reply := f.send(Command{Kind: "open", Connection: f.connection, Route: "/locked"}); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			result := f.result("done", FileResult{Status: test.status})
+			if test.readToEOF {
+				newScreen := f.send(Command{Kind: "open", Connection: f.connection, Route: "/files"})
+				if newScreen.Error != nil {
+					t.Fatal(newScreen.Error)
+				}
+				start := Command{Kind: "action", Connection: f.connection, Instance: newScreen.Instance, RequestID: "next", Action: "go"}
+				if reply := f.send(start); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				start.Kind = "complete"
+				issued := f.send(start)
+				if issued.Error != nil || issued.FileID == "" || issued.FileID == f.transfer {
+					t.Fatalf("locked export retained the foreground slot: %+v", issued)
+				}
+				t.Cleanup(func() { filebridge.Release(issued.FileID) })
+			}
+			forged := result
+			forged.Values = map[string]string{"body": "private"}
+			if reply := f.send(forged); reply.Error == nil || reply.Response != nil {
+				t.Fatalf("late private content was accepted: %+v", reply)
+			}
+			reply := f.send(result)
+			if !test.readToEOF {
+				if reply.Error == nil || reply.Error.Code != "expired" {
+					t.Fatalf("unstarted export settled: %+v", reply)
+				}
+				return
+			}
+			if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != test.announcement || reply.Editor != nil || reply.Screen != nil {
+				t.Fatalf("missing status-only settlement: %+v", reply)
+			}
+			if reply := f.send(result); reply.Error == nil || reply.Error.Code != "expired" {
+				t.Fatalf("locked export settled twice: %+v", reply)
+			}
+		})
 	}
 }
 

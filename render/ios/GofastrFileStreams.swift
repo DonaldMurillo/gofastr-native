@@ -147,6 +147,7 @@ final class MobileFileStream {
     }
 
     var isCancelled: Bool { lock.withLock { state == .cancelled } }
+    var isPublishing: Bool { lock.withLock { state == .publishing } }
 
     @discardableResult
     func cancel() -> Bool {
