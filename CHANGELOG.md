@@ -22,6 +22,21 @@ This repository holds two Go modules, tagged separately:
   secure values clear on unmount. Local URL preflight uses the capabilities
   accepted by the Go runtime after any compatibility retries. See
   [UIKit controls](render/ios/docs/components.md).
+- UIKit (`render/ios`) now advertises `pdf-preview/v1` and `print/v1`
+  (operation `pdf`, when `UIPrintInteractionController.isPrintingAvailable` is
+  true), with legacy `hello` capability downgrade for older Go runtimes.
+  Bounded PDF attachment previews (`FilePreview.PDF`, up to 1 MiB, 1–1,000
+  pages, 16,384 pt max page edge, 2,048 px max raster edge, 10 s per-page
+  timeout) start with **Preview PDF** and share a single viewer per window.
+  CoreGraphics rasterizes one static page at a time. **Previous page** and
+  **Next page** update `Page N of M` status, and unsupported PDFs show an
+  accessible notice. Returning to a direct attachment refreshes its PDF and
+  restores the page for the same document. Local links respect the negotiated
+  capabilities. System PDF printing validates in-memory snapshots before
+  presenting `UIPrintInteractionController`, enforces one active print task
+  and one settlement, and cancels on owning screen departure or backgrounding.
+  See [typed file services](docs/files-services.md#pdf-previews-and-printing-on-uikit)
+  and [UIKit typed files adapter](render/ios/docs/files.md#pdf-previews-and-system-printing).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

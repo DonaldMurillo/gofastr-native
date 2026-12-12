@@ -243,7 +243,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 		"GofastrNative.swift": {
 			`"number-field/v1": "available"`, `"secure-text-field/v1": "available"`, `"slider/v1": "available"`, `"progress/v1": "available"`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
-			`next.downgradeForInvalidCommand()`, `next.downgradeForErrorMessage(message)`,
+			`next.downgrade(commandError: error.localizedDescription)`, `next.downgradeForErrorMessage(message)`,
 			`reply.acceptedCapabilities(negotiation)`, `routeCapabilities = capabilities`,
 			`routeCapabilities ?? advertisedCapabilities`,
 			`MobileResponse.routeScreen(from: encoded, capabilities: capabilities)`,
@@ -578,12 +578,12 @@ enum FormControlsChecks {
         precondition(MobileResponse.routeScreen(from: fixtures.progressRender, capabilities: legacyAccepted) == nil)
 
         var legacyCommand = MobileHelloNegotiation(capabilities: baseCaps, operations: ["network/v1": ["status"]])
-        precondition(legacyCommand.downgradeForInvalidCommand())
+        precondition(legacyCommand.downgrade(commandError: "nativeui: invalid command"))
         precondition(legacyCommand.helloPayload()["operations"] == nil)
         for dropped in MobileHelloNegotiation.downgradableCapabilities {
             precondition(legacyCommand.capabilities[dropped] == nil)
         }
-        precondition(!legacyCommand.downgradeForInvalidCommand(), "invalid command fallback runs at most once")
+        precondition(!legacyCommand.downgrade(commandError: "nativeui: invalid command"), "invalid command fallback runs at most once")
     }
 }
 `

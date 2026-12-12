@@ -125,6 +125,7 @@ struct MobileContract: Decodable {
 struct MobileReply: Decodable {
     let version: Int
     let connection: String?
+    let contract: MobileContract?
     let instance: String?
     let revision: Int?
     let screen: MobileScreen?
@@ -139,7 +140,6 @@ struct MobileReply: Decodable {
     let changed: Bool?
     let appEvents: Bool?
     let draftNumbers: Bool?
-    let contract: MobileContract?
 
     var acceptsSecureSubmission: Bool {
         // A response confirms admission even when the commit outcome is unknown.
@@ -278,7 +278,7 @@ final class MobileHost {
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "number-field/v1": "available", "secure-text-field/v1": "available", "slider/v1": "available", "progress/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
-            "presentation/v1": "available", "files/v1": "available", "live/v1": "available", "privacy/v1": "available",
+            "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "lifecycle/v1": "available"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
@@ -308,6 +308,7 @@ final class MobileHost {
         if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
         if capabilities["scanner/v1"] == "available" { operations["scanner/v1"] = MobileScannerController.operations.map(\.rawValue) }
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
+        if capabilities["print/v1"] == "available" { operations["print/v1"] = ["pdf"] }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
@@ -323,8 +324,7 @@ final class MobileHost {
     private func finishHello(_ result: Result<MobileReply, Error>, negotiation: MobileHelloNegotiation, completion: @escaping (Result<MobileReply, Error>) -> Void) {
         var next = negotiation
         // Older Go runtimes reject extra fields or newer capabilities before opening a connection.
-        if case .failure(let error) = result, error.localizedDescription == "nativeui: invalid command",
-           next.downgradeForInvalidCommand() {
+        if case .failure(let error) = result, next.downgrade(commandError: error.localizedDescription) {
             command(["kind": "hello", "hello": next.helloPayload()]) { retry in
                 self.finishHello(retry, negotiation: next, completion: completion)
             }
@@ -405,13 +405,13 @@ public final class GofastrNativeRenderer {
             window.makeKeyAndVisible()
             return window
         }
-        return makeWindow(UIWindow(windowScene: scene))
+        return makeWindow(MobileNativeWindow(windowScene: scene))
     }
 
     /// Creates a window for an app without the scene lifecycle. iOS stops
     /// such an app at launch when it is built with the iOS 27 SDK.
     public func makeWindow() -> UIWindow {
-        makeWindow(UIWindow(frame: UIScreen.main.bounds))
+        makeWindow(MobileNativeWindow(frame: UIScreen.main.bounds))
     }
 
     private func makeWindow(_ window: UIWindow) -> UIWindow {
@@ -554,6 +554,7 @@ public final class GofastrNativeRenderer {
         host.active = false
         host.foreground.suspendAR(preservePermissionPrompt: preservePermissionPrompts)
         retainedScreens.forEach { $0.remaskSecureFields() }
+        if !preservePermissionPrompts { host.foreground.suspendPrint() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -732,6 +733,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var textLabel: UILabel?
     private var imageGallery: MobileImageGallery?
     private var attachmentList: MobileAttachmentList?
+    private var filePreviewHeader: UIStackView?
+    private var filePreviewText: UIStackView?
+    private var pdfPreview: MobilePDFPreviewControl?
+    private var mediaRefreshGeneration = MobileReadGeneration()
     private var componentViews: MobileComponentViews?
     private var fieldErrors: [String: UILabel] = [:]
     private var detailsGroup: MobileDisclosureGroup?
@@ -805,9 +810,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewWillAppear(animated)
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
-        componentViews?.activate(screen.components ?? [])
-        if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
-        else if appeared { refreshImages() }
+        if host.active {
+            componentViews?.activate(screen.components ?? [])
+            if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+            else if appeared { refreshImages() }
+        }
         skipRefreshOnAppear = false
         appeared = true
         updateBack()
@@ -838,7 +845,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         cancelWatch()
         attachmentList?.stop()
+        mediaRefreshGeneration.cancel()
+        pdfPreview?.suspend()
         componentViews?.dispose()
+        if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
+            host.foreground.cancelPrint(for: self)
+        }
         pendingSearch?.cancel()
         pendingCheckpoint?.cancel()
         revision += 1
@@ -1464,6 +1476,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func closeSession() {
         guard !privacyRevoked else { return }
         clearSecureFields()
+        mediaRefreshGeneration.cancel()
+        pdfPreview?.update(nil)
+        host.foreground.cancelPrint(for: self)
         componentViews?.dispose()
         guard !hasUncertainEditor, !busy else { return }
         cancelWatch()
@@ -1500,6 +1515,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.text = "Protected content locked."
         screen.progress = nil
         screen.filePreview = nil
+        pdfPreview?.update(nil)
         screen.images = nil
         screen.attachments = nil
         screen.components = nil
@@ -1535,6 +1551,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         remaskSecureFields()
         cancelWatch()
         attachmentList?.stop()
+        mediaRefreshGeneration.cancel()
+        pdfPreview?.suspend()
         if preservePermissionPrompts { componentViews?.suspendForPermissionPrompts() }
         else { componentViews?.dispose() }
         pendingSearch?.cancel()
@@ -1553,6 +1571,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
         else if screen.list == nil && screen.progress != nil && readFailed { refreshProgress() }
         else {
+        else {
+            refreshImages()
             startWatch()
             startProgressWatch()
         }
@@ -1823,20 +1843,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func buildFilePreview(_ preview: MobileFilePreview) {
         let stack = contentStack()
         addProgress(to: stack)
-        stack.addArrangedSubview(MobileFilePreviewHeader(preview))
+        let header = UIStackView()
+        stack.addArrangedSubview(header)
+        filePreviewHeader = header
         addImages(to: stack)
-        if let text = preview.text, !text.isEmpty {
-            let divider = UIView()
-            divider.backgroundColor = .separator
-            divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-            stack.addArrangedSubview(divider)
-            let heading = MobileAppearance.label(preview.previewTitle ?? "Text preview", style: .footnote, color: .secondaryLabel)
-            heading.accessibilityTraits.insert(.header)
-            stack.addArrangedSubview(heading)
-            let body = MobileAppearance.label(text, style: .body)
-            body.accessibilityIdentifier = "native.file.preview"
-            stack.addArrangedSubview(body)
-        }
+        let pdf = MobilePDFPreviewControl()
+        stack.addArrangedSubview(pdf)
+        pdfPreview = pdf
+        let text = UIStackView()
+        stack.addArrangedSubview(text)
+        filePreviewText = text
+        updateFilePreview(preview)
         configureStatus()
         stack.addArrangedSubview(status)
     }
@@ -1908,6 +1925,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             guard case .success(let response) = result, let model = response.screen else { return }
+            self.screen.progress = model.progress
+            self.progressView?.update(model.progress, animated: true)
             self.screen.progress = model.progress
             self.progressView?.update(model.progress, animated: true)
             self.screen.images = model.images
@@ -2016,26 +2035,65 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews = components
     }
 
+    private func updateFilePreview(_ preview: MobileFilePreview?) {
+        filePreviewHeader?.replaceArrangedSubviews(preview.map { [MobileFilePreviewHeader($0)] } ?? [])
+        filePreviewHeader?.isHidden = preview == nil
+        pdfPreview?.update(preview)
+        let text = preview.flatMap { $0.text?.isEmpty == false ? MobileFilePreviewText($0) : nil }
+        filePreviewText?.replaceArrangedSubviews(text.map { [$0] } ?? [])
+        filePreviewText?.isHidden = text == nil
+    }
+
     private func refreshImages() {
-        guard imageGallery != nil else { return }
-        let current = revision
-        host.render(screen.route, values: values) { [weak self] result in
-            guard let self, current == self.revision else { return }
-            switch result {
-            case .success(let response):
-                guard let model = response.screen else { return }
-                self.screen.progress = model.progress
-                self.progressView?.update(model.progress, animated: true)
-                self.screen.images = model.images
-                self.imageGallery?.update(model.images ?? [])
-                self.screen.attachments = model.attachments
-                self.attachmentList?.update(model.attachments ?? [])
-                self.screen.components = model.components
-                self.componentViews?.reconcile(model.components ?? [])
-                self.sizeListHeader()
-            case .failure:
+        guard host.active, imageGallery != nil else { return }
+        let ticket = mediaRefreshGeneration.begin()
+        let origin = instance
+        let route = screen.route
+        pdfPreview?.suspend()
+        func isCurrent(_ controller: NativeScreenController) -> Bool {
+            controller.mediaRefreshGeneration.accepts(ticket) && controller.instance == origin &&
+                controller.screen.route == route
+        }
+        let receive: (MobileScreen?) -> Void = { [weak self] model in
+            guard let self, isCurrent(self) else { return }
+            guard let model, model.route == route else {
+                self.pdfPreview?.update(nil)
+                self.pdfPreview?.resume()
                 self.status.text = "Attachments could not be refreshed. Your text is still here."
+                return
             }
+            self.screen.progress = model.progress
+            self.progressView?.update(model.progress, animated: true)
+            self.screen.images = model.images
+            self.imageGallery?.update(model.images ?? [])
+            self.screen.attachments = model.attachments
+            self.attachmentList?.update(model.attachments ?? [])
+            self.screen.components = model.components
+            self.componentViews?.reconcile(model.components ?? [])
+            self.screen.filePreview = model.filePreview
+            self.updateFilePreview(model.filePreview)
+            self.pdfPreview?.resume()
+            self.sizeListHeader()
+        }
+        let renderLegacy = { [weak self] in
+            guard let self, isCurrent(self) else { return }
+            self.host.render(route, values: self.values) { receive((try? $0.get())?.screen) }
+        }
+        if let origin {
+            // Older runtimes check the editor revision before rejecting unknown commands.
+            host.command(["kind": "render-media", "instance": origin, "revision": bufferRevision]) { result in
+                switch result {
+                case .success(let reply) where reply.error == nil:
+                    receive(reply.screen)
+                case .success(let reply) where reply.error?.code == "invalid_request" &&
+                        reply.error?.message == "Unknown mobile command.":
+                    renderLegacy()
+                default:
+                    receive(nil)
+                }
+            }
+        } else {
+            renderLegacy()
         }
     }
 

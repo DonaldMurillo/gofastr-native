@@ -15,6 +15,12 @@
 - Approach: compare secure values by UTF-8 bytes and clear only the submitted revision when a reply confirms admission and reports success or an unknown outcome. Use the accepted capability contract for route preflight and keep progress determinate.
 - Evidence: `TestFormAndProgressControlsSwiftContracts` uses real Go replies for settlement and route admission. `TestUIKitSecureSettlementAndNegotiatedPreflight` exercises the UIKit controller and host on Mac Catalyst.
 - Next time: test both `action` and `complete` replies and compare URL preflight with runtime `open`. Invoke the registered UIKit editing target directly when testing without `UIApplicationMain`.
+## 2026-12-11 - UIKit PDF preview ownership
+- Scope: UIKit PDF attachment controls, foreground reads, and route admission.
+- Trigger: a draw can outlive its preview, legacy runtimes can check the editor revision before rejecting `render-media`, and Go can change capability support during `hello`.
+- Approach: keep the viewer and worker on the window. Refresh on the screen instance with the current buffer revision and compare PDF snapshots before resuming. Use a route render on an explicit unknown-command reply and read link capabilities from the returned contract.
+- Evidence: [mounted UIKit PDF checks](../../render/ios/docs/files.md#pdf-previews-and-system-printing) cover ownership, retained snapshots, a legacy attachment refresh after checkpoints, and a Go contract with drafts disabled.
+- Next time: checkpoint edited text before exercising legacy media fallback in a mounted controller.
 - Status: active.
 
 ## 2026-12-10 - AppKit clipboard and URL settlement

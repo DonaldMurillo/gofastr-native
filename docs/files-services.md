@@ -236,6 +236,51 @@ In Notes, open a PDF attachment and choose **More → Print PDF**. On a Win32
 attachment sheet, use the **Print PDF** button. The attachment, control focus
 and note draft stay in place when the print result is shown.
 
+### PDF previews and printing on UIKit
+
+UIKit advertises `pdf-preview/v1` as available and advertises `print/v1` with
+the `pdf` operation (`nativeui.PrintPDFOperation`) when
+`UIPrintInteractionController.isPrintingAvailable` is true (or `unavailable`
+otherwise). During `hello`, UIKit strips `pdf-preview/v1`, `print/v1`,
+`lifecycle/v1`, or `operations` if connected to an older Go runtime that does
+not recognize them. Local link preflight reads capability support from the
+returned contract and allows a fallback only when the route opts in. If a
+legacy reply omits the contract, preflight uses the successful request.
+Before negotiation completes, cold links can require only capabilities that
+survive the downgrade.
+
+Direct `Screen.FilePreview` attachments and `gofastr.media/v1` attachments
+such as those in Notes show a **Preview PDF** button. Opening the preview
+uses the window's one viewer and serial worker. UIKit validates
+`application/pdf`, a plain leaf filename, matching metadata and byte count,
+the 1 MiB ceiling, and the `%PDF-` signature before opening the in-memory
+document through CoreGraphics. Each page has a 10-second deadline and renders
+onto an opaque white background capped at 2,048 pixels per edge. Encrypted,
+corrupt, empty, over-1,000-page, and over-16,384-point-page PDFs show an
+accessible unavailable notice. **Previous page** and **Next page** update
+the `Page N of M` status.
+
+Closing, switching, or suspending the preview clears its bitmap and cancels
+delivery of pending results. A draw already running releases the worker when
+it returns. A retained screen refreshes its media on the current instance
+before resuming. An explicit unknown-command reply from an older runtime
+uses the legacy route render. A direct preview keeps its page for the same
+document, starts at page one for changed bytes, and closes if the attachment
+disappears.
+
+For `PrintRequest` (`print/v1`, operation `pdf`), UIKit accepts an explicit
+non-committing foreground screen action while the owning view controller is
+visible and active. Before presenting `UIPrintInteractionController`, it
+validates the 1 MiB PDF snapshot in memory via `CoreGraphics` (refusing
+encrypted, corrupt, zero-page, >1,000-page, and >16,384-point inputs without
+opening a print sheet), sanitizes the job name to at most 128 UTF-8 bytes
+without control characters, and enforces a single active print task and single
+settlement. Outcomes map to `completed` (handoff to the iOS print system, not
+physical paper delivery), `cancelled`, `unsupported`, or `failed`. Departing
+the owning screen, closing its sheet, or backgrounding the app cancels and
+dismisses the print sheet cleanly. Interactive iOS Simulator UI runs, physical
+iOS device AirPrint / print-sheet runs, and VoiceOver checks are **NOT RUN**.
+
 ### Scan documents on Android
 
 Native Android builds with `--android-document-scan` and camera access enabled

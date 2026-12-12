@@ -135,9 +135,10 @@ Go route entry as `openURL`.
 such as `URL(string: "/notes")` are also supported by `openURL`. HTTP(S), file and other
 external-service schemes, userinfo, ports, fragments, nonlocal paths, traversal,
 encoded slashes/control characters, and malformed/bounded-out input return false.
-Synchronous, read-only backend render preflight checks the registered route and
-its current screen requirements against the capabilities accepted by `hello`.
-Only URL admission synchronously enters Go. New destinations then use `host.open`
+No bootstrap domain validator is required: a synchronous, read-only backend
+render preflight checks the registered route/current screen against the
+capability set accepted during `hello`. Only this infrequent URL admission can synchronously
+enter Go; typing/filter updates never do. New destinations then use `host.open`
 and the existing authoritative draft/leave policy. A retained route/semantic draft
 reuses its controller rather than opening a second editor for the same draft.
 

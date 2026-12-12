@@ -102,8 +102,8 @@ func inspectProfiles() []inspectProfile {
 		return caps
 	}
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
-	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "live", "privacy", "lifecycle",
-		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
+	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
+		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
 	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings")
@@ -120,6 +120,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityAR):           {string(ar.Check)},
 			string(nativeui.CapabilityNetwork):      {network.Status},
 			string(nativeui.CapabilityDeviceInfo):   {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
+			string(nativeui.CapabilityPrint):        {nativeui.PrintPDFOperation},
 			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{

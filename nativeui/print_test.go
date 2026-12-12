@@ -247,3 +247,109 @@ func TestPrintAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestUIKitPrintAndPDFPreviewAdmission(t *testing.T) {
+	ctx := t.Context()
+	pdfBytes := []byte("%PDF-1.4\n")
+	doc := files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: pdfBytes}
+	snapshot := doc
+	var settled []ServiceResult
+	route := Route{
+		Path: "/doc",
+		Screen: func(ctx context.Context, _ Request) (Screen, error) {
+			contract, ok := RendererContract(ctx)
+			if !ok || contract.Renderer != "uikit" {
+				t.Errorf("unexpected renderer contract: %+v (%v)", contract, ok)
+			}
+			preview := &FilePreview{
+				File: Attachment{ID: "pdf-1", Name: snapshot.Name, MediaType: snapshot.MediaType, Size: len(snapshot.Data), Destination: "/doc"},
+			}
+			if contract.Capabilities[CapabilityPDFPreview] == SupportAvailable {
+				document := snapshot
+				preview.PDF = &document
+			}
+			var actions []Action
+			if contract.OperationSupport(CapabilityPrint, PrintPDFOperation) == SupportAvailable {
+				actions = append(actions, Action{ID: "print", Label: "Print PDF"})
+			}
+			return Screen{Title: "Document", FilePreview: preview, Actions: actions}, nil
+		},
+		Actions: map[string]Handle{
+			"print": func(context.Context, Request) (Result, error) {
+				return Result{Service: &ServiceRequest{ID: "print", Print: &PrintRequest{PDF: doc}}}, nil
+			},
+		},
+		Services: map[string]ServiceRespond{
+			"print": func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
+				settled = append(settled, result)
+				return Result{Announcement: result.Message}, nil
+			},
+		},
+	}
+	app, err := New(route.Path, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := serviceCommand(t, ctx, runtime, Command{
+		Kind: "hello",
+		Hello: &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "uikit",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable,
+				CapabilityEditor:     SupportAvailable,
+				CapabilityPDFPreview: SupportAvailable,
+				CapabilityPrint:      SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityPrint: {PrintPDFOperation},
+			},
+		},
+	})
+	if hello.Error != nil || hello.Connection == "" {
+		t.Fatalf("uikit hello failed: %+v", hello)
+	}
+	opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: route.Path})
+	if opened.Error != nil || opened.Screen == nil || opened.Screen.FilePreview == nil || opened.Screen.FilePreview.PDF == nil {
+		t.Fatalf("uikit open missing PDF preview: %+v", opened)
+	}
+	if len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "print" {
+		t.Fatalf("uikit open missing Print PDF action: %+v", opened.Screen.Actions)
+	}
+	snapshot.Data = []byte("%PDF-1.4\n% updated snapshot\n")
+	media := serviceCommand(t, ctx, runtime, Command{Kind: "render-media", Connection: hello.Connection, Instance: opened.Instance})
+	if media.Error != nil || media.Screen == nil || media.Screen.FilePreview == nil || media.Screen.FilePreview.PDF == nil {
+		t.Fatalf("uikit media refresh lost the negotiated PDF preview: %+v", media)
+	}
+	if got := media.Screen.FilePreview; got.File.ID != "pdf-1" || got.File.Size != len(snapshot.Data) || string(got.PDF.Data) != string(snapshot.Data) {
+		t.Fatalf("uikit media refresh did not return the latest document: %+v", got)
+	}
+	action := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "req-print", Action: "print", Revision: 1}
+	if got := serviceCommand(t, ctx, runtime, action); got.Error != nil {
+		t.Fatalf("uikit print action failed: %+v", got.Error)
+	}
+	action.Kind = "complete"
+	admitted := serviceCommand(t, ctx, runtime, action)
+	if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil || admitted.Response.Service.Print == nil {
+		t.Fatalf("uikit print admission failed: %+v", admitted)
+	}
+	result := Command{
+		Kind:          "service-result",
+		Connection:    hello.Connection,
+		Instance:      opened.Instance,
+		RequestID:     "req-settle",
+		ServiceID:     admitted.ServiceID,
+		Revision:      1,
+		ServiceResult: &ServiceResult{Status: EffectCompleted, Message: "Print job sent to the system printer."},
+	}
+	if reply := serviceCommand(t, ctx, runtime, result); reply.Error != nil {
+		t.Fatalf("uikit print service-result failed: %+v", reply.Error)
+	}
+	result.Kind = "complete"
+	if reply := serviceCommand(t, ctx, runtime, result); reply.Error != nil || len(settled) != 1 || settled[0].Status != EffectCompleted {
+		t.Fatalf("uikit print completion failed: %+v settled=%+v", reply, settled)
+	}
+}
