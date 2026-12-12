@@ -212,6 +212,11 @@ documents, single-file streams and multi-file import. The active window or
 sheet owns the Windows Open or Save As dialog and the stream's cancellable
 copy dialog. The Windows GPU renderer also offers multi-file import; see
 [import multiple files on Windows](../files-services.md#import-multiple-files-on-windows).
+When a Windows OCR recognizer is installed for a profile language, `win32`
+also advertises `ocr/v1` with `recognize`, runs recognition off the UI
+thread with a cancellable status-bar control, and preserves drafts,
+selection and focus; see
+[local text recognition](../files-services.md#local-text-recognition-on-windows).
 Both Win32 and Windows GPU also advertise `network/v1` with the one-shot
 `status` operation backed by the Windows Network List Manager and default
 route table (see [network status](../network-status.md)); macOS and Linux

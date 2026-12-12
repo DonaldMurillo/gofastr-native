@@ -77,7 +77,7 @@ func (app *appWindows) openSecondary(route string, ready func(error)) {
 }
 
 func (app *appWindows) requestClose() {
-	if app.quitting || app.main.closing || app.main.checkingClose || app.main.controller.Busy() {
+	if app.quitting || app.main.closing || app.main.checkingClose || app.main.busyForClose() {
 		return
 	}
 	app.quitting = true

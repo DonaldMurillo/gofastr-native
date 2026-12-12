@@ -270,10 +270,10 @@ document scanning, native PDF preview, and PDF OCR remain tracked in
 
 ### Local text recognition on Windows
 
-The Windows GPU renderer advertises `ocr/v1` with the `recognize` operation
-when it can create an OCR engine for an installed Windows profile language.
-The check activates the engine without loading an image or asking for permission.
-Use `nativeui.RendererContract(ctx)` and
+The Win32 and Windows GPU renderers advertise `ocr/v1` with the `recognize`
+operation when they can create an OCR engine for an installed Windows profile
+language. The check activates the engine without loading an image or asking for
+permission. Use `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityOCR, ocr.Recognize)` to decide
 whether to offer the action. Windows may require package identity for the
 [Windows.Media.Ocr API](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr).
@@ -292,16 +292,19 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
 
 The image stays in memory. Only the admitted operation and its opaque ID cross
 the command JSON boundary. Windows receives decoded pixels and returns plain
-text locally. The continuation receives `ServiceResult.OCR.Text` on completion,
-up to 16 KiB of UTF-8. An empty string means the engine found no text. The
-continuation also receives cancellation, provider-unavailable and failure
-statuses. Cancel or Escape closes the progress dialog and returns focus to the
-previous control. Closing an owner revokes its request and drops late results.
-The renderer preserves the open editor and its draft.
+text locally off the UI thread. The continuation receives
+`ServiceResult.OCR.Text` on completion, up to 16 KiB of UTF-8. An empty string
+means the engine found no text. The continuation also receives cancellation,
+provider-unavailable and failure statuses. Cancel or Escape cancels the active
+recognition (in the GPU progress dialog or the Win32 status-bar cancel control)
+and returns focus to the previous control. Closing an owner revokes its request
+and drops late results. The renderer preserves the open editor, selection and
+draft.
 
-In Gallery, open **Device → Text recognition** and choose **Recognize text**.
-The sample image contains `SAMPLE TEXT`. Camera document scanning, PDF OCR,
-and OCR on other renderers remain outside this operation.
+In Gallery, open **Device → Text recognition** in Win32 or Windows GPU and
+choose **Recognize text**. The sample image contains `SAMPLE TEXT`. Camera
+document scanning, PDF OCR, and OCR on other renderers remain outside this
+operation.
 
 ## Renderer and runtime boundary
 

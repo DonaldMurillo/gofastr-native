@@ -417,8 +417,8 @@ This repository holds two Go modules, tagged separately:
   window thread with a 10-second deadline, and closing or changing the
   preview cancels it. See
   [PDF previews on Windows](docs/files-services.md#pdf-previews-on-windows).
-- Windows GPU screens can recognize text in one app-owned PNG or JPEG through
-  `ocr/v1` when Windows has a recognizer for a profile language. See
+- Win32 and Windows GPU screens can recognize text in one app-owned PNG or JPEG
+  through `ocr/v1` when Windows has a recognizer for a profile language. See
   [local text recognition](docs/files-services.md#local-text-recognition-on-windows).
 - Windows GPU screens can open the system print dialog for a PDF through
   `print/v1`. Notes offers Print PDF on eligible attachments.

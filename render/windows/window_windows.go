@@ -63,7 +63,8 @@ const (
 	kindOpenRow
 	kindMoveUp
 	kindMoveDown
-	kindPDFPage // a PDF preview or page button
+	kindPDFPage   // a PDF preview or page button
+	kindCancelOCR // cancels an active OCR request
 )
 
 // button is one owner-drawn push button.
@@ -126,6 +127,8 @@ type window struct {
 	services       nativeframe.DesktopServices
 	cancelPrint    context.CancelFunc
 	printWorkers   sync.WaitGroup
+	cancelOCR      context.CancelFunc
+	ocrWorkers     sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
@@ -148,6 +151,9 @@ type window struct {
 	navHot                       int
 	panes                        [2]*pane
 	placeholder, status, tooltip uintptr
+	ocrCancel                    *button
+	ocrFocus                     uintptr
+	ocrActive                    bool
 	frame                        nativeframe.Frame
 	wideNow                      bool
 	buttons                      map[int]*button
@@ -403,6 +409,8 @@ func (w *window) createControls() error {
 	w.secondary[w.status] = true
 	send(w.status, wmSetFont, w.fonts.caption, 0)
 	visible(w.status, true)
+	w.ocrCancel = w.newButton(kindCancelOCR, 0, "Cancel", 0, "")
+	keep(w.ocrCancel.hwnd)
 	for _, hwnd := range made {
 		if hwnd == 0 {
 			return errors.New("windows: could not create a control")
@@ -410,6 +418,7 @@ func (w *window) createControls() error {
 	}
 	setWindowSubclass.Call(w.nav, subclassProc, 1, 0)
 	w.access.setName(w.nav, "Navigation")
+	w.access.setName(w.ocrCancel.hwnd, "Cancel text recognition")
 	w.tooltip, _, _ = createWindow.Call(0x8, uintptr(unsafe.Pointer(wide("tooltips_class32"))), 0, 0x80000000|ttsAlwaysTip|ttsNoPrefix,
 		0x80000000, 0x80000000, 0x80000000, 0x80000000, w.hwnd, 0, 0, 0) // WS_EX_TOPMOST, WS_POPUP
 	if w.tooltip != 0 {
@@ -453,8 +462,11 @@ func (w *window) addTip(b *button) {
 		return // the label is on the button
 	}
 	tip := b.label
-	if b.kind == kindBack {
+	switch b.kind {
+	case kindBack:
 		tip = "Back (Alt+Left)"
+	case kindCancelOCR:
+		tip = "Cancel text recognition (Esc)"
 	}
 	info := toolInfo{Flags: ttfIDIsHwnd | ttfSubclass, Window: w.hwnd, ID: b.hwnd, Text: wide(tip)}
 	info.Size = uint32(unsafe.Sizeof(info))
@@ -743,10 +755,40 @@ func (w *window) show(frame nativeframe.Frame) {
 			w.hidePane(p)
 		}
 	}
+	recognizing := w.controller != nil && w.controller.RecognizingText() && frame.Sheet == nil
+	ocrChanged := recognizing != w.ocrActive
+	var restoreFocus uintptr
+	restoredOCR := false
+	if ocrChanged {
+		if recognizing {
+			w.ocrActive = true
+			if previousFocus != 0 && (w.ocrCancel == nil || previousFocus != w.ocrCancel.hwnd) &&
+				(previousFocus == w.hwnd || isChildWindow(w.hwnd, previousFocus)) {
+				w.ocrFocus = previousFocus
+			}
+			if w.ocrCancel != nil {
+				visible(w.ocrCancel.hwnd, true)
+			}
+		} else {
+			w.ocrActive = false
+			restoreFocus, w.ocrFocus = w.ocrFocus, 0
+			restoredOCR = true
+			if w.ocrCancel != nil {
+				visible(w.ocrCancel.hwnd, false)
+			}
+		}
+	}
+	statusText := frame.Status
+	if recognizing && statusText == "" {
+		statusText = "Recognizing text…"
+	}
 	setIfChanged(w.placeholder, frame.Placeholder)
 	visible(w.placeholder, frame.Placeholder != "")
-	setIfChanged(w.status, frame.Status)
-	relayout := mediaChanged || shape(w.frame) != shape(frame)
+	setIfChanged(w.status, statusText)
+	if w.owner != nil {
+		visible(w.status, statusText != "")
+	}
+	relayout := mediaChanged || ocrChanged || shape(w.frame) != shape(frame)
 	w.frame = frame
 	if relayout {
 		w.layout()
@@ -758,8 +800,20 @@ func (w *window) show(frame nativeframe.Frame) {
 	if frame.Sheet != nil {
 		return
 	}
+	if recognizing && w.ocrCancel != nil {
+		if previousFocus != w.ocrCancel.hwnd {
+			setFocus.Call(w.ocrCancel.hwnd)
+		}
+		return
+	}
 	last := frame.Panes[len(frame.Panes)-1]
 	changed := len(oldLast) == 0 || oldLast[len(oldLast)-1].Key != last.Key
+	if restoredOCR && !changed && restoreFocus != 0 &&
+		(restoreFocus == w.hwnd || isChildWindow(w.hwnd, restoreFocus)) &&
+		hasVisibleStyle(restoreFocus) && isWindowEnabled(restoreFocus) {
+		setFocus.Call(restoreFocus)
+		return
+	}
 	lost := previousFocus == 0 || !hasVisibleStyle(previousFocus)
 	if b := w.byHandle[previousFocus]; b != nil && b.kind == kindPDFPage {
 		lost = lost || !isWindowEnabled(previousFocus)
@@ -1063,7 +1117,7 @@ func (w *window) layout() {
 	buttonHeight := 0
 	if w.owner != nil {
 		buttonHeight = w.px(buttonEP) + 2*w.px(marginEP)
-		if w.frame.Status == "" {
+		if w.frame.Status == "" && !w.ocrActive {
 			statusHeight = 0
 		}
 	}
@@ -1076,7 +1130,17 @@ func (w *window) layout() {
 		w.navWidth = w.px(navWidthEP)
 		move(w.nav, w.px(tightEP), w.px(gapEP), w.navWidth-w.px(gapEP), int(contentBottom)-w.px(gapEP))
 	}
-	move(w.status, w.navWidth+w.px(marginEP), int(contentBottom), area.width()-w.navWidth-w.px(marginEP*2), statusHeight)
+	statusLeft := w.navWidth + w.px(marginEP)
+	statusWidth := area.width() - w.navWidth - w.px(marginEP*2)
+	if w.ocrActive && w.ocrCancel != nil {
+		cancelWidth := max(w.px(72), w.textWidth(w.ocrCancel.label, w.fonts.body)+w.px(24))
+		cancelHeight := min(statusHeight-w.px(4), w.px(buttonEP-4))
+		cancelX := area.width() - w.px(marginEP) - cancelWidth
+		cancelY := int(contentBottom) + (statusHeight-cancelHeight)/2
+		move(w.ocrCancel.hwnd, cancelX, cancelY, cancelWidth, cancelHeight)
+		statusWidth = max(0, cancelX-w.px(gapEP)-statusLeft)
+	}
+	move(w.status, statusLeft, int(contentBottom), statusWidth, statusHeight)
 	content := rect{Left: int32(w.navWidth), Top: 0, Right: area.Right, Bottom: contentBottom}
 	w.divider = -1
 	if len(w.frame.Panes) == 2 || w.frame.Placeholder != "" {
@@ -1390,6 +1454,9 @@ func (w *window) controlColor(dc, control uintptr) uintptr {
 }
 
 func (w *window) defaultButton() *button {
+	if w.ocrActive && w.ocrCancel != nil {
+		return w.ocrCancel
+	}
 	if w.owner != nil {
 		return w.sheetDefault
 	}
@@ -1416,7 +1483,10 @@ func (w *window) command(id int, code uint16, control uintptr) {
 	if control != 0 && (w.formCommand(control, code) || w.listCommand(control, code)) {
 		return
 	}
-	if w.owner != nil && control == 0 && id == idCancel { // Escape in a sheet
+	if ocrCommandCancel(w.controller, control, id, idCancel) {
+		return
+	}
+	if control == 0 && id == idCancel && w.owner != nil {
 		w.act().CloseSheet()
 		return
 	}
@@ -1431,6 +1501,9 @@ func (w *window) command(id int, code uint16, control uintptr) {
 	}
 	b := w.buttons[id]
 	if b == nil || code != 0 { // BN_CLICKED
+		return
+	}
+	if ocrButtonCancel(w.controller, b.kind == kindCancelOCR) {
 		return
 	}
 	p := w.panes[b.pane]
@@ -1617,7 +1690,10 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 		switch msg.WParam {
-		case 0x1b: // Escape from a read-only multiline preview.
+		case 0x1b: // Escape cancels OCR, or leaves a read-only multiline preview.
+			if ocrEscapeKey(w.controller, msg.LParam) {
+				return true
+			}
 			if item := w.mediaItem(msg.Window); item != nil {
 				handled, dismiss := previewEscape(w.owner != nil, item.spec.kind, msg.LParam&(1<<30) != 0)
 				if dismiss {
@@ -1633,7 +1709,7 @@ func (w *window) translate(msg *message) bool {
 			if repeat && w.owner != nil {
 				return true // Held Enter may arrive after focus moves into a sheet.
 			}
-			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage || b.kind == kindTableSort) {
+			if b := w.byHandle[msg.Window]; b != nil && (b.kind == kindMedia || b.kind == kindOpenRow || b.kind == kindMoveUp || b.kind == kindMoveDown || b.kind == kindPDFPage || b.kind == kindTableSort || b.kind == kindCancelOCR) {
 				if !repeat {
 					send(b.hwnd, bmClick, 0, 0)
 				}
@@ -1765,10 +1841,15 @@ func (w *window) requestClose() {
 	w.checkClose(w.close, func() {})
 }
 
+func (w *window) busyForClose() bool {
+	// CloseWithCancel can cancel active recognition and resume closing.
+	return w.controller != nil && w.controller.Busy() && !w.controller.RecognizingText()
+}
+
 func (w *window) checkClose(proceed, cancelled func()) {
 	app := w.appWindows
 	multiWindowClose := app != nil && (app.quitting || app.secondary == w)
-	if w.closing || w.checkingClose || (multiWindowClose && w.controller.Busy()) {
+	if w.closing || w.checkingClose || (multiWindowClose && w.busyForClose()) {
 		cancelled()
 		return
 	}
@@ -1829,6 +1910,7 @@ func (w *window) destroy() {
 		w.cancelPrint()
 		w.printWorkers.Wait()
 	}
+	stopOCRWorkers(w.cancelOCR, &w.ocrWorkers)
 	w.pdf.clear()
 	for _, p := range w.panes {
 		if p != nil {
@@ -1843,6 +1925,9 @@ func (w *window) destroy() {
 	}
 	if w.nav != 0 {
 		w.access.clear(w.nav)
+	}
+	if w.ocrCancel != nil {
+		w.access.clear(w.ocrCancel.hwnd)
 	}
 	for _, p := range w.panes {
 		if p != nil {
@@ -1899,6 +1984,11 @@ func (w *window) loop() error {
 		dispatch(&msg)
 		runtime.KeepAlive(&msg)
 	}
+}
+
+func isChildWindow(parent, child uintptr) bool {
+	ok, _, _ := isChild.Call(parent, child)
+	return ok != 0
 }
 
 func dispatch(msg *message) {
