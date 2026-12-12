@@ -144,15 +144,16 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		queries = append(queries, watchQuery{dir: s.moduleRoot, pattern: "./...", test: true})
 	}
 	exclude := []string{s.outDir}
+	var screenshot string
 	if s.screenshot != "" {
 		var err error
-		exclude, err = appendScreenshotExclusions(exclude, s.screenshot)
+		screenshot, err = filepath.Abs(s.screenshot)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
 	}
-	set, err := computeWatchSet(r, queries, exclude)
+	set, err := computeWatchSet(r, queries, exclude, screenshot)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -165,7 +166,7 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		scan:  func() map[string]stamp { return set.fingerprint() },
 		build: s.iterate,
 		refresh: func(base map[string]stamp) map[string]stamp {
-			next, err := computeWatchSet(r, queries, exclude)
+			next, err := computeWatchSet(r, queries, exclude, screenshot)
 			if err != nil {
 				if message := err.Error(); message != lastWatchError {
 					fmt.Fprintf(stdout, "\nkeeping the previous watch set: %v\n", err)
@@ -184,21 +185,6 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		},
 	}
 	return s.exit(stderr, loop.Run(ctx))
-}
-
-// A capture renames a temporary file in its destination directory. Resolve
-// the directory so the watch excludes the captured file before it exists.
-func appendScreenshotExclusions(exclude []string, name string) ([]string, error) {
-	name, err := filepath.Abs(name)
-	if err != nil {
-		return nil, err
-	}
-	exclude = append(exclude, name)
-	parent := filepath.Dir(name)
-	if resolved, err := filepath.EvalSymlinks(parent); err == nil && resolved != parent {
-		exclude = append(exclude, filepath.Join(resolved, filepath.Base(name)))
-	}
-	return exclude, nil
 }
 
 // devSession is the state one dev invocation pins: the app identity, the
