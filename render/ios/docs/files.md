@@ -100,7 +100,8 @@ using the original instance and file IDs. The runtime reserves up to 128
 receipts separately from live screens. At capacity it reclaims a settled
 receipt first. If every receipt is pending, it replaces the oldest one.
 A new Files task uses its own worker while the retired provider finishes.
-The retired screen sends no editor values and applies no continuation,
+The retired screen sends neither editor values nor raw numeric drafts. The
+runtime rejects either on a revoked export. The screen applies no continuation,
 announcement, or focus change. Cancelling the folder picker leaves the source
 unopened.
 

@@ -1,5 +1,21 @@
 # Implementation notes
 
+## 2026-12-11 - UIKit reorder toolbar identity
+- Scope: [UIKit list controls](../../render/ios/docs/components.md).
+- Trigger: caching only declared actions and selection mode left the Reorder button unchanged in edit mode.
+- Approach: include reorder availability and mode in the toolbar cache key. Preserve unchanged buttons during progress refreshes.
+- Evidence: `TestUIKitReorderKeepsBackOnPushedList` checks Reorder, Done and Reorder again with the system Back button present.
+- Next time: include each renderer-provided button in the cache key, not just declared actions.
+- Status: active.
+
+## 2026-12-11 - UIKit negotiation and protected exports
+- Scope: [UIKit route preflight](../../render/ios/docs/components.md) and [streamed exports](../../render/ios/docs/files.md).
+- Trigger: older runtimes can reject several capabilities in sequence. A protected editor can also lock while an export is being published.
+- Approach: retry from the last offer, preserving unrelated operations. Check both the pending and freshly rendered route against the accepted contract. Keep normalized values and raw numeric drafts out of revoked export receipts.
+- Evidence: `TestFileStreamsSwiftContracts` checks mixed capability rejection, `TestSectionedListAndReorderSwiftContracts` checks strict and optional fallback on cold links, and `TestRevokedExportRejectsNumericDrafts` checks that a rejected draft does not consume the receipt.
+- Next time: exercise selective rejection and the old command format separately; only the latter drops the operations map.
+- Status: active.
+
 ## 2026-12-11 - UIKit numeric drafts and progress recovery
 - Scope: UIKit form settlement and live progress.
 - Trigger: localized numeric submissions share a wire command with draft snapshots, and a failed progress reopen leaves the old live version in place.

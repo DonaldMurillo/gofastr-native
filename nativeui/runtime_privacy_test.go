@@ -144,6 +144,19 @@ func TestLockFencesProtectedScreenStillOpening(t *testing.T) {
 	}
 }
 
+func TestRevokedExportRejectsNumericDrafts(t *testing.T) {
+	export := revokedExport{fileID: "file"}
+	command := Command{Kind: "file-result", FileID: "file", RequestID: "result",
+		FileResult: &FileResult{Status: EffectCompleted}, DraftNumbers: map[string]string{"amount": "1,2"}}
+	if reply := export.settle(command, Reply{}); reply.Error == nil || reply.Error.Code != "invalid_request" {
+		t.Fatalf("revoked export accepted editor data: %+v", reply)
+	}
+	command.DraftNumbers = nil
+	if reply := export.settle(command, Reply{}); reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+}
+
 func TestRevokedExportReserveReclaimsSettledReceiptFirst(t *testing.T) {
 	now := time.Unix(0, 0)
 	runtime := &Runtime{

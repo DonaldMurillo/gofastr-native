@@ -507,13 +507,19 @@ enum ListSectionsReorderChecks {
             precondition(pending.routeIfSupported(by: legacy.acceptedCapabilities(downgraded)) == nil)
             precondition(pending.routeIfSupported(by: legacy.acceptedCapabilities(offered)) == route)
 
-            for support in ["unavailable", "available"] {
+            for support in ["unavailable", "fallback", "available"] {
                 let payload = #"{"version":1,"connection":"modern","contract":{"capabilities":{"\#(capability)":"\#(support)"}}}"#
                 let reply = try decoder.decode(MobileReply.self, from: Data(payload.utf8))
                 let expectedRoute = support == "available" ? route : nil
                 precondition(pending.routeIfSupported(by: reply.acceptedCapabilities(offered)) == expectedRoute)
             }
         }
+
+        let optionalWire = #"{"version":1,"screen":{"title":"Preview","route":"/preview","requires":[{"capability":"pdf-preview/v1","allowFallback":true}]}}"#
+        let optionalScreen = MobileResponse.routeScreen(from: optionalWire, capabilities: nil)!
+        let optionalRoute = MobilePendingRoute(route: optionalScreen.route, screen: optionalScreen)
+        precondition(optionalRoute.routeIfSupported(by: ["pdf-preview/v1": "fallback"]) == "/preview")
+        precondition(optionalRoute.routeIfSupported(by: [:]) == nil)
 
         // 3. Reorderable list decoding, adjacent moves, drag clamping, boundaries, guards, and authoritative rollback/reconcile.
         let reorderResp = try decoder.decode(MobileResponse.self, from: Data(fixture.reorder.utf8))
