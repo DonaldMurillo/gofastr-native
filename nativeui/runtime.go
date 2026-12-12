@@ -117,24 +117,25 @@ func (session *runtimeSession) foreground() string {
 }
 
 type runtimeAction struct {
-	action         string
-	dropRevision   *uint64
-	values         map[string]string
-	actionValues   [sha256.Size]byte
-	sourceAction   string
-	inputValues    map[string]string
-	submitted      *behavior.Submission
-	response       Response
-	failure        *ActionError
-	finished       bool
-	settled        bool
-	unknown        bool
-	effectIDs      map[string]string
-	presentationID string
-	resolves       string
-	selected       []string
-	fileID         string
-	serviceID      string
+	action          string
+	dropRevision    *uint64
+	values          map[string]string
+	actionValues    [sha256.Size]byte
+	sourceAction    string
+	inputValues     map[string]string
+	submitted       *behavior.Submission
+	response        Response
+	failure         *ActionError
+	finished        bool
+	settled         bool
+	unknown         bool
+	effectIDs       map[string]string
+	presentationID  string
+	resolves        string
+	selected        []string
+	fileID          string
+	serviceID       string
+	appKitImageCopy bool
 }
 
 // NewRuntime creates a bounded coordinator for one application's local renderers.
@@ -269,6 +270,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
+		reply.RecoverableCloseDiscard = true
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
 		return reply
 	}
@@ -417,7 +419,12 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("pending", "Finish the presented task before leaving this screen.")
 			return reply
 		}
-		if command.Choice == "discard" && session.editor != nil {
+		discardOnClose := command.Kind == "leave" && command.Choice == "discard-on-close"
+		if discardOnClose && session.uncertain {
+			reply.Error, reply.Editor = commandFailure("pending", "Resolve the pending edit before closing this screen."), runtime.editorState(session)
+			return reply
+		}
+		if (command.Choice == "discard" || discardOnClose) && session.editor != nil {
 			snapshot := session.editor.Snapshot()
 			if !snapshot.Pending && snapshot.Outcome != behavior.SaveUnknown {
 				if failure := runtime.clearDraft(ctx, session); failure != nil {
@@ -425,6 +432,12 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					return reply
 				}
 				session.editor.Checkpoint(snapshot.Baseline)
+				if discardOnClose {
+					// A later window can still veto quit. Leave the original
+					// durable baseline available for a recovery checkpoint.
+					reply.Editor = runtime.editorState(session)
+					return reply
+				}
 				session.restoreBaseline = nil
 			}
 		}
@@ -676,10 +689,12 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	return reply
 }
 
-// Give the host the print document, orientation request or AppKit share only
-// after complete admits it.
+// Give the host the print document, orientation request, clipboard image or
+// AppKit share only after complete admits it.
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
-	if request != nil && (request.Print != nil || request.Orientation != nil || renderer == "appkit" && request.Share != nil) {
+	if request != nil && (request.Print != nil || request.Orientation != nil ||
+		request.Clipboard != nil && request.Clipboard.Image != nil ||
+		renderer == "appkit" && request.Share != nil) {
 		return nil
 	}
 	return cloneService(request)

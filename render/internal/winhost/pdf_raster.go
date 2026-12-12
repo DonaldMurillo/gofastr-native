@@ -17,10 +17,16 @@ import (
 var ErrPDFUnavailable = errors.New("Windows PDF support is unavailable")
 
 const (
-	pdfTargetEdge = 768      // DIPs requested from WinRT before display scaling
-	pdfPageEdge   = 2048     // physical pixels, checked before PNG decoding
-	pdfSourceEdge = 16384    // DIPs, before rasterization
-	pdfPNGBytes   = 17 << 20 // enough for a 2048 by 2048 RGBA PNG plus framing
+	// PDFTargetEdge is the logical display edge target in points/DIPs before display scaling.
+	PDFTargetEdge = 768
+	// PDFMaxPixelEdge is the maximum physical pixel edge for a rasterized PDF page bitmap.
+	PDFMaxPixelEdge = 2048
+	// PDFMaxSourceEdge is the maximum source PDF page edge in points/DIPs admitted for rasterization.
+	PDFMaxSourceEdge = 16384
+	// PDFRenderTimeout is the per-page PDF rasterization deadline.
+	PDFRenderTimeout = 10 * time.Second
+
+	pdfPNGBytes = 17 << 20 // enough for a 2048 by 2048 RGBA PNG plus framing
 )
 
 func validatePDFDocument(file *files.Document) error {
@@ -31,10 +37,10 @@ func validatePDFDocument(file *files.Document) error {
 }
 
 func pdfRasterDimensions(w, h float64) (uint32, uint32, error) {
-	if !(w > 0 && h > 0 && w <= pdfSourceEdge && h <= pdfSourceEdge) {
+	if !(w > 0 && h > 0 && w <= PDFMaxSourceEdge && h <= PDFMaxSourceEdge) {
 		return 0, 0, errors.New("PDF page dimensions are out of bounds")
 	}
-	scale := min(1, pdfTargetEdge/max(w, h))
+	scale := min(1, PDFTargetEdge/max(w, h))
 	return max(1, uint32(math.Round(w*scale))), max(1, uint32(math.Round(h*scale))), nil
 }
 
@@ -51,7 +57,7 @@ func readPDFRaster(size uint64, read func([]byte) error) (image.Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid PDF bitmap: %w", err)
 	}
-	if info.Width > pdfPageEdge || info.Height > pdfPageEdge {
+	if info.Width > PDFMaxPixelEdge || info.Height > PDFMaxPixelEdge {
 		return nil, fmt.Errorf("PDF bitmap dimensions %dx%d are out of bounds", info.Width, info.Height)
 	}
 	return png.Decode(bytes.NewReader(data))

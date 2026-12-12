@@ -204,6 +204,7 @@ type Controller struct {
 	failed            string
 	wide              bool
 	serviceCancel     context.CancelFunc
+	serviceAsync      bool
 	serviceOwner      *session
 	speech            *speechPlayback
 
@@ -1499,10 +1500,14 @@ func (c *Controller) CloseSheet() {
 }
 
 func (c *Controller) settleServiceForClose(close func()) bool {
-	if !c.servicePending || c.services.CancelPending == nil {
+	if !c.servicePending || (c.services.CancelPending == nil && !c.serviceAsync) {
 		return false
 	}
+	if c.closeAfterService != nil {
+		return true
+	}
 	c.closeAfterService = close
+	c.waiting = nil
 	for _, s := range c.stack {
 		if retry := s.retryService; retry != nil {
 			s.retryService = nil
@@ -1510,7 +1515,11 @@ func (c *Controller) settleServiceForClose(close func()) bool {
 			return true
 		}
 	}
-	c.services.CancelPending()
+	if c.services.CancelPending != nil {
+		c.services.CancelPending()
+	} else {
+		c.serviceCancel()
+	}
 	return true
 }
 

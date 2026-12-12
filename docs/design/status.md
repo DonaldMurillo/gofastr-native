@@ -1325,13 +1325,16 @@ NOT RUN for Linux GTK 4 form and status controls:
 
 ### Sectioned lists
 
-Win32, Windows GPU, and Linux GTK 4 advertise `sectioned-list/v1`. Win32 uses
-native list-view groups. Windows GPU exposes read-only heading nodes and
-scrolls the keyed row controls with their headers. Linux GTK 4 uses
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
+non-selectable `NSTableView` group headers, omits empty sections, and preserves
+selection and keyboard focus by stable row ID across section reorders and
+cross-section moves. Win32 uses native
+list-view groups. Windows GPU exposes read-only heading nodes and scrolls
+the keyed row controls with their headers. Linux GTK 4 uses
 `GtkListView` section headers with the heading accessible role and keeps
 only rows in the selection model. It omits empty sections and exposes
-per-row action menus (`Actions for <title>`). All three keep selection and
-focus aligned with row identity when sections reorder. Win32 offers row actions in a
+per-row action menus (`Actions for <title>`). These desktop renderers keep selection and
+focus aligned with row identity when sections reorder. AppKit and Win32 offer row actions in a
 context menu; Windows GPU and Linux GTK 4 offer them next to the row. See the
 [sectioned list contract](component-contracts.md#sectioned-lists) and the
 Gallery's **Sectioned list**.
@@ -1348,13 +1351,18 @@ and `CGO_ENABLED=0` Linux `amd64`
 and `arm64` cross-compilation (`go vet` and `go test -c`). Controller tests
 cover pending opens, duplicate destinations, modal guards, legacy `hello`
 downgrade, and an unsaved detail that stays open when a row action moves its
-row. The all-profile inspection opened the Gallery demo under Win32, Windows
+row.
+Compiled AppKit checks decode Go-marshaled Gallery sectioned lists and verify
+section header ordering, empty-section omission, empty-list display,
+non-selectable headers, selection and focus preservation across section
+reorders and cross-section moves, and pruning of removed or disabled IDs.
+The all-profile inspection opens the Gallery demo under AppKit, Win32, Windows
 GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
 Xvfb, the native selection model selected only the two rows in a range
 that crossed a section header.
 
 Interactive Gallery runs, end-to-end UI Automation, live Linux GTK 4 desktop
-runs on Wayland or X11, Orca, and other screen readers are **NOT RUN** for
+runs on Wayland or X11, Orca, VoiceOver, Intel Mac runtime checks, and other screen readers are **NOT RUN** for
 sectioned lists.
 
 ### Application menus and keyboard shortcuts
@@ -1453,7 +1461,7 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
@@ -1940,14 +1948,19 @@ fail without the fix:
 
 ### Sortable tables
 
-Win32, Windows GPU and Linux GTK 4 advertise `table/v1` for the shared screen
-contract. Win32 uses a report list view and focusable header buttons. Windows
-GPU uses the virtual table and exposes sort buttons and single-row selection
-through its UI Automation provider. Linux GTK 4 uses purego GTK 4 header
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `table/v1` for the shared screen
+contract. AppKit uses a native `NSScrollView` and `NSTableView` with
+`NSTableHeaderView`, horizontal and vertical scrolling, `↑` / `↓` header
+indicators with accessible direction labels and help text, single-row
+selection, Return/Enter and double-click row activation, and same-route
+preservation of sort order, selection, scroll position and focus. Win32 uses a
+report list view and focusable header buttons. Windows GPU uses the virtual
+table and exposes sort buttons and single-row selection through its UI
+Automation provider. Linux GTK 4 uses purego GTK 4 header
 buttons and a scrolled row list (live Linux desktop and Orca checks are
-**NOT RUN**). The active header shows an arrow and its accessible name spells
-out the direction. Tab reaches the sortable headers and the row list. Enter on
-a selected row opens its detail when declared. See the
+**NOT RUN**). The active header shows an arrow and its accessible name
+spells out the direction. Tab reaches the sortable headers and the row list on
+Windows. Enter on a selected row opens its detail when declared. See the
 [table contract](component-contracts.md#sortable-tables) and the Gallery's
 **Sortable table**.
 
@@ -1974,9 +1987,26 @@ callbacks; they run only on Windows, and CI has no Windows job. Both Windows
 Gallery CLI builds succeeded. Interactive Gallery runs, external UI
 Automation clients and screen-reader checks are **NOT RUN**.
 
+On macOS, executable AppKit tests in `render/macos` decode real Go-marshaled
+`nativeui.Screen{Table: ...}` replies (including Gallery's `/gallery/table`),
+verify case-sensitive UTF-8 text and signed 64-bit integer sorting with
+source-order tie-breaking in both directions, non-sortable header refusal,
+single-row selection syncing and refresh pruning, disabled-row refusal,
+Return/Enter, VoiceOver press and programmatic row activation, empty-state text,
+accessible header labels and help, scroll and focus preservation across
+same-route refreshes, sort/selection/scroll preservation across Back in the
+detail column and app sheets, route-change and fresh-open resets, busy and modal
+sheet gating, and keeping an open detail editor's draft intact when a root table
+sorts or refreshes. `gofastr-native inspect` profiles match renderer declarations
+and open `/gallery/table` under `appkit`, `win32`, `windows-gpu`, `gtk`, `webview`,
+and `android-webview` while refusing it on other profiles. Interactive macOS AppKit Gallery runs,
+double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks are
+**NOT RUN**.
+
 ### Numeric form fields
 
-Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
+Both Windows renderers use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. Win32 associates the error
 with the edit's accessible description. Windows GPU exposes it through the
@@ -1999,10 +2029,11 @@ under them.
 
 ### Read-only rich text
 
-Win32, Windows GPU and Linux GTK 4 advertise `rich-text/v1` and wrap literal
-text with optional bold spans (live Linux GTK 4 desktop and Orca checks are
-**NOT RUN**). In the Gallery, **Controls → Rich text → Switch hours** reloads
-the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1` and wrap literal text
+with optional bold spans (live Linux GTK 4 desktop and Orca checks are **NOT RUN**). In the Gallery, **Controls → Rich text → Switch
+hours** reloads the notice in place. See the
+[rich text contract](component-contracts.md#read-only-rich-text) and
+[AppKit status](#macos-native-renderer-appkit).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,
@@ -2022,7 +2053,8 @@ Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
 
 ### Secure text fields
 
-Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`.
+Both Windows renderers mask the input
 and block copy, cut and reveal. The field starts empty on each open, and a
 successful action clears the submitted value. Drafts recover ordinary
 fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
@@ -2044,7 +2076,7 @@ checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
 
 ### Sliders
 
-Win32, Windows GPU, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. Win32 uses a native
 trackbar with a UI Automation provider that reports the range in app units.
 Windows GPU uses its existing slider and exposes the same value and step
@@ -2055,7 +2087,7 @@ keyboard messages and used a UI Automation client to read the label, bounds,
 step, and value and to set the gain. The GPU fixture exercised keyboard input
 and the RangeValue provider without opening a window. Both restored a draft
 and saved the current value through the Gallery action. Shared tests checked
-validation and refusal of fallback support. The Win32, Windows GPU, and WebView
+validation and refusal of fallback support. The AppKit, Win32, Windows GPU, Linux GTK 4, and WebView
 synthetic profiles open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
@@ -2103,7 +2135,7 @@ are **NOT RUN**.
 
 ### List reordering
 
-Win32, Windows GPU, and Linux GTK 4 advertise `list-reorder/v1`. An opted-in
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
 ordinary list sends adjacent moves (`moveBefore` / `moveAfter`) through a
 registered Go action. It keeps the moved row selected by ID and restores
 focus to that row without stealing focus from search or filter inputs. An
@@ -2129,7 +2161,13 @@ tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation.
 With GTK 4.18 under Xvfb, a regression test checked that focus restoration
 does not use the borrowed widget after a model splice and that the
 deferred scroll resolves the moved row's position after a second refresh.
-Manual keyboard and pointer checks, external UI Automation clients, live
+Compiled AppKit checks decode Go-marshaled
+Gallery reorder lists, verify Move Up / Move Down button states and VoiceOver
+labels, boundary and disabled-neighbor disabling, Option+Up / Option+Down
+shortcuts, busy and modal gating, focus return to the moved row after refresh,
+and dispatch the emitted `row`/`moveBefore`/`moveAfter` payloads back into the
+Go Gallery reorder handler. Manual keyboard and pointer checks, interactive
+macOS AppKit Gallery runs, VoiceOver checks, Intel Mac runtime checks, external UI Automation clients, live
 Linux GTK 4 desktop runs on Wayland or X11, Orca, and screen-reader speech
 are **NOT RUN**.
 
@@ -2226,10 +2264,13 @@ context menu. Text screens are read-only text views.
 
 Every screen is opened through the runtime's command protocol as the
 `appkit` renderer, so forms get the same editor and draft policy as on
-iOS. Field kinds text, multiline, toggle, select, date and time are drawn
-as Mac controls, with labels in a trailing-aligned column; a document
-form (a note) shows its title and text full width and its other fields in
-a disclosure section. Edits are checkpointed to Go 250 ms after typing
+iOS. Field kinds text, multiline, toggle, select, date, time, number
+(`number-field/v1`), secure-text (`secure-text-field/v1`) and slider
+(`slider/v1`) are drawn as Mac controls, with labels in a trailing-aligned
+column; a document form (a note) shows its title and text full width and its
+other fields in a disclosure section. `Screen.Progress` (`progress/v1`) draws a
+horizontal `NSProgressIndicator` with its label and status/percentage text
+above the pane's content. Edits are checkpointed to Go 250 ms after typing
 stops. Leaving a form with unsaved changes (choosing another row or tab,
 Back, closing the window, quitting) asks with the form's own Keep Draft,
 Keep Editing and Discard words, as a window sheet; a form without a draft
@@ -2246,11 +2287,13 @@ after typing stops; the field keeps its text and focus while the list
 reloads. Select and switch filters are sections of a Filter menu in the
 toolbar, with the current choice checked; other filter kinds are not
 offered. A search or filter change starts from the first page, and Load
-More under the list reads the next one. A list that takes a selection
-allows several rows (Cmd-click, Shift-click) up to its maximum: one row
-opens beside the list, several are counted in the detail column, and the
-list's actions get the selected row IDs. The selection is kept by ID
-across reloads. A `sheet` navigation opens a window sheet with its own
+More under the list reads the next one. A content table that takes a
+selection allows several rows (Cmd-click, Shift-click) up to its maximum:
+one row opens beside the list, several are counted in the detail column,
+and the list's actions get the selected row IDs. The selection is kept by
+ID across reloads. Ordinary detail and sheet lists highlight one row for
+navigation, and their actions carry the full selection supplied by Go.
+A `sheet` navigation opens a window sheet with its own
 stack, Back, and buttons at the bottom: the primary action is the default
 button, a form gets Cancel and a screen without actions Close, and Escape
 cancels (asking first when a form has unsaved changes). Pop goes back in
@@ -2265,22 +2308,54 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
-The generated AppKit host advertises bounded documents and single-file
-streams under `files/v1`. Actions open an Open or Save As panel on the
-initiating window or app sheet. File I/O runs off the UI thread and paths
-stay inside the host. Small documents retain the 1 MiB ceiling, while
-streams use bounded chunks and enforce the application's import limit.
-An import yields a process-owned Go handle. Save As keeps the draft open
-and replaces the destination after the streamed copy closes successfully.
-The owning window or app sheet holds the cancellable copy sheet. See
-[typed file services](../files-services.md).
+The generated AppKit host advertises bounded documents, single-file streams
+(`stream`), pane drops (`drop`) and multi-file imports (`multi-import`) under `files/v1`. A custom
+AppKit host can omit the batch finalizer to omit `multi-import`. Actions
+open an Open or Save As panel on the initiating window or app sheet. Screens that declare
+`Screen.FileDropAction` accept a single local file drop on the active
+front pane or app sheet after negotiating both `stream` and `drop`.
+Hover checks the pasteboard and pane eligibility. Busy state, covering
+sheets, standalone application-modal windows, and stale screen or revision
+targets block admission. After a drop, a worker resolves file references
+and rejects directories, symlinks, Finder aliases, pipes and sockets,
+disallowed extensions, and oversized files. The worker checks the opened
+descriptor again before streaming, and paths stay inside the host.
+Small documents retain
+the 1 MiB ceiling, while streams use bounded chunks and enforce the
+application's import limits. A single-file import yields a process-owned Go
+handle, and `FileRequest.MultiPick` streams up to 32 selected files in picker
+order under per-file and combined byte limits, rejecting invalid or over-limit
+selections whole and releasing all snapshots on cancellation, error or owner
+loss. Save As keeps the draft open and replaces the destination after the
+streamed copy closes successfully. The owning window or app sheet holds the
+cancellable copy sheet. See [typed file services](../files-services.md).
 
-AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
-and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
-the active window or app sheet can read up to 64 KiB of UTF-8 text, write
-text, clear with an empty write, or hand a validated link to macOS.
-The typed result reports the observed OS outcome. An outcome-only
-continuation leaves the live editor and focus in place. See
+AppKit advertises `table/v1` for shared sortable tables (`Screen.Table`), drawn
+with a native `NSScrollView` and `NSTableView` (`NSTableHeaderView`, horizontal
+and vertical scrolling, `↑` / `↓` header indicators, and accessible sort labels
+and help). Local sorting matches `nativeui` for case-sensitive UTF-8 text and
+signed 64-bit integer columns with stable source-order tie-breaking. Single-row
+selection syncs into declared screen action values, Return/Enter or double-click
+opens an enabled row's destination, disabled rows refuse selection and
+activation, and empty tables show the table's empty message (`"No rows."` by
+default). Sort order, selected row ID (pruning removed or disabled rows), scroll
+position and keyboard focus survive same-route refreshes; sort order, selected
+row ID and scroll position also survive Back navigation in the detail column and
+app sheets, and reset on route changes or fresh opens; interactions are gated
+while requests or modal sheets are active. Interactive macOS AppKit Gallery
+runs, double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks
+for sortable tables are **NOT RUN**.
+
+AppKit advertises `read`, `write`, `read-image`, and `write-image` under
+`clipboard/v1`, and HTTP(S) handoff `open` under `open-url/v1`. A Go action
+admitted for the active window or app sheet can read up to 64 KiB of UTF-8
+text, write text, clear with an empty write, read or copy bounded PNG images
+(up to 1 MiB and 2048 pixels per side, PNG-only via `public.png`, returning
+`unsupported` for TIFF or other non-PNG formats, with
+`NSPasteboard.data(forType: .png)` loading the pasteboard item before checking
+the 1 MiB bound and foreground window enforcement), or hand a
+validated link to macOS. The typed result reports the observed OS outcome. An
+outcome-only continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
 AppKit advertises `text` and `files` under `sharing/v1`. A Go-admitted action
@@ -2295,6 +2370,38 @@ Outcome-only responses leave the draft, selection and focus in place.
 See [AppKit text sharing](device-services.md#appkit-text-sharing) and
 [AppKit file sharing](device-services.md#appkit-file-sharing).
 
+AppKit advertises `print/v1` with the `pdf` operation. A non-committing Go
+action admitted for the foreground window or app sheet can submit a bounded
+in-memory PDF (up to 1 MiB, 64 pages, and 16,384 points per edge) through
+PDFKit and a window-modal `NSPrintOperation` sheet. The adapter validates the
+operation, `application/pdf` media type, canonical leaf filename, base64
+payload, `%PDF-` header, and in-memory `PDFDocument` before constructing print
+UI, refusing encrypted, locked, zero-page, malformed, and out-of-bounds
+documents cleanly as failed without echoing raw PDF bytes. Background windows
+return `denied`, concurrent requests fail without disturbing an active print
+sheet, and owner loss cancels the active sheet and settles once as `cancelled`.
+Outcomes leave the live editor draft, selection, and pane focus in place. See
+[Print a PDF on macOS (AppKit)](../files-services.md#print-a-pdf-on-macos-appkit).
+
+AppKit advertises `sectioned-list/v1` and `list-reorder/v1`. Sectioned lists
+render non-selectable `NSTableView` group headers in declared order, omit empty
+sections, display the list's empty message when every section is empty, and
+keep row selection and keyboard focus on the same stable row ID across section
+reorders and cross-section moves while pruning removed or disabled IDs. A
+same-list refresh keeps this selection when another row's detail is open.
+Reorderable lists show accessible Move Up and Move Down row buttons (with
+VoiceOver labels naming the row and direction), matching context-menu items,
+and Option+Up / Option+Down keyboard shortcuts. Moves disable at boundaries and
+beside disabled rows, respect busy and modal/sheet guards, submit `row` with
+`moveBefore` or `moveAfter`, and return focus to the moved row after refresh.
+Context-menu moves expire when the list instance or the displayed move changes.
+Compiled AppKit tests cover real Go-marshaled Gallery sectioned and reorderable
+list screens and round-trip reorder payloads through the Go Gallery handler.
+They also exercise a mounted list with another row's detail open and activate
+menu items retained through changes to adjacent rows and the list instance.
+Interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
+checks are **NOT RUN**.
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -2303,18 +2410,69 @@ Closing the preview preserves the source editor, its text selection,
 and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
-of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard,
-drag and drop, application-defined menus and key equivalents,
-multiple windows, and a menu-bar item remain under
-[#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
+of selectable plain text, explicit **Preview PDF** in-memory PDF pages
+(`pdf-preview/v1` via `PDFKit` off the main thread into static bitmaps, at
+most one active PDF preview per renderer/window, with **Previous page** /
+**Next page** controls, `Page N of M`, viewer-scoped keyboard navigation, and
+cancellation on dismissal), or file metadata with an unavailable message.
+Quick Look and playback remain unavailable.
+
+AppKit advertises `secondary-windows/v1` and downgrades cleanly against older
+Go runtimes that reject it. A screen action with a literal `Action.WindowRoute`
+(such as Gallery's **Open draft in new window** button) opens a secondary
+top-level `NSWindow` with its own `nativeui` connection, navigation stack,
+draft buffer, sheets, file panels, busy state, title, and initial first
+responder, capped at 8 open secondary windows. Re-invoking the same route
+restores and focuses the existing secondary window. Closing a secondary window
+prompts only that window's unsaved edits, sends `disconnect` for its
+connection, and leaves other windows untouched. Closing the primary window or
+quitting checks dirty secondary windows before the primary window and checks
+all windows again after each leave decision. New edits need a leave decision.
+Discard takes effect after all windows approve. Keep Editing or a busy window
+cancels the close, preserves the edits and draft of any window that chose
+Discard, and leaves every window and connection open. A failed draft clear
+also cancels the close. AppKit re-checkpoints all attempted discards and
+reports any recovery write that fails. Runtimes that advertise
+`recoverableCloseDiscard` preserve the original conflict baseline during
+that recovery. Older runtimes use the original choice when closing or
+quitting would discard a single draft. If several drafts would be discarded
+together, the close is cancelled before any draft is cleared.
+
+AppKit synchronizes the current main window's `Screen.AppMenu` groups into
+`NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, and
+maps `nativeui.Action.Shortcut` (`Ctrl+` / `Ctrl+Shift+`) to Command and
+Command+Shift key equivalents for the focused pane or active app sheet.
+Main-menu fallback uses the same focus and key-repeat rules as the window.
+Explicit selection of an enabled menu entry invokes the top screen's action.
+Standard text-editing shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`,
+`Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`)
+are preserved. Triggering an enabled menu item or shortcut routes through the
+same action handler, live unsaved form values, list selection, and
+pending-action guards as the action button. Menu items and shortcuts are
+blocked while busy, under a sheet, modal presentation, or leave prompt, during
+IME marked-text composition, when the window is not foreground, or after
+screen replacement and window close.
+
+AppKit registers a native menu-bar item (`NSStatusItem`) named for the app
+with **Show**, the active front pane's Go screen actions (`NotificationAreaMenu`
+when declared, otherwise `Screen.Actions` with primary actions first, honoring
+`disabled` and capped at 32 entries), and **Close**. Screen actions disable and
+refuse dispatch while busy or while a sheet or modal alert owns the window,
+re-validate screen route, pane identity and eligibility before activation and
+dispatch, and reconcile in-progress text edits. **Show** restores miniaturized
+or hidden windows and focuses the active sheet or modal window. **Close**
+reconciles the same edits and follows the window's normal unsaved-draft
+prompts. Both paths preserve untouched and disabled fields' wire values.
+Stop disables menu dispatch immediately and removes the item on the main
+thread. Window close and teardown also remove the item.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
-sheet. A search or filter change keeps the selected rows that are still
-listed (iOS clears the selection). An option list is not scrolled, so a
-presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Legacy share effects and `protection` remain unavailable.
+sheet. A search or filter change in an ordinary content table keeps the
+selected rows that are still listed (iOS clears the selection). An option
+list is not scrolled, so a presentation with many options grows tall, and
+a chosen radio button cannot be cleared. Legacy share effects and
+`protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -2379,6 +2537,30 @@ opened as an image, and a PDF showed its metadata and unavailable message.
 Closing the previews kept the selected note, unsaved body and editor focus.
 Physical keyboard and VoiceOver acceptance are NOT RUN.
 
+The AppKit PDF preview Swift fixture (`render/macos/pdf_test.go`) ran locally
+on Apple silicon (macOS 27.2.1) and runs in the `macOS desktop` CI job
+(`macos-26-arm64`). It compiles against the macOS SDK and exercises real
+`PDFKit` rasterization for minimal single-page, multi-page, and rotated PDFs,
+explicit **Preview PDF** activation (zero parses or bitmaps on display alone),
+window/renderer-scoped single active PDF coordination across multiple PDF
+previews on one screen (including cancelling an in-flight render when
+activating another viewer), **Previous page** / **Next page** controls,
+boundary disabling, focus handoff, viewer-scoped keyboard navigation (not
+stealing keys from an `NSDatePicker` or table outside the viewer), and
+`Page N of M` labels inside owned preview sheets. It verifies clean
+unavailable notices for corrupt, non-PDF, empty, zero-page,
+encrypted/password-locked, oversized-byte, and oversized-page inputs, and
+confirms in-flight render cancellation, timeout handling, zero retained
+preview state after dismissal of the preview sheet or owning window, and
+preservation of source editor drafts, selections, and focus. The stalled
+worker fixtures check that repeated switches replace the waiting payload,
+that timeout and owner loss release it before the running render resumes,
+and that only the latest waiting request reaches the decoder. Cross-platform
+Go tests (including Linux CI) verify `MacPDFBounds` against the shared Go
+policy in `render/internal/winhost` and `device/files.MaxBytes`, as well as
+`pdf-preview/v1` alignment with the `appkit` inspect profile. Live
+interactive PDF sheet viewing, VoiceOver, and Intel Mac checks are NOT RUN.
+
 Typing that lands while a leave request is on its way keeps the form open
 ("You kept typing, so this form stayed open."), and typing after a leave
 was approved, while the next screen opens, is checkpointed into the
@@ -2409,18 +2591,66 @@ native CLI built and signed Gallery. A fixture linked to that Go framework
 exported 2,097,152 bytes and matched the saved file's SHA-256 to Gallery's
 Go import continuation.
 
-NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
+For multi-file import, the AppKit executable fixture on Apple silicon with
+macOS 27.2.1 and the macOS 27.2 SDK exercised `multi-import` advertisement
+alongside `stream`, multi-selection `NSOpenPanel` configuration on an owning
+app sheet, ordered copying (including empty files within the combined budget),
+path-free `file-result` payloads, whole-batch rejection for over-count, empty,
+per-file, combined-total, missing, disallowed-extension, directory, symlink
+and FIFO selections, copy cancellation, owner-sheet revocation during Open,
+during copy, and after copy before settlement, and preservation of the unsaved
+form draft, first responder and text selection. Go end-to-end tests through
+`macfilebind` and `nativeui.Runtime` verified ordered snapshot bytes after
+removing originals, scratch cleanup after handle close, limit cleanup and
+pre-settlement revocation. The legacy Swift initializer advertises `stream`
+and `drop` without `multi-import`. Go negotiates that same hello and checks
+all three file operations.
+
+NOT RUN for streams and multi-file import: live interactive `NSOpenPanel`
+multi-selection by hand, manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+For single-file drag and drop, the AppKit executable fixture and real
+`nativeui.NewRuntime` + `macfilebind` round-trip test ran on Apple silicon
+with macOS 27.2.1 and the macOS 27.2 SDK. They verified `files/v1`
+`["stream", "drop"]` negotiation, legacy runtime downgrade to `["stream"]`,
+disabled drops when the hello reply omits the contract, end-to-end chunked
+streaming of an 80 KiB regular file into Go with matching SHA-256 and metadata, refusal of multi-file, mixed, non-file URL, directory,
+symlink, Finder alias, FIFO, disallowed-extension, oversized, busy,
+sheet-blocked, alert-blocked, background-pane, and stale-revision drops,
+highlight clearing, and cancellation on progress Cancel, sheet dismissal,
+and window close while preserving unsaved drafts. They also verified that
+AppKit stays responsive during a deliberately stalled metadata lookup,
+that a standalone application-modal window blocks drop registration and
+admission, and that Stop releases each outstanding ticket once before
+backend shutdown during both admission and copying. The checks left zero
+temporary files behind.
+NOT RUN for AppKit drag and drop: interactive Finder drag-and-drop runs,
+VoiceOver checks, and Intel Mac runtime checks.
 
 The clipboard and link executable fixture ran on Apple silicon with macOS
 27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and
 a controlled URL handler. It checked text bounds, clear and read outcomes,
 handoff acceptance and rejection, window and sheet ownership, lost result
 acknowledgement, and retention of the live draft and first responder. The
-normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
-interactive general-pasteboard and browser handoff, macOS pasteboard permission
-prompts, keyboard and accessibility verification, and other hardware or OS versions.
+image clipboard executable fixture used a private `NSPasteboard.withUniqueName()`
+pasteboard and checked exact PNG `write-image` to `read-image` round trips,
+2048-pixel boundary images, trailing-byte trimming after `IEND`, direct PNG
+reads when `public.tiff` is also present, `unsupported` reads for empty,
+text-only, TIFF-only (valid and corrupt), JPEG-only, file-URL, and custom-UTI
+pasteboards, oversized and corrupt PNG failures, strict base64 and invalid
+`write-image` rejections that leave the existing pasteboard untouched,
+unsaved draft/selection/focus retention across a lost acknowledgement,
+non-foreground `denied` rejection, and dismissed-sheet `cancelled` owner loss.
+Go tests checked AppKit admission, unadvertised refusal, and stripping of binary
+image bytes from raw action replies, traces, errors, retained action records on
+admitted and refused writes, and chained `service-result` replies and replays.
+The normal native CLI built and ad-hoc signed Notesnative (for the text
+clipboard slice). NOT RUN for clipboard and links: live cross-app
+general-pasteboard copy/paste by hand, interactive browser handoff, macOS
+pasteboard permission prompts, keyboard and VoiceOver verification, and Intel
+Mac or other OS versions.
 
 The text sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
 27.2 SDK exercised admission, pane and sheet ownership, provider callbacks,
@@ -2444,6 +2674,133 @@ selection and first responder.
 NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
+
+AppKit app-menu and shortcut fixtures ran on Apple silicon macOS through
+`GOWORK=off go test -count=1 ./render/macos/...`. They checked Go wire
+decoding, `NSMenu` group/item construction and ordering alongside standard
+App/Edit/Go/Window menus, `Command` and `Command+Shift` key equivalent
+mapping, preservation of standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`,
+`Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) while a text editor is first responder,
+suppression during marked-text IME composition in both multiline and
+single-line text inputs, live unsaved draft and multi-selection submission,
+split-view focus routing and active-sheet ownership, application dispatch
+of an installed detail shortcut with sidebar focus, main-menu routing of a
+shared chord to the focused pane, key-repeat suppression, explicit selection
+with sidebar focus, and guards for busy commands, modal presentations, leave
+prompts and background state. The fixtures also checked deferred rebuilds
+during menu tracking and target/item cleanup across navigation, in-place
+screen replacement and window close.
+NOT RUN for AppKit menus and shortcuts: live interactive macOS menu-bar
+tracking, physical keyboard and IME input, VoiceOver, and Intel Mac checks.
+
+Local AppKit PDF printing fixtures on Apple silicon with macOS 27.2.1 and the
+macOS 27.2 SDK exercised `print/v1` `pdf` negotiation, request and `PDFKit`
+document validation (operation, `application/pdf` media type, canonical leaf
+filename, strict base64 and 1 MiB ceiling, `%PDF-` header, encrypted/locked,
+zero-page, page-count and page-dimension bounds), real `NSPrintOperation`
+construction (job title, print/progress panel flags, fit pagination, in-memory
+`PDFDocument`), and the `didRun` bridge's distinction between confirmed
+cancellation and submission failure. The Go test decoded both outcomes from
+the renderer's `service-result` commands. The fixtures also exercised
+completion, non-foreground `denied` rejection, concurrent busy
+rejection, window and sheet ownership, owner-loss cancellation on sheet
+dismissal, `windowWillClose` and `stop()` cleanup, byte-identical result retry
+after acknowledgement loss, and retention of the live draft, selection and
+focus. Go tests also checked `appkit` runtime admission, retained-byte clearing,
+continuation restrictions, and `inspect` profile alignment.
+NOT RUN for AppKit PDF printing: interactive system print dialog interaction,
+physical printer output, Save-to-PDF workflow, keyboard-only dialog navigation,
+VoiceOver, and Intel or other macOS versions.
+
+AppKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
+`progress/v1`. Executable Swift checks in `render/macos` decode real
+Go-marshaled Gallery screens (`/gallery/number`, `/gallery/secure-text`,
+`/gallery/slider`, and `/gallery/progress`) and exercise raw numeric edits,
+disabled controls, and validation errors. AppKit checks examine the active
+secure input and editor for masked accessibility values and disabled Copy
+and Cut. They submit byte-distinct, canonically equivalent edits and check
+the exact UTF-8 bytes in the action. They also push a screen while a newer
+secure edit is present, then check that Back restores the ordinary edit and
+submits no hidden secure text. Secure input stays out of checkpoints and
+completions, and accepted actions clear the submitted input. Tests exercise
+slider min/max/step snapping and clamping, disabled and busy gating, live action
+submission, determinate (0%, partial, 100%, clamped) and indeterminate progress
+states, in-place refresh updates, and animation cleanup on unmount. Synthetic
+`gofastr-native inspect` checks confirm the `appkit` profile matches renderer
+declarations and opens all four Gallery demos.
+NOT RUN for AppKit form and status controls: interactive macOS AppKit Gallery
+runs, VoiceOver checks, and Intel Mac runtime checks.
+
+AppKit also advertises `grid/v1` and `rich-text/v1`. Opt-in collection grids
+(`List.Grid`, `GofastrMacGrid.swift`) lay out up to 128 equal-width tiles in
+row-major order inside a scrollable container, clamping columns (1–6) to pane
+width on resize, with title/subtitle/badge content, header/footer and empty
+states, single and multi selection synced into screen action values, removed
+and disabled ID pruning on refresh, arrow-key and Home/End focus movement
+skipping disabled tiles, click/Return activation, accessible tile labels and
+descriptions, stable-ID selection and focus across same-query refreshes,
+reflows and Back navigation, and busy/modal interaction gating.
+Read-only rich text (`Screen.RichText`, `GofastrMacRichText.swift`) decodes
+literal UTF-8 spans safely (skipping malformed entries), applies bold system
+font runs across coalesced UTF-16 ranges without interpreting HTML or Markdown,
+mounts a read-only selectable `NSTextView` with automatic link and data detection
+disabled, skips redundant re-binds on unchanged spans, and restores clamped
+selection across in-place refreshes.
+Checked on Apple silicon macOS in `TestRendererCompilesAndDecides`,
+`TestAppKitGalleryGridAndRichTextNegotiation`, and
+`TestAppKitGridCollectionRuntime`. The fixtures cover Go-marshaled Gallery
+grid and rich-text screens, empty grid rows encoded as an empty array and
+as null, canonical search and filter changes with overlapping IDs, paging,
+push and Back, and runtime rejection of grid swipe actions. The action
+payload checks cover a grid query change followed by Back in the detail
+stack and ordinary detail and sheet lists with two Go-preselected IDs.
+NOT RUN for AppKit collection grids and rich text: interactive macOS AppKit
+Gallery runs, VoiceOver checks, and Intel Mac runtime checks.
+
+The menu-bar status item executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK using an injected `MacStatusBarHost` so automated
+runs do not touch the live macOS menu bar. It checked title, tooltip and
+accessibility-label setup, blank/control-character rejection, clean removal on
+stop, window close and `deinit`, menu synchronization across navigation and
+screen replacement, `NotificationAreaMenu` and `Screen.Actions` projection
+(primary ordering, `disabled`, invalid labels and the 32-entry cap), window
+restore and active-sheet focus, busy, sheet and modal-alert gating, and
+stale-click rejection across route changes and transient busy states while
+a menu is open. It checked that status actions and **Close** collect live
+text edits and preserve empty enabled and disabled toggles. **Close** skips
+draft prompts on a clean form and follows the main-window and sheet prompts
+for unsaved drafts. It also checked that a worker can stop the backend while
+the main thread waits, with menu clicks refused before AppKit cleanup runs.
+NOT RUN for the menu-bar item: interactive macOS menu-bar UI runs against the
+live system status bar, VoiceOver checks, and Intel Mac runtime checks.
+
+The secondary-window fixtures compiled the real AppKit renderer sources and ran
+both on Apple silicon with macOS 27.2.1 (macOS 27.2 SDK) and in the `macOS
+desktop` CI job on `macos-26-arm64`. They exercise literal route validation,
+legacy `hello` capability downgrade, independent secondary `NSWindow` sessions
+against both controlled fixtures and a live `nativeui.NewRuntime` running
+Gallery with `behavior.NewFileDraftStore`, same-route reuse, unique per-window
+`NSToolbar` isolation across simultaneous secondary windows and toolbar
+refreshes, independent busy state, sheet and file-panel ownership, attached
+sheet-parent window ownership resolution, per-window unsaved-edit leave prompts
+and draft recovery, bounded window-cap enforcement and slot release on
+`windowWillClose`, primary-window close sequencing and `shouldTerminate()`
+behavior across dirty (Keep Editing and Discard via `MacWindowHooks.replyTerminate`)
+and busy secondary windows, `disconnect` cleanup across all connections, and
+weak-reference deallocation without retain cycles. The Apple silicon fixtures
+also check that cancellation after an earlier Discard keeps both editors dirty,
+preserves the stored draft, and leaves all runtime connections and sessions
+open. The live runtime fixture then fails the second of two draft clears
+after unlink and checks that quit is cancelled, both editors stay dirty,
+and both drafts are recoverable from the file store. A successful retry
+clears both drafts. The fixtures also check that primary-window close handles
+new edits and work started while the primary leave prompt is open. On Apple
+silicon, the legacy AppKit fixture checks Discard Changes for a dirty primary
+window on close and quit with both accepted and downgraded secondary-window
+hellos.
+NOT RUN for secondary windows: interactive multi-window macOS UI runs,
+interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
+Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -2883,8 +3240,22 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   the GPU window advertises bounded UTF-8 `clipboard/v1` (`read`, `write`)
   and `open-url/v1` (`open`) when host display tools resolve (see
   [Linux GPU window](#linux-gpu-window)), while PNG clipboard images and
-  sharing remain unavailable. The macOS GPU host leaves these typed
-  operations unavailable.
+  sharing remain unavailable.
+- On macOS, the GPU window advertises `clipboard/v1` (`read` and `write`, with
+  empty writes clearing the clipboard) and `open-url/v1` (`open`) for direct
+  screen actions. Requests check active, key and visible window ownership.
+  Clipboard workers use the original UTF-8 plain-text pasteboard type with a
+  64 KiB read ceiling. URL workers invoke `/usr/bin/open -- <url>` with a
+  timeout. A window close request cancels pending work and runs the draft
+  check after settlement. Go tests checked operation negotiation, explicit
+  action admission, foreground checks, URL validation and argument separation,
+  text size and validity, redaction, cancellation and draft retention. Tests
+  on macOS used a private pasteboard to reject RTF-only and EPS-only data and
+  verify that text with RTF or EPS headers is published as plain text. An
+  empty write clears the pasteboard through AppKit. The test checks that
+  the clear removes every item and subsequent reads return no text.
+  Interactive macOS GPU window launch, general pasteboard access, browser
+  handoff, and VoiceOver checks for these services: **NOT RUN**.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
   the same Network List Manager adapter as Win32; portable GPU screen tests
   checked discovery, connected, disconnected, failure, draft preservation, and
