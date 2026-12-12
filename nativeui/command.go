@@ -7,6 +7,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 )
 
 // Command is a local renderer request. Connection and instance IDs are issued
@@ -40,6 +41,7 @@ type Command struct {
 	AudioInterruptionChange *audio.Interruption         `json:"audioInterruptionChange,omitempty"`
 	EventGeneration         uint64                      `json:"eventGeneration,omitempty"`
 	GeofenceEvent           *location.GeofenceEvent     `json:"geofenceEvent,omitempty"`
+	NotificationReply       *notifications.Reply        `json:"notificationReply,omitempty"`
 	MediaControl            *mediacontrols.ControlEvent `json:"mediaControl,omitempty"`
 	MediaUpdateID           string                      `json:"mediaUpdateId,omitempty"`
 
