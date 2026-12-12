@@ -46,6 +46,7 @@ public final class MainActivity extends GofastrActivity {
     @Override protected boolean incomingSharesEnabled() { return {{.ReceiveShares}}; }
     @Override protected boolean locationEnabled() { return {{if .Location}}true{{else}}false{{end}}; }
     @Override protected boolean bluetoothLEEnabled() { return {{.BluetoothLE}}; }
+    @Override protected boolean nfcEnabled() { return {{.AndroidNFC}}; }
     @Override protected boolean calendarProviderEnabled() { return {{if .Calendar}}true{{else}}false{{end}}; }
     @Override protected boolean secureStorageEnabled() { return {{.SecureStorage}}; }
     @Override protected boolean networkStatusEnabled() { return {{.NetworkStatus}}; }

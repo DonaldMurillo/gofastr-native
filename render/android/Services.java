@@ -26,6 +26,7 @@ public final class Services {
     private final SecureStorage secureStorage;
     private final DeviceLocation location;
     private final BluetoothLE bluetoothLE;
+    private final NfcReader nfc;
     private final CalendarEvents calendar;
     private final Speech speech;
     private final Browser browser;
@@ -55,7 +56,7 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.nfc=new NfcReader(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
@@ -268,6 +269,7 @@ public final class Services {
                 location.perform(request.getJSONObject("location"),this::finish);
             }
             else if(request.has("bluetoothLE")) bluetoothLE.perform(request.getJSONObject("bluetoothLE"),owner,taskCallback(this::finish));
+            else if(request.has("nfc")) nfc.perform(request.getJSONObject("nfc"),admittedAction,owner,taskCallback(this::finish));
             else if(request.has("secureStorage")) {
                 if(!host.secureStorageEnabled()){finish(outcome("unsupported","Secure storage is disabled."));return;}
                 JSONObject secure=request.getJSONObject("secureStorage");
@@ -429,13 +431,13 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || documentScan.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || nfc.cancel() || documentScan.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
     void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;bluetoothLE.pause();documentScan.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
-    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);documentScan.ownerLost(owner);}
+    void pause(){foreground=false;bluetoothLE.pause();nfc.pause();documentScan.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();browser.stopped();}
+    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);nfc.ownerLost(owner);documentScan.ownerLost(owner);}
     void save(Bundle state){browser.save(state);documentScan.save(state);}
-    void dispose(){disposed=true;brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();nfc.dispose();calendar.dispose();contacts.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;

@@ -92,6 +92,8 @@ independent one-shot or periodic Go handlers. Declare their names with
   from timing out while that screen is in the foreground.
 - [Bluetooth LE discovery](#bluetooth-le-discovery) uses `--bluetooth-le`
   for a foreground scan of advertised service UUIDs on Android 12+.
+- [NFC NDEF tag reading](#nfc-ndef-tag-reading) uses `--android-nfc` for
+  foreground read-only NDEF tag discovery (`nfc/v1`, `read-ndef`).
 - [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
   availability independently. A visible activity observes a sensor only while
   Go has an active subscription for it. No build flag or permission is required.
@@ -421,6 +423,24 @@ accessory discovery. Android can filter some beacons under this permission.
 backgrounding and loss of the owning screen release an active scan. A
 `cancelled` outcome carries no observations.
 [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
+
+## NFC NDEF tag reading
+
+Build with `--renderer native --android-nfc`. Check
+`contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF)` before showing
+a tag-reading action. Android advertises `nfc/v1` and `read-ndef` when the build
+opts in and the device has NFC hardware (`FEATURE_NFC` and
+`NfcAdapter.getDefaultAdapter(activity) != null`), without prompting or requiring
+NFC to be switched on in system settings.
+
+The opt-in adds `android.permission.NFC` and
+`<uses-feature android:name="android.hardware.nfc" android:required="false" />`.
+Return a `device/nfc.Request` from an explicit, non-committing screen action.
+Android uses foreground `NfcAdapter.enableReaderMode` and `android.nfc.tech.Ndef`
+and always calls `disableReaderMode` on completion, timeout, cancellation, owner
+loss, pause, stop, or activity teardown. Hardware UIDs stay inside Android behind
+a process-scoped opaque `tagId`. See [NFC NDEF tag reading](nfc.md) for request
+bounds, record decoding, and outcomes.
 
 ## Clipboard
 

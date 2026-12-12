@@ -79,6 +79,13 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		}
 		android[bluetooth[1]] = ""
 	}
+	if strings.Contains(androidHello, "caps.put(NfcReader.CAPABILITY,") {
+		nfcCap := regexp.MustCompile(`CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/NfcReader.java"))
+		if len(nfcCap) != 2 {
+			t.Fatal("could not find the Android NFC capability declaration")
+		}
+		android[nfcCap[1]] = ""
+	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
 	oauth := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/OAuthLogin.java"))
 	if len(oauth) != 2 || !strings.Contains(androidHello, "caps.put(OAuthLogin.CAPABILITY,") {
