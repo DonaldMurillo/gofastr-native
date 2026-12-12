@@ -106,6 +106,7 @@ struct MobileList: Decodable {
     let refreshable: Bool?
     let rows: [MobileRow]
     let sections: [MobileListSection]?
+    let visibleSections: [MobileListSection]
     let filters: [MobileField]?
     let selection: MobileListSelection?
     let paging: MobileListPaging?
@@ -125,6 +126,7 @@ struct MobileList: Decodable {
         refreshable = try container.decodeIfPresent(Bool.self, forKey: .refreshable)
         rows = try container.decodeIfPresent([MobileRow].self, forKey: .rows) ?? []
         sections = try container.decodeIfPresent([MobileListSection].self, forKey: .sections)
+        visibleSections = (sections ?? []).filter { !$0.rows.isEmpty }
         filters = try container.decodeIfPresent([MobileField].self, forKey: .filters)
         selection = try container.decodeIfPresent(MobileListSelection.self, forKey: .selection)
         paging = try container.decodeIfPresent(MobileListPaging.self, forKey: .paging)
@@ -133,15 +135,11 @@ struct MobileList: Decodable {
 
     var isSectioned: Bool { !(sections?.isEmpty ?? true) }
 
-    var visibleSections: [MobileListSection] {
-        (sections ?? []).filter { !$0.rows.isEmpty }
-    }
-
     var orderedRows: [MobileRow] {
         isSectioned ? (sections ?? []).flatMap(\.rows) : rows
     }
 
-    var isEmpty: Bool { orderedRows.isEmpty }
+    var isEmpty: Bool { isSectioned ? visibleSections.isEmpty : rows.isEmpty }
 
     var displaySectionCount: Int {
         isSectioned ? max(1, visibleSections.count) : 1
@@ -150,24 +148,18 @@ struct MobileList: Decodable {
     func numberOfRows(inSection section: Int) -> Int {
         if isEmpty { return section == 0 ? 1 : 0 }
         if isSectioned {
-            let groups = visibleSections
-            return groups.indices.contains(section) ? groups[section].rows.count : 0
+            return visibleSection(at: section)?.rows.count ?? 0
         }
         return section == 0 ? rows.count : 0
     }
 
     func visibleSection(at section: Int) -> MobileListSection? {
-        guard isSectioned, !isEmpty else { return nil }
-        let groups = visibleSections
-        return groups.indices.contains(section) ? groups[section] : nil
+        visibleSections.indices.contains(section) ? visibleSections[section] : nil
     }
 
     func row(section: Int, row: Int) -> MobileRow? {
-        guard !isEmpty else { return nil }
         if isSectioned {
-            let groups = visibleSections
-            guard groups.indices.contains(section) else { return nil }
-            let sectionRows = groups[section].rows
+            guard let sectionRows = visibleSection(at: section)?.rows else { return nil }
             return sectionRows.indices.contains(row) ? sectionRows[row] : nil
         }
         guard section == 0, rows.indices.contains(row) else { return nil }

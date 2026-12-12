@@ -396,6 +396,22 @@ enum ListSectionsReorderChecks {
         precondition(!alternatingList.hasMovableRows)
         precondition(alternatingList.rows.indices.allSatisfy { !alternatingList.canMoveRow(at: $0) })
 
+        var manySections: [[String: Any]] = [["id": "empty", "rows": []]]
+        for (index, row) in alternating.enumerated() {
+            manySections.append(["id": "section-\(index)", "header": "Section \(index)", "rows": [row]])
+        }
+        let largeSectionedList = try decoder.decode(MobileList.self, from: JSONSerialization.data(withJSONObject: [
+            "sections": manySections,
+        ]))
+        precondition(largeSectionedList.displaySectionCount == alternating.count)
+        let layoutStart = ProcessInfo.processInfo.systemUptime
+        for index in alternating.indices {
+            precondition(largeSectionedList.numberOfRows(inSection: index) == 1)
+            precondition(largeSectionedList.visibleSection(at: index)?.id == "section-\(index)")
+            precondition(largeSectionedList.row(section: index, row: 0)?.id == "row-\(index)")
+        }
+        precondition(ProcessInfo.processInfo.systemUptime - layoutStart < 3, "Layout queries must index the decoded sections directly")
+
         // 2. Sectioned list decoding (raw Go RenderJSON with "rows":null), headers, empty sections, selection.
         let sectionedResp = try decoder.decode(MobileResponse.self, from: Data(fixture.sectioned.utf8))
         let sectionedList = sectionedResp.screen!.list!
