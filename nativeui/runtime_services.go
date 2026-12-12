@@ -164,6 +164,9 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			case sharing.ClipboardWriteImage:
 				message = "This window cannot copy images to the clipboard."
 			}
+			if clipboard.Image != nil {
+				clipboard.Image = nil
+			}
 			reply.Error = commandFailure("unsupported", message)
 			return
 		}
@@ -217,8 +220,9 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || definition.SavePhoto != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
-		// The active task owns the binary payload until it settles.
+	if definition.Print != nil || definition.SavePhoto != nil || session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 ||
+		definition.Clipboard != nil && definition.Clipboard.Image != nil {
+		// The active task owns the document or image bytes until it settles.
 		record.response.Service = nil
 	}
 }

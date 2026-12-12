@@ -1,7 +1,6 @@
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 class AndroidHandoffFixture {
@@ -172,6 +171,7 @@ final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
 final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
 final class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
 final class KeepAwake { static final class Scope {} }
+final class ClipboardAccess { static final class Owner {} }
 
 class HandoffHostFixture {
     static class Frame {
@@ -188,7 +188,7 @@ class HandoffHostFixture {
     boolean hasWindowFocus() { return windowFocused; }
     boolean isFinishing() { return false; }
     void apply(Frame frame, JSONObject response, JSONObject reply, long actionGeneration, long generation, boolean brightnessResult,
-            KeepAwake.Scope scope, BooleanSupplier clipboardOwner, long orientationLease, boolean orientationReceipt) { applied++; }
+            KeepAwake.Scope scope, ClipboardAccess.Owner clipboardOwner, long orientationLease, boolean orientationReceipt) { applied++; }
     void settleService(Frame frame, String id, JSONObject outcome) {
         if (!outcome.optString("status").equals("failed")) throw new AssertionError("stale action reported a launch");
         failed.add(id);

@@ -151,11 +151,13 @@ when the renderer advertises it.
 
 ### Reading and copying clipboard images
 
-Win32 and Windows GPU advertise `read-image` and `write-image` for
-`clipboard/v1` when they can register the Windows PNG format. Check each
-operation with `contract.OperationSupport` from
+Win32, Windows GPU and native Android advertise `read-image` and `write-image`
+for `clipboard/v1` when clipboard support is available (on Windows, when the
+host can register the `PNG` format; on Android, when `ClipboardManager` is
+available). Check each operation with `contract.OperationSupport` from
 `nativeui.RendererContract(ctx)`. The runtime refuses either image operation
-before admission if the renderer has not advertised it.
+before admission if the renderer has not advertised it, and omits raw image
+bytes from pre-admission action replies and settled replay state.
 
 Use `sharing.Clipboard{Operation: sharing.ClipboardReadImage}` in a service
 request returned from a user-chosen action. A successful read delivers
@@ -165,20 +167,35 @@ use `sharing.ClipboardWriteImage` and pass a
 in the request's `Image` field. The completed write returns a status and
 message. Writing an image replaces the clipboard contents.
 
-Both operations use the registered Windows format `PNG`, also used by
-[Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
 The encoded PNG can be at most 1 MiB, and each side can be at most 2048 pixels.
-The host decodes the PNG to verify its content before transfer. A read copies
-at most 1 MiB from native memory and excludes bytes after the PNG end so
-Windows allocation padding stays local. A clipboard with only bitmap, DIB,
-file or text formats returns `unsupported`.
+The host decodes the PNG to verify its content before transfer. On Windows, both
+operations use the registered format `PNG`, also used by
+[Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
+A Windows read copies at most 1 MiB from native memory and excludes bytes after
+the PNG end so allocation padding stays local, and a clipboard with only
+bitmap, DIB, file or text formats returns `unsupported`.
 
-The action runs on the originating window's thread while its window or
-Win32 sheet is in the foreground. A background window returns `denied`, and
-a missing owner returns `unsupported`. Clipboard contention, unreadable
-memory and invalid or oversized PNGs return `failed`. Recovery uses the
-observed outcome and current draft without reopening the clipboard. Keep
-image bytes out of status messages, diagnostic logs and automatic saves.
+On Windows, the action runs on the originating window's thread while its window
+or Win32 sheet is in the foreground. A background window returns `denied`, and
+a missing owner returns `unsupported`. Clipboard contention, unreadable memory
+and invalid or oversized PNGs return `failed`.
+
+On native Android, both `read-image` and `write-image` require an explicit
+action from the current, resumed screen in a focused window. Losing focus or
+ownership cancels the operation (`cancelled`). A queued read checks ownership
+before querying the provider and again before opening its stream. The main
+thread checks ownership before delivering image bytes or setting the clipboard.
+Writes validate the PNG before staging a read-only `content://` URI through
+`TransferProvider` and clean up the previous staged file on overwrite, text
+write/clear or disposal.
+Reads accept one `content://` image item: valid bounded static PNGs pass
+through, bounded static JPEG and WebP images transcode to a bounded PNG, empty
+or non-image or animated clipboards return `unsupported`, corrupt or oversized
+images return `failed`, and OS security refusals return `denied`.
+
+Recovery uses the observed outcome and current draft without reopening the
+clipboard. Keep image bytes out of status messages, diagnostic logs, traces
+and automatic saves.
 
 ### Sharing files on Windows
 

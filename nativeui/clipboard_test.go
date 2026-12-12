@@ -3,6 +3,8 @@ package nativeui
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/png"
 	"strings"
@@ -11,37 +13,228 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
-func TestClipboardImageRequiresMatchingOperation(t *testing.T) {
+func testClipboardPNG(t *testing.T, width, height int) *sharing.ClipboardImage {
+	t.Helper()
 	var data bytes.Buffer
-	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
 		t.Fatal(err)
 	}
-	content := &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: data.Bytes()}
-	for _, test := range []struct {
-		request    sharing.Clipboard
-		advertised string
-	}{
-		{sharing.Clipboard{Operation: sharing.ClipboardReadImage}, sharing.ClipboardWriteImage},
-		{sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: content}, sharing.ClipboardReadImage},
-	} {
-		t.Run(test.request.Operation, func(t *testing.T) {
-			ctx := context.Background()
-			definition := &ServiceRequest{ID: "device", Clipboard: &test.request}
-			runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
-				t.Fatal("unsupported clipboard image operation reached the continuation")
-				return Result{}, nil
-			}, nil, "win32", sharing.ClipboardRead, sharing.ClipboardWrite, test.advertised)
-			command.Kind, command.RequestID, command.Action = "action", "start", "start"
-			if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			command.Kind = "complete"
-			if reply := serviceCommand(t, ctx, runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" ||
-				reply.ServiceID != "" || reply.Response.Service != nil {
-				t.Fatalf("unsupported operation was admitted: %+v", reply)
-			}
-		})
+	return &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: data.Bytes()}
+}
+
+func TestClipboardImageRequiresMatchingOperation(t *testing.T) {
+	content := testClipboardPNG(t, 2, 2)
+	for _, renderer := range []string{"win32", "android"} {
+		for _, test := range []struct {
+			name       string
+			request    sharing.Clipboard
+			operations []string
+		}{
+			{
+				name:       "read-image-without-read-image",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardReadImage},
+				operations: []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardWriteImage},
+			},
+			{
+				name:       "write-image-without-write-image",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: content},
+				operations: []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage},
+			},
+			{
+				name:       "read-image-legacy",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardReadImage},
+				operations: nil,
+			},
+			{
+				name:       "write-image-text-only",
+				request:    sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: content},
+				operations: []string{sharing.ClipboardRead, sharing.ClipboardWrite},
+			},
+		} {
+			t.Run(renderer+"/"+test.name, func(t *testing.T) {
+				ctx := context.Background()
+				request := test.request
+				definition := &ServiceRequest{ID: "device", Clipboard: &request}
+				runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+					t.Fatal("unsupported clipboard image operation reached the continuation")
+					return Result{}, nil
+				}, nil, renderer, test.operations...)
+				command.Kind, command.RequestID, command.Action = "action", "start", "start"
+				reply := serviceCommand(t, ctx, runtime, command)
+				if reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				if request.Image != nil && reply.Response != nil && reply.Response.Service != nil {
+					t.Fatal("action reply exposed clipboard image bytes before admission")
+				}
+				command.Kind = "complete"
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" ||
+					reply.ServiceID != "" || reply.Response.Service != nil {
+					t.Fatalf("unsupported operation was admitted: %+v", reply)
+				}
+				if request.Image != nil {
+					session := runtime.sessions[command.Instance]
+					rec := session.actions[command.RequestID]
+					if rec != nil && rec.response.Service != nil && rec.response.Service.Clipboard != nil && rec.response.Service.Clipboard.Image != nil {
+						t.Fatalf("unsupported write-image retained image bytes in action record: %+v", rec.response.Service.Clipboard)
+					}
+				}
+				// Replaying complete after an unsupported write-image still returns unsupported without retaining image bytes.
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error == nil || reply.Error.Code != "unsupported" ||
+					reply.ServiceID != "" || reply.Response.Service != nil {
+					t.Fatalf("replayed unsupported operation changed: %+v", reply)
+				}
+			})
+		}
 	}
+}
+
+func TestAndroidClipboardImageAdmissionAndPrivacy(t *testing.T) {
+	ctx := context.Background()
+	content := testClipboardPNG(t, 3, 4)
+	encoded := base64.StdEncoding.EncodeToString(content.Data)
+
+	t.Run("write-image strips retained bytes and traces", func(t *testing.T) {
+		var events []TraceEvent
+		calls := 0
+		definition := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWriteImage, Image: content}}
+		app, err := New("/device", Route{
+			Path: "/device",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Device", Actions: []Action{{ID: "start", Label: "Start"}},
+					Form: &Form{Fields: []Field{{Key: "body", Label: "Body", Kind: "multiline", Value: "saved"}}}}, nil
+			},
+			Actions: map[string]Handle{"start": func(context.Context, Request) (Result, error) { return Result{Service: definition}, nil }},
+			Services: map[string]ServiceRespond{"device": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+				calls++
+				if outcome.Status != EffectCompleted || outcome.Clipboard != nil {
+					t.Fatalf("unexpected write-image outcome: %+v", outcome)
+				}
+				return Result{}, nil
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(app, RuntimeOptions{Observer: func(event TraceEvent) { events = append(events, event) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		connection := serviceConnectionForRenderer(t, runtime, "android", sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage)
+		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connection, Route: "/device"})
+		if opened.Error != nil {
+			t.Fatal(opened.Error)
+		}
+		command := Command{Connection: connection, Instance: opened.Instance, Revision: 1, Values: map[string]string{"body": "draft"}}
+		command.Kind, command.RequestID, command.Action = "action", "start", "start"
+		actionReply := serviceCommand(t, ctx, runtime, command)
+		if actionReply.Error != nil || actionReply.Response == nil || actionReply.Response.Service != nil {
+			t.Fatalf("action reply must omit clipboard image bytes before admission: %+v", actionReply)
+		}
+		command.Kind = "complete"
+		admitted := serviceCommand(t, ctx, runtime, command)
+		if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil ||
+			admitted.Response.Service.Clipboard == nil || admitted.Response.Service.Clipboard.Image == nil ||
+			!bytes.Equal(admitted.Response.Service.Clipboard.Image.Data, content.Data) {
+			t.Fatalf("admitted write-image missing PNG bytes: %+v", admitted)
+		}
+		// Admitted write-image clears the retained Service payload from session.actions immediately.
+		session := runtime.sessions[opened.Instance]
+		if session == nil || session.actions[command.RequestID] == nil {
+			t.Fatalf("missing action record for %q", command.RequestID)
+		}
+		if rec := session.actions[command.RequestID]; rec.response.Service != nil {
+			t.Fatalf("admitted write-image retained service payload in action record: %+v", rec.response.Service)
+		}
+		// Duplicate complete while unresolved still returns the active service definition.
+		activeReplay := serviceCommand(t, ctx, runtime, command)
+		if activeReplay.Error != nil || activeReplay.ServiceID != admitted.ServiceID || activeReplay.Response.Service == nil {
+			t.Fatalf("active complete replay did not return service: %+v", activeReplay)
+		}
+		// Settle the write-image task.
+		settle := command
+		settle.Kind, settle.RequestID, settle.ServiceID = "service-result", "done", admitted.ServiceID
+		settle.ServiceResult = &ServiceResult{Status: EffectCompleted, Message: "Copied the PNG image to the clipboard."}
+		if reply := serviceCommand(t, ctx, runtime, settle); reply.Error != nil || calls != 1 {
+			t.Fatalf("write-image service-result failed: %+v, calls=%d", reply, calls)
+		}
+		settle.Kind = "complete"
+		if reply := serviceCommand(t, ctx, runtime, settle); reply.Error != nil {
+			t.Fatalf("write-image complete failed: %+v", reply)
+		}
+		// After settlement, replaying the original action's complete must not retain or resend the PNG bytes.
+		settledReplay := serviceCommand(t, ctx, runtime, command)
+		if settledReplay.Error != nil || settledReplay.ServiceID != "" || settledReplay.Response.Service != nil {
+			t.Fatalf("settled complete replay retained clipboard image bytes: %+v", settledReplay)
+		}
+		traceJSON, _ := json.Marshal(events)
+		if bytes.Contains(traceJSON, []byte(encoded[:16])) {
+			t.Fatalf("trace events leaked clipboard image bytes: %s", traceJSON)
+		}
+	})
+
+	t.Run("read-image outcomes and trace privacy", func(t *testing.T) {
+		for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
+			t.Run(string(status), func(t *testing.T) {
+				var events []TraceEvent
+				calls := 0
+				read := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}}
+				app, err := New("/device", Route{
+					Path: "/device",
+					Screen: func(context.Context, Request) (Screen, error) {
+						return Screen{Title: "Device", Actions: []Action{{ID: "start", Label: "Start"}},
+							Form: &Form{Fields: []Field{{Key: "body", Label: "Body", Kind: "multiline", Value: "saved"}}}}, nil
+					},
+					Actions: map[string]Handle{"start": func(context.Context, Request) (Result, error) { return Result{Service: read}, nil }},
+					Services: map[string]ServiceRespond{"device": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+						calls++
+						if outcome.Status != status {
+							t.Fatalf("status = %q, want %q", outcome.Status, status)
+						}
+						if status == EffectCompleted {
+							if outcome.Clipboard == nil || outcome.Clipboard.Image == nil || !bytes.Equal(outcome.Clipboard.Image.Data, content.Data) {
+								t.Fatalf("read-image continuation did not receive PNG bytes: %+v", outcome)
+							}
+						} else if outcome.Clipboard != nil {
+							t.Fatalf("non-completed outcome carried clipboard data: %+v", outcome)
+						}
+						return Result{}, nil
+					}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runtime, err := NewRuntime(app, RuntimeOptions{Observer: func(event TraceEvent) { events = append(events, event) }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				connection := serviceConnectionForRenderer(t, runtime, "android", sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage)
+				opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connection, Route: "/device"})
+				if opened.Error != nil {
+					t.Fatal(opened.Error)
+				}
+				command := Command{Connection: connection, Instance: opened.Instance, Revision: 1, Values: map[string]string{"body": "draft"}}
+				issued := admitService(t, runtime, command)
+				command.Kind, command.RequestID, command.ServiceID = "service-result", "observed", issued.ServiceID
+				outcome := ServiceResult{Status: status}
+				if status == EffectCompleted {
+					outcome.Clipboard = &sharing.ClipboardResult{Image: content}
+				}
+				command.ServiceResult = &outcome
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil || calls != 1 {
+					t.Fatalf("read-image service-result (%s) failed: %+v, calls=%d", status, reply, calls)
+				}
+				command.Kind = "complete"
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
+					t.Fatalf("read-image complete (%s) failed: %+v", status, reply)
+				}
+				traceJSON, _ := json.Marshal(events)
+				if bytes.Contains(traceJSON, []byte(encoded[:16])) {
+					t.Fatalf("trace events leaked clipboard image bytes: %s", traceJSON)
+				}
+			})
+		}
+	})
 }
 
 func TestClipboardImageResultType(t *testing.T) {
