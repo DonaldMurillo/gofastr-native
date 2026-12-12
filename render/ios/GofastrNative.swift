@@ -261,17 +261,16 @@ final class MobileHost {
         negotiatedCapabilities?.contains(capability) ?? (backend.command == nil)
     }
 
-    func availableCapabilities(fallback: Set<String>) -> Set<String> {
-        negotiatedCapabilities ?? fallback
+    func routeScreen(_ route: String) -> MobileScreen? {
+        let available = negotiatedCapabilities ?? Set(advertisedCapabilities.filter { $0.value == "available" }.keys)
+        return queue.sync {
+            guard let encoded = try? backend.render(route, "{}") else { return nil }
+            return MobileResponse.routeScreen(from: encoded, available: available)
+        }
     }
 
-    func connect(completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.connect(completion: completion) }
-            return
-        }
-        if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
-        let capabilities = [
+    private var advertisedCapabilities: [String: String] {
+        [
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "live/v1": "available", "privacy/v1": "available",
@@ -280,6 +279,15 @@ final class MobileHost {
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
+    }
+
+    func connect(completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.connect(completion: completion) }
+            return
+        }
+        if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
+        let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
@@ -474,21 +482,7 @@ public final class GofastrNativeRenderer {
                       !screen.navigationBlocked, screen.presentedViewController == nil else { return false }
             } else { return false }
         }
-        let extensionCapabilities = MobileFileExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-            + MobileComponentExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-            + MobileServiceExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-        let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
-        let fallbackAvailable = Set([
-            "navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1",
-            "announcement/v1", "presentation/v1", "files/v1", "live/v1", "privacy/v1",
-            "sectioned-list/v1", "list-reorder/v1"
-        ] + services + extensionCapabilities)
-        let available = host.availableCapabilities(fallback: fallbackAvailable)
-        let target = host.queue.sync { () -> MobileScreen? in
-            guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
-            return MobileResponse.routeScreen(from: encoded, available: available)
-        }
-        guard let target else { return false }
+        guard let target = host.routeScreen(route) else { return false }
         if starting { queuedRoutes.append(route) }
         else { openRoute(route, draftKey: target.form?.draft?.key) }
         return true
