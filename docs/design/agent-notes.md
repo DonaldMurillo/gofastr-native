@@ -31,6 +31,14 @@ that the waiting payload's deallocator fires before opening the gate.
 - Next time: drive the production `didRun` callback when testing outcome classification.
 - Status: active.
 
+## 2026-12-11 - macOS GPU clipboard types and window close
+- Scope: macOS GPU clipboard and URL services.
+- Trigger: the pasteboard can synthesize UTF-8 from RTF, and returning from the window loop bypasses the normal close request. The legacy `NSPasteboard.types` assertion also failed intermittently after a clear, with follow-up checks showing zero items.
+- Approach: use Pasteboard Manager flavor flags to require original plain text, and cancel the active service before resuming the draft check.
+- Evidence: the private pasteboard test covers RTF-only and EPS-only reads, plain-text writes with both headers, and an AppKit clear followed by an item count of zero and a failed read. The GPU view close test blocks a URL runner and checks cancellation and draft retention.
+- Next time: verify clears against the pasteboard item count and the subsequent read. Exercise the view's close handler while the service is still running.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

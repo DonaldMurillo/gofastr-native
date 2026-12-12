@@ -2172,8 +2172,22 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   service protocol as Win32. GPU screen tests with simulated handlers
   checked read, clear, handoff, rejection of an invalid URL and retention
   of the open draft. Live clipboard access, browser handoff, hardware
-  acceptance and screen-reader checks for these actions: NOT RUN. The
-  macOS and Linux GPU hosts leave these typed operations unavailable.
+  acceptance and screen-reader checks for these actions: NOT RUN.
+- On macOS, the GPU window advertises `clipboard/v1` (`read` and `write`, with
+  empty writes clearing the clipboard) and `open-url/v1` (`open`) for direct
+  screen actions. Requests check active, key and visible window ownership.
+  Clipboard workers use the original UTF-8 plain-text pasteboard type with a
+  64 KiB read ceiling. URL workers invoke `/usr/bin/open -- <url>` with a
+  timeout. A window close request cancels pending work and runs the draft
+  check after settlement. Go tests checked operation negotiation, explicit
+  action admission, foreground checks, URL validation and argument separation,
+  text size and validity, redaction, cancellation and draft retention. Tests
+  on macOS used a private pasteboard to reject RTF-only and EPS-only data and
+  verify that text with RTF or EPS headers is published as plain text. An
+  empty write clears the pasteboard through AppKit. The test checks that
+  the clear removes every item and subsequent reads return no text.
+  Interactive macOS GPU window launch, general pasteboard access, browser
+  handoff, and VoiceOver checks for these services: **NOT RUN**.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
   the same Network List Manager adapter as Win32; portable GPU screen tests
   checked discovery, connected, disconnected, failure, draft preservation, and

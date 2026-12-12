@@ -102,8 +102,8 @@ schedule a one-shot reminder. See [Android local reminders](../android.md#local-
 
 ### Reading clipboard text
 
-AppKit, Win32, Windows GPU, and native Android advertise `read` and `write` for
-`clipboard/v1` when the clipboard service is available. Check
+AppKit, macOS GPU, Win32, Windows GPU, and native Android advertise `read` and
+`write` for `clipboard/v1` when the clipboard service is available. Check
 `contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead)`
 using the contract from `nativeui.RendererContract(ctx)` when building an
 action that needs to read text. The runtime refuses a read before sending it
@@ -250,6 +250,28 @@ The continuation receives the original action target and the latest editor
 values. Keep clipboard text in the typed result and use a plain announcement
 for status. An outcome-only continuation keeps the mounted controls and their
 selection. The standard Edit menu continues to use AppKit's responder chain.
+
+The macOS GPU renderer (`render/desktop`) advertises the same `clipboard/v1`
+(`read`, `write`) and `open-url/v1` (`open`) operations over the shared
+`render/nativeframe` controller. Clipboard reads, writes and clears and
+external URL opens require a direct screen action. Continuations and file
+drops cannot admit these requests. The GPU window must be active, key and
+visible to start an operation.
+
+Clipboard operations use the system pasteboard's `public.utf8-plain-text`
+representation. Reads require an original plain-text representation and
+reject missing, unfulfilled promised, system-translated, oversized,
+NUL-containing or invalid UTF-8 text without returning a payload.
+Reads cancel if focus is lost before
+delivery. Writes validate up to 64 KiB of UTF-8 without NUL and publish that
+type regardless of text prefixes. An empty write clears the pasteboard.
+
+External links validate through `device/links` and invoke
+`/usr/bin/open -- <url>` off the UI thread with a timeout and redacted errors.
+A close request cancels the pending operation and settles the result before
+running the usual keep-or-discard draft checks. Clipboard workers check
+cancellation around synchronous pasteboard calls and suppress a result
+after owner loss.
 
 ### AppKit text sharing
 

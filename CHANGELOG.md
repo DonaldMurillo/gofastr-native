@@ -12,6 +12,12 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- The macOS GPU renderer (`render/desktop`) advertises `clipboard/v1` (`read`
+  and `write`, including clearing with empty text) and `open-url/v1` (`open`)
+  for explicit screen actions. Foreground operations use the system
+  pasteboard's UTF-8 plain-text type or run `/usr/bin/open -- <url>` off the
+  UI thread. A window close request cancels pending work before checking
+  for unsaved drafts.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
