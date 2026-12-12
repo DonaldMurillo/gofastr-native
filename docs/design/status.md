@@ -3015,7 +3015,10 @@ clears both drafts. The fixtures also check that primary-window close handles
 new edits and work started while the primary leave prompt is open. On Apple
 silicon, the legacy AppKit fixture checks Discard Changes for a dirty primary
 window on close and quit with both accepted and downgraded secondary-window
-hellos.
+hellos. On Apple silicon, the shutdown fixture calls `stop()` with a primary
+and a secondary window open. It checks that each connection disconnects once
+and none remain at backend stop, both on the main thread and on a worker
+while the main thread waits.
 NOT RUN for secondary windows: interactive multi-window macOS UI runs,
 interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
 Intel Mac runtime checks.

@@ -66,7 +66,6 @@ final class MacWindowCoordinator {
     let maxSecondaryWindows: Int
     private(set) var secondaries: [Entry] = []
     private var closingAll = false
-    private let pendingDisconnects = DispatchGroup()
 
     init(primary: GofastrMacRenderer, backend: GofastrMacBackend, hooks: MacWindowHooks) {
         self.primary = primary
@@ -240,17 +239,5 @@ final class MacWindowCoordinator {
             return match.renderer
         }
         return primary
-    }
-
-    func trackPendingDisconnect(on queue: DispatchQueue, work: @escaping () -> Void) {
-        pendingDisconnects.enter()
-        queue.async { [pendingDisconnects] in
-            defer { pendingDisconnects.leave() }
-            work()
-        }
-    }
-
-    func waitForPendingDisconnects() {
-        pendingDisconnects.wait()
     }
 }
