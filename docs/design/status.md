@@ -4859,8 +4859,10 @@ Android emulator runs, service smoke, cross-app paste on physical Android
 hardware, TalkBack and hardware IME are **NOT RUN**.
 See [Android clipboard access](../android.md#clipboard).
 
-Notes opens the system calendar event editor on Android and in iOS builds
-with `--calendar`. EventKitUI can confirm a save. Android reports editor
+Notes offers **Add to calendar** when the renderer advertises calendar
+support and includes `edit` if it lists operations. Native Android supports
+the editor, and iOS builds enable it with `--calendar`.
+EventKitUI can confirm a save. Android reports editor
 closure with the save outcome unknown. Native Android builds with `--calendar`
 also offer permission status, bounded occurrence reads, writable calendar
 selection and confirmed provider inserts. They can update and delete eligible
@@ -5446,6 +5448,11 @@ iOS, native Android, and Android WebView. iOS supports explicit single or
 multiple selection with requested fields only. Its native and WebView hosts
 reuse the service runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
+
+The Notes runtime appends selected names and phone numbers to the unsaved
+body. Go tests cover newer edits, repeat completion and draft recovery.
+A WebView test with an injected picker checked single and multiple selections
+and cancellation. Physical device checks for draft insertion are **NOT RUN**.
 
 The native Android renderer supports names-only, single, and multiple picks
 through the Android 17 Contact Picker. The session can return any requested

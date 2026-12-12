@@ -140,6 +140,7 @@ type runtimeAction struct {
 	sourceAction               string
 	inputValues                map[string]string
 	submitted                  *behavior.Submission
+	draftAppend                *DraftAppend
 	response                   Response
 	failure                    *ActionError
 	serviceFailure             *ActionError
@@ -475,6 +476,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	switch command.Kind {
 	case "respond", "file-result", "service-result":
 		replay = session.actions[command.RequestID] != nil
+	case "complete":
+		// A lost completion can be read again with the pre-insertion buffer.
+		record := session.actions[command.RequestID]
+		replay = record != nil && record.settled && record.draftAppend != nil && command.Revision == session.revision
 	}
 	if !replay {
 		runtime.cancelWatch(session)
@@ -860,6 +865,19 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 				session.nextDraftKey = saved.DraftKey
 			}
 			session.screen.Route = saved.Route
+		}
+	}
+	if edit := record.draftAppend; edit != nil && !record.settled && record.failure == nil {
+		values := session.editor.Snapshot().Current
+		body := values[edit.Field]
+		if body != "" && !strings.HasSuffix(body, "\n") {
+			body += "\n"
+		}
+		if len(body)+len(edit.Text) > behavior.MaxDraftBytes {
+			record.failure = commandFailure("validation", "The contact details would make this draft too large.")
+		} else {
+			values[edit.Field] = body + edit.Text
+			session.editor.Checkpoint(values)
 		}
 	}
 	record.settled = true

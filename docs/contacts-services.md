@@ -23,9 +23,17 @@ The iOS adapter uses `CNContactPickerViewController` and returns
 `CNContact.identifier` as the contact ID.
 It does not request Contacts authorization and does not require
 `NSContactsUsageDescription`. Selected contact data is returned to the
-application; Notes only displays the selected names and first phone numbers
-in a transient announcement and does not save them or modify note text.
+application. Notes announces the selected names and phone numbers and appends
+one line per contact to the current draft. These lines can persist in local
+draft storage. Only **Done** saves them to the note. Notes omits contact IDs.
 Treat identifiers as opaque private data, not authorization to read contacts.
+
+For a completed contact pick, a Go service responder can return
+`DraftAppend: &nativeui.DraftAppend{Field: "body", Text: lines}` alongside
+an announcement. The target must be a writable multiline field. On
+`complete`, the runtime appends to the latest buffer, starting a new line
+if needed. A renderer should apply the returned `editor.values` when the
+revision still matches, even if the draft is dirty.
 
 ## Android
 

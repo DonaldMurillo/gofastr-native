@@ -40,6 +40,17 @@ func authorizeNote(ctx context.Context, service *notes.Service, request nativeui
 	return presentationError(err)
 }
 
+func calendarEditorAvailable(ctx context.Context) bool {
+	contract, negotiated := nativeui.RendererContract(ctx)
+	if !negotiated {
+		// Legacy Render and Dispatch have no renderer handshake.
+		return true
+	}
+	return contract.Capabilities[nativeui.CapabilityCalendar] == nativeui.SupportAvailable &&
+		(len(contract.Operations[nativeui.CapabilityCalendar]) == 0 ||
+			contract.OperationSupport(nativeui.CapabilityCalendar, string(calendar.Edit)) == nativeui.SupportAvailable)
+}
+
 func requestCalendarEvent(service *notes.Service) nativeui.Handle {
 	return func(ctx context.Context, request nativeui.Request) (nativeui.Result, error) {
 		if err := authorizeNote(ctx, service, request); err != nil {
@@ -171,15 +182,30 @@ func editorServices(service *notes.Service, store *files.Store) map[string]nativ
 		if outcome.Status != nativeui.EffectCompleted {
 			return serviceOutcome("contacts", outcome), nil
 		}
-		var names []string
+		var lines []string
 		for _, contact := range outcome.Contacts.Contacts {
-			text := strings.TrimSpace(contact.GivenName + " " + contact.FamilyName)
-			if len(contact.Phones) > 0 {
-				text += " " + contact.Phones[0].Value
+			var parts []string
+			for _, name := range []string{contact.GivenName, contact.FamilyName} {
+				if name = strings.TrimSpace(name); name != "" {
+					parts = append(parts, name)
+				}
 			}
-			names = append(names, text)
+			for _, phone := range contact.Phones {
+				if number := strings.TrimSpace(phone.Value); number != "" {
+					parts = append(parts, number)
+				}
+			}
+			if len(parts) > 0 {
+				lines = append(lines, strings.Join(parts, " "))
+			}
 		}
-		return nativeui.Result{Announcement: "Picked: " + strings.Join(names, ", ")}, nil
+		if len(lines) == 0 {
+			return nativeui.Result{Announcement: "No names or phone numbers to add."}, nil
+		}
+		return nativeui.Result{
+			Announcement: "Picked: " + strings.Join(lines, ", "),
+			DraftAppend:  &nativeui.DraftAppend{Field: "body", Text: strings.Join(lines, "\n")},
+		}, nil
 	}
 	for _, identifier := range []string{"calendar", "share", "copy", "reminder-schedule", "reminder-cancel", "reminder-status"} {
 		responders[identifier] = func(ctx context.Context, request nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {

@@ -58,7 +58,7 @@ func (renderer *Renderer) serveAction(writer http.ResponseWriter, request *http.
 			nativeui.Reply
 			CollectionActions *collectionActions `json:"collectionActions,omitempty"`
 		}{Reply: reply}
-		if screen := reply.Screen; screen != nil && screen.List != nil {
+		if screen := reply.Screen; screen != nil && (screen.List != nil || reply.Editor != nil) {
 			page, overflow, defaultAction := renderer.pageActions(*screen)
 			response.CollectionActions = &collectionActions{
 				HTML:          mobileui.NavigationBar(page, headerOverflow(*screen, overflow)) + mobileui.FloatingAction(page),

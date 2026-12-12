@@ -37,11 +37,15 @@ func TestNotesContactsPickerWebView(t *testing.T) {
 		t.Helper()
 		check(clickMobileAction(label), chromedp.WaitVisible(chromedp.CSS("[data-gfw-service-perform]")), chromedp.Click(chromedp.CSS("[data-gfw-service-perform]")), chromedp.Poll[chromedp.Void]("!document.querySelector('[data-gfw-service]')"))
 	}
+	check(chromedp.Poll[chromedp.Void](`!document.querySelector('button[value="calendar"]')`))
 	perform("Pick contact")
 	check(chromedp.Poll[chromedp.Void]("document.body.innerText.includes('Picked: Ada Lovelace +123') && window.__contactRequests.length === 1 && !window.__contactRequests[0].contacts.multiple"), chromedp.Evaluate[chromedp.Void]("window.__contactStatus='cancelled'"))
 	perform("Pick contact")
-	check(chromedp.Poll[chromedp.Void]("document.body.innerText.includes('Device action cancelled') && window.__contactRequests.length === 2"), chromedp.Evaluate[chromedp.Void]("window.__contactStatus='completed'"))
+	check(chromedp.Poll[chromedp.Void]("document.body.innerText.includes('Device action cancelled') && window.__contactRequests.length === 2"),
+		chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name=body]').value === 'Saved text\nAda Lovelace +123'`),
+		chromedp.Evaluate[chromedp.Void]("window.__contactStatus='completed'"))
 	perform("Pick contacts")
-	check(chromedp.Poll[chromedp.Void]("document.body.innerText.includes('Picked: Ada Lovelace +123, Grace Hopper +456') && window.__contactRequests[2].contacts.multiple"), chromedp.Poll[chromedp.Void]("document.querySelector('textarea[name=body]').value === 'Saved text'"))
+	check(chromedp.Poll[chromedp.Void]("document.body.innerText.includes('Picked: Ada Lovelace +123, Grace Hopper +456') && window.__contactRequests[2].contacts.multiple"),
+		chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name=body]').value === 'Saved text\nAda Lovelace +123\nAda Lovelace +123\nGrace Hopper +456'`))
 	assertDeviceTraffic(t, traffic)
 }
