@@ -372,6 +372,42 @@ test outcomes. Android emulator runtime, physical-device
 offline map pack downloads over real tile servers, hardware metered/unmetered
 transitions, and TalkBack checks are **NOT RUN**.
 
+## Android media library extension (`gofastr.medialibrary/v1`)
+
+Native Android apps can compile in `extension/medialibrary`
+([media library](../media-library.md)), an adapter API 2 service extension with
+zero external Go or Android dependencies. It exposes `access-status`,
+`list-albums`, `browse-album`, `thumbnail`, `pick-media`, and `release` over
+standard Android API 24+ `ContentResolver` / `MediaStore` APIs, including
+Android 14+ partial library access (`READ_MEDIA_VISUAL_USER_SELECTED`), without
+modifying core `nativeui` or renderer packages. Raw OS paths and `content://`
+URIs never cross the wire: album and item IDs use process-scoped HMAC-SHA256
+opaque tokens shared process-wide across activity recreation, exported
+thumbnails are bounded to 36 KiB / 512 px within `extension.MaxServiceResult`,
+and I/O errors settle with fixed path-free messages. Operations require a
+resumed hosting activity tracked through
+`Application.ActivityLifecycleCallbacks` (adapter API 2 `ServiceFactory.perform`
+does not receive Go's explicit-action flag, and `ExtensionHost.choose` delivers
+a single `Uri` per picker launch). iOS and WebView omit the adapter and settle
+as `unsupported`.
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
+result validation/mutation guards, and `nativeui.NewWithExtensions` admission
+through `nativeuitest`. CI-runnable standard-JDK fixtures verify unmodified
+`MediaLibraryPolicy.java` and `GofastrMediaLibrary.java` (albums, pagination,
+opaque ID isolation, API 24 thumbnail encoding, independent photo and video
+prompts after a partial grant, permission narrowing, selected-row removal and
+activity finish at final delivery, visibility check timeouts before and during
+a provider query, off-thread cancellation and shared worker availability,
+sticky pause cancellation, worker-only provider queries, picker failure and
+cancellation, cursor and cumulative staging limits, and process-wide policy
+sharing).
+Unmodified Java sources
+compiled against local `android-36` `android.jar` (`--release 11`, **SKIPPED in CI** when no Android
+SDK is installed) and passed `gofastr-native extension check --pkg
+./extension/medialibrary --java`. Android emulator runtime, physical-device
+`MediaStore` / scoped storage permissions, and TalkBack checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
