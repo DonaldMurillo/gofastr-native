@@ -35,6 +35,7 @@ public final class Services {
     private final PhotoLibrary photoLibrary;
     private final DocumentBookmarks bookmarks;
     private final StreamFiles.Bridge fileBridge;
+    private final MultiImport multiImport;
     private final DocumentScan documentScan;
     private StreamFiles stream;
     private AlertDialog streamDialog;
@@ -55,12 +56,22 @@ public final class Services {
     final WindowBrightness brightness = new WindowBrightness();
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
-    private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host,host.workers,host.main::post);this.photoLibrary=new PhotoLibrary(host,host.workers);this.bookmarks=new DocumentBookmarks(host,fileBridge,host.workers);TransferProvider.clean(host);}
+    private static final int AR_ACTIVITY=408, MULTI_PICK=409;
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.multiImport=new MultiImport(fileBridge,new MultiImport.Host(){
+        @Override public void launchPicker(Intent intent){activityCode=MULTI_PICK;host.startActivityForResult(intent,MULTI_PICK);}
+        @Override public boolean canCopyFor(Object owner){return host.ownsForegroundFileTask(owner);}
+        @Override public Runnable showProgress(String title,Runnable onCancel){ProgressBar progress=new ProgressBar(host);progress.setIndeterminate(true);AlertDialog dialog=new AlertDialog.Builder(host).setTitle(title).setView(progress).setCancelable(true).setNegativeButton("Cancel",(d,which)->onCancel.run()).setOnCancelListener(d->onCancel.run()).show();return dialog::dismiss;}
+        @Override public ContentResolver contentResolver(){return host.getContentResolver();}
+        @Override public String cacheDirectory(){return host.getCacheDir().getAbsolutePath();}
+        @Override public void runOnWorker(Runnable task){host.workers.execute(task);}
+        @Override public void runOnMain(Runnable task){host.main.post(task);}
+    });this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host,host.workers,host.main::post);this.photoLibrary=new PhotoLibrary(host,host.workers);this.bookmarks=new DocumentBookmarks(host,fileBridge,host.workers);TransferProvider.clean(host);}
     boolean supportsFileStreams() { return fileBridge != null; }
+    boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
     boolean supportsDocumentBookmarks() { return fileBridge != null && DocumentBookmarks.available(host); }
+    void fileSettled(String id) { multiImport.settled(id); }
     boolean supportsOAuth() { return oauth.available(host); }
     boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
     void cancelOAuth() { oauth.cancel(); }
@@ -123,6 +134,10 @@ public final class Services {
         try {
             if (DocumentBookmarks.handles(request)) {
                 bookmarks.perform(id, request, admittedAction && foreground, owner, taskCallback(this::finish));
+                return;
+            }
+            if (request.has("multiPick")) {
+                multiImport.start(id, request.optJSONObject("multiPick"), admittedAction && foreground, owner, taskCallback(this::finish));
                 return;
             }
             JSONObject scan = request.optJSONObject("documentScan");
@@ -453,18 +468,19 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || bookmarks.cancel() || documentScan.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
-    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;bluetoothLE.pause();bookmarks.pause();documentScan.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || bookmarks.cancel() || documentScan.cancel())return true;if(multiImport.cancelCopy())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    void resume(){foreground=true;bluetoothLE.resume();documentScan.resume();multiImport.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
+    void pause(){foreground=false;bluetoothLE.pause();bookmarks.pause();documentScan.pause();multiImport.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
     void stopped(){brightness.invalidate();bluetoothLE.cancel();browser.stopped();}
-    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);bookmarks.ownerLost(owner);documentScan.ownerLost(owner);}
+    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);bookmarks.ownerLost(owner);documentScan.ownerLost(owner);multiImport.ownerLost(owner);}
     void save(Bundle state){browser.save(state);documentScan.save(state);}
-    void dispose(){disposed=true;clipboard.dispose();brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();bookmarks.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;clipboard.dispose();brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();bookmarks.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();browser.dispose();if(iap!=null)iap.close();multiImport.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;
         if(contacts.activityResult(code,status,data))return;
         if(bookmarks.activityResult(code,status,data))return;
+        if(code==MULTI_PICK){if(code==activityCode)activityCode=0;if(multiImport.onActivityResult(status,data))return;}
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(CalendarEvents.editorClosed());return;}
         if(code==SHARE){finish(outcome(status==Activity.RESULT_OK?"completed":"cancelled","Share sheet closed. Android does not confirm delivery."));return;}

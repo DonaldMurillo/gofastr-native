@@ -119,6 +119,7 @@ func TestAndroidStatusBarActivityAdmission(t *testing.T) {
 		"Activity.java": `package android.app;
 public class Activity {
     public int pauses, destroys, topResumedChanges;
+    public boolean isFinishing() { return false; }
     protected void onPause() { pauses++; }
     protected void onDestroy() { destroys++; }
     public void onTopResumedActivityChanged(boolean topResumed) { topResumedChanges++; }

@@ -176,6 +176,7 @@ public class ActivityInfo {
 public class Activity {
     public int preference = -1, writes;
     public int pauses, destroys, topResumedChanges;
+    public boolean isFinishing() { return false; }
     public int getRequestedOrientation() { return preference; }
     public void setRequestedOrientation(int value) { writes++; preference = value; }
     protected void onPause() { pauses++; }

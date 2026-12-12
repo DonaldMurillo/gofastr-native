@@ -21,6 +21,9 @@ public final class StreamFiles {
         void beginImport(String id, String directory, String name, String mediaType) throws Exception;
         void writeImport(String id, byte[] bytes, int count) throws Exception;
         void finishImport(String id) throws Exception;
+        default void finishMultiImport(String id) throws Exception {
+            throw new UnsupportedOperationException("Multi-file import is unavailable");
+        }
         int readExport(String id, byte[] bytes) throws Exception;
         void cancel(String id);
         void release(String id);
