@@ -37,6 +37,8 @@ type Command struct {
 
 	Acceleration    *motion.Acceleration    `json:"acceleration,omitempty"`
 	AngularVelocity *motion.AngularVelocity `json:"angularVelocity,omitempty"`
+	Heading         *motion.Heading         `json:"heading,omitempty"`
+	Pressure        *motion.Pressure        `json:"pressure,omitempty"`
 
 	// FileDrop marks an action started by an incoming drop. The selected
 	// path stays with the renderer and the file uses the stream continuation.
@@ -116,4 +118,6 @@ type MotionWatch struct {
 	Generation    uint64 `json:"generation"`
 	Accelerometer uint64 `json:"accelerometer"`
 	Gyroscope     uint64 `json:"gyroscope"`
+	Compass       uint64 `json:"compass"`
+	Barometer     uint64 `json:"barometer"`
 }

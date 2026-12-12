@@ -30,13 +30,18 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		}
 	}
 	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") ||
-		strings.Contains(hello, "DeviceLocale.") || strings.Count(hello, "ThermalStatus.") != 1 {
+		strings.Contains(hello, "DeviceLocale.") || strings.Count(hello, "ThermalStatus.") != 1 ||
+		strings.Contains(hello, "MotionSensors.observe") {
 		t.Fatal("capability discovery ran an observation provider")
 	}
 	for _, wiring := range []string{
 		`eventWaits = Executors.newFixedThreadPool(4);`,
 		`motionWaits = Executors.newSingleThreadExecutor();`,
+		`hasCompass = hasOperation(motion, MotionSensors.COMPASS);`,
+		`hasBarometer = hasOperation(motion, MotionSensors.BAROMETER);`,
 		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
+		`hasCompass ? sample -> MotionSensors.observeCompass(this, main, sample) : null`,
+		`hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null`,
 		`events.motionVisibility(foreground && focused);`,
 		`eventSource = reply.optBoolean("appEvents");`,
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
@@ -263,7 +268,7 @@ public class JSONObject {
     public String optString(String key) { return (String) fields.get(key); }
     public String getString(String key) { return optString(key); }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
-    public long optLong(String key) { return ((Number) fields.get(key)).longValue(); }
+    public long optLong(String key) { Object v = fields.get(key); return v instanceof Number ? ((Number) v).longValue() : 0L; }
     public double optDouble(String key) { return ((Number) fields.get(key)).doubleValue(); }
     public boolean equals(Object other) { return other instanceof JSONObject && fields.equals(((JSONObject)other).fields); }
     public String toString() { return fields.toString(); }

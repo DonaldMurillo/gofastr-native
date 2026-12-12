@@ -94,9 +94,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   for a foreground scan of advertised service UUIDs on Android 12+.
 - [NFC NDEF tag reading](#nfc-ndef-tag-reading) uses `--android-nfc` for
   foreground read-only NDEF tag discovery (`nfc/v1`, `read-ndef`).
-- [Foreground motion sensors](motion.md) advertise accelerometer and gyroscope
-  availability independently. A visible activity observes a sensor only while
-  Go has an active subscription for it. No build flag or permission is required.
+- [Foreground motion sensors](motion.md) advertise accelerometer, gyroscope,
+  compass, and barometer availability independently under `motion/v1`. A
+  resumed, focused activity observes a sensor only while Go has an active
+  subscription for it. No build flag or permission is required.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
 - [Store review requests](store-review.md) (`store-review/v1`) hand off the

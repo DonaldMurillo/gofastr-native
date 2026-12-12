@@ -205,13 +205,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
                 boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
+                boolean hasCompass = hasOperation(motion, MotionSensors.COMPASS);
+                boolean hasBarometer = hasOperation(motion, MotionSensors.BAROMETER);
                 main.post(() -> {
                     if (destroyed) return;
                     if (eventSource) {
-                        MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope
+                        MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope || hasCompass || hasBarometer
                                 ? new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,
                                         hasAccelerometer ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_ACCELEROMETER, sample) : null,
-                                        hasGyroscope ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_GYROSCOPE, sample) : null)
+                                        hasGyroscope ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_GYROSCOPE, sample) : null,
+                                        hasCompass ? sample -> MotionSensors.observeCompass(this, main, sample) : null,
+                                        hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null)
                                 : null;
                         events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
