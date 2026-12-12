@@ -319,6 +319,35 @@ Keep Grid unset when the renderer contract is absent, including legacy
 render calls. A screen that always declares a grid is refused when the
 capability is absent or marked as fallback.
 
+### Keep-awake and device-info snapshots on Windows
+
+Win32 and Windows GPU advertise `keep-awake/v1` (`set`) and `deviceinfo/v1`
+(`info`, `battery`, `locale`). Both require explicit Go-admitted service
+actions and need no permissions or build flags.
+
+Keep-awake calls `SetThreadExecutionState` on the window's owning UI thread
+with `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED` when enabled
+and `ES_CONTINUOUS` when released. Ownership belongs to the foreground screen
+that requested it: in-place screen refreshes keep the request, and deactivating
+the window without minimizing or hiding it also keeps the request while the
+window remains visible. Explicit release (`Enabled: false`), closing or
+navigating away from the owning screen, opening a modal sheet over it,
+narrowing a split view so it leaves the view, minimizing or hiding the window,
+closing the window, or shutting down the app releases it. Restoring a
+minimized or hidden window does not re-acquire keep-awake until a fresh action
+requests it. On Win32, the primary and secondary windows share one thread
+execution state and release it only when no window holds keep-awake. Stale
+requests from inactive screens or a hidden window settle as `cancelled`.
+
+Device-info snapshots are one-shot reads using `RtlGetVersion`, optional
+non-placeholder SMBIOS manufacturer/product values, `GetSystemPowerStatus`
+(reporting `levelKnown=false`, `level=0`, `state="unknown"` on desktops without
+a system battery), `GetUserDefaultLocaleName`, and
+`GetDynamicTimeZoneInformation` mapped through Windows' `icu.dll` with a
+`GMT±HH:MM` fallback. Windows does not advertise `observe-battery`,
+`observe-locale`, `thermal`, or `observe-thermal`. See
+[device information](../deviceinfo.md).
+
 ## Linux: GTK 4
 
 `render/linux` is written in Go over GTK 4, in the same process as the

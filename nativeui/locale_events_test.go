@@ -10,17 +10,85 @@ import (
 
 func TestLocaleReadRequiresAdvertisedOperation(t *testing.T) {
 	definition := &ServiceRequest{ID: "device", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadLocale}}
-	runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
-		t.Fatal("unadvertised locale read reached its continuation")
-		return Result{}, nil
-	}, nil, "android")
-	command.Kind, command.RequestID, command.Action = "action", "start", "start"
-	if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
-		t.Fatal(reply.Error)
+	for _, renderer := range []string{"android", "win32", "gpu"} {
+		t.Run(renderer+" unadvertised", func(t *testing.T) {
+			runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+				t.Fatal("unadvertised locale read reached its continuation")
+				return Result{}, nil
+			}, nil, renderer)
+			command.Kind, command.RequestID, command.Action = "action", "start", "start"
+			if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			if reply := serviceCommand(t, context.Background(), runtime, command); reply.ServiceID != "" || reply.Error == nil || reply.Error.Code != "unsupported" {
+				t.Fatalf("%s admitted an unadvertised locale read: %+v", renderer, reply)
+			}
+		})
 	}
-	command.Kind = "complete"
-	if reply := serviceCommand(t, context.Background(), runtime, command); reply.ServiceID != "" || reply.Error == nil || reply.Error.Code != "unsupported" {
-		t.Fatalf("legacy Android admitted a locale read: %+v", reply)
+	for _, renderer := range []string{"win32", "gpu"} {
+		t.Run(renderer+" advertised", func(t *testing.T) {
+			ctx := context.Background()
+			calls := 0
+			app, err := New("/locale", Route{
+				Path: "/locale",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Locale", Text: "Snapshot", Actions: []Action{{ID: "read", Label: "Read"}}}, nil
+				},
+				Actions: map[string]Handle{"read": func(context.Context, Request) (Result, error) {
+					return Result{Service: definition}, nil
+				}},
+				Services: map[string]ServiceRespond{"device": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+					calls++
+					if outcome.Status != EffectCompleted || outcome.DeviceInfo == nil || outcome.DeviceInfo.Locale == nil ||
+						outcome.DeviceInfo.Locale.LanguageTag != "en-US" || outcome.DeviceInfo.Locale.TimeZone != "America/New_York" {
+						t.Fatalf("unexpected locale outcome: %+v", outcome)
+					}
+					return Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+				Minimum: 1, Maximum: 1, Renderer: renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityDeviceInfo: SupportAvailable,
+				},
+				Operations: map[Capability][]string{
+					CapabilityDeviceInfo: {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale)},
+				},
+			}})
+			if hello.Error != nil {
+				t.Fatal(hello.Error)
+			}
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/locale"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			command := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: "read", RequestID: "read"}
+			if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			command.Kind = "complete"
+			admitted := serviceCommand(t, ctx, runtime, command)
+			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil {
+				t.Fatalf("%s did not admit locale read: %+v", renderer, admitted)
+			}
+			settle := command
+			settle.Kind, settle.RequestID, settle.ServiceID = "service-result", "outcome", admitted.ServiceID
+			settle.ServiceResult = &ServiceResult{
+				Status:     EffectCompleted,
+				DeviceInfo: &deviceinfo.Result{Locale: &deviceinfo.Locale{LanguageTag: "en-US", TimeZone: "America/New_York"}},
+			}
+			if reply := serviceCommand(t, ctx, runtime, settle); reply.Error != nil || calls != 1 {
+				t.Fatalf("%s locale settlement failed: %+v, calls=%d", renderer, reply, calls)
+			}
+		})
 	}
 }
 
@@ -38,6 +106,10 @@ func TestAppEventsLocaleDiscovery(t *testing.T) {
 		{"legacy Android", "android", events, true, nil, SupportUnavailable, SupportUnavailable},
 		{"no event owner", "android", nil, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportAvailable, SupportUnavailable},
 		{"no lifecycle", "android", events, false, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportAvailable, SupportUnavailable},
+		{"Win32", "win32", nil, false, []string{string(deviceinfo.ReadLocale)}, SupportAvailable, SupportUnavailable},
+		{"Win32 strips observe", "win32", events, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportAvailable, SupportUnavailable},
+		{"GPU", "gpu", nil, false, []string{string(deviceinfo.ReadLocale)}, SupportAvailable, SupportUnavailable},
+		{"GPU without locale", "gpu", nil, false, nil, SupportUnavailable, SupportUnavailable},
 		{"UIKit", "uikit", events, true, []string{string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale}, SupportUnavailable, SupportUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

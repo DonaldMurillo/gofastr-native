@@ -355,6 +355,8 @@ func (w *screens) build() View {
 	return View{
 		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops,
 		appMenu: w.screenAppMenu(frame), notificationArea: w.screenNotificationArea(frame),
+		teardown:   w.controller.FinalizeKeepAwake,
+		visibility: w.controller.SetWindowVisible,
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},
