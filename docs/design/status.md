@@ -1090,11 +1090,22 @@ Native Android advertises `notification-actions/v1` alongside
 button limit), each with a unique token ID, plain label, and registered local
 route. Actions persist across repeating deliveries and boot/update restores.
 Each action opens its route through `GofastrActivity`'s guarded navigation path.
-Android uses a distinct immutable `PendingIntent` for each button and checks a
-per-delivery token before dismissing the displayed notification. Native renderers
-without `notification-actions/v1` reject reminders with actions as `unsupported`.
+Android checks a per-delivery token before dismissing the displayed notification.
+Ordinary taps use distinct immutable intents. Only inline replies use mutable
+intents, pinned to an explicit launcher component and the app package. Native
+renderers without `notification-actions/v1` reject reminders with actions as
+`unsupported`.
 The Android WebView shell also rejects reminders with actions.
 See [local reminders](../android.md#local-reminders).
+
+Native Android adds `inline-reply` and `badge-count` under `notifications/v1`.
+`AppEvents.SubscribeNotificationReplies` receives the reminder ID, action ID,
+registered route and bounded plain text on warm or cold entry. Android checks
+the reply against the active delivery and records its token before queuing
+the event. A matched submission dismisses the notification even when the
+text is rejected. The custom count applies to one notification. Zero clears
+that count. Launcher and channel settings determine whether a number, a dot
+or no badge appears.
 
 Go checks cover `device/notifications` validation, `nativeui` capability
 gating, route registration, and settlement. Controlled JVM checks cover
@@ -1102,11 +1113,16 @@ gating, route registration, and settlement. Controlled JVM checks cover
 `PendingIntent` request codes, cold-launch (`onCreate`) and warm (`onNewIntent`)
 action-route delivery, and `GofastrActivity.connect` legacy-hello fallback. They
 also verify that external body and action intents and taps from an older delivery
-cannot dismiss the current notification.
+cannot dismiss the current notification. Reply fixtures check explicit intent
+targets, API 24 and 31 flag behavior, warm and cold extraction, stale or altered
+actions, UTF-8 bounds, dismissal of rejected submissions, duplicate delivery
+during delayed cancellation, recreation before a route is saved, launches
+from history, badge counts and explicit zero.
 The native Android renderer compiles against the Android SDK and generated Go
 bindings. Android emulator runtime/service smoke, physical Android device
-scheduling and action-button taps, reboot restore on hardware, and TalkBack
-checks are **NOT RUN**.
+scheduling and action-button taps, live warm and cold-launch inline replies,
+launcher badge display, reboot restore on hardware and TalkBack checks are
+**NOT RUN**.
 
 ## Android repeating reminders
 
