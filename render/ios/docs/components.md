@@ -284,8 +284,7 @@ switch/save, retained tabs and dirty editor text. Empty filters remain in the AX
 tree because the empty message is a real cell; background/zero-row footer labels
 did not suffice. Public compose/share tab symbols now map to actual SF Symbols.
 See [measured acceptance and limits](../../../docs/design/mobile-components.md#verification).
-Actual native swipes, cold/warm URL delivery past the OS confirmation, VoiceOver,
-physical devices, IME, and rotation remain unverified. For `number-field/v1`,
+For `number-field/v1`,
 `secure-text-field/v1`, `slider/v1`, and `progress/v1`, `form_controls_test.go`
 exercises Go-marshaled Gallery screens in executable Foundation Swift checks.
 It also checks byte-distinct secure edits, validation and unknown action
@@ -293,14 +292,13 @@ settlement, and preflight rejection of a route that Go refuses after a
 capability downgrade. Mac Catalyst tests exercise the UIKit controller and
 host preflight, plus localized draft reopening and progress watch pausing
 against the Go runtime. The UIKit controls compile and link against the iOS
-Simulator SDK with optimization. Interactive iOS Simulator and physical device
-UI, VoiceOver, and hardware keyboard/IME checks are **NOT RUN**. Native Android
-is deferred.
+Simulator SDK with optimization.
 
 Actual native swipes, cold/warm URL delivery past the OS confirmation,
-interactive iOS Simulator runs for sectioned lists and list reordering,
-physical iOS devices, VoiceOver drag and Move Up / Move Down on hardware,
-Dynamic Type visual checks, IME, and rotation are **NOT RUN**. Native Android
+interactive iOS Simulator runs for form controls, progress, sectioned lists
+and list reordering, physical iOS devices, VoiceOver (including drag and
+Move Up / Move Down), Dynamic Type visual checks, hardware keyboard input,
+IME, and rotation are **NOT RUN**. Native Android
 is deferred.
 
 ### 2026-12-11 — sectioned list decoding and layout

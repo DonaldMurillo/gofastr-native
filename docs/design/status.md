@@ -898,7 +898,7 @@ master-detail in a wide window.
 
 ### Sectioned lists
 
-UIKit, Win32, and Windows GPU advertise `sectioned-list/v1`. UIKit renders
+UIKit, Win32, Windows GPU, and WebView advertise `sectioned-list/v1`. UIKit renders
 non-empty sections in its inset-grouped table with plain-text Dynamic Type
 headers (`.header` VoiceOver trait, omitting empty section headers), preserves
 flat lists when no sections are declared, and keeps selection, row actions,
@@ -980,7 +980,7 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-UIKit, Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+UIKit, Win32, Windows GPU, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
@@ -1537,7 +1537,7 @@ device checks, VoiceOver on hardware, and Dynamic Type visual checks are
 
 ### Numeric form fields
 
-UIKit, Win32 and Windows GPU advertise `number-field/v1`. All use a single-line
+UIKit, Win32, Windows GPU, and WebView advertise `number-field/v1`. All use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. UIKit selects `numbersAndPunctuation`
 when negative bounds are permitted, `numberPad` for non-negative integers, and
@@ -1605,7 +1605,7 @@ device checks, VoiceOver on hardware, and Dynamic Type visual checks are
 
 ### Secure text fields
 
-UIKit, Win32 and Windows GPU advertise `secure-text-field/v1`. Win32 and Windows
+UIKit, Win32, Windows GPU, and WebView advertise `secure-text-field/v1`. Win32 and Windows
 GPU mask the input and block copy, cut and reveal. UIKit masks the input by
 default with an optional Show/Hide toggle that re-masks on resign-active,
 background, or screen leave, blocks copy and cut, disables autocorrection and
@@ -1705,7 +1705,7 @@ are **NOT RUN**.
 
 ### List reordering
 
-UIKit, Win32, and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
+UIKit, Win32, Windows GPU, and WebView advertise `list-reorder/v1`. An opted-in ordinary
 list sends adjacent moves (`row` with `moveBefore` or `moveAfter`) through a
 registered Go action. UIKit provides edit-mode drag reordering (`Reorder` /
 `Done` with adjacent-step clamping), VoiceOver `Move up` / `Move down` custom
@@ -1730,7 +1730,8 @@ decoding, Move up / Move down payload generation, drag clamping, boundary and
 disabled-row guards, busy/loading/modal/unnegotiated gating, selective legacy
 `hello` downgrade, and authoritative rollback/reconcile; the optimized UIKit
 library compiled and linked against the iOS simulator SDK, and all-profile
-inspection opened `/lists/reorder` under UIKit, Win32, and Windows GPU. Manual
+inspection opened `/lists/reorder` under UIKit, Win32, Windows GPU, WebView,
+and Android WebView. Manual
 keyboard and pointer checks, external UI Automation clients, interactive iOS
 Simulator runs, physical iOS device checks, Dynamic Type visual checks, and
 screen-reader speech (including VoiceOver drag and Move Up / Move Down on

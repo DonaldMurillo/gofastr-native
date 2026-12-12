@@ -218,6 +218,33 @@ enum FileStreamsChecks {
         let baseCaps = ["navigation/v1": "available", "editor/v1": "available", "files/v1": "available", "lifecycle/v1": "available"]
         let baseOps = ["files/v1": ["stream", "multi-import"], "network/v1": ["status"]]
 
+        do {
+            var capabilities = baseCaps
+            for capability in MobileHelloNegotiation.downgradableCapabilities { capabilities[capability] = "available" }
+            capabilities["clipboard/v1"] = "available"
+            var operations = baseOps
+            operations["clipboard/v1"] = ["write", "read-image", "write-image"]
+            operations["print/v1"] = ["pdf"]
+            operations["store-review/v1"] = ["request"]
+            var offer = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
+            for rejection in [
+                #"nativeui: invalid operation for capability "files/v1""#,
+                #"nativeui: invalid capability "table/v1""#,
+                #"nativeui: invalid operation for capability "clipboard/v1""#,
+                #"nativeui: invalid capability "store-review/v1""#,
+                #"nativeui: invalid capability "progress/v1""#,
+                #"nativeui: invalid capability "list-reorder/v1""#
+            ] {
+                offer = offer.retry(protocolError: rejection)!
+                precondition(offer.retry(protocolError: rejection) == nil)
+            }
+            precondition(offer.operations["files/v1"] == ["stream"] && offer.operations["clipboard/v1"] == ["write"])
+            precondition(offer.operations["store-review/v1"] == nil && offer.operations["print/v1"] == ["pdf"])
+            precondition(offer.availableCapabilities.isSuperset(of: ["number-field/v1", "grid/v1", "sectioned-list/v1", "pdf-preview/v1"]))
+            let legacy = offer.retry(transportError: "nativeui: invalid command")!
+            precondition(legacy.operations.isEmpty && legacy.availableCapabilities.isDisjoint(with: MobileHelloNegotiation.downgradableCapabilities))
+        }
+
         // 1. Modern Go runtime accepts both stream and multi-import in one round-trip.
         do {
             var sent: [[String: Any]] = []

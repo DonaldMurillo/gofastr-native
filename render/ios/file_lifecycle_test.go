@@ -86,12 +86,26 @@ class MobilePresentationTask: MobileForegroundTask {
 }
 struct MobileServiceRequest {}
 struct MobileServiceResult {}
+struct MobileClipboardAdapter {}
+struct UIApplication {
+    enum State { case active }
+    static let shared = UIApplication()
+    let applicationState = State.active
+}
+struct GofastrServiceRunner {
+    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool,
+         admittedAction: Bool, isForegroundActive: @escaping () -> Bool, queue: DispatchQueue?,
+         clipboardAdapter: MobileClipboardAdapter?) { preconditionFailure("Unexpected service during picker check") }
+}
 class MobileServiceTask: MobileForegroundTask {
     let identifier: String
     init(_ model: MobileServiceRequest, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
-         openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) { self.identifier = identifier }
+         queue: DispatchQueue, runner: GofastrServiceRunner, respond: @escaping (MobileServiceResult) -> Void) { self.identifier = identifier }
     func show() {}
     func suspendAR(preservePermissionPrompt: Bool) {}
+    func suspendPrint() {}
+    func cancelPrint(for source: UIViewController) {}
+    func cancelClipboardImage(from source: UIViewController?) -> Bool { false }
     func finish(restoreFocus: Bool, completion: () -> Void) { completion() }
 }
 enum MobileFileExtensions {

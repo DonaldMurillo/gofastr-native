@@ -791,6 +791,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var detailsGroup: MobileDisclosureGroup?
     private var renderedChromeActions: [MobileAction]?
     private var renderedChromeSelectionMode: Bool?
+    private var renderedChromeReorderMode: Bool?
     private var chromeApplied = false
     private var listQuery: [String: String] = [:]
     private var selection: MobileListSelectionState
@@ -943,12 +944,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         navigationItem.prompt = screen.prompt
         navigationItem.largeTitleDisplayMode = screen.largeTitle == true ? .always : .never
         let selectionState: Bool? = screen.list?.selection != nil ? selectionMode : nil
-        if chromeApplied && renderedChromeActions == screen.actions && renderedChromeSelectionMode == selectionState {
+        let reorderState: Bool? = host.supports("list-reorder/v1") && listHasMovableRows ? reorderMode : nil
+        if chromeApplied && renderedChromeActions == screen.actions && renderedChromeSelectionMode == selectionState
+            && renderedChromeReorderMode == reorderState {
             return
         }
         chromeApplied = true
         renderedChromeActions = screen.actions
         renderedChromeSelectionMode = selectionState
+        renderedChromeReorderMode = reorderState
         let plan = MobileToolbarPlan(screen.actions ?? [])
         func symbol(_ action: MobileAction) -> UIImage? {
             let symbols = [
@@ -979,7 +983,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             more.accessibilityIdentifier = "native.action.more"
             trailing.append(more)
         }
-        navigationItem.leftItemsSupplementBackButton = host.supports("list-reorder/v1") && listHasMovableRows
+        navigationItem.leftItemsSupplementBackButton = reorderState != nil
         navigationItem.leftBarButtonItems = plan.leading.map(item)
         if screen.list?.selection != nil {
             let select = UIBarButtonItem(title: selectionMode ? "Done" : "Select", primaryAction: UIAction { [weak self] _ in
@@ -991,7 +995,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             select.accessibilityIdentifier = "native.selection-mode"
             navigationItem.leftBarButtonItems = (navigationItem.leftBarButtonItems ?? []) + [select]
         }
-        if host.supports("list-reorder/v1"), listHasMovableRows {
+        if reorderState != nil {
             let reorder = UIBarButtonItem(title: reorderMode ? "Done" : "Reorder", primaryAction: UIAction { [weak self] _ in
                 guard let self, !self.navigationBlocked, !self.listLoading else { return }
                 self.setReorderMode(!self.reorderMode, animated: true)

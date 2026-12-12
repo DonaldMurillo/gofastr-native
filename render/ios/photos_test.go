@@ -88,7 +88,7 @@ func TestPhotosAcquisitionContract(t *testing.T) {
 		"private var active: MobileForegroundTask?", "if let operation = model.operation", "MobileFileExtensions.make(", "present(MobileFileTask(", "active = task")
 	native := read("GofastrNative.swift")
 	start := strings.Index(native, "private var advertisedCapabilities")
-	connect := strings.Index(native, "func connect(")
+	connect := strings.Index(native, "func connect(completion:")
 	end := strings.Index(native, "func open(")
 	if start < 0 || connect <= start || end <= connect {
 		t.Fatal("missing hello boundary")
