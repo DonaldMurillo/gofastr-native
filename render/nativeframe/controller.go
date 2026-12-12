@@ -115,6 +115,7 @@ type session struct {
 	closed           bool
 	services         map[string]bool // opaque service IDs already dispatched
 	retryService     func()          // settles an observed outcome after an edit or on close
+	retryFile        func()          // reads a pending file receipt without resubmitting the result
 	// pending is a list's query (search, filters and page) waiting to be
 	// opened; nil when the shown rows match the query. It stays out of
 	// values, which the runtime checks against the opened instance.
@@ -544,7 +545,10 @@ func (c *Controller) pane(level, selected int) PaneView {
 	pane.Key = s.key()
 	pane.CanGoBack = level > 0
 	unresolvedSave := s.editor != nil && (s.editor.Pending || s.editor.Unknown)
-	if c.fileDrop && !c.busy && !c.asking && !unresolvedSave && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
+	if s.retryFile != nil {
+		pane.Commands, pane.More = nil, nil
+		pane.Primary = &ActionView{ID: checkFileResult, Label: "Check result", Primary: true}
+	} else if c.fileDrop && !c.busy && !c.asking && !unresolvedSave && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
 	}
 	if list := pane.List; list != nil {
@@ -898,6 +902,20 @@ func (c *Controller) checkpoint(s *session) {
 	})
 }
 
+// The prefix keeps this local command distinct from app action IDs.
+const checkFileResult = "@check-file-result"
+
+// Complete checks the topmost pending file result. It never repeats the
+// picker or its continuation and does nothing if no result is pending.
+func (c *Controller) Complete() {
+	for level, s := range slices.Backward(c.stack) {
+		if s.retryFile != nil {
+			c.Action(level, checkFileResult)
+			return
+		}
+	}
+}
+
 // Action runs action id on the screen at level and follows its result.
 func (c *Controller) Action(level int, id string) {
 	c.action(level, id, "", nil)
@@ -955,6 +973,12 @@ type fileStream func(string, nativeui.FileRequest, func(nativeui.FileResult))
 func (c *Controller) action(level int, id, rowID string, drop fileStream) {
 	s := c.at(level)
 	if s == nil || c.busy || c.asking || (c.sheetAt >= 0 && level < c.sheetAt) || c.renderer.blocked(s.screen) != "" {
+		return
+	}
+	if s.retryFile != nil {
+		if id == checkFileResult {
+			s.retryFile()
+		}
 		return
 	}
 	if rowID == "" {
@@ -1097,6 +1121,20 @@ func (c *Controller) complete(request, fileID string, s *session, retries int, v
 		}
 		c.filePending, c.servicePending = false, false
 		c.busy, c.status = false, ""
+		if fileID != "" {
+			s.retryFile = nil
+			if reply.Error != nil && reply.Error.Code == "pending" && response == nil {
+				// The binding can time out while the handler still owns the
+				// files. Only the receipt needs another read, with live edits.
+				s.retryFile = func() {
+					c.filePending = true
+					c.begin("Checking result…")
+					c.complete(request, fileID, s, 1, values, announcement, nil, false)
+				}
+				c.finish("The file operation is still running.")
+				return
+			}
+		}
 		if outdated && !issuedService {
 			message := "The result could not be confirmed for your newest edits. They are kept; check what was saved."
 			if settlingService {

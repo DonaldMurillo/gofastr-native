@@ -660,7 +660,10 @@ operation.
   Unsaved edits alone do not block an import.
 - The desktop controller includes the `fileId` in `complete`. If the result
   never arrived, the runtime releases the matching unclaimed task and its
-  snapshots. A late completion leaves a running continuation alone.
+  snapshots. If the handler is still running, the controller keeps the
+  request ID and file ID. Select **Check result** or call
+  `Controller.Complete()` to retry `complete` without sending `file-result`
+  again.
 - Accepted results are deduplicated by request identity plus content fingerprint.
   Only `complete` may be retried to observe settlement. Changed input under an
   existing identity is rejected; an accepted continuation never executes twice

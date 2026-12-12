@@ -876,11 +876,18 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	folderStarted := make(chan struct{})
+	releaseFolder := make(chan struct{})
+	unblockFolder := sync.OnceFunc(func() { close(releaseFolder) })
+	defer unblockFolder()
+	folderDone := make(chan error, 1)
 	var (
 		folderNames       []string
 		folderCalls       int
 		fileResultTimeout string
 		timedOutTicket    string
+		timedOutRequest   string
+		completions       []string
 		gotContract       nativeui.Contract
 		importedDoc       *files.Document
 		streamedBody      string
@@ -972,6 +979,10 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 			},
 			"folder": func(_ context.Context, _ nativeui.Request, res nativeui.FileResult) (nativeui.Result, error) {
 				folderCalls++
+				if fileResultTimeout == "during dispatch" {
+					close(folderStarted)
+					<-releaseFolder
+				}
 				for _, h := range res.Handles {
 					folderNames = append(folderNames, h.Info().Name)
 					h.Close()
@@ -1022,14 +1033,44 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 				if timedOutTicket != "" || cmd.FileResult.Status != nativeui.EffectCompleted || filebridge.Check(cmd.FileID) != nil {
 					t.Fatalf("expected one successful folder delivery attempt, got %+v", cmd)
 				}
-				timedOutTicket = cmd.FileID
+				timedOutTicket, timedOutRequest = cmd.FileID, cmd.RequestID
 				checkFolderSnapshots(t, dataDir, 2)
-				if fileResultTimeout == "after dispatch" {
+				switch fileResultTimeout {
+				case "during dispatch":
+					go func() {
+						_, err := backend.CommandJSON(t.Context(), payload)
+						folderDone <- err
+					}()
+					select {
+					case <-folderStarted:
+					case err := <-folderDone:
+						t.Fatalf("file-result returned before the handler started: %v", err)
+					}
+				case "after dispatch":
 					if _, err := backend.CommandJSON(t.Context(), payload); err != nil {
 						t.Fatal(err)
 					}
 				}
 				return "", context.DeadlineExceeded
+			}
+			if fileResultTimeout == "during dispatch" && timedOutTicket != "" && cmd.Kind != "render-media" {
+				if cmd.Kind != "complete" {
+					t.Fatalf("unexpected command while settling the folder result: %s", cmd.Kind)
+				}
+				if cmd.RequestID != timedOutRequest || cmd.FileID != timedOutTicket {
+					t.Fatalf("completion changed request or ticket: %+v", cmd)
+				}
+				result, err := backend.CommandJSON(context.Background(), payload)
+				var reply nativeui.Reply
+				if err := json.Unmarshal([]byte(result), &reply); err != nil {
+					t.Fatal(err)
+				}
+				code := "ok"
+				if reply.Error != nil {
+					code = reply.Error.Code
+				}
+				completions = append(completions, code)
+				return result, err
 			}
 			return backend.CommandJSON(context.Background(), payload)
 		},
@@ -1110,19 +1151,47 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		t.Fatalf("multi-import got names=%v bodies=%v", multiNames, multiBodies)
 	}
 
-	for _, timing := range []string{"before dispatch", "after dispatch"} {
+	for _, timing := range []string{"before dispatch", "after dispatch", "during dispatch"} {
 		folderCalls, folderNames = 0, nil
 		fileResultTimeout, timedOutTicket = timing, ""
 		runAction("folder", "file://LOCALHOST/virtual/folder")
-		want := 0
-		if timing == "after dispatch" {
-			want = 1
+		if timing == "during dispatch" {
+			if timedOutTicket == "" {
+				t.Fatal("folder result was never dispatched")
+			}
+			controller := h.w.controller
+			retry := controller.Frame(false).Panes[0].Primary
+			if retry == nil || retry.Label != "Check result" {
+				t.Fatalf("missing action to check a pending file result: %+v", retry)
+			}
+			controller.Action(0, retry.ID)
+			unblockFolder()
+			if err := <-folderDone; err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(completions, []string{"pending", "pending"}) {
+				t.Fatalf("retry while the handler ran: %v", completions)
+			}
+			controller.Complete()
+			controller.Complete() // A settled receipt is no longer retryable.
+			if !slices.Equal(completions, []string{"pending", "pending", "ok"}) || controller.Frame(false).Panes[0].Primary != nil {
+				t.Fatalf("settlement after the handler returned: %v", completions)
+			}
+		}
+		want := 1
+		if timing == "before dispatch" {
+			want = 0
 		}
 		if timedOutTicket == "" || filebridge.Check(timedOutTicket) == nil || folderCalls != want || len(folderNames) != 2*want {
 			t.Fatalf("timeout %s: ticket=%q, calls=%d, handles=%v", timing, timedOutTicket, folderCalls, folderNames)
 		}
 		checkFolderSnapshots(t, dataDir, 0)
 		fileResultTimeout, folderNames = "", nil
+		importedDoc = nil
+		runAction("pick", toURI("/virtual/note.txt"))
+		if importedDoc == nil || string(importedDoc.Data) != "hello portal" {
+			t.Fatalf("ordinary picker after timeout %s: got %+v", timing, importedDoc)
+		}
 		runAction("folder", "file://LOCALHOST/virtual/folder")
 		if folderCalls != want+1 || !slices.Equal(folderNames, []string{"a.css", "sub/b.c\u017fs"}) {
 			t.Fatalf("next picker after timeout %s: calls=%d, handles=%v", timing, folderCalls, folderNames)
