@@ -85,11 +85,15 @@ type content struct {
 	Progress *progressView
 	// List is set when the screen has a list; Rows may still be empty,
 	// and then Empty is shown in its place.
-	List   bool
-	Header string
-	Rows   []row
-	Empty  string
-	Footer string
+	List     bool
+	ListKey  string
+	Header   string
+	Rows     []row
+	Sections []listSection
+	Items    []listItem
+	Reorder  bool
+	Empty    string
+	Footer   string
 	// Search is the search entry above the list, or nil.
 	Search *search
 	// Filters are the list's filters, in a bar under the search entry.
@@ -109,7 +113,9 @@ type content struct {
 	Table *tableView
 	// RichText is the screen's read-only rich text, or nil.
 	RichText *richTextView
-	Text     string
+	// Busy is set while a request runs or a modal sheet covers this pane.
+	Busy bool
+	Text string
 	// Form is the screen's form, drawn as editable widgets, or nil.
 	Form *form
 }
@@ -197,10 +203,10 @@ func mapFrame(frame nativeframe.Frame) view {
 	v.Back = pane.CanGoBack
 	v.Buttons, v.Menu = mapActions(pane)
 	v.AppMenu = projectAppMenu(frame, menuState{HasController: true, Busy: frame.Busy, Sheet: frame.Sheet != nil})
-	v.Content = mapContent(pane)
+	v.Content = mapContent(pane, frame.Busy || frame.Sheet != nil)
 	if s := frame.Sheet; s != nil {
 		v.TabsLocked = true
-		mapped := &sheet{Title: s.Pane.Heading, Back: s.Pane.CanGoBack, Dismiss: s.Dismiss, Content: mapContent(s.Pane)}
+		mapped := &sheet{Title: s.Pane.Heading, Back: s.Pane.CanGoBack, Dismiss: s.Dismiss, Content: mapContent(s.Pane, frame.Busy)}
 		if mapped.Dismiss == "" {
 			mapped.Dismiss = "Close"
 		}
@@ -225,14 +231,16 @@ func mapActions(pane nativeframe.PaneView) (buttons, menu []button) {
 	return buttons, menu
 }
 
-// mapContent maps one screen's content.
-func mapContent(pane nativeframe.PaneView) content {
-	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Progress: mapProgress(pane.Progress), Text: pane.Text}
+// mapContent maps one screen's content. busy gates interactive row controls
+// while a request is in flight or a modal sheet covers the pane.
+func mapContent(pane nativeframe.PaneView, busy bool) content {
+	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Busy: busy, Progress: mapProgress(pane.Progress), Text: pane.Text}
 	if list := pane.List; list != nil {
-		c.List, c.Header, c.Footer, c.Empty = true, list.Header, list.Footer, list.Empty
+		c.List, c.ListKey, c.Header, c.Footer, c.Empty, c.Reorder = true, list.Key, list.Header, list.Footer, list.Empty, list.Reorder
 		for _, r := range list.Rows {
 			c.Rows = append(c.Rows, row{Title: r.Title, Detail: r.Detail, Enabled: r.Enabled, Selectable: list.Multiple && r.Selectable})
 		}
+		c.Sections, c.Items = buildListItems(list, busy)
 		if s := list.Search; s != nil {
 			c.Search = &search{Placeholder: s.Placeholder, Value: s.Value}
 		}
@@ -300,12 +308,12 @@ func mapForm(f nativeframe.FormView) *form {
 // The window rebuilds the content only when the shape changes, and
 // updates it in place otherwise.
 func (c content) shape() content {
-	c.Key = ""
+	c.Key, c.ListKey = "", ""
+	c.Header, c.Footer, c.Empty, c.Rows, c.Sections, c.Items, c.Chosen = "", "", "", nil, nil, nil, nil
+	c.More, c.Loading, c.Busy = "", false, false
 	if c.Progress != nil {
 		c.Progress = &progressView{}
 	}
-	c.Header, c.Footer, c.Empty, c.Rows, c.Chosen = "", "", "", nil, nil
-	c.More, c.Loading = "", false
 	if c.Search != nil {
 		s := *c.Search
 		s.Value = ""

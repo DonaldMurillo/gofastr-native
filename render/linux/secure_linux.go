@@ -110,6 +110,7 @@ func (w *window) buildSecureField(f *fieldWidget) {
 	f.secure = newSecureFieldState(f.spec)
 	f.control = gtkPasswordEntryNew()
 	f.secureEditor = gtkEditableGetDelegate(f.control)
+	connect(f.secureEditor, "preedit-changed", onPreeditChanged, 0)
 	gtkWidgetSetHexpand(f.control, true)
 	gtkTextSetInputHints(f.secureEditor, inputHintPrivate|inputHintNoSpellcheck|inputHintNoEmoji)
 	gtkTextSetActivatesDefault(f.secureEditor, f.pane.index == paneSheet)

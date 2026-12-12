@@ -491,6 +491,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		gtkMenuButtonSetPopover(f.control, popover)
 	case "number":
 		f.control = gtkEntryNew()
+		watchEditablePreedit(f.control)
 		gtkWidgetSetHexpand(f.control, true)
 		gtkEntrySetInputPurpose(f.control, numberInputPurpose(spec.Number))
 		gtkEntrySetActivatesDefault(f.control, p.index == paneSheet)

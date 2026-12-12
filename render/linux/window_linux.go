@@ -3,6 +3,7 @@ package linux
 import (
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -152,19 +153,21 @@ func (w *window) top() uintptr {
 
 // Signal and source handlers, made once.
 var (
-	handlersOnce     sync.Once
-	onActivate       uintptr // GApplication::activate
-	onCloseAsked     uintptr // GtkWindow::close-request of the main window
-	onAction         uintptr // GSimpleAction::activate
-	onTabChanged     uintptr // notify::visible-child-name
-	onRowOpened      uintptr // GtkListView::activate
-	onItem           uintptr // GtkSignalListItemFactory::setup and ::bind
-	onIdle           uintptr // g_idle_add
-	onTimer          uintptr // g_timeout_add
-	onAnswered       uintptr // GAsyncReadyCallback of gtk_alert_dialog_choose
-	onClipboardRead  uintptr // GAsyncReadyCallback of gdk_clipboard_read_async
-	onClipboardBytes uintptr // GAsyncReadyCallback of g_input_stream_read_bytes_async
-	onURILaunched    uintptr // GAsyncReadyCallback of gtk_uri_launcher_launch
+	handlersOnce        sync.Once
+	onActivate          uintptr // GApplication::activate
+	onCloseAsked        uintptr // GtkWindow::close-request of the main window
+	onAction            uintptr // GSimpleAction::activate
+	onTabChanged        uintptr // notify::visible-child-name
+	onRowOpened         uintptr // GtkListView::activate
+	onItem              uintptr // GtkSignalListItemFactory::setup and ::bind
+	onIdle              uintptr // g_idle_add
+	onTimer             uintptr // g_timeout_add
+	onAnswered          uintptr // GAsyncReadyCallback of gtk_alert_dialog_choose
+	onClipboardRead     uintptr // GAsyncReadyCallback of gdk_clipboard_read_async
+	onClipboardBytes    uintptr // GAsyncReadyCallback of g_input_stream_read_bytes_async
+	onURILaunched       uintptr // GAsyncReadyCallback of gtk_uri_launcher_launch
+	onListHeader        uintptr // GtkSignalListItemFactory for section headers
+	compareListSections uintptr // GtkCustomSorter compares section keys
 	// onField handles a form widget's signals with two arguments:
 	// GtkEditable::changed, GtkTextBuffer::changed, GtkCalendar::day-selected,
 	// GtkSpinButton::value-changed, GtkButton::clicked and GtkWidget::show.
@@ -179,11 +182,13 @@ var (
 	onQuery       uintptr
 	onQueryNotify uintptr
 	// onSelection handles GtkSelectionModel::selection-changed,
-	// onItemSelected a list item's notify::selected, and onRowCheck a
-	// row's check button's GtkCheckButton::toggled.
+	// onItemSelected a list item's notify::selected, onRowCheck a
+	// row's check button's GtkCheckButton::toggled, and onRowMove a
+	// row's Move up / Move down GtkButton::clicked.
 	onSelection    uintptr
 	onItemSelected uintptr
 	onRowCheck     uintptr
+	onRowMove      uintptr
 	// onShortcut is the GtkShortcutFunc of the window's shortcuts that
 	// are not actions.
 	onShortcut uintptr
@@ -223,18 +228,22 @@ var (
 
 // Handler user data.
 const (
-	actionBack      = 1
-	actionRun       = 2
-	actionSheetBack = 3
-	actionSheetRun  = 4
-	actionAppMenu   = 5
+	actionBack           = 1
+	actionRun            = 2
+	actionSheetBack      = 3
+	actionSheetRun       = 4
+	actionRowAction      = 5
+	actionSheetRowAction = 6
+	actionAppMenu        = 7
 
 	destroyMain  = 1
 	destroySheet = 2
 
-	// A list factory's data is the pane, then itemBind, then itemChecks.
-	itemBind   = 2
-	itemChecks = 4
+	// A list factory's data is the pane (bit 0), then the phase and options.
+	itemBind     = 1 << 1
+	itemTeardown = 1 << 2
+	itemChecks   = 1 << 3
+	itemReorder  = 1 << 4
 
 	shortcutFind          = 1
 	shortcutSheetFind     = 2
@@ -308,6 +317,14 @@ func makeHandlers() {
 			if parameter != 0 {
 				w.activateAppMenu(gVariantGetString(parameter, 0))
 			}
+		case actionRowAction:
+			if parameter != 0 && w.sheet == nil {
+				w.runRowAction(w.main, gVariantGetString(parameter, 0))
+			}
+		case actionSheetRowAction:
+			if parameter != 0 && w.sheet != nil {
+				w.runRowAction(w.sheet.pane, gVariantGetString(parameter, 0))
+			}
 		}
 	})
 	onTabChanged = purego.NewCallback(func(stack, spec, data uintptr) {
@@ -321,9 +338,8 @@ func makeHandlers() {
 			return
 		}
 		if p := w.pane(data); p != nil && p.list != nil {
-			index := int(uint32(position))
-			if index < len(p.list.rows) && p.list.rows[index].Enabled {
-				w.controller.OpenRow(p.shown.Level, index)
+			if rowIndex, ok := activatableRowAt(p.list.items, uint32(position)); ok {
+				w.controller.OpenRow(p.shown.Level, rowIndex)
 			}
 		}
 	})
@@ -331,6 +347,12 @@ func makeHandlers() {
 		if w := current; w != nil {
 			w.item(item, data)
 		}
+	})
+	onListHeader = purego.NewCallback(func(factory, header, phase uintptr) {
+		listHeader(header, phase)
+	})
+	compareListSections = purego.NewCallback(func(a, b, data uintptr) int32 {
+		return int32(strings.Compare(gtkStringObjectGetString(a), gtkStringObjectGetString(b)))
 	})
 	onField = purego.NewCallback(func(instance, data uintptr) {
 		if w := current; w != nil {
@@ -365,6 +387,11 @@ func makeHandlers() {
 	onRowCheck = purego.NewCallback(func(check, data uintptr) {
 		if w := current; w != nil {
 			w.rowChecked(check, data)
+		}
+	})
+	onRowMove = purego.NewCallback(func(button, data uintptr) {
+		if w := current; w != nil {
+			w.rowMoved(button, data)
 		}
 	})
 	onShortcut = purego.NewCallback(func(widget, args, data uintptr) uintptr {
@@ -586,6 +613,7 @@ func (w *window) activate() {
 	gActionMapAddAction(w.win, w.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
+	rowAction := gSimpleActionNew("row-action", stringType)
 	connect(run, "activate", onAction, actionRun)
 	gActionMapAddAction(w.win, run)
 	w.menuAction = gSimpleActionNew("menu", stringType)
@@ -593,6 +621,8 @@ func (w *window) activate() {
 	w.menuActionHandler = gSignalConnectData(w.menuAction, "activate", onAction, actionAppMenu, 0, 0)
 	gSimpleActionSetEnabled(w.menuAction, false)
 	gActionMapAddAction(w.win, w.menuAction)
+	connect(rowAction, "activate", onAction, actionRowAction)
+	gActionMapAddAction(w.win, rowAction)
 
 	// Capture Back and Find before the focused widget sees the key. Find
 	// yields Ctrl+F to a screen shortcut declared on the pane.
@@ -769,7 +799,7 @@ func (w *window) rebuild(p *pane, c content, owner, back uintptr, fresh bool) {
 	case p.grid.restoreTileFocus(tileFocus):
 	case p.form != nil && fresh && w.focusForm(p, c.Form.focusField()):
 	case p.form != nil && focusInside && w.focusForm(p, field):
-	case p.list != nil && len(c.Rows) > 0 && (fresh || focusInside):
+	case p.list != nil && len(p.list.items) > 0 && (fresh || focusInside):
 		gtkListViewScrollTo(p.list.view, 0, listScrollFocus, 0)
 		gtkWidgetGrabFocus(p.list.view)
 	case p.grid != nil && c.Grid != nil && len(c.Grid.Tiles) > 0 && (fresh || focusInside) && w.focusGrid(p):

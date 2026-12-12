@@ -171,9 +171,11 @@ type ListView struct {
 	// Selected is the row whose screen is open beside the list, or -1.
 	Selected int
 	// Reorder enables single selection independent of the open detail.
-	// MoveUp and MoveDown are available moves for the selected row.
+	// MoveUp and MoveDown are available moves for the selected row;
+	// RowMoves holds the available moves for each movable row by ID.
 	Reorder          bool
 	MoveUp, MoveDown *RowMoveTarget
+	RowMoves         map[string]RowMoveTargets
 	// Search is the search box above the list, or nil.
 	Search *SearchView
 	// Filters are the list's select and toggle filters, in the Filter menu.

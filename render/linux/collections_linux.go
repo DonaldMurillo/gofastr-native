@@ -407,6 +407,7 @@ func (w *window) buildGrid(p *pane, c content) {
 
 	if c.Search != nil {
 		g.search = gtkSearchEntryNew()
+		watchEditablePreedit(g.search)
 		gtkSearchEntrySetPlaceholderText(g.search, c.Search.Placeholder)
 		gtkAccessibleUpdateProperty(g.search, accessibleLabel, c.Search.Placeholder, -1)
 		gtkWidgetSetHexpand(g.search, true)

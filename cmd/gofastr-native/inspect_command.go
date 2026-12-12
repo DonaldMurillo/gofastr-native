@@ -147,9 +147,6 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
-		if renderer == "gtk" {
-			setSupport(caps, "available", "number-field", "progress", "slider", "secure-text-field")
-		}
 		if renderer == "appkit" {
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
@@ -161,6 +158,9 @@ func inspectProfiles() []inspectProfile {
 		if renderer == "gtk" {
 			// This synthetic profile represents GTK on Wayland.
 			setSupport(caps, "available", "clipboard", "open-url", "files")
+			setSupport(caps, "available", "number-field", "progress", "slider", "secure-text-field")
+			setSupport(caps, "available", "rich-text", "grid", "table")
+			setSupport(caps, "available", "sectioned-list", "list-reorder")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
@@ -169,9 +169,6 @@ func inspectProfiles() []inspectProfile {
 		}
 		if renderer == "win32" {
 			setSupport(caps, "available", "files", "secondary-windows")
-		}
-		if renderer == "gtk" {
-			setSupport(caps, "available", "rich-text", "grid", "table")
 		}
 		if renderer == "win32" || name == "windows-gpu" {
 			setSupport(caps, "available", "clipboard", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid", "table")
