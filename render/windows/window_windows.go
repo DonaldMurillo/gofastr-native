@@ -141,8 +141,9 @@ type window struct {
 	// rowMenu, when set, answers the list context menu without showing it.
 	rowMenu func([]nativeui.RowAction) int
 	// chooseFile, when set, selects a path instead of opening the system dialog.
-	chooseFile  func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
-	chooseFiles func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
+	chooseFile   func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
+	chooseFiles  func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
+	chooseFolder func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus)
 
 	dpi                          int
 	fonts                        fonts

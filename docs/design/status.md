@@ -859,6 +859,29 @@ bytes, copy cancellation, owner destruction, cleanup after a later file
 failed, and retention of the sheet draft and focus. Manual multi-file
 Open, hardware and accessibility checks were NOT RUN.
 
+Win32 and Windows GPU advertise the `folder-import` operation alongside
+`stream` under `files/v1`. A `FileRequest.FolderPick` sets file-count
+(`1..32`), per-file (up to 64 MiB), and combined (up to 256 MiB) byte limits,
+optional lowercase extension filters, and flat or bounded-depth recursive
+traversal (up to depth 4). Native Windows folder selection uses COM
+`IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
+parented to the owning window or modal sheet, then scans and copies matching
+regular files off the UI thread into private snapshots sorted by sanitized
+POSIX relative name without exposing OS folder paths. Portable Go tests cover
+`device/files.FolderPick` validation, `nativeui` negotiation, explicit
+non-committing action and continuation refusal, multi-import handle revocation,
+flat vs bounded recursive walking, deterministic sort order, extension
+filtering, symlink/reparse/cycle/non-regular refusal, empty and over-limit
+whole-batch rejection, mid-copy rollback and cancellation, `nativeframe`
+advertisement and draft preservation, and GPU screen folder import. Windows
+tests cover COM dialog availability/validation, refusal of same-size writes
+while a source is open for copying, and rollback when a writer already holds
+a source file. Private-desktop Win32 tests cover folder import, sheet
+focus/draft preservation, mid-copy cancellation, and owner destruction.
+Interactive Windows folder picker UI dialogs and screen-reader checks were
+**NOT RUN**. See
+[import a folder on Windows](../files-services.md#import-a-folder-on-windows).
+
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
 clipboard text, clear the clipboard with empty text, or hand a validated
@@ -2209,10 +2232,16 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - The Windows GPU host opens Windows Open and Save As dialogs for small
   `files/v1` documents up to 1 MiB. Export leaves the note draft open.
   Windows GPU and native Android also advertise `files/v1` operation
-  `stream` for one file through the same picker lifecycle. Gallery exported
+  `stream` for one file through the same picker lifecycle, and Windows GPU
+  advertises `folder-import` for bounded folder selection via `IFileOpenDialog`
+  (`FOS_PICKFOLDERS`) with deterministic sorted snapshots and off-thread
+  chunked copies. The scan reads directory names in bounded batches. Copies
+  use Windows directory handles and verify the identities recorded by the scan.
+  Gallery exported
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
-  The macOS and Linux GPU hosts report file requests as unavailable.
+  Interactive Windows GPU folder picker dialogs and screen-reader checks were
+  NOT RUN. The macOS and Linux GPU hosts report file requests as unavailable.
 - The Windows GPU host advertises `files/v1` operation `drop`.
   `Screen.FileDropAction` names a declared non-commit action that returns
   `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
