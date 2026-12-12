@@ -52,8 +52,9 @@ type Command struct {
 	// entries were normalized for submission. Hello replies advertise support.
 	DraftNumbers map[string]string `json:"draftNumbers,omitempty"`
 
-	// UnappliedRevision accompanies a complete retry when newer input prevented
-	// the renderer from displaying the previous reply's draft append.
+	// UnappliedRevision identifies the last complete reply whose draft append
+	// the renderer could not display. Send it with RequestID on checkpoints
+	// and complete retries until the append reaches the editor.
 	UnappliedRevision *uint64 `json:"unappliedRevision,omitempty"`
 
 	// FileDrop marks an action started by an incoming drop. The selected

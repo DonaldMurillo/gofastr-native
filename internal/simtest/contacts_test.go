@@ -60,6 +60,7 @@ func TestNotesContactsPickerWebView(t *testing.T) {
 		edit('First edit');
 		edit('Second edit');
 		window.__completions = [];
+		window.__edits = ['Newer edit'];
 		let picked;
 		window.__simPort.onmessage = event => {
 			const message = JSON.parse(event.data);
@@ -67,16 +68,53 @@ func TestNotesContactsPickerWebView(t *testing.T) {
 				const command = JSON.parse(atob(message.body));
 				if (command.kind === 'service-result') picked = command.requestId;
 				if (command.kind === 'complete' && command.requestId === picked) {
-					window.__completions.push(command.revision);
-					if (window.__completions.length === 1) edit('Newer edit');
+					window.__completions.push([command.revision, command.unappliedRevision]);
+					window.__picked = command;
+					if (window.__edits.length) edit(window.__edits.shift());
 				}
 			}
 			send(event);
 		};
 	})()`))
 	perform("Pick contact")
-	check(chromedp.Poll[chromedp.Void](`window.__completions.join() === '2,3' && window.__contactRequests.length === 4 &&
+	check(chromedp.Poll[chromedp.Void](`JSON.stringify(window.__completions) === '[[2,null],[3,2]]' && window.__contactRequests.length === 4 &&
 		document.querySelector('textarea[name=body]').value === 'Newer edit\nAda Lovelace +123'`))
+
+	// Race both completion reads, then let the input checkpoint finish before recovery.
+	check(chromedp.Evaluate[chromedp.Void](`window.__edits = ['Newer edit 1', 'Newer edit 2']; window.__completions = []`),
+		clickMobileAction("Pick contact"), chromedp.WaitVisible(chromedp.CSS("[data-gfw-service-perform]")),
+		chromedp.Click(chromedp.CSS("[data-gfw-service-perform]")),
+		chromedp.WaitVisible(chromedp.CSS("[data-gfw-service-complete]")),
+		chromedp.Poll[chromedp.Void](`JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwEditor).values.body.startsWith('Newer edit 2')`),
+		chromedp.Click(chromedp.CSS("[data-gfw-service-complete]")),
+		chromedp.Poll[chromedp.Void](`!document.querySelector('[data-gfw-service]')`))
+	check(chromedp.Evaluate[chromedp.Void](`(() => {
+		const body = document.querySelector('textarea[name=body]').value;
+		if (JSON.stringify(window.__completions) !== '[[3,null],[4,3],[5,4]]' ||
+			window.__contactRequests.length !== 5 || body !== 'Newer edit 2\nAda Lovelace +123') {
+			throw new Error(JSON.stringify({completions: window.__completions, picks: window.__contactRequests.length, body}));
+		}
+	})()`))
+
+	// Once displayed, removing the contact is an ordinary edit. Replay the
+	// completion against that checkpoint and reopen without the session backup.
+	check(setMobileField("textarea[name=body]", "Newer edit 2"),
+		chromedp.Poll[chromedp.Void](`JSON.parse(document.querySelector('[data-gfw-screen]').dataset.gfwEditor).values.body === 'Newer edit 2'`),
+		chromedp.Evaluate[chromedp.Void](`(async () => {
+			const headers = {'Content-Type': 'application/json', 'X-GoFastr-Mobile-Protocol': '1'};
+			const csrf = document.querySelector('[name="_csrf"]');
+			if (csrf) headers['X-CSRF-Token'] = csrf.value;
+			const command = window.__picked;
+			command.revision++;
+			delete command.unappliedRevision;
+			command.values.body = document.querySelector('textarea[name=body]').value;
+			const response = await window.__gofastr_transport('/_mobile/actions', {method: 'POST', headers, body: JSON.stringify(command)});
+			const reply = await response.json();
+			if (reply.error || reply.draftAppended || reply.editor.values.body !== 'Newer edit 2') throw new Error('Replay restored the deleted contact');
+			sessionStorage.clear();
+		})()`, chromedp.EvalAwaitPromise),
+		chromedp.Navigate(origin+"/notes/"+note.ID), waitForFileScreen("/notes/"+note.ID),
+		chromedp.Poll[chromedp.Void](`document.querySelector('textarea[name=body]').value === 'Newer edit 2'`))
 	assertDeviceTraffic(t, traffic)
 }
 

@@ -37,8 +37,10 @@ revision still matches, even if the draft is dirty.
 
 If newer input arrives before a reply with `draftAppended: true` can be
 displayed, retry `complete` with the same request ID, the latest buffer and
-revision, and `unappliedRevision` set to the reply's revision. Omit that field
-once the editor shows the append so later deletions remain intact. A `draft`
+revision, and `unappliedRevision` set to the reply's revision. While waiting
+for **Check completion**, include the request ID and that same revision marker
+on each checkpoint. Go stores the updated text with the append. Omit the
+marker once the editor shows the append so later deletions remain intact. A `draft`
 storage error can still return the appended text in memory. WebView closes
 the picker, keeps that text editable and reports the storage failure.
 

@@ -89,7 +89,8 @@ type runtimeSession struct {
 	screen          Screen
 	editor          *behavior.Editor
 	revision        uint64
-	appendRequest   string // Request that appended to this revision, until the next checkpoint.
+	appendRequest   string
+	appendRevision  uint64 // Last completion that returned this append, independent of checkpoints.
 	draftKey        string
 	draft           *behavior.DraftRevision
 	restored        bool
@@ -475,6 +476,14 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	replay := false
 	reconcileAppend := false
+	var unapplied *DraftAppend
+	if (command.Kind == "complete" || command.Kind == "checkpoint") &&
+		command.UnappliedRevision != nil && *command.UnappliedRevision == session.appendRevision &&
+		session.appendRequest != "" && session.appendRequest == command.RequestID {
+		if record := session.actions[command.RequestID]; record != nil {
+			unapplied = record.draftAppend
+		}
+	}
 	switch command.Kind {
 	case "respond", "file-result", "service-result":
 		replay = session.actions[command.RequestID] != nil
@@ -484,10 +493,16 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		replay = record != nil && record.settled && record.draftAppend != nil && command.Revision == session.revision
 		// Only the renderer knows whether the previous reply reached the controls.
 		// An ordinary newer buffer may intentionally omit the appended text.
-		if record != nil && record.draftAppend != nil && session.appendRequest == command.RequestID &&
-			command.Revision > session.revision && command.UnappliedRevision != nil && *command.UnappliedRevision == session.revision {
+		if unapplied != nil && command.Revision > session.revision {
 			// Omitted fields already retain the runtime's appended value.
-			_, reconcileAppend = command.Values[record.draftAppend.Field]
+			_, reconcileAppend = command.Values[unapplied.Field]
+		}
+	case "checkpoint":
+		// A delayed checkpoint of the pre-append buffer must not overwrite
+		// an already displayed or subsequently edited draft.
+		if command.UnappliedRevision != nil && unapplied == nil {
+			reply.Error = commandFailure("stale", "The draft append has already changed.")
+			return reply
 		}
 	}
 	if !replay {
@@ -514,10 +529,21 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 	}
+	// Persist the latest input with the unseen append, without consuming it.
+	if command.Kind == "checkpoint" && unapplied != nil {
+		if _, supplied := draftValues[unapplied.Field]; supplied {
+			if failure := appendDraftText(draftValues, unapplied); failure != nil {
+				reply.Error = failure
+				return reply
+			}
+		}
+	}
 	// The continuation checks its input identity before returning the cached
 	// result. A replay must leave the live editor and its revision alone.
 	if !replay {
-		session.appendRequest = ""
+		if unapplied == nil || reconcileAppend {
+			session.appendRequest = ""
+		}
 		session.revision = command.Revision
 	}
 	if !replay && session.editor != nil && command.Kind != "action" {
@@ -833,6 +859,18 @@ func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	return cloneService(request)
 }
 
+func appendDraftText(values map[string]string, edit *DraftAppend) *ActionError {
+	body := values[edit.Field]
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	if len(body)+len(edit.Text) > behavior.MaxDraftBytes {
+		return commandFailure("validation", "The contact details would make this draft too large.")
+	}
+	values[edit.Field] = body + edit.Text
+	return nil
+}
+
 func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply, reconcileAppend bool) Reply {
 	record := session.actions[command.RequestID]
 	if record == nil || !record.finished {
@@ -879,19 +917,15 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	}
 	if edit := record.draftAppend; edit != nil && (!record.settled || reconcileAppend) && record.failure == nil {
 		values := session.editor.Snapshot().Current
-		body := values[edit.Field]
-		if body != "" && !strings.HasSuffix(body, "\n") {
-			body += "\n"
-		}
-		if len(body)+len(edit.Text) > behavior.MaxDraftBytes {
-			record.failure = commandFailure("validation", "The contact details would make this draft too large.")
-		} else {
-			values[edit.Field] = body + edit.Text
+		if record.failure = appendDraftText(values, edit); record.failure == nil {
 			session.editor.Checkpoint(values)
 			session.appendRequest = command.RequestID
 		}
 	}
 	reply.DraftAppended = session.appendRequest != "" && session.appendRequest == command.RequestID
+	if reply.DraftAppended {
+		session.appendRevision = command.Revision
+	}
 	record.settled = true
 	if service := record.response.Service; service != nil && service.Clipboard != nil && service.Clipboard.Image != nil {
 		record.admittingImage = true
