@@ -296,8 +296,9 @@ func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
 			`downgraded.downgrade(commandError: error.localizedDescription)`,
 			`downgraded.downgrade(replyErrorMessage: message)`,
 			`self.negotiatedCapabilities = reply.acceptedCapabilities(negotiation)`,
-			`guard let target = host.routeScreen(route) else { return false }`,
-			`if let target = route { _ = openLocalRoute(target) }`,
+			`guard let target = host.routeScreen(route, duringStartup: starting) else { return false }`,
+			`pendingStartupRoute = MobilePendingRoute(route: route, screen: target)`,
+			`if let route = pending?.routeIfSupported(by: host.negotiatedCapabilities)`,
 			`func numberOfSections(in tableView: UITableView) -> Int`,
 			`func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView?`,
 			`let title = group.header, !title.isEmpty else { return nil }`,
@@ -490,19 +491,29 @@ enum ListSectionsReorderChecks {
         precondition(MobileResponse.routeScreen(from: fixture.reorder, available: ["list-reorder/v1"]) != nil)
         precondition(MobileResponse.routeScreen(from: fixture.reorder, available: []) == nil)
 
-        // A route admitted for queuing before hello is checked again with the effective capabilities.
-        let offered = MobileHelloNegotiation(capabilities: baseCaps, operations: baseOps)
-        let cold = MobileResponse.routeScreen(from: fixture.sectioned, available: offered.availableCapabilities)
-        precondition(cold != nil)
-        var downgraded = offered
-        precondition(downgraded.downgrade(replyErrorMessage: #"nativeui: invalid capability "sectioned-list/v1""#))
+        // Resolve startup candidates with the same capability gate used when the renderer resumes navigation.
         let legacy = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"connection":"legacy"}"#.utf8))
-        precondition(MobileResponse.routeScreen(from: fixture.sectioned, available: legacy.acceptedCapabilities(downgraded)) == nil)
-        let effective = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"connection":"modern","contract":{"capabilities":{"sectioned-list/v1":"unavailable"}}}"#.utf8))
-        precondition(MobileResponse.routeScreen(from: fixture.sectioned, available: effective.acceptedCapabilities(offered)) == nil)
-        let supported = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"connection":"modern","contract":{"capabilities":{"sectioned-list/v1":"available"}}}"#.utf8))
-        precondition(MobileResponse.routeScreen(from: fixture.sectioned, available: supported.acceptedCapabilities(offered))?.route == cold?.route)
+        let offered = MobileHelloNegotiation(capabilities: baseCaps, operations: baseOps)
+        for (capability, wire) in [("sectioned-list/v1", fixture.sectioned), ("list-reorder/v1", fixture.reorder)] {
+            guard let screen = MobileResponse.routeScreen(from: wire, available: nil) else {
+                preconditionFailure("Expected an eligible cold link for \(capability)")
+            }
+            let route = screen.route + "?source=cold"
+            let pending = MobilePendingRoute(route: route, screen: screen)
+            precondition(pending.routeIfSupported(by: nil) == nil)
 
+            var downgraded = offered
+            precondition(downgraded.downgrade(replyErrorMessage: #"nativeui: invalid capability "\#(capability)""#))
+            precondition(pending.routeIfSupported(by: legacy.acceptedCapabilities(downgraded)) == nil)
+            precondition(pending.routeIfSupported(by: legacy.acceptedCapabilities(offered)) == route)
+
+            for support in ["unavailable", "available"] {
+                let payload = #"{"version":1,"connection":"modern","contract":{"capabilities":{"\#(capability)":"\#(support)"}}}"#
+                let reply = try decoder.decode(MobileReply.self, from: Data(payload.utf8))
+                let expectedRoute = support == "available" ? route : nil
+                precondition(pending.routeIfSupported(by: reply.acceptedCapabilities(offered)) == expectedRoute)
+            }
+        }
 
         // 3. Reorderable list decoding, adjacent moves, drag clamping, boundaries, guards, and authoritative rollback/reconcile.
         let reorderResp = try decoder.decode(MobileResponse.self, from: Data(fixture.reorder.utf8))
