@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-12 - Speech provider selection
+- Scope: [speech policy](../speech.md#processing-policy), native Android and UIKit.
+- Trigger: legacy speech adapters can ignore a new request field; a supported locale may still need a download.
+- Approach: negotiate `speech-policy/v1` before dispatching required-local work. Select a provider before sharing input and never replay a started utterance.
+- Evidence: `TestSpeechPolicyUIKit` returned `hi-IN-translit` on Mac Catalyst. Provider inventories need bounded tag syntax independent of the stricter request registry. `TestSpeechProviderPolicy` distinguishes installed, downloadable and network voices.
+- Next time: exercise both unavailable assets and late callbacks, and verify the selected route rather than treating a successful utterance as proof of locality.
+
 ## 2026-12-12 - Releasing both modules together
 - Scope: [release checks](../../RELEASING.md#cutting-a-release) and `render/tui`.
 - Trigger: the root module now imports the separate terminal library.

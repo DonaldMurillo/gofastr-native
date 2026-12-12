@@ -487,7 +487,7 @@ public final class Services {
     }
     private void speech(JSONObject request) {
         if("recognize".equals(request.optString("operation"))) {
-            if(!host.canUseMicrophone() || !android.speech.SpeechRecognizer.isRecognitionAvailable(host)){
+            if(!host.canUseMicrophone() || !Speech.canRecognize(host, request.optString("policy"))){
                 finish(outcome("unsupported","Speech recognition is not available for this build or device."));return;
             }
             if(host.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){

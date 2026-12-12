@@ -1,11 +1,18 @@
 import Foundation
 
 struct MobileSpeechRequest: Codable {
-    enum Operation: String, Codable { case speak, recognize }
+    enum Operation: String, Codable {
+        case speak, recognize
+        case recognitionStatus = "recognition-status"
+        case synthesisStatus = "synthesis-status"
+    }
+    enum Policy: String, Codable { case `default`, preferOnDevice, requireOnDevice }
 
     let operation: Operation
     var text: String?
     var language: String?
+    var policy: Policy?
+    var isStatus: Bool { operation == .recognitionStatus || operation == .synthesisStatus }
 
     func validate() throws {
         if let language, !language.isEmpty {
@@ -19,6 +26,8 @@ struct MobileSpeechRequest: Codable {
             guard let text, Self.validText(text) else { throw MobileServiceFailure.invalid }
         case .recognize:
             guard (text ?? "").isEmpty else { throw MobileServiceFailure.invalid }
+        case .recognitionStatus, .synthesisStatus:
+            guard (text ?? "").isEmpty, policy == nil else { throw MobileServiceFailure.invalid }
         }
     }
 
@@ -40,7 +49,8 @@ struct MobileSpeechCapabilities {
     }
 
     var facts: [String: String] {
-        ["text-to-speech/v1": "available", "speech-recognition/v1": recognitionConfigured ? "available" : "unavailable"]
+        ["speech-policy/v1": "available", "text-to-speech/v1": "available",
+         "speech-recognition/v1": recognitionConfigured ? "available" : "unavailable"]
     }
 }
 
@@ -55,9 +65,22 @@ enum MobileSpeechPermission: CaseIterable {
     }
 }
 
-enum MobileSpeechAuthorization { case undetermined, denied, granted }
+struct MobileSpeechStatus: Codable {
+    enum Availability: String, Codable { case available, unavailable, unknown }
+    let provider: String
+    let configured: Bool
+    var microphone = MobileSpeechAuthorization.notRequired
+    var recognition = MobileSpeechAuthorization.notRequired
+    let providerAvailable: Bool
+    let language: Availability
+    let onDevice: Availability
+    let supportedLanguages: [String]
+    var installedOnDeviceLanguages: [String] = []
+}
+
+enum MobileSpeechAuthorization: String, Codable { case undetermined, denied, granted, notRequired }
 enum MobileSpeechEvent {
-    case spoke, cancelled, failed
+    case spoke, cancelled, failed, unsupported
     case partial(String)
     case recognized(String)
 }
@@ -66,7 +89,8 @@ enum MobileSpeechEvent {
 protocol MobileSpeechProviding: AnyObject {
     func authorization(for permission: MobileSpeechPermission) -> MobileSpeechAuthorization
     func requestAuthorization(for permission: MobileSpeechPermission, completion: @escaping (MobileSpeechAuthorization) -> Void)
-    func start(_ request: MobileSpeechRequest, event: @escaping (MobileSpeechEvent) -> Void) throws
+    func supportsOnDevice(_ request: MobileSpeechRequest) -> Bool
+    func start(_ request: MobileSpeechRequest, onDevice: Bool, event: @escaping (MobileSpeechEvent) -> Void) throws
     func endInput()
     func stop()
 }
@@ -86,6 +110,7 @@ final class MobileSpeechSession {
     private var silence: DispatchWorkItem?
     private var lastPartial: String?
     private(set) var phase = Phase.idle
+    private(set) var onDevice = false
 
     init(_ request: MobileSpeechRequest, provider: MobileSpeechProviding, isActive: @escaping () -> Bool,
          update: @escaping (Phase) -> Void, completion: @escaping (MobileServiceResult) -> Void) {
@@ -149,12 +174,19 @@ final class MobileSpeechSession {
     }
 
     private func start() {
+        if request.policy == .preferOnDevice || request.policy == .requireOnDevice {
+            onDevice = provider.supportsOnDevice(request)
+            if !onDevice && request.policy == .requireOnDevice {
+                unsupported()
+                return
+            }
+        }
         let speaking = request.operation == .speak
         transition(speaking ? .speaking : .listening)
         do {
-            try provider.start(request) { [weak self] value in self?.receive(value) }
+            try provider.start(request, onDevice: onDevice) { [weak self] value in self?.receive(value) }
         } catch MobileServiceFailure.unsupported {
-            finish(MobileServiceResult(status: "unsupported", message: "No speech provider is available for this language."))
+            unsupported()
         } catch {
             finish(MobileServiceResult(status: "failed", message: "The speech provider could not start."))
         }
@@ -184,8 +216,13 @@ final class MobileSpeechSession {
             silence = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
         case .cancelled: cancel()
+        case .unsupported: unsupported()
         case .failed: finish(MobileServiceResult(status: "failed", message: "The speech provider could not complete."))
         }
+    }
+
+    private func unsupported() {
+        finish(MobileServiceResult(status: "unsupported", message: "No speech provider is available for this language."))
     }
 
     private func deny(_ permission: MobileSpeechPermission) {

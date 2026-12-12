@@ -961,13 +961,15 @@ recognition returns the best final result as `ServiceResult.Transcript`.
 Synthesis completes after the provider reports playback finished; it returns
 no audio or transcript. Neither operation saves anything to app storage.
 
-These adapters are native Android only. Screen requirements can use
+Native Android and UIKit support these services. Screen requirements can use
 `CapabilityTextToSpeech` or `CapabilitySpeechRecognition` to require provider
 availability. Availability is not a permission grant or a guarantee that a
 language is installed. Recognition asks for microphone permission when invoked
 and only if built with `--microphone-usage`. Both operations are cancellable and
 stop when the app is backgrounded. Recognition ends after one utterance or
-times out within 30 seconds. Providers may use their own online services.
+times out within 30 seconds of listening. Providers may use their own online
+services. See [processing policy](speech.md#processing-policy) for no-prompt
+status, required local recognition on API 31+, and installed voice selection.
 
 ```sh
 GOWORK=off go run ./cmd/gofastr-native run --platform android-emu --renderer native \

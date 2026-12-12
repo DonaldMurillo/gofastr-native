@@ -161,6 +161,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
+        if let speech = request.speech, speech.isStatus {
+            let status = GofastrSpeechProvider().status(speech, configuration: Self.speechCapabilities)
+            finish(token, MobileServiceResult(status: "completed", speechCapabilities: status))
+            return
+        }
         if let storeReview = request.storeReview {
             MobileStoreReviewCoordinator.perform(
                 storeReview,
