@@ -5336,7 +5336,10 @@ and recovers retired live reads without replaying writes or replacing inputs.
   target, rechecking it before and after the checkpoint wait, reinstall,
   relaunch, logcat and screen capture. Tests also check that a pinned
   serial skips unrelated devices and a corrupt capture leaves the previous
-  PNG intact. Physical USB and wireless runs, checkpoint recovery and
+  PNG intact. Watch tests cover a symlinked package directory and a
+  screenshot directory created after startup inside an embedded tree.
+  Captures leave the loop idle and source or asset edits trigger a rebuild.
+  Physical USB and wireless runs, checkpoint recovery and
   measured iteration times are **NOT RUN**.
 - `share` download and install on a phone: NOT RUN, on Android and over the
   air on an iPhone. Unit tests cover the server on loopback over HTTP and

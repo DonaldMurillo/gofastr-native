@@ -294,6 +294,79 @@ func TestDevAndroidDeviceScreenshotDoesNotTriggerReload(t *testing.T) {
 	}
 }
 
+func TestDevAndroidDeviceScreenshotSymlinkedWatchRoot(t *testing.T) {
+	f := newEmbedFixture(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(f.dir, link); err != nil {
+		t.Fatal(err)
+	}
+	// Preserve the logical package path even on systems where go list
+	// returns the physical directory.
+	set := watchSet{dirs: []string{link}, screenshot: f.rel("phone.png")}
+	if got := set.isScreenshot(filepath.Join(link, "Phone.png")); got != (runtime.GOOS == "windows") {
+		t.Fatalf("case variant of screenshot through alias excluded = %t on %s", got, runtime.GOOS)
+	}
+	checkScreenshotReload(t, set, func() {
+		f.write("app.go", "package embedprobe\n")
+	})
+}
+
+func TestDevAndroidDeviceScreenshotLateEmbedParent(t *testing.T) {
+	f := newEmbedFixture(t)
+	shots := filepath.Join(t.TempDir(), "shots")
+	if err := os.Symlink(f.rel("static"), shots); err != nil {
+		t.Fatal(err)
+	}
+	// A different embedded file with the same name must stay watched.
+	f.write("static/phone.png", "asset")
+	f.screenshot = filepath.Join(shots, "nested", "phone.png")
+	set := f.set()
+	if set.covers(f.rel("static/nested/phone.png")) {
+		t.Fatal("watch includes screenshot before its parent exists")
+	}
+	checkScreenshotReload(t, set, func() {
+		f.write("static/phone.png", "edited asset")
+	})
+}
+
+func checkScreenshotReload(t *testing.T, set watchSet, edit func()) {
+	t.Helper()
+	var output bytes.Buffer
+	iterations := 0
+	edited := false
+	loop := devLoop{
+		now: time.Now, scan: set.fingerprint, out: &output,
+		build: func(context.Context) error {
+			iterations++
+			if iterations > 2 || iterations == 2 && !edited {
+				t.Fatalf("screenshot triggered iteration %d:\n%s", iterations, output.String())
+			}
+			// The output parent may appear after the first watch snapshot.
+			if err := os.MkdirAll(filepath.Dir(set.screenshot), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(set.screenshot, bytes.Repeat([]byte("png"), iterations), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		},
+		sleep: func(context.Context, time.Duration) error {
+			if edited {
+				return errStopDev
+			}
+			edited = true
+			edit()
+			return nil
+		},
+	}
+	if err := loop.Run(t.Context()); !errors.Is(err, errStopDev) {
+		t.Fatal(err)
+	}
+	if iterations != 2 {
+		t.Fatalf("got %d iterations, want a second build after the edit:\n%s", iterations, output.String())
+	}
+}
+
 func TestDevAndroidDeviceScreenshotThroughDirectoryAlias(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
