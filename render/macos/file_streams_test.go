@@ -21,7 +21,7 @@ func TestFileStreamChecksCopyLengthAndCommitState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, check := range []struct{ name, body string }{
-		{"cancel only while copying", "guard state == .copying else { return false }"},
+		{"cancel only while copying a live stream and honor claim checks", "guard state == .copying, !released, claimed || !onlyIfClaimed else { return false }"},
 		{"enter commit before rename", "state = .committing\n            }\n            guard rename(temporary, destination.path) == 0"},
 		{"use the actual cancellation state at settlement", "let outcome = stream.isCancelled ? .cancelled : outcome"},
 		{"reject a larger source before forwarding the chunk", "guard data.count <= remaining else { throw MacFileAccess.Failure.invalid }\n                try bridge.writeImport"},

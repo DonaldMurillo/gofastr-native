@@ -21,6 +21,10 @@ func platformServices(post func(func())) nativeframe.DesktopServices {
 	return platformServicesContext(context.Background(), post, nil)
 }
 
+func (w *screens) platformServices(ctx context.Context) nativeframe.DesktopServices {
+	return platformServicesContext(ctx, w.post, &w.serviceWorkers)
+}
+
 func platformServicesContext(ctx context.Context, post func(func()), workers *sync.WaitGroup) nativeframe.DesktopServices {
 	board := darwinPasteboard("com.apple.pasteboard.clipboard")
 	return (macServiceHost{

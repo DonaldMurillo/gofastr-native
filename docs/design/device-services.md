@@ -85,6 +85,9 @@ unsuccessful read has no clipboard content.
    `cancelled`, `denied`, `unsupported`, `failed`, reach Go for honest feedback.
    Application continuations must check `Status == EffectCompleted` before
    writing attachments. Unsuccessful results cannot clear/save editor state.
+   On GTK window or sheet close, `serviceClosing` lets clipboard and URL
+   continuations use the admitted fields if the current draft is invalid.
+   The current draft stays available for the leave prompt.
 5. `complete` with the service-result request ID settles effects and releases
    the foreground owner. Replayed old completion cannot reissue a settled
    service. Foreign/closed/resolved opaque IDs never run the continuation.
@@ -240,6 +243,10 @@ loads the pasteboard item before checking the 1 MiB bound. Empty, text-only,
 TIFF-only, JPEG-only, file-URL, or other non-PNG pasteboards return
 `EffectUnsupported` without a payload; corrupt or oversized PNGs return
 `EffectFailed`; non-foreground windows return `EffectDenied`.
+
+AppKit allows a successful `read-image` continuation to write back the exact
+PNG bytes it received. A different image, a text operation, or a clipboard
+request from a file drop requires a separate screen action.
 
 For an external URL, return `OpenURL: &links.Open{URL: "https://example.org/help"}`.
 Check `contract.OperationSupport(nativeui.CapabilityOpenURL, links.OpenOperation)`

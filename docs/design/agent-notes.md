@@ -5,7 +5,7 @@
 - Trigger: windows share a backend and application menu but have independent command queues and form controls.
 - Approach: route menu ownership on main-window changes. Keep secure input outside draft values. Drain all window queues and release unclaimed admissions without cancelling a copy that never started.
 - Evidence: `TestRendererCompilesAndDecides` checks background menu refresh and secure status-item Close; `TestFileDropRoundTripWithRuntime` distinguishes stop during admission from stop during copy.
-- Next time: check both legacy hello rejection orders and block the main thread during worker shutdown.
+- Next time: check both legacy hello rejection orders and block the main thread during worker shutdown. Wait for the sheet to detach on the main queue after worker stop returns, and for populated rows rather than an open request before selecting a row.
 
 ## 2026-12-11 - AppKit menu key equivalents
 - Scope: AppKit application menus and pane focus.
@@ -41,7 +41,7 @@ that the waiting payload's deallocator fires before opening the gate.
 ## 2026-12-11 - macOS GPU clipboard types and window close
 - Scope: macOS GPU clipboard and URL services.
 - Trigger: the pasteboard can synthesize UTF-8 from RTF, and returning from the window loop bypasses the normal close request. The legacy `NSPasteboard.types` assertion also failed intermittently after a clear, with follow-up checks showing zero items.
-- Approach: use Pasteboard Manager flavor flags to require original plain text, and cancel the active service before resuming the draft check.
+- Approach: use Pasteboard Manager flavor flags to require original plain text. Bind workers to the window context in `screens.runWindow`; cancel the active operation separately before resuming the draft check.
 - Evidence: the private pasteboard test covers RTF-only and EPS-only reads, plain-text writes with both headers, and an AppKit clear followed by an item count of zero and a failed read. The GPU view close test blocks a URL runner and checks cancellation and draft retention.
 - Next time: verify clears against the pasteboard item count and the subsequent read. Exercise the view's close handler while the service is still running.
 - Status: active.

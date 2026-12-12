@@ -370,6 +370,40 @@ func TestHandleReaderAfterClose(t *testing.T) {
 	}
 }
 
+func TestDoneClosesOnCancelAndRelease(t *testing.T) {
+	select {
+	case <-Done("missing-ticket"):
+	default:
+		t.Fatal("Done on unknown ticket was not already closed")
+	}
+
+	cancelID := t.Name() + "-cancel"
+	ClaimImport(cancelID, 8, func(string, string) error { return nil })
+	defer Release(cancelID)
+	doneCancel := Done(cancelID)
+	select {
+	case <-doneCancel:
+		t.Fatal("Done closed before Cancel")
+	default:
+	}
+	Cancel(cancelID)
+	select {
+	case <-doneCancel:
+	default:
+		t.Fatal("Done did not close after Cancel")
+	}
+
+	releaseID := t.Name() + "-release"
+	ClaimImport(releaseID, 8, func(string, string) error { return nil })
+	doneRelease := Done(releaseID)
+	Release(releaseID)
+	select {
+	case <-doneRelease:
+	default:
+		t.Fatal("Done did not close after Release")
+	}
+}
+
 func TestAbortImportReleasesEarlierSnapshotsWithoutCancelling(t *testing.T) {
 	id, dir := t.Name(), t.TempDir()
 	task := ClaimMultiImport(id, 3, 16, 32, func(string, string) error { return nil })

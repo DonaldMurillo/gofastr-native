@@ -591,6 +591,141 @@ func TestShareDropsAnswerWhenRuntimeHolderCloses(t *testing.T) {
 
 func TestAsyncClipboardAndOpenURLServices(t *testing.T) {
 	f := framefixture.NewServices(t)
+	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command}
+	var readDone, openDone func(nativeui.ServiceResult)
+	var openedURL string
+	surface := &serviceSurface{services: DesktopServices{
+		ReadClipboardAsync: func(_ context.Context, done func(nativeui.ServiceResult)) { readDone = done },
+		WriteClipboard:     func(string) bool { return true },
+		OpenURLAsync: func(_ context.Context, target string, done func(nativeui.ServiceResult)) {
+			openedURL = target
+			openDone = done
+		},
+	}}
+	hello := &nativeui.Hello{}
+	surface.services.advertise(hello)
+	if hello.Capabilities[nativeui.CapabilityClipboard] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) ||
+		hello.Capabilities[nativeui.CapabilityOpenURL] != nativeui.SupportAvailable ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}) {
+		t.Fatalf("async advertisement: %+v", hello)
+	}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	defer c.Shutdown()
+
+	c.Edit(0, "body", "unsaved draft")
+	c.Action(0, "read")
+	if readDone == nil || !c.Busy() {
+		t.Fatal("async clipboard read did not hold foreground")
+	}
+	readDone(nativeui.ServiceResult{
+		Status:    nativeui.EffectCompleted,
+		Message:   "Read text from the clipboard.",
+		Clipboard: &sharing.ClipboardResult{Text: "async clip"},
+	})
+	// Second settlement is ignored.
+	readDone(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "late"})
+	if c.Busy() || len(f.Calls) != 1 || f.Calls[0].Outcome.Clipboard == nil || f.Calls[0].Outcome.Clipboard.Text != "async clip" {
+		t.Fatalf("async clipboard read settlement: busy=%v calls=%+v", c.Busy(), f.Calls)
+	}
+
+	c.Action(0, "open")
+	if openDone == nil || openedURL != "https://example.org/help" || !c.Busy() {
+		t.Fatalf("async open URL did not hold foreground: url=%q", openedURL)
+	}
+	openDone(nativeui.ServiceResult{Status: nativeui.EffectCancelled})
+	openDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted})
+	if c.Busy() || len(f.Calls) != 2 || f.Calls[1].Outcome.Status != nativeui.EffectCancelled ||
+		c.Frame(true).Status != "Opening the link was cancelled." {
+		t.Fatalf("async open URL settlement: busy=%v calls=%+v status=%q", c.Busy(), f.Calls, c.Frame(true).Status)
+	}
+	state, _ := c.State(0)
+	if !state.Dirty || state.Values["body"] != "unsaved draft" {
+		t.Fatalf("draft changed during async services: %+v", state)
+	}
+
+	// Late callback after holder closes is dropped and releases foreground.
+	readDone = nil
+	c.Action(0, "read")
+	if readDone == nil {
+		t.Fatal("second async read did not start")
+	}
+	c.closeFrom(0)
+	readDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "late"}})
+	if c.Busy() || c.servicePending || len(f.Calls) != 2 {
+		t.Fatalf("late async read after close mutated state: busy=%v pending=%v calls=%d", c.Busy(), c.servicePending, len(f.Calls))
+	}
+}
+
+func TestAsyncClipboardAndOpenURLCancelOnShutdown(t *testing.T) {
+	f := framefixture.NewServices(t)
+	var hello *nativeui.Hello
+	app := App{
+		Name:  "Editor",
+		ID:    "dev.example.editor",
+		Start: f.Start,
+		Stop:  f.Stop,
+		Root:  f.Root,
+		Command: func(payload string) (string, error) {
+			var command nativeui.Command
+			if err := json.Unmarshal([]byte(payload), &command); err != nil {
+				t.Fatal(err)
+			}
+			if command.Kind == "hello" {
+				hello = command.Hello
+			}
+			return f.Command(payload)
+		},
+	}
+	var readCtx context.Context
+	var readAnswer func(nativeui.ServiceResult)
+	surface := &serviceSurface{services: DesktopServices{
+		ReadClipboardAsync: func(ctx context.Context, answer func(nativeui.ServiceResult)) {
+			readCtx, readAnswer = ctx, answer
+		},
+		WriteClipboardAsync: func(_ context.Context, text string, answer func(nativeui.ServiceResult)) {
+			msg := "Copied to the clipboard."
+			if text == "" {
+				msg = "Clipboard cleared."
+			}
+			answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: msg})
+		},
+		OpenURLAsync: func(_ context.Context, _ string, answer func(nativeui.ServiceResult)) {
+			answer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "Link handed to the system."})
+		},
+	}}
+	c := NewController(testRenderer, app, surface, inline)
+	c.Start(t.TempDir())
+	if hello == nil ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardRead, sharing.ClipboardWrite}) ||
+		!slices.Equal(hello.Operations[nativeui.CapabilityOpenURL], []string{links.OpenOperation}) {
+		t.Fatalf("unexpected async service hello: %+v", hello)
+	}
+	c.Action(0, "copy")
+	c.Edit(0, "url", "https://example.org/docs")
+	c.Action(0, "open")
+	if len(f.Calls) != 2 {
+		t.Fatalf("expected copy and open to settle, got %d calls", len(f.Calls))
+	}
+	c.Action(0, "read")
+	if readCtx == nil || readAnswer == nil || readCtx.Err() != nil {
+		t.Fatal("async read did not start with a live context")
+	}
+	if err := c.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(readCtx.Err(), context.Canceled) {
+		t.Fatalf("Controller.Shutdown did not cancel async service context: %v", readCtx.Err())
+	}
+	readAnswer(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "late"}})
+	if len(f.Calls) != 2 {
+		t.Fatalf("late async callback after Shutdown ran continuation: %+v", f.Calls)
+	}
+}
+
+func TestMacGPUAsyncClipboardAndOpenURLServices(t *testing.T) {
+	f := framefixture.NewServices(t)
 	app := App{Name: "Editor", ID: "dev.example.editor", Start: f.Start, Stop: f.Stop, Root: f.Root}
 	var hello *nativeui.Hello
 	app.Command = func(payload string) (string, error) {
@@ -658,7 +793,7 @@ func TestAsyncClipboardAndOpenURLServices(t *testing.T) {
 	firstReadCtx := readCtx
 	readDone(nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "bad\x00text"}})
 	readDone = nil
-	if firstReadCtx.Err() == nil || c.serviceOwner != nil || c.cancelService != nil {
+	if firstReadCtx.Err() == nil || c.serviceOwner != nil || c.serviceCancel != nil {
 		t.Fatalf("settling async read did not cancel service context and clear owner: err=%v owner=%v", firstReadCtx.Err(), c.serviceOwner)
 	}
 	if c.Busy() || len(f.Calls) != 2 || f.Calls[1].Outcome.Status != nativeui.EffectFailed || f.Calls[1].Outcome.Clipboard != nil {

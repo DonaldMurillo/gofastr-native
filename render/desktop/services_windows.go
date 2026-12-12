@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
@@ -27,8 +26,8 @@ func platformServices(post func(func())) nativeframe.DesktopServices {
 	return services
 }
 
-func platformServicesContext(_ context.Context, post func(func()), _ *sync.WaitGroup) nativeframe.DesktopServices {
-	return platformServices(post)
+func (w *screens) platformServices(context.Context) nativeframe.DesktopServices {
+	return platformServices(w.post)
 }
 
 func platformPDFDecoder() pdfDecoder { return winhost.DecodePDF }

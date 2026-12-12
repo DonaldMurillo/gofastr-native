@@ -865,11 +865,12 @@ func checkAdmissionAndStop() throws {
             if !blocked { blocked = copyBlocked.wait(timeout: .now()) == .success }
             return blocked
         }
+        expect(host.attachedSheet != nil, "copy sheet is attached before stop")
         let stopped = DispatchGroup()
         stopped.enter()
         DispatchQueue.global().async { renderer.stop(); stopped.leave() }
         awaitUI("off-main stop returns") { stopped.wait(timeout: .now()) == .success }
-        expect(host.attachedSheet == nil, "off-main stop dismisses the copy sheet")
+        awaitUI("off-main stop dismisses the copy sheet") { host.attachedSheet == nil }
         awaitUI("cancel unblocks the worker and clears the transfer") { !filePanel.isBusy }
         expect(!view.isDropRegistered && !view.performDragOperation(drag), "stopped renderer refuses further drops")
     default:
