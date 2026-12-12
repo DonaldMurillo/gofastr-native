@@ -129,6 +129,8 @@ type window struct {
 	printWorkers   sync.WaitGroup
 	cancelOCR      context.CancelFunc
 	ocrWorkers     sync.WaitGroup
+	cancelSpeech   context.CancelFunc
+	speechWorkers  sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
@@ -1339,13 +1341,21 @@ func windowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		if wparam == 0 {
 			w.invalidateNotificationMenu()
 		}
+	case wmShowWindow:
+		if w.owner == nil && w.controller != nil && !w.closing {
+			minimized, _, _ := isIconic.Call(w.hwnd)
+			applyWindowShowVisibility(w.controller, wparam != 0, minimized != 0)
+		}
 	case wmSize:
 		if w.owner != nil {
+			if wparam == sizeMinimized {
+				applyWindowSizeVisibility(w.act(), wparam)
+			}
 			w.layout()
 			return 0
 		}
 		if w.controller != nil && !w.closing {
-			w.controller.SetWindowVisible(wparam != sizeMinimized)
+			applyWindowSizeVisibility(w.controller, wparam)
 			if w.wide(len(w.frame.Tabs) > 0) != w.wideNow {
 				w.update()
 			} else {
@@ -1690,8 +1700,14 @@ func (w *window) translate(msg *message) bool {
 			return true
 		}
 		switch msg.WParam {
-		case 0x1b: // Escape cancels OCR, or leaves a read-only multiline preview.
+		case 0x1b: // Escape cancels OCR or speech, or dismisses a read-only multiline preview.
 			if ocrEscapeKey(w.controller, msg.LParam) {
+				return true
+			}
+			if w.act().SpeakingText() {
+				if msg.LParam&(1<<30) == 0 {
+					w.act().CancelSpeech()
+				}
 				return true
 			}
 			if item := w.mediaItem(msg.Window); item != nil {
@@ -1842,8 +1858,8 @@ func (w *window) requestClose() {
 }
 
 func (w *window) busyForClose() bool {
-	// CloseWithCancel can cancel active recognition and resume closing.
-	return w.controller != nil && w.controller.Busy() && !w.controller.RecognizingText()
+	// CloseWithCancel can cancel active recognition or speech and resume closing.
+	return w.controller != nil && w.controller.Busy() && !w.controller.RecognizingText() && !w.controller.SpeakingText()
 }
 
 func (w *window) checkClose(proceed, cancelled func()) {
@@ -1911,6 +1927,10 @@ func (w *window) destroy() {
 		w.printWorkers.Wait()
 	}
 	stopOCRWorkers(w.cancelOCR, &w.ocrWorkers)
+	if w.cancelSpeech != nil {
+		w.cancelSpeech()
+		w.speechWorkers.Wait()
+	}
 	w.pdf.clear()
 	for _, p := range w.panes {
 		if p != nil {

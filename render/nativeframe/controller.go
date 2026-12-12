@@ -190,6 +190,8 @@ type Controller struct {
 	fileDrop       bool
 	servicePending bool
 	ocr            *textRecognition
+	speech         *speechPlayback
+	windowHidden   bool
 	services       DesktopServices
 	status         string
 	started        bool
@@ -339,6 +341,9 @@ func (c *Controller) Shutdown() error {
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
 	}
+	if c.speech != nil {
+		c.closeSession(c.speech.owner)
+	}
 	for _, s := range c.stack {
 		s.stopCheckpoint()
 		s.secure = nil
@@ -404,6 +409,7 @@ func (c *Controller) Frame(wide bool) Frame {
 		c.wide = wide
 		c.syncKeepAwake()
 		c.updateLive()
+		c.cancelSpeechIfInactive()
 	}
 	frame := Frame{Title: c.app.Name, ActiveTab: -1, Busy: c.busy}
 	if len(c.stack) == 0 {
@@ -601,6 +607,9 @@ func (c *Controller) OpenRow(level, index int) {
 				}
 			}
 		}
+		if c.speech != nil && (c.sheetAt < 0 || level >= c.sheetAt) {
+			c.CancelSpeech()
+		}
 		return
 	}
 	if c.sheetAt >= 0 && level < c.sheetAt {
@@ -642,6 +651,9 @@ func (c *Controller) OpenTab(index int) {
 	}
 	if c.busy {
 		c.waiting = func() { c.OpenTab(index) }
+		if c.speech != nil && c.sheetAt < 0 {
+			c.CancelSpeech()
+		}
 		return
 	}
 	if c.sheetAt >= 0 {
@@ -667,7 +679,15 @@ func (c *Controller) OpenTab(index int) {
 
 // Back leaves the top screen and shows the one below it, read again.
 func (c *Controller) Back() {
-	if c.busy || len(c.stack) < 2 || len(c.stack)-1 == c.sheetAt {
+	if len(c.stack) < 2 || len(c.stack)-1 == c.sheetAt {
+		return
+	}
+	if c.speech != nil {
+		c.waiting = func() { c.Back() }
+		c.CancelSpeech()
+		return
+	}
+	if c.busy {
 		return
 	}
 	top := c.stack[len(c.stack)-1]
@@ -694,6 +714,11 @@ func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
+		return
+	}
+	if c.speech != nil {
+		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
+		c.CancelSpeech()
 		return
 	}
 	if c.filePending || c.servicePending || c.asking {
@@ -1193,6 +1218,7 @@ func (c *Controller) apply(response nativeui.Response, s *session) {
 				}
 				c.sheetAt = len(c.stack)
 				c.stack = append(c.stack, fresh)
+				c.cancelSpeechIfInactive()
 				c.finish(announced)
 			}, c.openFailed)
 			return
@@ -1350,12 +1376,20 @@ func (c *Controller) endSheet(then func()) {
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
 func (c *Controller) CloseSheet() {
-	if c.ocr != nil && c.sheetAt >= 0 {
+	if c.sheetAt < 0 {
+		return
+	}
+	if c.ocr != nil {
 		c.waiting = c.CloseSheet
 		c.CancelTextRecognition()
 		return
 	}
-	if c.busy || c.sheetAt < 0 {
+	if c.speech != nil {
+		c.waiting = c.CloseSheet
+		c.CancelSpeech()
+		return
+	}
+	if c.busy {
 		return
 	}
 	c.endSheet(c.changed)
@@ -1786,6 +1820,10 @@ func (c *Controller) closeSession(s *session) {
 	if c.ocr != nil && c.ocr.owner == s {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()
+	}
+	if c.speech != nil && c.speech.owner == s {
+		c.busy, c.servicePending = false, false
+		c.stopSpeech()
 	}
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})

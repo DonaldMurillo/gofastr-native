@@ -30,6 +30,13 @@ This repository holds two Go modules, tagged separately:
   locale/time zone. Observation and thermal reads remain unadvertised on
   Windows. See [device information](docs/deviceinfo.md) and
   [Windows desktop services](docs/design/desktop-renderers.md#keep-awake-and-device-info-snapshots-on-windows).
+- Win32 and Windows GPU renderers support foreground text-to-speech through
+  `text-to-speech/v1` (`speech.Speak`) using pure-Go Windows SAPI5 COM
+  (`ISpVoice`). Spoken text runs off the UI thread with `SPF_IS_NOT_XML` and
+  `SPF_ASYNC`, matches optional BCP 47 `Language` tags against installed SAPI5
+  voices, and purges playback on cancel, navigation, modal sheets, window
+  minimize, close, or shutdown. `speech-recognition/v1` remains unadvertised on
+  Windows. See [foreground speech](docs/speech.md#windows-win32-and-gpu).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

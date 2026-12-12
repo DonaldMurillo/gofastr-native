@@ -39,6 +39,10 @@ type View struct {
 	// reports whether the view is drawn differently at the new width, and
 	// the window then builds the view again.
 	resize func(width int, focus string) bool
+	// visibility, when set, hears whether the GPU window is visible and not
+	// minimized whenever that state changes. It reports whether the view
+	// should be rebuilt.
+	visibility func(visible bool) bool
 	// shortcut is set by RunScreens and used by the Windows GPU host.
 	shortcut  func(focus, dialog string, letter byte, shift bool) bool
 	fileDrops bool

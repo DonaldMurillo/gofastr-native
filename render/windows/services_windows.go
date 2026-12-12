@@ -36,6 +36,11 @@ func (w *window) platformServices() nativeframe.DesktopServices {
 	} else {
 		cancelOCR()
 	}
+	if winhost.SpeechAvailable() {
+		ctx, cancel := context.WithCancel(context.Background())
+		w.cancelSpeech = cancel
+		services.SpeakText = winhost.SpeechSpeaker(ctx, &w.speechWorkers, w.post)
+	}
 	return services
 }
 
