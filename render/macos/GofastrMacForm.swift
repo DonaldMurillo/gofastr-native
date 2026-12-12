@@ -352,6 +352,8 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
 
     // MARK: Updates
 
+    var initialFocusView: NSView? { firstField }
+
     func focusFirstField() {
         guard let field = firstField else { return }
         let target: NSView

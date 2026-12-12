@@ -770,6 +770,27 @@ func TestClipboardImageRetainedRecordAndChainedServiceResultStripping(t *testing
 			t.Fatalf("post-settlement complete replay exposed service: %+v", postComplete)
 		}
 		assertNoCanary(t, "post-settlement replays", []Reply{postDup, postComplete})
+
+		start.Kind, start.RequestID, start.Revision = "action", "another-read", 2
+		if reply := serviceCommand(t, ctx, runtime, start); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		start.Kind = "complete"
+		another := serviceCommand(t, ctx, runtime, start)
+		if another.Error != nil || another.ServiceID == "" {
+			t.Fatalf("second read-image admission failed: %+v", another)
+		}
+		chainedResult.ServiceID, chainedResult.RequestID, chainedResult.Revision = another.ServiceID, "different-image", 2
+		chainedResult.ServiceResult.Clipboard.Image = testClipboardPNGWithCanary(t, "different-png")
+		if reply := serviceCommand(t, ctx, runtime, chainedResult); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		chainedResult.Kind = "complete"
+		denied := serviceCommand(t, ctx, runtime, chainedResult)
+		if denied.Error == nil || denied.Error.Code != "invalid_request" || denied.ServiceID != "" || copyCalls != 1 {
+			t.Fatalf("a read authorized a different clipboard image: %+v", denied)
+		}
+		assertNoCanary(t, "rejected clipboard replacement", denied)
 	})
 }
 

@@ -42,6 +42,7 @@ final class MacFileStream {
     private let lock = NSLock()
     private var state = State.copying
     private var released = false
+    private var claimed = false
 
     init(_ bridge: GofastrMacFileStreams, id: String, directory: String) {
         self.bridge = bridge
@@ -51,10 +52,14 @@ final class MacFileStream {
 
     var isCancelled: Bool { lock.withLock { state == .cancelled } }
 
+    func claim() {
+        lock.withLock { claimed = true }
+    }
+
     @discardableResult
-    func cancel() -> Bool {
+    func cancel(onlyIfClaimed: Bool = false) -> Bool {
         let stopped = lock.withLock {
-            guard state == .copying else { return false }
+            guard state == .copying, !released, claimed || !onlyIfClaimed else { return false }
             state = .cancelled
             return true
         }
@@ -180,6 +185,7 @@ final class MacFileStreamTask {
          maxSelection: Int = 1, onEndSheet: (() -> Void)? = nil,
          transfer: @escaping ([URL]) throws -> MacFileOutcome, done: @escaping (MacFileOutcome) -> Void) {
         self.stream = stream
+        stream.claim()
         self.picker = picker
         self.owner = owner
         self.worker = worker

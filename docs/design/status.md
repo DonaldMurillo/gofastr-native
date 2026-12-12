@@ -1481,7 +1481,7 @@ targets block admission. After a drop, a worker resolves file references
 and rejects directories, symlinks, Finder aliases, pipes and sockets,
 disallowed extensions, and oversized files. The worker checks the opened
 descriptor again before streaming, and paths stay inside the host.
-File I/O runs off the UI thread and paths stay inside the host. Small documents retain
+Small documents retain
 the 1 MiB ceiling, while streams use bounded chunks and enforce the
 application's import limits. A single-file import yields a process-owned Go
 handle, and `FileRequest.MultiPick` streams up to 32 selected files in picker
@@ -1577,10 +1577,29 @@ most one active PDF preview per renderer/window, with **Previous page** /
 **Next page** controls, `Page N of M`, viewer-scoped keyboard navigation, and
 cancellation on dismissal), or file metadata with an unavailable message.
 Quick Look and playback remain unavailable.
-Multiple windows remain under
-[#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
-AppKit synchronizes the top main-window screen's `Screen.AppMenu` groups into
+AppKit advertises `secondary-windows/v1` and downgrades cleanly against older
+Go runtimes that reject it. A screen action with a literal `Action.WindowRoute`
+(such as Gallery's **Open draft in new window** button) opens a secondary
+top-level `NSWindow` with its own `nativeui` connection, navigation stack,
+draft buffer, sheets, file panels, busy state, title, and initial first
+responder, capped at 8 open secondary windows. Re-invoking the same route
+restores and focuses the existing secondary window. Closing a secondary window
+prompts only that window's unsaved edits, sends `disconnect` for its
+connection, and leaves other windows untouched. Closing the primary window or
+quitting checks dirty secondary windows before the primary window and checks
+all windows again after each leave decision. New edits need a leave decision.
+Discard takes effect after all windows approve. Keep Editing or a busy window
+cancels the close, preserves the edits and draft of any window that chose
+Discard, and leaves every window and connection open. A failed draft clear
+also cancels the close. AppKit re-checkpoints all attempted discards and
+reports any recovery write that fails. Runtimes that advertise
+`recoverableCloseDiscard` preserve the original conflict baseline during
+that recovery. Older runtimes use the original choice when closing or
+quitting would discard a single draft. If several drafts would be discarded
+together, the close is cancelled before any draft is cleared.
+
+AppKit synchronizes the current main window's `Screen.AppMenu` groups into
 `NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, and
 maps `nativeui.Action.Shortcut` (`Ctrl+` / `Ctrl+Shift+`) to Command and
 Command+Shift key equivalents for the focused pane or active app sheet.
@@ -1915,6 +1934,34 @@ for unsaved drafts. It also checked that a worker can stop the backend while
 the main thread waits, with menu clicks refused before AppKit cleanup runs.
 NOT RUN for the menu-bar item: interactive macOS menu-bar UI runs against the
 live system status bar, VoiceOver checks, and Intel Mac runtime checks.
+
+The secondary-window fixtures compiled the real AppKit renderer sources and ran
+both on Apple silicon with macOS 27.2.1 (macOS 27.2 SDK) and in the `macOS
+desktop` CI job on `macos-26-arm64`. They exercise literal route validation,
+legacy `hello` capability downgrade, independent secondary `NSWindow` sessions
+against both controlled fixtures and a live `nativeui.NewRuntime` running
+Gallery with `behavior.NewFileDraftStore`, same-route reuse, unique per-window
+`NSToolbar` isolation across simultaneous secondary windows and toolbar
+refreshes, independent busy state, sheet and file-panel ownership, attached
+sheet-parent window ownership resolution, per-window unsaved-edit leave prompts
+and draft recovery, bounded window-cap enforcement and slot release on
+`windowWillClose`, primary-window close sequencing and `shouldTerminate()`
+behavior across dirty (Keep Editing and Discard via `MacWindowHooks.replyTerminate`)
+and busy secondary windows, `disconnect` cleanup across all connections, and
+weak-reference deallocation without retain cycles. The Apple silicon fixtures
+also check that cancellation after an earlier Discard keeps both editors dirty,
+preserves the stored draft, and leaves all runtime connections and sessions
+open. The live runtime fixture then fails the second of two draft clears
+after unlink and checks that quit is cancelled, both editors stay dirty,
+and both drafts are recoverable from the file store. A successful retry
+clears both drafts. The fixtures also check that primary-window close handles
+new edits and work started while the primary leave prompt is open. On Apple
+silicon, the legacy AppKit fixture checks Discard Changes for a dirty primary
+window on close and quit with both accepted and downgraded secondary-window
+hellos.
+NOT RUN for secondary windows: interactive multi-window macOS UI runs,
+interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
+Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set

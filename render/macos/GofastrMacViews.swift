@@ -261,6 +261,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         view = root
     }
 
+    /// The preferred control to receive initial keyboard focus in this pane.
+    var initialFocusView: NSView? {
+        if let field = form?.initialFocusView { return field }
+        if !scroll.isHidden { return table }
+        if !textScroll.isHidden { return textScroll.documentView }
+        return nil
+    }
+
     /// Shows a centered message instead of a screen.
     func placeholder(_ text: String) {
         loadViewIfNeeded()

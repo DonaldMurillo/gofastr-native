@@ -250,7 +250,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + dropChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + secondaryWindowChecks + dropChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -269,6 +269,16 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+checkSecondaryWindowRouteValidation()
+for acceptsSecondaryWindows in [false, true] {
+    for quit in [false, true] {
+        try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: acceptsSecondaryWindows, quit: quit)
+    }
+}
+try checkSecondaryWindowsLegacyDiscard(in: filesTemp, acceptsSecondaryWindows: true, quit: true, multiple: true)
+try checkSecondaryWindowsLifecycle(in: filesTemp)
+try checkSecondaryWindowsIndependentToolbars(in: filesTemp)
+try checkSecondaryWindowsShouldTerminate(in: filesTemp)
 try checkStatusItemProjection()
 try checkStatusItemDynamicReplaceAndStale(in: filesTemp)
 let sectionedFixtureDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["GOFASTR_SECTIONED_FIXTURE_DIR"]!, isDirectory: true)

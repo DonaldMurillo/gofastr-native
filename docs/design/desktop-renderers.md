@@ -204,6 +204,43 @@ reconciles text edits before activating the window and routing through
 `performClose` / `windowShouldClose` so unsaved-draft leave prompts are honored.
 Both paths preserve untouched and disabled fields' wire values.
 
+### Secondary windows on AppKit
+
+The application menu follows the main window. Refreshing a background
+window does not replace the foreground window's menu. The single status
+item continues to target the primary window.
+
+AppKit negotiates `secondary-windows/v1` in `hello` and downgrades cleanly by
+omitting `secondary-windows/v1` if an older Go runtime rejects it. A screen
+action with a registered literal `Action.WindowRoute` opens a top-level
+`NSWindow` with its own `nativeui` connection, navigation stack, draft editing
+buffer, busy state, modal sheets, file panels, and focus (`NSWindow.title` and
+`initialFirstResponder`). Up to 8 secondary windows may be open at once;
+invoking the same route brings the existing window forward (deminiaturizing it
+if minimized) without creating a duplicate connection. Reaching the cap or
+opening an unregistered route reports an error without leaking a window or
+connection.
+
+Closing a secondary window with unsaved edits prompts only that window's leave
+dialog (`Keep Draft`, `Keep Editing`, or `Discard Changes`), sends
+`disconnect` for its connection on close, and leaves the primary window and
+other secondary windows running. Closing the primary window (or quitting the
+app) checks dirty secondary windows before checking the primary window. Each
+leave decision applies to the form revision it approved. After each decision,
+AppKit checks every window for new edits or work in progress because a leave
+sheet only blocks input in its own window. Keep Editing or a busy window
+cancels the close and leaves all windows and connections open. Discards begin
+after all windows approve. AppKit uses the recoverable discard choice when
+the runtime advertises `recoverableCloseDiscard` in its `hello` reply. A
+single discard can use the original choice on an older connection. When
+several editors would discard and any of their connections lacks the flag,
+AppKit cancels the close before clearing any draft. If a recoverable draft
+clear fails, AppKit cancels the close and re-checkpoints every editor whose
+discard was attempted.
+A failed recovery write leaves the text open and reports that the draft could
+not be restored.
+The Go menu's Back shortcut (`Cmd-[`) targets whichever window is currently key.
+
 ## Windows: Win32 controls
 
 `render/windows` is written in Go and calls the app package directly in
@@ -290,7 +327,7 @@ the window thread, in the order they were made.
 ### Secondary windows on Win32
 
 Use a screen action with `WindowRoute` to open a registered literal route.
-The action takes no Go handler. Win32 shows it after negotiating
+The action takes no Go handler. Win32 and AppKit show it after negotiating
 `secondary-windows/v1`. Other renderers omit the action.
 
 ```go

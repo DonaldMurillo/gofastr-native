@@ -738,7 +738,7 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
             "fields": [
                 ["key": "title", "label": "Title", "value": "", "kind": "text"],
                 ["key": "body", "label": "Body", "value": "", "kind": "multiline"],
-                ["key": "secret", "label": "Secret", "kind": "secure-text"],
+                ["key": "secret", "label": "Secret", "value": "", "kind": "secure-text"],
                 ["key": "pinned", "label": "Pinned", "value": "", "kind": "toggle"],
                 ["key": "locked", "label": "Locked", "value": "", "kind": "toggle", "disabled": true],
             ],
@@ -790,7 +790,7 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
             try json(fields.merging(["version": 1]) { first, _ in first })
         }
         switch kind {
-        case "hello": return try reply(["connection": "draft-close"])
+        case "hello": return try reply(["connection": "draft-close", "recoverableCloseDiscard": true])
         case "open":
             let route = input["route"] as! String
             if route == "/sheet-draft" {
@@ -890,7 +890,7 @@ func checkStatusItemCloseGuardsDrafts(in dir: URL) throws {
     awaitUI("confirmed close shuts window, removes status item and terminates") {
         terminated == 1 && host.removed.count == 1 && !window.isVisible
     }
-    expect(leaveChoices == ["discard", "discard"], "both sheet and main drafts were explicitly confirmed before closing")
+    expect(leaveChoices == ["discard-on-close", "discard-on-close"], "both sheet and main drafts were explicitly confirmed before closing")
 }
 
 `

@@ -83,6 +83,12 @@ func TestConflictingEditorKeepsDraftAndCanSaveTextCopy(t *testing.T) {
 }
 
 func TestRestoredDraftRetainsOriginalConflictBaseline(t *testing.T) {
+	t.Run("checkpoint", func(t *testing.T) { checkRestoredDraftConflictBaseline(t, false) })
+	t.Run("cancelled quit", func(t *testing.T) { checkRestoredDraftConflictBaseline(t, true) })
+}
+
+func checkRestoredDraftConflictBaseline(t *testing.T, cancelQuit bool) {
+	t.Helper()
 	directory := startApp(t)
 	note, err := Save("", "Original", "Original text")
 	if err != nil {
@@ -109,6 +115,15 @@ func TestRestoredDraftRetainsOriginalConflictBaseline(t *testing.T) {
 	if !editor.Editor.Restored {
 		t.Fatal("draft was not restored")
 	}
+	if cancelQuit {
+		// AppKit clears after approval, then restores the text if a later
+		// window's discard fails and the quit is cancelled.
+		leave := showcaseCommand(t, nativeui.Command{Kind: "leave", Choice: "discard-on-close", Connection: connection,
+			Instance: editor.Instance, Values: values, Revision: 1})
+		if leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave {
+			t.Fatalf("quit discard did not clear the approved editor: %+v", leave)
+		}
+	}
 	// Another checkpoint and restart must not silently adopt the newer database
 	// note as the old draft's save baseline.
 	checkpoint = showcaseCommand(t, nativeui.Command{Kind: "checkpoint", Connection: connection, Instance: editor.Instance, Values: values, Revision: 1})
@@ -126,5 +141,8 @@ func TestRestoredDraftRetainsOriginalConflictBaseline(t *testing.T) {
 	result := showcaseCommand(t, nativeui.Command{Kind: "action", Connection: connection, Instance: editor.Instance, RequestID: "restore-save", Action: "save", Values: values, Revision: 1})
 	if result.Error == nil || result.Error.Code != "conflict" {
 		t.Fatalf("restored stale draft overwrote current data: %+v", result)
+	}
+	if current, err := Get(note.ID); err != nil || current.Body != "Do not replace" {
+		t.Fatalf("conflict changed the newer note: %+v, %v", current, err)
 	}
 }
