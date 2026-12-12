@@ -154,9 +154,8 @@ func TestGTKFileDrop(t *testing.T) {
 		return forValue(&value)
 	}
 	var beforeRelease func()
-	send := func(provider uintptr, want nativeui.EffectStatus) {
+	dragToPane := func(provider uintptr) {
 		t.Helper()
-		before, n := len(f.commands), len(f.outcomes)
 		setContent(source, provider)
 		gObjectUnref(provider)
 		gtkWindowPresent(win)
@@ -200,6 +199,11 @@ func TestGTKFileDrop(t *testing.T) {
 		wait("drop", func() bool {
 			return drag(source) == 0 && w.pendingDrop == nil && !w.controller.Busy() && w.files.active == nil
 		})
+	}
+	send := func(provider uintptr, want nativeui.EffectStatus) {
+		t.Helper()
+		before, n := len(f.commands), len(f.outcomes)
+		dragToPane(provider)
 		if want == "" {
 			if len(f.commands) != before {
 				t.Fatal("invalid drop ran an action")
@@ -214,6 +218,11 @@ func TestGTKFileDrop(t *testing.T) {
 		t.Fatalf("got %q", f.contents)
 	}
 	send(native(valid), nativeui.EffectCompleted)
+	path := strings.TrimPrefix(valid, "file://")
+	send(raw("file://localhost"+path), nativeui.EffectCompleted)
+	send(raw("file://LOCALHOST"+path), nativeui.EffectCompleted)
+	send(raw("file://localho%C5%BFt"+path), "")
+	send(raw("file://localho\u017ft"+path), "")
 	send(native(valid, valid), "")
 	send(raw("file://remote/some.txt\r\n"), "")
 	send(raw(valid+"\r\n"+valid), "")
@@ -242,4 +251,45 @@ func TestGTKFileDrop(t *testing.T) {
 		t.Fatal("next screen declared a target")
 	}
 	send(raw(valid), "")
+
+	// Lose the save completion. The displayed target is stale until the
+	// runtime refuses the first drop and returns the pending editor.
+	w.controller.Back()
+	w.controller.Edit(0, "body", "draft")
+	f.holdComplete = true
+	w.controller.Action(0, "save")
+	if f.held == "" || f.lastReply.Editor == nil || !f.lastReply.Editor.Pending {
+		t.Fatalf("expected a pending save, got %+v", f.lastReply)
+	}
+	run := w.files.host.run
+	w.files.host.run = func(fn func()) {
+		t.Error("started a file worker during an unresolved save")
+		run(fn)
+	}
+	f.contents = ""
+	before := len(f.outcomes)
+	dragToPane(raw(valid))
+	if f.lastReply.Error == nil || f.lastReply.Error.Code != "save_pending" || f.lastReply.Editor == nil ||
+		!f.lastReply.Editor.Pending || dropTarget(w.frame, false) != nil {
+		t.Fatalf("stale drop did not retire the pending target: %+v", f.lastReply)
+	}
+	send(native(valid), "")
+
+	// Deliver the delayed completion and let the next checkpoint report
+	// the unknown outcome to the controller.
+	if _, err := f.Command(f.held); err != nil {
+		t.Fatal(err)
+	}
+	w.controller.Edit(0, "body", "later draft")
+	wait("unknown save checkpoint", func() bool {
+		return f.commands[len(f.commands)-1].Kind == "checkpoint" && f.lastReply.Editor != nil && f.lastReply.Editor.Unknown
+	})
+	if dropTarget(w.frame, false) != nil {
+		t.Fatal("unknown save offered a drop target")
+	}
+	send(raw(valid), "")
+	send(native(valid), "")
+	if f.contents != "" || len(f.outcomes) != before {
+		t.Fatalf("unresolved save imported %q, outcomes %v", f.contents, f.outcomes[before:])
+	}
 }

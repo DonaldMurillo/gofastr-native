@@ -107,6 +107,27 @@ func TestFileDropRequiresTheDisplayedTarget(t *testing.T) {
 	}
 }
 
+func TestFileDropBlockedByUnresolvedSave(t *testing.T) {
+	c, _, _, q := dropTestController(t)
+	c.Edit(0, "body", "draft")
+	target := c.Frame(true).Panes[0].FileDrop
+	if target == nil {
+		t.Fatal("ordinary draft lost its drop target")
+	}
+	for _, editor := range []*nativeui.EditorState{{Dirty: true, Pending: true}, {Dirty: true, Unknown: true}} {
+		c.stack[0].editor = editor
+		if c.Frame(true).Panes[0].FileDrop != nil {
+			t.Fatalf("unresolved save offered a target: %+v", editor)
+		}
+		c.DropFile(*target, func(string, nativeui.FileRequest, func(nativeui.FileResult)) {
+			t.Fatal("read a file during an unresolved save")
+		})
+		if len(q.work) != 0 {
+			t.Fatal("stale target queued an import")
+		}
+	}
+}
+
 func TestFileDropCancelsWhenAnEditSupersedesIt(t *testing.T) {
 	for _, when := range []string{"before stream", "during completion read", "before stream answer"} {
 		t.Run(when, func(t *testing.T) {

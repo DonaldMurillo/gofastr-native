@@ -1832,8 +1832,12 @@ A screen with `FileDropAction` can receive one local file on the active
 pane or sheet. A copy-only `GtkDropTarget` accepts native `GdkFileList`
 offers. A `GtkDropTargetAsync` reads at most 16 KiB plus one overflow byte
 for `text/uri-list` and cancels the read after five seconds.
-The renderer rejects remote authorities and traversal before URI conversion.
-Busy windows, covered panes and stale editor revisions cannot start an import.
+For raw `text/uri-list` offers, the renderer checks the original URI for
+traversal and accepts only an empty authority or ASCII `localhost` in any
+letter case. GTK delivers native `GFile` offers already normalized, so the
+renderer can check only the resulting URI.
+Busy windows, covered panes, unresolved saves and stale editor revisions
+cannot start an import.
 After the runtime admits the action and issues a `StreamPick` ticket, the
 Open worker checks the regular file, extension and byte limit and copies
 the input into a private snapshot. The app receives a handle.

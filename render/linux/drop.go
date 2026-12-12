@@ -13,8 +13,22 @@ import (
 // A single Linux path can expand threefold when percent-encoded.
 const maxDropURIBytes = 16 << 10
 
-// dropPath accepts exactly one local URI. Validate the original spelling
-// before GIO can discard a file authority or resolve dot segments.
+func localDropHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	// URL parsing decodes escaped host bytes. Unicode case folding would
+	// accept a long s in place of the ASCII s in localhost.
+	for i := range len(host) {
+		if host[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return strings.ToLower(host) == "localhost"
+}
+
+// dropPath accepts exactly one local URI. Raw lists retain the original
+// spelling, while GTK supplies normalized URIs for native files.
 func dropPath(list string) string {
 	if len(list) > maxDropURIBytes || strings.ContainsRune(list, 0) {
 		return ""
@@ -29,7 +43,7 @@ func dropPath(list string) string {
 			return ""
 		}
 		u, err := url.Parse(line)
-		if err != nil || u.User != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) ||
+		if err != nil || u.User != nil || !localDropHost(u.Host) ||
 			!path.IsAbs(u.Path) || u.Path == "/" || path.Clean(u.Path) != u.Path ||
 			!utf8.ValidString(u.Path) || strings.ContainsAny(u.Path, "\x00\r\n\\") ||
 			strings.Contains(strings.ToLower(u.RawPath), "%2f") {
