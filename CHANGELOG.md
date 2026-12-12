@@ -65,6 +65,15 @@ This repository holds two Go modules, tagged separately:
   the status item on the main thread, including when called from a worker.
   Window close and teardown also remove the item.
   See [macOS AppKit](docs/design/desktop-renderers.md#macos-appkit).
+- The macOS AppKit renderer (`render/macos`) advertises `drop` alongside
+  `stream` under `files/v1` when the file stream bridge is configured.
+  Screens that declare `Screen.FileDropAction` accept a single local file
+  on the front pane or app sheet after both operations are negotiated.
+  Hover checks the drag payload and pane eligibility, and the cancellable
+  copy validates and streams the file off the UI thread. Application-modal
+  windows block admission, and stopping the renderer releases outstanding
+  transfer tickets. See [typed file services](docs/files-services.md#stream-a-file)
+  and [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

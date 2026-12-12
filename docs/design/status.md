@@ -1470,10 +1470,18 @@ a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
 The generated AppKit host advertises bounded documents, single-file streams
-(`stream`) and multi-file imports (`multi-import`) under `files/v1`. A custom
-AppKit host can omit the batch finalizer to advertise `stream` alone. Actions
-open an Open or Save As panel on the initiating window or app sheet. File I/O
-runs off the UI thread and paths stay inside the host. Small documents retain
+(`stream`), pane drops (`drop`) and multi-file imports (`multi-import`) under `files/v1`. A custom
+AppKit host can omit the batch finalizer to omit `multi-import`. Actions
+open an Open or Save As panel on the initiating window or app sheet. Screens that declare
+`Screen.FileDropAction` accept a single local file drop on the active
+front pane or app sheet after negotiating both `stream` and `drop`.
+Hover checks the pasteboard and pane eligibility. Busy state, covering
+sheets, standalone application-modal windows, and stale screen or revision
+targets block admission. After a drop, a worker resolves file references
+and rejects directories, symlinks, Finder aliases, pipes and sockets,
+disallowed extensions, and oversized files. The worker checks the opened
+descriptor again before streaming, and paths stay inside the host.
+File I/O runs off the UI thread and paths stay inside the host. Small documents retain
 the 1 MiB ceiling, while streams use bounded chunks and enforce the
 application's import limits. A single-file import yields a process-owned Go
 handle, and `FileRequest.MultiPick` streams up to 32 selected files in picker
@@ -1569,7 +1577,7 @@ most one active PDF preview per renderer/window, with **Previous page** /
 **Next page** controls, `Page N of M`, viewer-scoped keyboard navigation, and
 cancellation on dismissal), or file metadata with an unavailable message.
 Quick Look and playback remain unavailable.
-Drag and drop and multiple windows remain under
+Multiple windows remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
 AppKit synchronizes the top main-window screen's `Screen.AppMenu` groups into
@@ -1736,14 +1744,32 @@ during copy, and after copy before settlement, and preservation of the unsaved
 form draft, first responder and text selection. Go end-to-end tests through
 `macfilebind` and `nativeui.Runtime` verified ordered snapshot bytes after
 removing originals, scratch cleanup after handle close, limit cleanup and
-pre-settlement revocation. The stream-only Swift fixture checks that a host
-using the legacy initializer advertises only `stream`. Go negotiates that
-same hello and checks both file operations.
+pre-settlement revocation. The legacy Swift initializer advertises `stream`
+and `drop` without `multi-import`. Go negotiates that same hello and checks
+all three file operations.
 
 NOT RUN for streams and multi-file import: live interactive `NSOpenPanel`
 multi-selection by hand, manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+For single-file drag and drop, the AppKit executable fixture and real
+`nativeui.NewRuntime` + `macfilebind` round-trip test ran on Apple silicon
+with macOS 27.2.1 and the macOS 27.2 SDK. They verified `files/v1`
+`["stream", "drop"]` negotiation, legacy runtime downgrade to `["stream"]`,
+disabled drops when the hello reply omits the contract, end-to-end chunked
+streaming of an 80 KiB regular file into Go with matching SHA-256 and metadata, refusal of multi-file, mixed, non-file URL, directory,
+symlink, Finder alias, FIFO, disallowed-extension, oversized, busy,
+sheet-blocked, alert-blocked, background-pane, and stale-revision drops,
+highlight clearing, and cancellation on progress Cancel, sheet dismissal,
+and window close while preserving unsaved drafts. They also verified that
+AppKit stays responsive during a deliberately stalled metadata lookup,
+that a standalone application-modal window blocks drop registration and
+admission, and that Stop releases each outstanding ticket once before
+backend shutdown during both admission and copying. The checks left zero
+temporary files behind.
+NOT RUN for AppKit drag and drop: interactive Finder drag-and-drop runs,
+VoiceOver checks, and Intel Mac runtime checks.
 
 The clipboard and link executable fixture ran on Apple silicon with macOS
 27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and

@@ -164,7 +164,7 @@ final class MacFileStreamTask {
     private enum Phase { case choosing, selected, copying, finished }
     private var phase = Phase.choosing
     private let stream: MacFileStream
-    private let picker: NSSavePanel
+    private let picker: NSSavePanel?
     private weak var owner: NSWindow?
     private let worker: DispatchQueue
     private let title: String
@@ -176,7 +176,7 @@ final class MacFileStreamTask {
     private var observers: [NSObjectProtocol] = []
     private var progress: MacFileProgress?
 
-    init(stream: MacFileStream, picker: NSSavePanel, owner: NSWindow, worker: DispatchQueue, title: String,
+    init(stream: MacFileStream, picker: NSSavePanel? = nil, owner: NSWindow, worker: DispatchQueue, title: String,
          maxSelection: Int = 1, onEndSheet: (() -> Void)? = nil,
          transfer: @escaping ([URL]) throws -> MacFileOutcome, done: @escaping (MacFileOutcome) -> Void) {
         self.stream = stream
@@ -206,6 +206,12 @@ final class MacFileStreamTask {
                       guard urls.count == 1 else { throw MacFileAccess.Failure.invalid }
                       return try transfer(urls[0])
                   }, done: done)
+    }
+
+    func start(_ url: URL) {
+        guard phase == .choosing else { return }
+        phase = .selected
+        copy([url])
     }
 
     func selected(_ answer: NSApplication.ModalResponse, _ url: URL?) {
@@ -250,7 +256,13 @@ final class MacFileStreamTask {
         guard owners.contains(ObjectIdentifier(window)) else { return }
         cancel()
         stream.discard()
-        picker.sheetParent?.endSheet(picker, returnCode: .cancel)
+        if let picker { picker.sheetParent?.endSheet(picker, returnCode: .cancel) }
+        if let progress { (progress.sheetParent ?? owner)?.endSheet(progress, returnCode: .cancel) }
+    }
+
+    func cancelForStop() {
+        cancel()
+        if let picker { picker.sheetParent?.endSheet(picker, returnCode: .cancel) }
         if let progress { (progress.sheetParent ?? owner)?.endSheet(progress, returnCode: .cancel) }
     }
 

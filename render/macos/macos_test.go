@@ -250,7 +250,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + dropChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -258,6 +258,9 @@ try checkPDFMultiPreviewCoordination()
 try checkPDFCancellationAndCleanup()
 try checkFileStreams(in: filesTemp, helloFile: URL(fileURLWithPath: CommandLine.arguments[1]))
 try checkMultiFileImports(in: filesTemp)
+try checkFileDropPolicy(in: filesTemp)
+try checkFileDropWiring(in: filesTemp)
+try checkFileDropLegacyDowngrade(in: filesTemp)
 try checkDesktopServices()
 try checkClipboardImageServices()
 try checkServiceWiring(in: filesTemp)
@@ -281,13 +284,14 @@ try checkEmptyGrid(collectionFixtures)
 let formFixturesPath = ProcessInfo.processInfo.environment["GOFASTR_FORM_FIXTURES"]!
 try checkGalleryDecodingAndControls(fixturesPath: formFixturesPath)
 try checkFormControlsRendererWiring(in: filesTemp, fixturesPath: formFixturesPath)
-try checkTables(in: filesTemp)
+try checkTables(in: URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent())
 try checkPrintAdapter()
 let printResults = try checkPrintWiring(in: filesTemp)
 print(String(decoding: printResults, as: UTF8.self))
 `
 
-func TestRendererCompilesAndDecides(t *testing.T) {
+func compileMacSwift(t *testing.T, mainSource string) string {
+	t.Helper()
 	if runtime.GOOS != "darwin" {
 		t.Skip("the AppKit renderer builds only on macOS")
 	}
@@ -313,7 +317,7 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	}
 	writeTableFixtures(t, dir)
 	main := filepath.Join(dir, "main.swift")
-	if err := os.WriteFile(main, []byte(checkProgram), 0o600); err != nil {
+	if err := os.WriteFile(main, []byte(mainSource), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "check")
@@ -323,6 +327,14 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
+	return exe
+}
+
+func TestRendererCompilesAndDecides(t *testing.T) {
+	exe := compileMacSwift(t, checkProgram)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dir := filepath.Dir(exe)
 	for _, check := range []string{"status-action", "status-close", "status-stop"} {
 		t.Run(check, func(t *testing.T) {
 			out, err := exec.CommandContext(ctx, exe, check, t.TempDir()).CombinedOutput()
@@ -392,7 +404,7 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 			}
 		})
 	}
-	t.Run("stream-only hello in Go", func(t *testing.T) {
+	t.Run("legacy stream hello in Go", func(t *testing.T) {
 		raw, err := os.ReadFile(helloFile)
 		if err != nil {
 			t.Fatal(err)
@@ -410,6 +422,9 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		}
 		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation); got != nativeui.SupportAvailable {
 			t.Errorf("stream support = %q, want available", got)
+		}
+		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation); got != nativeui.SupportAvailable {
+			t.Errorf("drop support = %q, want available", got)
 		}
 		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileMultiImportOperation); got != nativeui.SupportUnavailable {
 			t.Errorf("multi-import support = %q, want unavailable for the legacy initializer", got)

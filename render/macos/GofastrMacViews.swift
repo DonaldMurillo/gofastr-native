@@ -93,6 +93,10 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     var canInteract: (() -> Bool)?
     let gridView = MacGridView()
     let richTextView = MacRichTextView()
+    var dropView: MacFileDropView {
+        loadViewIfNeeded()
+        return view as! MacFileDropView
+    }
     private var mediaHeight: NSLayoutConstraint?
     private var isBusy = false
 
@@ -142,7 +146,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func loadView() {
-        let root = NSView()
+        let root = MacFileDropView()
         let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
         tableColumn.resizingMask = .autoresizingMask
         table.addTableColumn(tableColumn)
@@ -187,6 +191,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             text.isSelectable = true
             text.drawsBackground = false
             text.font = .preferredFont(forTextStyle: .body)
+            text.unregisterDraggedTypes()
             // The text container pads each line by 5 points; with 15 more the
             // text lines up with the heading.
             text.textContainerInset = NSSize(width: 15, height: 4)
@@ -260,6 +265,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func placeholder(_ text: String) {
         loadViewIfNeeded()
         currentSession = nil
+        dropView.clearHighlight()
         screen = nil
         clearNote()
         entries = []
@@ -293,6 +299,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         }
         let restoredTableState = currentSession === session ? nil : session.tableState
         session.tableState = nil
+        dropView.clearHighlight()
         let screen = session.screen
         let sameRichText = self.screen?.route == screen.route && self.screen?.richText != nil && screen.richText != nil
         if let previous = currentSession, previous !== session {
