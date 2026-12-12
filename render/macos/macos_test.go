@@ -21,6 +21,8 @@ import (
 const checkProgram = `
 import AppKit
 import PDFKit
+import ImageIO
+import UniformTypeIdentifiers
 
 func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
@@ -223,7 +225,9 @@ try checkPDFCancellationAndCleanup()
 try checkFileStreams(in: filesTemp, helloFile: URL(fileURLWithPath: CommandLine.arguments[1]))
 try checkMultiFileImports(in: filesTemp)
 try checkDesktopServices()
+try checkClipboardImageServices()
 try checkServiceWiring(in: filesTemp)
+try checkClipboardImageWiring(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)

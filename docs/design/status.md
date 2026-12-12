@@ -1442,12 +1442,16 @@ loss. Save As keeps the draft open and replaces the destination after the
 streamed copy closes successfully. The owning window or app sheet holds the
 cancellable copy sheet. See [typed file services](../files-services.md).
 
-AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
-and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
-the active window or app sheet can read up to 64 KiB of UTF-8 text, write
-text, clear with an empty write, or hand a validated link to macOS.
-The typed result reports the observed OS outcome. An outcome-only
-continuation leaves the live editor and focus in place. See
+AppKit advertises `read`, `write`, `read-image`, and `write-image` under
+`clipboard/v1`, and HTTP(S) handoff `open` under `open-url/v1`. A Go action
+admitted for the active window or app sheet can read up to 64 KiB of UTF-8
+text, write text, clear with an empty write, read or copy bounded PNG images
+(up to 1 MiB and 2048 pixels per side, PNG-only via `public.png`, returning
+`unsupported` for TIFF or other non-PNG formats, with
+`NSPasteboard.data(forType: .png)` loading the pasteboard item before checking
+the 1 MiB bound and foreground window enforcement), or hand a
+validated link to macOS. The typed result reports the observed OS outcome. An
+outcome-only continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
 AppKit advertises `text` and `files` under `sharing/v1`. A Go-admitted action
@@ -1475,8 +1479,8 @@ of selectable plain text, explicit **Preview PDF** in-memory PDF pages
 most one active PDF preview per renderer/window, with **Previous page** /
 **Next page** controls, `Page N of M`, viewer-scoped keyboard navigation, and
 cancellation on dismissal), or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard,
-drag and drop, multiple windows, and a menu-bar item remain under
+Quick Look and playback remain unavailable.
+Drag and drop, multiple windows, and a menu-bar item remain under
 [#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
 
 AppKit synchronizes the top main-window screen's `Screen.AppMenu` groups into
@@ -1643,9 +1647,23 @@ The clipboard and link executable fixture ran on Apple silicon with macOS
 a controlled URL handler. It checked text bounds, clear and read outcomes,
 handoff acceptance and rejection, window and sheet ownership, lost result
 acknowledgement, and retention of the live draft and first responder. The
-normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
-interactive general-pasteboard and browser handoff, macOS pasteboard permission
-prompts, keyboard and accessibility verification, and other hardware or OS versions.
+image clipboard executable fixture used a private `NSPasteboard.withUniqueName()`
+pasteboard and checked exact PNG `write-image` to `read-image` round trips,
+2048-pixel boundary images, trailing-byte trimming after `IEND`, direct PNG
+reads when `public.tiff` is also present, `unsupported` reads for empty,
+text-only, TIFF-only (valid and corrupt), JPEG-only, file-URL, and custom-UTI
+pasteboards, oversized and corrupt PNG failures, strict base64 and invalid
+`write-image` rejections that leave the existing pasteboard untouched,
+unsaved draft/selection/focus retention across a lost acknowledgement,
+non-foreground `denied` rejection, and dismissed-sheet `cancelled` owner loss.
+Go tests checked AppKit admission, unadvertised refusal, and stripping of binary
+image bytes from raw action replies, traces, errors, retained action records on
+admitted and refused writes, and chained `service-result` replies and replays.
+The normal native CLI built and ad-hoc signed Notesnative (for the text
+clipboard slice). NOT RUN for clipboard and links: live cross-app
+general-pasteboard copy/paste by hand, interactive browser handoff, macOS
+pasteboard permission prompts, keyboard and VoiceOver verification, and Intel
+Mac or other OS versions.
 
 The text sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
 27.2 SDK exercised admission, pane and sheet ownership, provider callbacks,

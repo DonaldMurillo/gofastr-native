@@ -856,6 +856,19 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 	t.Fatal("missing AppKit profile")
 }
 
+func TestInspectAppKitClipboardProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "appkit" {
+			want := []string{"read", "write", "read-image", "write-image"}
+			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], want) {
+				t.Fatalf("AppKit should advertise text and PNG image clipboard operations %v: %+v", want, profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing AppKit profile")
+}
+
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"

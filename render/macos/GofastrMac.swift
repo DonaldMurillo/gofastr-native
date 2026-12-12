@@ -765,7 +765,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "pdf-preview/v1": "available", "clipboard/v1": "available",
                             "open-url/v1": "available", "sharing/v1": "available"]
-        var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
+        var operations = ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
         if let streams = backend.fileStreams {
             operations["files/v1"] = ["stream"]
             if streams.finishMultiImport != nil {
@@ -1751,8 +1751,17 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                                 values: [String: String]) {
         let anchor = serviceAnchor(session, in: column)
         guard let shareRequest = service.share, service.clipboard == nil, service.openURL == nil else {
-            return serviceResult(anchor == nil ? .ownerLost : services.perform(service),
-                                 id: id, session: session, column: column, values: values)
+            let outcome: MacServiceOutcome
+            if let owner = anchor?.window {
+                if service.openURL == nil, service.share == nil, service.clipboard?.isImage == true, !isForeground(owner) {
+                    outcome = .clipboardBackground
+                } else {
+                    outcome = services.perform(service)
+                }
+            } else {
+                outcome = .ownerLost
+            }
+            return serviceResult(outcome, id: id, session: session, column: column, values: values)
         }
         let settle = { (outcome: MacServiceOutcome) in
             self.serviceResult(outcome, id: id, session: session, column: column, values: values, isShare: true)
