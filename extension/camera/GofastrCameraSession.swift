@@ -21,7 +21,6 @@ final class IOSCameraSession {
     private lazy var output = AVCapturePhotoOutput()
     private var device: AVCaptureDevice?
     private var shot: IOSCameraShot?
-    private lazy var still = IOSCameraFile()
     private let lock = NSLock()
     private var cancelled = false
     private var active: Bool {
@@ -115,9 +114,9 @@ final class IOSCameraSession {
                                 torch: torchText, focus: focus, exposure: exposure + (locked ? " locked" : ""))
     }
 
-    func capture(orientation: AVCaptureVideoOrientation, completion: @escaping (CGImage?) -> Void) {
+    func capture(orientation: AVCaptureVideoOrientation, completion: @escaping (IOSCameraStill?) -> Void) {
         Self.queue.async { [self] in
-            guard active, session.isRunning, shot == nil, let connection = output.connection(with: .video),
+            guard active, session.isRunning, shot == nil, let device, let connection = output.connection(with: .video),
                   connection.isActive, output.availablePhotoCodecTypes.contains(.jpeg) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
@@ -127,18 +126,18 @@ final class IOSCameraSession {
                 Self.queue.async { [weak self] in
                     guard let self, self.shot != nil else { return }
                     self.shot = nil
-                    let image = self.active ? bytes.flatMap { self.still.store($0) } : nil
-                    DispatchQueue.main.async { completion(image) }
+                    let still = self.active ? bytes.flatMap(IOSCameraStill.encode) : nil
+                    DispatchQueue.main.async { completion(still) }
                 }
             }
             shot = delegate
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            // Balanced capture can override locked ISO and exposure duration in low light.
+            if IOSCameraPhotoPriority(exposureLocked: device.exposureMode == .locked) == .speed {
+                settings.photoQualityPrioritization = .speed
+            }
             output.capturePhoto(with: settings, delegate: delegate)
         }
-    }
-
-    func discard() {
-        Self.queue.async { [self] in still.remove() }
     }
 
     func stop() {
@@ -156,7 +155,6 @@ final class IOSCameraSession {
             for output in session.outputs { session.removeOutput(output) }
             shot = nil
             device = nil
-            still.remove()
         }
     }
 }
@@ -178,9 +176,9 @@ private final class IOSCameraShot: NSObject, AVCapturePhotoCaptureDelegate {
     }
 }
 
-private extension IOSCameraFile {
-    // Re-encode only the oriented raster. Never persist original metadata.
-    func store(_ bytes: Data) -> CGImage? {
+fileprivate extension IOSCameraStill {
+    // Re-encode only the oriented raster so the review omits source metadata.
+    static func encode(_ bytes: Data) -> IOSCameraStill? {
         guard !bytes.isEmpty, bytes.count <= 20 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
@@ -195,8 +193,7 @@ private extension IOSCameraFile {
             guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
             CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
             guard CGImageDestinationFinalize(destination) else { return nil }
-            guard buffer.length <= Self.maxBytes else { continue }
-            return write(buffer as Data) ? image : nil
+            if let still = IOSCameraStill(jpeg: buffer as Data) { return still }
         }
         return nil
     }
