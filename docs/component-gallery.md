@@ -84,7 +84,7 @@ The root has four tabs.
 | `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
-| `/gallery/unknown` | A save that fails with a plain error, so the outcome is unknown and retry is blocked | editor |
+| `/gallery/unknown` | Simulate a lost save confirmation. **Reset demo** releases the retry block. | editor, presentation |
 | `/lists/browse` | 60 rows with search, a parity filter, refresh and paging by 20; row 7 is disabled | none |
 | `/lists/grid` | Fruit tiles with selection and Reverse order; use the arrow keys on desktop, and resize or rotate to reflow columns | grid when advertised (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView), ordinary list otherwise |
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
@@ -100,7 +100,8 @@ The root has four tabs.
 | `/feedback/navigation` | Push and pop | navigation |
 | `/feedback/sheet` | Sheet open and dismiss | sheets (fallback allowed) |
 | `/feedback/text`, `/feedback/images` | Plain text; two PNGs drawn by Go | none |
-| `/device/capabilities` | The negotiated contract as text | none |
+| `/device/capabilities` | Search built-in capabilities and filter by support level | none |
+| `/device/capabilities/{id}` | Capability ID, support level and reported operations, or the renderer guide | none |
 | `/device/files` | Small-file import and export, plus streams where advertised | files |
 | `/device/document-scan` | Multi-page camera scan to one PDF; reports byte count and discards it | `files/v1` with `scan-document` for the action (native Android with `--android-document-scan`) |
 | `/device/ocr` | Read a bundled sample image using the local Windows recognizer | `ocr/v1` with `recognize` for the action |
@@ -108,7 +109,20 @@ The root has four tabs.
 | `/device/brightness` | Set the activity window to 40% brightness and restore the previous value | window-brightness (native Android) |
 | `/device/protected` | A protected screen with a lock route | privacy |
 
-The capability screen lists every known capability. It shows the value the renderer advertised, "not advertised" for capabilities the renderer left out, or "unknown (legacy render path)" when the screen renders outside a Runtime command. The WebView renderer paints each page on the server before the browser says hello, so that first paint always shows the legacy line. The footer states the limit: an advertised capability is not proof the device supports it.
+In **Device → Capability matrix**, choose a count to filter by status or search
+by name or protocol ID. Open a feature to see its ID and any operations the
+renderer reported. The list groups features when the renderer supports
+sections. **Unavailable** means the renderer explicitly reported no support.
+**Not advertised** means it omitted the capability. Outside a negotiated
+connection, every status is **Unknown**. The WebView starts in this state
+and updates the list after negotiation. Device support still depends on the
+hardware, OS and permissions. The exported `gallery.Matrix` text report keeps
+its original set of capabilities and order.
+
+In **Controls → Simulated unknown save**, **Save** opens an alert and writes
+nothing. Another save is blocked until you choose **Reset demo**. The alert
+simulates the loss so you can leave the screen safely. Real commits with an
+unknown outcome still block retries and navigation.
 
 In **Controls → Sortable table**, click a sortable column header on AppKit, or
 use Tab and press Enter or Space on Windows, to change the order. Use the arrow
@@ -138,6 +152,6 @@ this.
 
 ## Tests
 
-- `go test ./examples/gallery/...` renders and reaches every route, runs every declared action, checks validation keys, unknown-save blocking, honest requirement refusals, the capability text, file import reporting and presentation results.
+- `go test ./examples/gallery/...` renders and reaches every route, runs every declared action, checks validation keys, the simulated save and reset, requirement refusals, the capability list and text report, file import reporting and presentation results.
 - `go test -tags gofastr_debugtrace ./examples/gallery/gallerynative` checks the tagged trace hook.
-- `go test ./internal/simtest -run TestGalleryWebView` walks every tab and row in headless Chromium for both phone shapes and drives validation, save, unknown save, a refusal, the capability text, live updates, each presentation kind, an announcement, and push and pop. Set `SIM_SHOTS` to keep screenshots.
+- `go test ./internal/simtest -run TestGalleryWebView` walks every tab and row in headless Chromium for both phone shapes and drives validation, save, simulated save recovery, a refusal, capability search, live updates, each presentation kind, an announcement, and push and pop. Set `SIM_SHOTS` to keep screenshots.

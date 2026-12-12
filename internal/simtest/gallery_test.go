@@ -97,7 +97,8 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("validation", screen("/gallery/fields"), setMobileField(`[name="name"]`, " "), chromedp.Click(chromedp.CSS(`[data-gfw-header-menu] summary`)), clickMobileAction("Validate"),
 		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-field-error="name"]').innerText === "Required."`, chromedp.WithPollingTimeout(10*time.Second)))
 	run("save fields", setMobileField(`[name="name"]`, "Ada"), clickMobileAction("Save"), bodyHas("Saved in memory."))
-	run("unknown save", screen("/gallery/unknown"), clickMobileAction("Save"), bodyHas("The save outcome is unknown"))
+	run("unknown save", screen("/gallery/unknown"), clickMobileAction("Save"), bodyHas("The save outcome is unknown"),
+		clickMobileAction("Reset demo"), presentationClosed(), bodyHas("Demo reset. Nothing was saved."))
 	run("protected refuses", chromedp.Navigate(origin+"/device/protected"), bodyHas("privacy/v1"))
 	run("number field saves", screen("/gallery/number"), setMobileField(`[name="offset"]`, "2.5"), clickMobileAction("Save"), bodyHas("Offset saved in memory."))
 	run("progress advances", screen("/gallery/progress"), bodyHas("0 of 4 (0%)"), clickMobileAction("Advance"), bodyHas("1 of 4 (25%)"))
@@ -109,9 +110,13 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 		chromedp.Poll[chromedp.Void](`Array.from(document.querySelectorAll('.gfm-section-heading')).map(e => e.textContent.trim()).join('|') === 'To do|Done'`, chromedp.WithPollingTimeout(10*time.Second)),
 		bodyHas("Send agenda"), bodyHas("Book venue"))
 	run("capability matrix", screen("/device/capabilities"),
-		// The WebView paints pages on the server through App.Render, before any
-		// hello, so no negotiated contract exists there. The matrix must say so.
-		bodyHas("Renderer: "+gallery.LegacyRenderPath), bodyHas("privacy/v1: "+gallery.LegacyRenderPath), bodyHas(gallery.MatrixFooter))
+		// The first paint precedes hello. Wait for the negotiated collection.
+		bodyHas("webview"), bodyHas("Protocol 1"), bodyHas("Privacy"), bodyHas(gallery.MatrixFooter),
+		chromedp.Poll[chromedp.Void](`Array.from(document.querySelectorAll(".gfw-section-heading")).map(e => e.textContent).join("|") === "Renderer & Protocol|Status Summary|UI & Controls|Files & Media|Device Services"`, chromedp.WithPollingTimeout(10*time.Second)))
+	run("capability search", setMobileField("#gfw-search", "camera/v1"),
+		chromedp.Click(chromedp.CSS(`[data-gfw-search] button`)),
+		chromedp.Poll[chromedp.Void](`document.querySelectorAll("[data-gfw-row]").length === 1`, chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Click(chromedp.CSS(`[data-gfw-row="camera-v1"] a`)), bodyHas("camera/v1"), bodyHas("Unavailable"))
 	run("row action", screen("/lists/browse"), bodyHas("Row 01"), bodyHas("20 rows shown"))
 	run("live bump", screen("/lists/live"), clickMobileAction("Add"), bodyHas("Update 1"))
 	for _, kind := range gallery.PresentationKinds {
