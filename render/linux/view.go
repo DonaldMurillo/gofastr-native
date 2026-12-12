@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -24,6 +25,8 @@ type view struct {
 	// Menu holds the actions without an icon, in the header bar's More
 	// menu.
 	Menu []button
+	// AppMenu holds the top screen's application menu bar, if declared.
+	AppMenu appMenu
 	// Tabs fill the stack sidebar; none hides it. ActiveTab is an index
 	// into Tabs, or -1.
 	Tabs      []tab
@@ -75,17 +78,22 @@ type content struct {
 	// then moves the keyboard focus to it. A list read again for a new
 	// query or after an action has a new Key with the same Level and
 	// Route, and the window updates it in place (see requeries).
-	Key    string
-	Level  int
-	Route  string
-	Prompt string
+	Key      string
+	Level    int
+	Route    string
+	Prompt   string
+	Progress *progressView
 	// List is set when the screen has a list; Rows may still be empty,
 	// and then Empty is shown in its place.
-	List   bool
-	Header string
-	Rows   []row
-	Empty  string
-	Footer string
+	List     bool
+	ListKey  string
+	Header   string
+	Rows     []row
+	Sections []listSection
+	Items    []listItem
+	Reorder  bool
+	Empty    string
+	Footer   string
 	// Search is the search entry above the list, or nil.
 	Search *search
 	// Filters are the list's filters, in a bar under the search entry.
@@ -99,7 +107,15 @@ type content struct {
 	// selected rows' indexes.
 	Multiple bool
 	Chosen   []int
-	Text     string
+	// Grid is the collection grid view when the list declares GridLayout, or nil.
+	Grid *gridView
+	// Table is the screen's sortable table, or nil.
+	Table *tableView
+	// RichText is the screen's read-only rich text, or nil.
+	RichText *richTextView
+	// Busy is set while a request runs or a modal sheet covers this pane.
+	Busy bool
+	Text string
 	// Form is the screen's form, drawn as editable widgets, or nil.
 	Form *form
 }
@@ -132,7 +148,8 @@ type form struct {
 type field struct {
 	Key   string
 	Label string
-	// Kind is text, multiline, toggle, select, date or time.
+	// Kind is text, multiline, toggle, select, date, time, number,
+	// secure-text or slider.
 	Kind        string
 	Placeholder string
 	Value       string
@@ -140,6 +157,9 @@ type field struct {
 	Options     []option
 	Required    bool
 	Disabled    bool
+	ReadOnly    bool
+	Number      *nativeui.NumberRange
+	Slider      *sliderSpec
 	// Title is a document's title field, drawn in a larger font.
 	Title bool
 	// Full fields span the form without a visible label: a document's
@@ -182,10 +202,11 @@ func mapFrame(frame nativeframe.Frame) view {
 	pane := frame.Panes[len(frame.Panes)-1]
 	v.Back = pane.CanGoBack
 	v.Buttons, v.Menu = mapActions(pane)
-	v.Content = mapContent(pane)
+	v.AppMenu = projectAppMenu(frame, menuState{HasController: true, Busy: frame.Busy, Sheet: frame.Sheet != nil})
+	v.Content = mapContent(pane, frame.Busy || frame.Sheet != nil)
 	if s := frame.Sheet; s != nil {
 		v.TabsLocked = true
-		mapped := &sheet{Title: s.Pane.Heading, Back: s.Pane.CanGoBack, Dismiss: s.Dismiss, Content: mapContent(s.Pane)}
+		mapped := &sheet{Title: s.Pane.Heading, Back: s.Pane.CanGoBack, Dismiss: s.Dismiss, Content: mapContent(s.Pane, frame.Busy)}
 		if mapped.Dismiss == "" {
 			mapped.Dismiss = "Close"
 		}
@@ -210,14 +231,16 @@ func mapActions(pane nativeframe.PaneView) (buttons, menu []button) {
 	return buttons, menu
 }
 
-// mapContent maps one screen's content.
-func mapContent(pane nativeframe.PaneView) content {
-	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Text: pane.Text}
+// mapContent maps one screen's content. busy gates interactive row controls
+// while a request is in flight or a modal sheet covers the pane.
+func mapContent(pane nativeframe.PaneView, busy bool) content {
+	c := content{Key: pane.Key, Level: pane.Level, Route: pane.Route, Prompt: pane.Prompt, Busy: busy, Progress: mapProgress(pane.Progress), Text: pane.Text}
 	if list := pane.List; list != nil {
-		c.List, c.Header, c.Footer, c.Empty = true, list.Header, list.Footer, list.Empty
+		c.List, c.ListKey, c.Header, c.Footer, c.Empty, c.Reorder = true, list.Key, list.Header, list.Footer, list.Empty, list.Reorder
 		for _, r := range list.Rows {
 			c.Rows = append(c.Rows, row{Title: r.Title, Detail: r.Detail, Enabled: r.Enabled, Selectable: list.Multiple && r.Selectable})
 		}
+		c.Sections, c.Items = buildListItems(list, busy)
 		if s := list.Search; s != nil {
 			c.Search = &search{Placeholder: s.Placeholder, Value: s.Value}
 		}
@@ -236,6 +259,15 @@ func mapContent(pane nativeframe.PaneView) content {
 		if c.Multiple {
 			c.Chosen = slices.Clone(list.Chosen)
 		}
+		if list.Grid != nil {
+			c.Grid = mapGrid(list)
+		}
+	}
+	if pane.Table != nil {
+		c.Table = mapTable(pane.Table)
+	}
+	if len(pane.RichText) > 0 {
+		c.RichText = mapRichText(pane.RichText)
 	}
 	if pane.Form != nil {
 		c.Form = mapForm(*pane.Form)
@@ -252,8 +284,16 @@ func mapForm(f nativeframe.FormView) *form {
 			label = spec.Key
 		}
 		mapped := field{Key: spec.Key, Label: label, Kind: spec.Kind, Placeholder: spec.Placeholder, Value: spec.Value, Error: spec.Error,
-			Required: spec.Required, Disabled: spec.Disabled, Title: spec.Title, Detail: spec.Detail,
+			Required: spec.Required, Disabled: spec.Disabled, ReadOnly: spec.ReadOnly, Title: spec.Title, Detail: spec.Detail,
 			Full: f.Document && !spec.Detail && (spec.Title || spec.Kind == "multiline")}
+		if spec.Kind == "number" && spec.Number != nil {
+			bounds := *spec.Number
+			mapped.Number = &bounds
+		}
+		if spec.Kind == "slider" {
+			slider := sliderSpecFromRange(spec.Slider)
+			mapped.Slider = &slider
+		}
 		for _, o := range spec.Options {
 			mapped.Options = append(mapped.Options, option{Value: o.Value, Label: o.Label, Disabled: o.Disabled})
 		}
@@ -268,9 +308,12 @@ func mapForm(f nativeframe.FormView) *form {
 // The window rebuilds the content only when the shape changes, and
 // updates it in place otherwise.
 func (c content) shape() content {
-	c.Key = ""
-	c.Header, c.Footer, c.Empty, c.Rows, c.Chosen = "", "", "", nil, nil
-	c.More, c.Loading = "", false
+	c.Key, c.ListKey = "", ""
+	c.Header, c.Footer, c.Empty, c.Rows, c.Sections, c.Items, c.Chosen = "", "", "", nil, nil, nil, nil
+	c.More, c.Loading, c.Busy = "", false, false
+	if c.Progress != nil {
+		c.Progress = &progressView{}
+	}
 	if c.Search != nil {
 		s := *c.Search
 		s.Value = ""
@@ -279,6 +322,24 @@ func (c content) shape() content {
 	c.Filters = slices.Clone(c.Filters)
 	for i := range c.Filters {
 		c.Filters[i].Value = ""
+	}
+	if c.Grid != nil {
+		c.Grid = &gridView{
+			MinColumns: c.Grid.MinColumns,
+			MaxColumns: c.Grid.MaxColumns,
+			Multiple:   c.Grid.Multiple,
+			Maximum:    c.Grid.Maximum,
+		}
+	}
+	if c.Table != nil {
+		cols := make([]tableColumn, len(c.Table.Columns))
+		for i, col := range c.Table.Columns {
+			cols[i] = tableColumn{ID: col.ID, Sortable: col.Sortable, Sort: col.Sort}
+		}
+		c.Table = &tableView{Columns: cols}
+	}
+	if c.RichText != nil {
+		c.RichText = &richTextView{}
 	}
 	if c.Form == nil {
 		return c
@@ -303,7 +364,10 @@ func sameShape(a, b content) bool {
 // then keeps the search entry, the filters and the list widget, so the
 // focus and the caret stay where they are.
 func (c content) requeries(was content) bool {
-	return c.List && was.List && c.Form == nil && was.Form == nil && c.Level == was.Level && c.Route != "" && c.Route == was.Route
+	if c.Form != nil || was.Form != nil || c.Level != was.Level || c.Route == "" || c.Route != was.Route {
+		return false
+	}
+	return (c.List && was.List) || (c.Table != nil && was.Table != nil)
 }
 
 // spliceRange is the change from the rows old to the rows next as one
@@ -416,7 +480,7 @@ func (f *form) focusField() string {
 		if fl.Disabled {
 			continue
 		}
-		if (fl.Kind == "text" || fl.Kind == "multiline") && fl.Value == "" {
+		if !fl.ReadOnly && (fl.Kind == "text" || fl.Kind == "multiline" || fl.Kind == "number" || fl.Kind == nativeui.FieldSecureText) && fl.Value == "" {
 			return fl.Key
 		}
 		if fl.Kind == "multiline" && body == "" {

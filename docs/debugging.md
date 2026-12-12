@@ -203,7 +203,9 @@ The profiles are assumptions taken from renderer source, not device measurements
 | `minimal` | webview | navigation and editor only. |
 | `appkit` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and bounded files. |
 | `win32` | win32 | Shared Windows desktop capabilities and secondary windows. |
-| `gtk`, `gpu` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and live. The GPU profile uses the capabilities common to its desktop hosts. |
+| `gtk` | gtk | Navigation, editor, drafts, announcements, presentations, sheets, live reads, shared form and collection controls, progress, rich text, clipboard text on Wayland, URL handoff and file streaming with a chooser. |
+| `gpu` | gpu | Navigation, editor, drafts, announcements, presentations, sheets and live reads common to the desktop hosts. |
+| `linux-gpu-portal` | gpu | The common GPU capabilities plus bounded Open and Save, `stream`, and `multi-import`, assuming a Linux session bus with an XDG Desktop Portal FileChooser backend. |
 | `windows-gpu` | gpu | The common GPU capabilities plus shared Windows desktop capabilities. |
 
 Both Windows profiles assume shared form and collection controls, native file
