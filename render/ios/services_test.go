@@ -108,7 +108,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 		},
 		"GofastrNative.swift": {
 			"let service: MobileServiceRequest?", "let serviceId: String?", "let live: MobileLive?", "let dataVersion: String?", "let changed: Bool?",
-			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire])`,
+			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted])`,
 			"serviceID: reply.serviceId", "observedServices.insert(serviceID).inserted", "reply.response?.service != nil", "response.service == nil",
 			`"live/v1": "available"`, "GofastrServiceRunner.nativeCapabilities()", "liveVisible", "screen.form == nil, let list = screen.list", "watchGeneration.accepts(token)",
 			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "self.selection.reconcile(model.list?.rows ?? [])",
@@ -139,7 +139,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	if end <= start {
 		t.Fatal("missing one-shot service result boundary")
 	}
-	if strings.Count(string(native)[start:end], `send("service-result"`) != 1 || !strings.Contains(string(native)[start:end], "self?.complete(request, foregroundID: identifier)") {
+	if strings.Count(string(native)[start:end], `send("service-result"`) != 1 || !strings.Contains(string(native)[start:end], "self?.complete(request, foregroundID: identifier, numbers: numbers)") {
 		t.Fatal("service results must write once and recover through read-only completion")
 	}
 }
