@@ -84,6 +84,28 @@ legacy-hello fallback. The native Android renderer compiled against the Android
 SDK and generated Go bindings. Android 14+ device/emulator Credential Manager
 UI, Digital Asset Links verification, and TalkBack checks are **NOT RUN**.
 
+## Android audio route and interruption observation
+
+Native Android's `observe-route` operation samples selected media outputs on
+API 33+ without requesting focus. It reports coarse output categories and
+detects switches between outputs that remain connected. The
+`observe-interruptions` operation requests permanent media audio focus while
+subscribed and resumed, which can stop other apps' playback. API 26+ delivers
+duck and unduck callbacks for the subscriber to handle. API 24-25 uses the
+legacy focus request. Apps discover both operations independently of opt-in
+voice-note recording under `audio/v1`. Pause stops the Android observers and
+revokes Go audio demand without changing app lifecycle. See
+[audio route and interruption observation](../android.md#audio-route-and-interruption-observation).
+
+Go checks cover payload validation, independent operation support, voice-note
+recording compatibility, and pause/resume without `onStop`. Subscribers added
+during the pause receive a fresh route after resume. JVM checks cover the
+selected-output switch, route deduplication, the explicit duck callback
+policy, the API 24 focus fallback, observer cleanup, and legacy Go bindings.
+The renderer compiled against Android SDK 36 and generated Go bindings.
+Android emulator service smoke, physical headset, Bluetooth, call interruption,
+and TalkBack checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

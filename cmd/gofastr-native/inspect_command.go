@@ -25,6 +25,7 @@ import (
 	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
@@ -106,10 +107,10 @@ func inspectProfiles() []inspectProfile {
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings")
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings")
 	setSupport(android, "available", "screen-orientation")
 	android[string(nativeui.CapabilityStatusBar)] = "available"
-	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "nfc", "oauth-web-login", "passkeys", "push",
+	setSupport(android, "unavailable", "ar", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "nfc", "oauth-web-login", "passkeys", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
 	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live")
@@ -123,6 +124,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
+			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions},
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
 			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite},
 			string(nativeui.CapabilityDeviceInfo):        {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), deviceinfo.ObserveBattery, deviceinfo.ObserveLocale},

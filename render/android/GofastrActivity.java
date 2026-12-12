@@ -66,8 +66,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
+    // Lifecycle and audio visibility must reach Go while a screen handler is blocked.
+    private final ExecutorService eventControl = Executors.newSingleThreadExecutor();
     // Network, battery, thermal status and locale each hold an independent long poll.
     private final ExecutorService eventWaits = Executors.newFixedThreadPool(4);
+    private final ExecutorService audioWaits = Executors.newFixedThreadPool(2);
     private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private Backend backend;
@@ -121,7 +124,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 backendAcquired = true;
                 Map<String,String> caps = new LinkedHashMap<>();
                 for(String name: new String[]{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "calendar", "live", "notifications", "privacy", "deviceinfo", "lifecycle"}) caps.put(name+"/v1", "available");
-                caps.put("audio/v1", microphoneEnabled() ? "available" : "unavailable");
+                List<String> audioOps = AudioObserver.operations(this, microphoneEnabled());
+                caps.put("audio/v1", audioOps.isEmpty() ? "unavailable" : "available");
                 caps.put("open-url/v1", "available");
                 boolean appSettings = AppSettings.available(this);
                 caps.put("app-settings/v1", appSettings ? "available" : "unavailable");
@@ -164,6 +168,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Map<String,List<String>> operations = Extensions.supportedOperations(this);
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
+                if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
                 else operations.remove(StoreReview.CAPABILITY);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
@@ -205,6 +210,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean canObserveBattery = eventSource && hasOperation(deviceInfo, "observe-battery");
                 boolean canObserveThermal = eventSource && reply.optBoolean("thermalEvents") && hasOperation(deviceInfo, "observe-thermal");
                 boolean canObserveLocale = eventSource && hasOperation(deviceInfo, "observe-locale");
+                JSONArray audio = acceptedOperations == null ? null : acceptedOperations.optJSONArray(AudioObserver.CAPABILITY);
+                boolean canObserveAudioRoute = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_ROUTE);
+                boolean canObserveAudioInterruptions = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_INTERRUPTIONS);
                 JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
                 boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
@@ -220,11 +228,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                         hasCompass ? sample -> MotionSensors.observeCompass(this, main, sample) : null,
                                         hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null)
                                 : null;
-                        events = new AppEventRelay(connection, this::command, main::post, snapshots, eventWaits,
+                        events = new AppEventRelay(connection, this::command, main::post, eventControl, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
                                 canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null,
                                 canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null,
-                                canObserveLocale ? deviceLocale::observe : null, motionEvents);
+                                canObserveLocale ? deviceLocale::observe : null, motionEvents, audioWaits,
+                                canObserveAudioRoute ? changed -> AudioObserver.observeRoute(this, main, changed) : null,
+                                canObserveAudioInterruptions ? changed -> AudioObserver.observeInterruptions(this, main, changed) : null);
+                        events.audioVisibility(foreground);
                         events.motionVisibility(foreground && hasWindowFocus());
                         events.visibility(appVisible);
                     }
@@ -254,7 +265,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         super.onResume();
         foreground=true;
         keepAwake.resume();
-        if (events != null) events.motionVisibility(hasWindowFocus());
+        if (events != null) { events.audioVisibility(true); events.motionVisibility(hasWindowFocus()); }
         services.resume();
         reopenLocked();
         if(current!=null){
@@ -323,7 +334,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         releaseOrientation();
         services.brightness.invalidate();
         clipboardGeneration++;
-        if (events != null) events.motionVisibility(false);
+        if (events != null) { events.audioVisibility(false); events.motionVisibility(false); }
         stopWatch(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
@@ -423,11 +434,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
-        snapshots.shutdown(); workers.shutdown(); watches.shutdown(); eventWaits.shutdown(); motionWaits.shutdown();
+        snapshots.shutdown(); workers.shutdown(); watches.shutdown();
+        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
                 if (eventSource) {
+                    eventControl.awaitTermination(15,TimeUnit.SECONDS);
                     try { command(JSON.object("kind", "events-close", "connection", connection)); }
                     catch (Exception e) { Log.w("gofastr-native", "Could not close app event source", e); }
                 }
@@ -495,6 +508,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitPasskeys(hello);
                     omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
+                    downgradeAudio(hello, operations);
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
@@ -507,6 +521,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("app-settings/v1");
             advertised.remove("background-jobs/v1");
             advertised.remove("notification-actions/v1");
+            downgradeAudio(hello, operations);
             omitMotion(hello);
             omitWindowBrightness(hello);
             omitScreenOrientation(hello);
@@ -516,6 +531,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitStoreReview(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
+        }
+    }
+    private static void downgradeAudio(JSONObject hello, Map<String,List<String>> operations) throws Exception {
+        List<String> audioOps = operations.get("audio/v1");
+        if (audioOps == null) return;
+        hello.getJSONObject("operations").remove("audio/v1");
+        if (!audioOps.contains("record")) {
+            hello.getJSONObject("capabilities").put("audio/v1", "unavailable");
         }
     }
     private static boolean omitUnknownCapability(JSONObject hello, String capability, String message) throws Exception {

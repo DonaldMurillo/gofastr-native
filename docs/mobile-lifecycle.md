@@ -31,8 +31,10 @@ Closing `AppEvents` does the same for every subscription. A receive that
 already completed belongs to the caller. See [network status](network-status.md),
 [battery observation](deviceinfo.md#observe-battery-changes-on-android),
 [locale and time zone](deviceinfo.md#observe-locale-and-time-zone-changes-on-android),
-[thermal status](deviceinfo.md#thermal-status-on-android), and
-[foreground motion sensors](motion.md) for Android subscriptions.
+[thermal status](deviceinfo.md#thermal-status-on-android),
+[foreground motion sensors](motion.md), and
+[audio route and interruption observation](android.md#audio-route-and-interruption-observation)
+for Android subscriptions.
 
 ## Gate A: UI-independent startup
 
