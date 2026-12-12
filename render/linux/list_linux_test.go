@@ -28,12 +28,14 @@ func TestGTKList(t *testing.T) {
 	if gtkMinorVersion() < minimumMinor {
 		t.Skipf("GTK 4.%d or newer required", minimumMinor)
 	}
+	// Keep GTK loaded even if the display check fails. gtk_init_check
+	// can start font discovery that outlives the test's library handle.
+	if err := loadGTK(); err != nil {
+		t.Fatal(err)
+	}
 	purego.RegisterLibFunc(&gtkInitCheck, lib, "gtk_init_check")
 	if !gtkInitCheck() {
 		t.Skip("GTK display unavailable")
-	}
-	if err := loadGTK(); err != nil {
-		t.Fatal(err)
 	}
 	purego.RegisterLibFunc(&gtkWindowNew, lib, "gtk_window_new")
 	purego.RegisterLibFunc(&gtkSelectRange, lib, "gtk_selection_model_select_range")
