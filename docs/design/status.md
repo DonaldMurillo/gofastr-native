@@ -408,6 +408,79 @@ SDK is installed) and passed `gofastr-native extension check --pkg
 ./extension/medialibrary --java`. Android emulator runtime, physical-device
 `MediaStore` / scoped storage permissions, and TalkBack checks are **NOT RUN**.
 
+## Terminal `nativeui` renderer (`render/tui`)
+
+`render/tui` renders Go-authored `nativeui` screens in a terminal on top of
+`render/nativeframe` and the `tui` module's retained view tree and widgets. It
+speaks the versioned `nativeui` JSON command contract (`hello`, `open`,
+`action`, `complete`, `checkpoint`, `leave`, `close`, `respond`,
+`service-result`, `disconnect`) with renderer `"tui"`, advertises explicit
+capabilities (`navigation/v1`, `editor/v1`, `drafts/v1`, `sheets/v1`,
+`announcement/v1`, `presentation/v1`, `live/v1`, `table/v1`,
+`sectioned-list/v1`, `number-field/v1`, `secure-text-field/v1`, `slider/v1`,
+`progress/v1`, `rich-text/v1`), and can retry `hello` with fewer capabilities
+when the runtime recognizes `"tui"`. Runtimes that predate `"tui"` require an
+app rebuild. The renderer advertises `clipboard/v1` (`write`/`read`) when host
+clipboard callbacks or bounded OSC 52 writes are configured. Mouse selection
+uses the same write opt-in and limits as the clipboard service. Live clipboard
+operations require a terminal focus-gain report and stop on focus loss. See
+[Terminal renderer](../tui-renderer.md).
+
+Headless terminal-buffer tests in `render/tui` verified protocol negotiation,
+capability advertisement, legacy downgrade, clean `disconnect`, busy gating,
+focus cycling, disabled-row refusal, masked secure-text input, destructive and
+multi-select presentations, clipboard/OSC 52 callbacks and background refusal,
+unsupported service settlement, wide/narrow resize relayout, and end-to-end
+multi-route flows on the real Notes and Gallery apps (list navigation, search,
+paging, form validation, save, dirty-draft leave prompts, draft recovery across
+reopen, sheets, tabs, tables and sectioned lists). Linux PTY tests verified
+clipboard focus updates through a consuming input hook, mouse copy opt-in and
+focus checks, and terminal restoration before app cleanup on a disconnect
+panic. Interactive real-TTY runs and screen-reader checks are **NOT RUN**.
+
+## WebView shared collections
+
+The WebView renderer (`render/webview`) advertises `table/v1`, `grid/v1`,
+`sectioned-list/v1`, and `list-reorder/v1` as `available` in protocol `hello`
+and in the synthetic `webview` inspect profile:
+
+- **Sortable tables (`table/v1`)**: Semantic `<table>`, `<thead>`,
+  `<th scope="col" aria-sort="none|ascending|descending">`, sortable header
+  buttons cycling deterministic UTF-8 text and signed `int64` numeric order
+  with stable source-order tie-breaks, disabled rows (`aria-disabled="true"`),
+  single-row selection bound to `Selection.Key`, `Enter`/click activation for
+  navigable enabled rows, empty-state messaging, and local sort/selection
+  preservation across same-route refreshes (resetting on route change). A table
+  refresh updates rows in place and replaces the page when the screen's content
+  type, heading, or actions change.
+- **Collection grids (`grid/v1`)**: Responsive CSS Grid
+  (`repeat(auto-fill, minmax(...))`) bounded to the declared column limit
+  (`1` to `6`), escaped plain-text tile cards with optional icon/media,
+  subtitle, and badge metadata, `role="grid"` / `role="gridcell"` /
+  `aria-selected`, multi-select honoring `SelectionMax` and disabled tiles,
+  click/keyboard activation, and busy/modal gating.
+- **Sectioned lists (`sectioned-list/v1`)**: Non-empty `List.Sections` rendered
+  in declared order with semantic `<h3>` (`role="heading"`) section headings,
+  empty sections omitted, flat-list rendering preserved when no sections are
+  declared, and selection, row actions, disabled rows, search, and load-more
+  preserved across sections.
+- **List reordering (`list-reorder/v1`)**: Accessible **Move up** and **Move
+  down** buttons per enabled row (no pointer-only drag dependency), disabled at
+  boundaries, adjacent to disabled rows, or while busy/modal, submitting the
+  exact `row` + `moveBefore`/`moveAfter` payload under `List.ReorderAction` and
+  restoring focus to the moved row after refresh.
+
+Go tests cover SSR HTML markup and escaping, HTTP JSON and form-urlencoded
+action boundaries, `"webview"` protocol capability admission, Gallery routes
+(`/gallery/table`, `/lists/grid`, `/lists/sections`, `/lists/reorder`), and
+`inspect` profile alignment. Node tests (`node --test`) cover local table
+sorting (UTF-8, full `int64` range, stable tie-breaks), `aria-sort` cycling,
+same-route persistence vs route-change reset, grid selection caps and disabled
+tiles, sectioned-list omission/selection, and reorder payloads, boundary/modal
+gating, and focus restoration. Live WKWebView, Android WebView, and WebView2
+browser runs and screen-reader (VoiceOver, TalkBack, NVDA) checks are
+**NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
@@ -1082,9 +1155,8 @@ reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
 Controller tests cover pending opens, duplicate destinations, modal guards,
 and an unsaved detail that stays open when a row action moves its row.
-The all-profile inspection opened the Gallery demo under Win32 and Windows
-GPU and refused it under the other seven profiles. The WebView Gallery
-confirmed the refusal in both phone shapes.
+The all-profile inspection opens the Gallery demo under Win32, Windows GPU,
+WebView, and Android WebView.
 
 Interactive Gallery runs, end-to-end UI Automation, and screen readers are
 **NOT RUN** for sectioned lists.
@@ -1212,6 +1284,29 @@ bytes, copy cancellation, owner destruction, cleanup after a later file
 failed, and retention of the sheet draft and focus. Manual multi-file
 Open, hardware and accessibility checks were NOT RUN.
 
+Win32 and Windows GPU advertise the `folder-import` operation alongside
+`stream` under `files/v1`. A `FileRequest.FolderPick` sets file-count
+(`1..32`), per-file (up to 64 MiB), and combined (up to 256 MiB) byte limits,
+optional lowercase extension filters, and flat or bounded-depth recursive
+traversal (up to depth 4). Native Windows folder selection uses COM
+`IFileOpenDialog` (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
+parented to the owning window or modal sheet, then scans and copies matching
+regular files off the UI thread into private snapshots sorted by sanitized
+POSIX relative name without exposing OS folder paths. Portable Go tests cover
+`device/files.FolderPick` validation, `nativeui` negotiation, explicit
+non-committing action and continuation refusal, multi-import handle revocation,
+flat vs bounded recursive walking, deterministic sort order, extension
+filtering, symlink/reparse/cycle/non-regular refusal, empty and over-limit
+whole-batch rejection, mid-copy rollback and cancellation, `nativeframe`
+advertisement and draft preservation, and GPU screen folder import. Windows
+tests cover COM dialog availability/validation, refusal of same-size writes
+while a source is open for copying, and rollback when a writer already holds
+a source file. Private-desktop Win32 tests cover folder import, sheet
+focus/draft preservation, mid-copy cancellation, and owner destruction.
+Interactive Windows folder picker UI dialogs and screen-reader checks were
+**NOT RUN**. See
+[import a folder on Windows](../files-services.md#import-a-folder-on-windows).
+
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
 clipboard text, clear the clipboard with empty text, or hand a validated
@@ -1285,6 +1380,21 @@ cleanup, and owner destruction. Chooser Copy could not be activated through
 the test controls. Recipient, live cancellation, and modal sheet checks for
 file sharing: NOT RUN.
 
+Win32 advertises `ocr/v1` with `recognize` when the Windows OCR engine can
+activate for an installed profile language without prompting. Recognition runs
+off the UI thread through `winhost` while the window stays responsive and shows
+a status-bar Cancel control (also triggered by Escape). Closing either
+window in a two-window app cancels recognition in that window before checking
+its draft. A primary close request checks the secondary window first.
+
+The private-desktop Win32 fixture verified unavailable-recognizer gating,
+controlled cancellation, late-result discard, focus and selection restoration,
+draft retention across window close, modal sheet cancellation, and shutdown
+revocation. The live Win32 Gallery fixture recognized `SAMPLE TEXT` from the
+bundled sample image. Manual interactive UI, other Windows versions and
+languages, and screen-reader checks for Win32 OCR: NOT RUN. See
+[local text recognition](../files-services.md#local-text-recognition-on-windows).
+
 Win32 apps can opt into a notification-area icon with `windows.App` or
 `--notification-area-icon`. The shell receives the app name for its tooltip
 and the window's icon. Open restores or activates the window or its active
@@ -1297,6 +1407,28 @@ the screen's current editor values. Modal ownership and pending commands
 block screen actions. Changed screens, changed menus, and re-registered
 icons invalidate older selections. Native Notes exposes **Save note** from
 its editor.
+
+Win32 and Windows GPU advertise `keep-awake/v1` (`set`) and `deviceinfo/v1`
+(`info`, `battery`, `locale`). Keep-awake calls `SetThreadExecutionState` on
+the owning UI thread with `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED`
+and releases with `ES_CONTINUOUS` on explicit release, screen departure, modal
+sheet coverage, split-view narrowing, minimizing or hiding the window, window
+close, or shutdown; in-place refreshes and losing focus without minimizing
+retain ownership, while restoring a minimized window requires a new request.
+Failed automatic releases retry on the window thread. On Win32, the primary
+window dispatches retries that outlive a closed secondary window and makes a
+final attempt to clear the shared request before its message loop ends.
+On Windows GPU, the final update retries a failed release once while the UI
+thread still accepts calls. If both attempts fail, `RunScreens` returns an error.
+Device-info snapshots read `RtlGetVersion`, non-placeholder SMBIOS make/model
+when present, `GetSystemPowerStatus` (reporting `levelKnown=false`, `level=0`,
+`state="unknown"` on no-battery desktops), `GetUserDefaultLocaleName`, and
+`GetDynamicTimeZoneInformation` with `icu.dll` IANA mapping and `GMT±HH:MM`
+fallback. Observation (`observe-battery`, `observe-locale`) and thermal reads
+are not advertised on Windows. Portable tests cover admission, validation,
+snapshot mapping, and keep-awake scoping; Windows tests exercise the real Win32
+APIs and Win32/GPU host wiring. Live display-timeout observation, laptop battery
+hardware checks, and accessibility checks are **NOT RUN**.
 
 Windows tests checked the shell data layout and add failure. A live shell
 probe found the icon after registration and after a synthetic
@@ -1664,7 +1796,7 @@ checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
 
 ### Sliders
 
-Win32 and Windows GPU advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+Win32, Windows GPU, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. Win32 uses a native
 trackbar with a UI Automation provider that reports the range in app units.
 Windows GPU uses its existing slider and exposes the same value and step
@@ -1675,12 +1807,51 @@ keyboard messages and used a UI Automation client to read the label, bounds,
 step, and value and to set the gain. The GPU fixture exercised keyboard input
 and the RangeValue provider without opening a window. Both restored a draft
 and saved the current value through the Gallery action. Shared tests checked
-validation and refusal of fallback support. The two Windows synthetic
-profiles opened the slider. Other profiles refused it. Headless WebView
-Gallery refused the page in both phone layouts. The in-process Gallery test
-also checked the legacy POST refusal.
+validation and refusal of fallback support. The Win32, Windows GPU, and WebView
+synthetic profiles open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
+
+### WebView form controls, progress, and rich text
+
+`render/webview` advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, `progress/v1`, and `rich-text/v1` in its `hello` handshake, with a
+single retry omitting those capabilities if an older Go runtime rejects them as
+invalid capabilities.
+
+- `number-field/v1` renders `<input type="text">` with `inputmode="decimal"`
+  (or `numeric` for a non-negative single-integer range), preserving partial
+  edits and trailing zeros across Go validation and drafts.
+- `secure-text-field/v1` renders `<input type="password" autocomplete="off"
+  spellcheck="false">` with an accessible Show/Hide toggle (`aria-pressed`,
+  `"Show <label>"` / `"Hide <label>"`), re-masks on `visibilitychange`,
+  `pagehide`, and navigation, excludes values from `sessionStorage` drafts,
+  checkpoints, non-action commands, and HTML validation responses, and clears
+  and re-masks when an action succeeds or its outcome cannot be confirmed.
+- `slider/v1` renders `<input type="range">` with `min`, `max`, `step`,
+  clamping and snapping, a live `<output>` readout, `aria-label` and
+  `aria-valuetext`, and disabled/busy gating during in-flight actions.
+- `progress/v1` renders a semantic `<progress>` bar (determinate with clamped
+  `value`/`max` and summary text, or indeterminate with `value` omitted per the
+  HTML specification). Action refreshes can add, update, or remove progress
+  above an open editor while preserving its buffer.
+- `rich-text/v1` renders coalesced literal text nodes and `<strong>` runs via
+  DOM APIs without `innerHTML`, skips malformed span entries, and preserves
+  existing DOM nodes and selection on unchanged refreshes. A full screen
+  snapshot clears omitted progress and replaces the page if its content kind
+  changes.
+- Collection refreshes update rows, hidden values, and action controls before
+  binding the new list instance. A late collection read that encounters an
+  editor leaves the destination editor's draft ownership intact.
+
+Node unit tests in `render/webview/form_controls_richtext.test.cjs`, Go
+HTTP/runtime Gallery integration tests in `render/webview/rendering_test.go`
+and `render/webview/webview_test.go`, headless Chromium refresh tests in
+`render/webview/refresh_browser_test.go`, draft ownership tests in `nativeui`,
+and synthetic profile alignment checks in `cmd/gofastr-native` cover these
+behaviors. Interactive browser,
+WebView2, WKWebView, Android WebView visual checks, and screen-reader checks
+are **NOT RUN**.
 
 ### List reordering
 
@@ -1716,6 +1887,28 @@ says "Live updates", or "Live updates stopped." with the reason after a
 failed watch; they start again when the list is next opened or read for a
 new query. The controller tests and the GPU window's tests cover this on
 the fixture's live list. NOT RUN in this window on Windows.
+
+### Foreground text-to-speech (Win32 and Windows GPU)
+
+Win32 and Windows GPU advertise `text-to-speech/v1` with the `speak` operation
+when a Windows SAPI5 voice is available; `speech-recognition/v1` remains
+unadvertised and refused. An explicit screen action starts synthesis off the UI
+thread through pure-Go SAPI5 COM (`ISpVoice`) with `SPF_IS_NOT_XML | SPF_ASYNC`.
+The worker matches optional BCP 47 `Language` tags against installed SAPI5
+voices and returns `unsupported` if no voice matches. Cancellation purges
+active playback with `SPF_PURGEBEFORESPEAK` on navigation, modal sheets,
+minimizing or hiding the window, window close, or shutdown. The next utterance
+waits for the previous worker to release its voice. Stale completions from
+inactive screens settle as `cancelled` without disturbing the current screen,
+draft, selection, or focus. See
+[Windows foreground speech](../speech.md#windows-win32-and-gpu).
+
+Portable tests verify request validation, flag sanitization, purge-on-cancel,
+voice language matching, runtime admission, controller foreground ownership,
+and GPU dispatch/teardown. Windows tests verify real SAPI5 COM probing across
+STA (`RPC_E_CHANGED_MODE`) and MTA (`S_FALSE`) apartments and controlled Win32
+dispatch, Escape cancellation, and close cancellation. Audible speaker playback
+and screen-reader coexistence checks are **NOT RUN**.
 
 ### Attachment cards and previews
 
@@ -2473,15 +2666,17 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   cancellation, failure and simulated job acceptance. The GPU Notes fixture
   checked the open preview, focus and draft. Native print dialog UI, live
   spooler submission, physical printing, and print accessibility: NOT RUN.
-- Windows GPU advertises `ocr/v1` with `recognize` after activating the
-  Windows OCR engine for a profile language. An explicit action supplies one
-  private PNG or JPEG. Worker cancellation and owner closure revoke the
-  image handoff. Go tests checked operation negotiation, byte and dimension
-  limits, continuation settlement, late results, draft retention and focus
-  restoration. The local recognizer on Windows 10 build 19045 with `en-US`
-  read `SAMPLE TEXT` from the Gallery image. The Windows GPU CLI built
-  Gallery. Manual OCR window, other Windows versions and languages, and
-  screen-reader testing: NOT RUN. See
+- Win32 and Windows GPU advertise `ocr/v1` with `recognize` after activating
+  the Windows OCR engine for a profile language without prompting. An explicit
+  action supplies one private PNG or JPEG and runs recognition off the UI
+  thread. Worker cancellation and owner closure revoke the image handoff. Go
+  tests checked operation negotiation, byte and dimension limits, continuation
+  settlement, late results, draft and selection retention, and focus
+  restoration across both renderers, including Win32 private-desktop controlled
+  and live Gallery fixtures. The local recognizer on Windows 10 build 19045
+  with `en-US` read `SAMPLE TEXT` from the Gallery image. Manual interactive
+  OCR window checks, other Windows versions and languages, and screen-reader
+  testing: NOT RUN. See
   [local text recognition](../files-services.md#local-text-recognition-on-windows).
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no
@@ -2501,10 +2696,16 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - The Windows GPU host opens Windows Open and Save As dialogs for small
   `files/v1` documents up to 1 MiB. Export leaves the note draft open.
   Windows GPU and native Android also advertise `files/v1` operation
-  `stream` for one file through the same picker lifecycle. Gallery exported
+  `stream` for one file through the same picker lifecycle, and Windows GPU
+  advertises `folder-import` for bounded folder selection via `IFileOpenDialog`
+  (`FOS_PICKFOLDERS`) with deterministic sorted snapshots and off-thread
+  chunked copies. The scan reads directory names in bounded batches. Copies
+  use Windows directory handles and verify the identities recorded by the scan.
+  Gallery exported
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
-  The macOS and Linux GPU hosts report file requests as unavailable.
+  Interactive Windows GPU folder picker dialogs and screen-reader checks were
+  NOT RUN. The macOS and Linux GPU hosts report file requests as unavailable.
 - The Windows GPU host advertises `files/v1` operation `drop`.
   `Screen.FileDropAction` names a declared non-commit action that returns
   `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
@@ -3119,7 +3320,8 @@ Native Android uses an installed
 [Custom Tabs provider](../android.md#in-app-browsing) and reports availability
 from package-manager queries. Starter offers **Open docs** in About and from
 the item editor. Android OAuth sign-in remains open in [#111](https://github.com/DonaldMurillo/gofastr-native/issues/111).
-Plain browsers and Android WebView advertise the browser service as unavailable.
+Trusted Android WebView hosts also use Custom Tabs when a provider is available.
+Plain browsers advertise the browser service as unavailable.
 
 On Android, executable Java tests with a fake package manager and activity cover
 provider discovery, URL rejection, unavailable providers, backgrounding,
@@ -3432,11 +3634,11 @@ exited before boot because it did not support the launcher's `-no-metrics`
 argument. Physical-device and accessibility acceptance are **NOT RUN**.
 
 [Speech services](../speech.md) provide foreground text-to-speech and
-single-utterance dictation through UIKit and native Android. UIKit requires both
-purpose strings for dictation and waits for authorization after an explicit
-action. Executable Swift checks cover the wire format, authorization, denial,
-cancellation and backgrounding with a mocked provider. iOS simulator and
-physical-device acceptance for snapshots and speech are **NOT RUN**.
+single-utterance dictation through native Android. The Go screen runtime
+refuses both speech operations for UIKit. Executable Swift checks cover the
+UIKit adapter's wire format, authorization, denial, cancellation and
+backgrounding with a mocked provider. iOS simulator and physical-device
+acceptance for snapshots and speech are **NOT RUN**.
 
 The [Notes integrations](../../examples/notes/docs/device-features.md) add reviewed shared
 imports, explicitly selected note widgets, and biometric-protected text notes.
@@ -3832,3 +4034,27 @@ the WebView services. Manifest and SDK compilation checks
 cover the Android WebView shell with generated Go bindings. Emulator acceptance,
 notification delivery, restart and tap behavior on Android, physical device
 and accessibility acceptance are **NOT RUN**.
+
+## Android WebView native services
+
+The trusted Android WebView bridge (`WebViewServices`) advertises per-operation
+support without prompting or reading device state during discovery for
+`network/v1` (`status` with `--network-status`), `deviceinfo/v1` (`info`,
+`battery`, `locale`, and API 29+ `thermal`), `contacts/v1` (`single-phone`),
+`notifications/v1` (`status`, `schedule`, `cancel`), `clipboard/v1` (`read`,
+`write`), `sharing/v1` (`text`), `open-url/v1` (`open`), `browser/v1` (`open`),
+and `app-settings/v1` (`open-app`). `iap/v1`, `ar/v1`, `speech-recognition/v1`,
+`bluetooth-le/v1`, `secure-storage/v1`, clipboard image operations, file
+sharing, and unknown operations remain explicitly refused. Every execution is
+bound to a Go-admitted `serviceId` and validated Go payload for the committed
+top-level trusted-origin document, enforces a single active privileged request
+with one-shot settlement, gates clipboard reads on the active focused foreground
+window, and cancels or disposes active work on navigation, origin change, pause,
+retirement, or teardown.
+
+Go bridge/protocol/HTTP tests, controlled JVM `WebViewServices` checks against
+the Android helper classes, Node WebView service tests, manifest query checks,
+and Android SDK `javac` compilation of the generated WebView host with generated
+Go bindings all pass. Android emulator WebView runtime runs, physical-device
+WebView tests, and TalkBack checks are **NOT RUN**. See
+[Android native snapshots](../webview-hosting.md#android-native-snapshots).
