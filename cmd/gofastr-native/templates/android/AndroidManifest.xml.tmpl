@@ -22,6 +22,8 @@
 {{if .MicrophoneUsage}}    <uses-permission android:name="android.permission.RECORD_AUDIO" />{{end}}
 {{if .BluetoothLE}}    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />{{end}}
+{{if .AndroidNFC}}    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />{{end}}
 {{if .ARCoreAAR}}    <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.ar" android:required="false" />{{end}}
 {{if .AndroidDeclaresCamera}}    <uses-feature android:name="android.hardware.camera" android:required="false" />
