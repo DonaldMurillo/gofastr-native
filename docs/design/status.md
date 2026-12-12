@@ -5450,9 +5450,11 @@ reuse the service runner. No Contacts authorization or `NSContactsUsageDescripti
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
 The Notes runtime appends selected names and phone numbers to the unsaved
-body. Go tests cover newer edits, repeat completion and draft recovery.
-A WebView test with an injected picker checked single and multiple selections
-and cancellation. Physical device checks for draft insertion are **NOT RUN**.
+body. Go tests cover completion retries, intentional deletion and draft
+recovery. Injected WebView picker tests checked single and multiple selections,
+cancellation and input during completion. With a saved 550,000-byte body,
+WebView closed the picker, reported the draft storage failure and kept the
+appended text editable. Physical device checks for draft insertion are **NOT RUN**.
 
 The native Android renderer supports names-only, single, and multiple picks
 through the Android 17 Contact Picker. The session can return any requested
