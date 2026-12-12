@@ -31,11 +31,20 @@ independent one-shot or periodic Go handlers. Declare their names with
 `--android-background-jobs`.
 
 - Native lists, search, collapsed filters, refresh, accumulated paging,
-  stable-ID selection, row action menus, declared swipe actions, and
+  stable-ID selection, row action menus, declared swipe actions, sectioned
+  lists (`sectioned-list/v1`), list reordering (`list-reorder/v1`), and
   [collection grids](#collection-grids) (`grid/v1`, `List.Grid`).
   Horizontal drags reveal action rails and follow the pointer. Full swipe runs
   only a declared non-destructive action; destructive actions require a button.
   One row stays open at a time, with the action menu available as a fallback.
+  Sectioned lists display declared headers in slice order, omit headers for
+  empty sections, mark headers as TalkBack accessibility headings on API 28+
+  (no-op on API 24–27), and keep row selection and focus by stable ID across
+  reorders and cross-section moves while pruning removed or disabled IDs.
+  Reorderable lists add accessible **Move up** and **Move down** row buttons
+  disabled at boundaries and adjacent disabled rows, gated while commands,
+  navigation, presentations, or device services are active, and restore focus
+  to the moved row ID after refresh.
 - [Sortable tables](#sortable-tables) (`table/v1`) render `nativeui.Screen.Table`
   with aligned columns inside a horizontal scroll container, sortable column
   headers, local text and signed 64-bit integer sorting, single-row selection,

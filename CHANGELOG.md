@@ -48,6 +48,16 @@ This repository holds two Go modules, tagged separately:
   Sliders move one bounded step per arrow key press. Screen progress displays
   a horizontal determinate indicator.
   See [form and status controls](docs/android.md#form-and-status-controls).
+- Native Android advertises `sectioned-list/v1` and `list-reorder/v1`.
+  Sectioned lists group rows under declared headers in order, omit empty
+  sections, mark headers as accessibility headings on API 28+ (with a safe
+  no-op on API 24–27), and preserve row selection and focus by stable ID while
+  pruning removed or disabled IDs. Reorderable lists expose accessible
+  **Move up** and **Move down** buttons with boundary and disabled-neighbor
+  disabling, busy/navigation/modal gating, and focus return on the moved row.
+  See [sectioned lists](docs/design/component-contracts.md#sectioned-lists),
+  [list reordering](docs/design/component-contracts.md#list-reordering), and
+  [native Android](docs/android.md#renderer-and-services).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
