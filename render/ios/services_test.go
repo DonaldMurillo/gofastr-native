@@ -111,7 +111,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted], numbers: numbers)`,
 			"serviceID: reply.serviceId", "observedServices.insert(serviceID).inserted", "reply.response?.service != nil", "response.service == nil",
 			`"live/v1": "available"`, "GofastrServiceRunner.nativeCapabilities()", "liveVisible", "screen.form == nil, let list = screen.list", "watchGeneration.accepts(token)",
-			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "selection.reconcile(list.rows)",
+			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "selection.reconcile(list.orderedRows)",
 			"restoreListScroll(anchor)", "private func cancelListRead()", "private func cancelWatch()", "operation.cancel()", "watchWorkers", `"native.list.retry"`, `"native.list.cancel"`,
 			"liveReadRecovery.recover(error.code)", "self.reloadList()", "liveReadRecovery.reset()",
 			`if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }`,
@@ -414,7 +414,7 @@ enum ServiceChecks {
         precondition(recovery.recover("stale"))
         let list = try decoder.decode(MobileList.self, from: Data(#"{"rows":[{"id":"kept","title":"Kept","destination":"/notes/kept"}],"selection":{"key":"selected","selected":["kept","deleted"],"maximum":10}}"#.utf8))
         var selection = MobileListSelectionState(list.selection)
-        selection.reconcile(list.rows)
+        selection.reconcile(list.orderedRows)
         precondition(selection.selected == ["kept"])
         let live = try decoder.decode(MobileScreen.self, from: Data(#"{"route":"/notes","title":"Notes","list":{"rows":[]},"live":{"version":"epoch:1"}}"#.utf8))
         precondition(live.live?.version == "epoch:1" && live.form == nil)

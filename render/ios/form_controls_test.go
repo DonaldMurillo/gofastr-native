@@ -245,10 +245,10 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
 			`next.downgrade(commandError: error.localizedDescription)`, `next.downgradeForErrorMessage(message)`,
 			`reply.acceptedCapabilities(negotiation)`, `routeCapabilities = capabilities`,
-			`routeCapabilities ?? advertisedCapabilities`,
+			`guard capabilities != nil || duringStartup`,
 			`MobileResponse.routeScreen(from: encoded, capabilities: capabilities)`,
-			`guard let target = host.routeScreen(route)`,
-			`if let target = route { _ = openLocalRoute(target) }`,
+			`guard let target = host.routeScreen(route, duringStartup: starting)`,
+			`if let route = pending?.routeIfSupported(by: host.routeCapabilities)`, `_ = openLocalRoute(route)`,
 			`var progress: MobileProgress?`,
 			`retainedScreens.forEach { $0.remaskSecureFields() }`,
 			`clearSecureFields()`, `remaskSecureFields()`, `clearAcceptedSecureFields(secureSnapshot)`,
@@ -854,8 +854,8 @@ enum FormSettlementChecks {
                 precondition(capabilities["drafts/v1"] == "available")
                 return #"{"version":1,"connection":"accepted","contract":{"capabilities":{"navigation/v1":"available","editor/v1":"available","drafts/v1":"unavailable"}}}"#
             }))
-        precondition(host.routeScreen("/progress") != nil)
-        precondition(host.routeScreen("/draft") != nil)
+        precondition(host.routeScreen("/progress", duringStartup: true) != nil)
+        precondition(host.routeScreen("/draft", duringStartup: true) != nil)
         var connected = false
         host.connect { result in
             if case .success(let reply) = result, reply.connection == "accepted" { connected = true }

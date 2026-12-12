@@ -36,12 +36,16 @@ import UniformTypeIdentifiers
         let request = try decoder.decode(MobileServiceRequest.self, from: Data(#"{"id":"scan","scan":{"title":"Scan","symbologies":["qr"]}}"#.utf8))
         try request.validate()
         precondition(request.scan?.selected == ["qr"])
+        func unexpectedCameraProbe() -> Bool {
+            preconditionFailure("Camera discovery must be skipped when live scanning is disabled or simulated")
+        }
         let configured = MobileScanRequest.operations(cameraPurpose: "Scan barcodes", cameraPresent: true)
-        let imageOnly = MobileScanRequest.operations(cameraPurpose: "  ", cameraPresent: true)
+        let imageOnly = MobileScanRequest.operations(cameraPurpose: "  ", cameraPresent: unexpectedCameraProbe())
         precondition(configured == [.live, .image])
         precondition(imageOnly == [.image])
         precondition(MobileScanRequest.operations(cameraPurpose: "Scan barcodes", cameraPresent: false) == [.image])
-        precondition(MobileScanRequest.operations(cameraPurpose: nil, cameraPresent: false, liveFixture: true) == configured)
+        precondition(MobileScanRequest.operations(cameraPurpose: nil, cameraPresent: unexpectedCameraProbe()) == [.image])
+        precondition(MobileScanRequest.operations(cameraPurpose: "Scan barcodes", cameraPresent: unexpectedCameraProbe(), liveFixture: true) == configured)
         precondition(request.scan?.selectedMode(in: configured) == .live)
         precondition(request.scan?.selectedMode(in: imageOnly) == .image)
         let live = MobileScanRequest(title: "Scan live", symbologies: nil, mode: .live)

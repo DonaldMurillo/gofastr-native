@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var number, secure, slider, progress, reorder, table, richText inspectScreen
+		var number, secure, slider, progress, sections, reorder, table, richText inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -779,13 +779,13 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 				slider = screen
 			case "/gallery/progress":
 				progress = screen
+			case "/lists/sections":
+				sections = screen
 			case "/lists/reorder":
 				reorder = screen
-			}
-			if screen.Pattern == "/gallery/table" {
+			case "/gallery/table":
 				table = screen
-			}
-			if screen.Pattern == "/gallery/rich-text" {
+			case "/gallery/rich-text":
 				richText = screen
 			}
 		}
@@ -805,17 +805,27 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
 			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
 		}
+		if result.Profile == "uikit" || result.Profile == "win32" || result.Profile == "windows-gpu" {
+			if sections.Status != "ok" || sections.Outline == nil {
+				t.Errorf("%s did not open the Gallery sectioned list: %+v", result.Profile, sections)
+			}
+			if reorder.Status != "ok" || reorder.Outline == nil {
+				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
+			}
+		} else {
+			if sections.Status != "refused" || sections.Capability != "sectioned-list/v1" {
+				t.Errorf("%s did not refuse the Gallery sectioned list: %+v", result.Profile, sections)
+			}
+			if reorder.Status != "refused" || reorder.Capability != "list-reorder/v1" {
+				t.Errorf("%s did not refuse the Gallery reorder list: %+v", result.Profile, reorder)
+			}
+		}
 		if result.Profile == "uikit" {
 			if table.Status != "ok" || table.Outline == nil {
 				t.Errorf("uikit did not open the Gallery table: %+v", table)
 			}
 			if richText.Status != "ok" || richText.Outline == nil || richText.Outline.Content != "rich-text" {
 				t.Errorf("uikit did not open the Gallery rich text screen: %+v", richText)
-			}
-		}
-		if result.Profile == "win32" || result.Profile == "windows-gpu" {
-			if reorder.Status != "ok" || reorder.Outline == nil {
-				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
 			}
 		}
 	}
