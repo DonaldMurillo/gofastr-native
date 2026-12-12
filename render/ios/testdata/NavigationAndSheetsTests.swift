@@ -304,6 +304,38 @@ final class NavigationAndSheetsTests: XCTestCase {
         controller.setNavigationInFlight(false)
     }
 
+    func testReusedRowRestoresDragHandleAfterRefreshInReorderMode() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let rows = (0..<90).map { #"{"id":"\#($0)","title":"Fruit \#($0)","destination":""}"# }.joined(separator: ",")
+        let (window, controller, table) = try await mountTitleOnlyRefresh(
+            #""list":{"refreshable":true,"reorderAction":"move","rows":[\#(rows)]}"#, holdRead: release)
+        defer { release.signal(); window.isHidden = true }
+        let first = IndexPath(row: 0, section: 0)
+        func dragHandleCount() throws -> Int {
+            let cell = try XCTUnwrap(table.cellForRow(at: first))
+            return descendants(cell).filter { String(describing: type(of: $0)).contains("ReorderControl") }.count
+        }
+
+        controller.setReorderMode(true, animated: false)
+        table.layoutIfNeeded()
+        XCTAssertTrue(table.isEditing)
+        XCTAssertEqual(try dragHandleCount(), 1)
+        try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+        for row in [70, 0] {
+            let index = IndexPath(row: row, section: 0)
+            table.scrollToRow(at: index, at: .top, animated: false)
+            table.layoutIfNeeded()
+            XCTAssertNotNil(table.cellForRow(at: index))
+        }
+        XCTAssertFalse(controller.tableView(table, canMoveRowAt: first))
+        release.signal()
+        try await waitUntil { controller.title == "Fresh fruit" }
+        window.layoutIfNeeded()
+        XCTAssertTrue(table.isEditing)
+        XCTAssertTrue(controller.tableView(table, canMoveRowAt: first))
+        XCTAssertEqual(try dragHandleCount(), 1)
+    }
+
     func testSelectDuringFastRefreshLeavesNoStaleCancel() async throws {
         let reads = DispatchSemaphore(value: 1)
         let (window, controller, table) = try await mountTitleOnlyRefresh(#"""
