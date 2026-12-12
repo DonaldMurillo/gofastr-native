@@ -1,16 +1,62 @@
 package nativeui
 
+import "time"
+
+// Retired exports have a separate bound from live screens and connections.
+const maxRevokedExports = 128
+
 // revokedExport retains only the IDs and status required for a terminal
 // UIKit export result after the screen and its transfer are revoked.
 type revokedExport struct {
-	fileID  string
-	result  exportResult
-	settled bool
+	connection string
+	fileID     string
+	result     exportResult
+	created    time.Time
+	settled    bool
 }
 
 type exportResult struct {
 	requestID string
 	status    EffectStatus
+}
+
+func (runtime *Runtime) retainRevokedExport(session *runtimeSession, pending *runtimeFiles) {
+	runtime.revokedExportsMu.Lock()
+	defer runtime.revokedExportsMu.Unlock()
+	if len(runtime.revokedExports) >= maxRevokedExports {
+		var oldestID string
+		var oldestTime time.Time
+		for id, export := range runtime.revokedExports {
+			if oldestID == "" || export.created.Before(oldestTime) {
+				oldestID, oldestTime = id, export.created
+			}
+		}
+		delete(runtime.revokedExports, oldestID)
+	}
+	runtime.revokedExports[session.instance] = &revokedExport{
+		connection: session.connection, fileID: pending.id, result: pending.exportResult, created: runtime.options.Now(),
+	}
+}
+
+func (runtime *Runtime) settleRevokedExport(command Command, reply Reply, expiredMessage string) Reply {
+	runtime.revokedExportsMu.Lock()
+	defer runtime.revokedExportsMu.Unlock()
+	if export := runtime.revokedExports[command.Instance]; export != nil && export.connection == command.Connection {
+		return export.settle(command, reply)
+	}
+	reply.Error = commandFailure("expired", expiredMessage)
+	return reply
+}
+
+// reapRevokedExports runs with the connection registry locked.
+func (runtime *Runtime) reapRevokedExports() {
+	runtime.revokedExportsMu.Lock()
+	defer runtime.revokedExportsMu.Unlock()
+	for id, export := range runtime.revokedExports {
+		if _, connected := runtime.connections[export.connection]; export.settled || !connected {
+			delete(runtime.revokedExports, id)
+		}
+	}
 }
 
 func (export *revokedExport) settle(command Command, reply Reply) Reply {
@@ -84,8 +130,7 @@ func (runtime *Runtime) scrubProtected(session *runtimeSession) {
 	// bridge check before revocation may already be publishing the file.
 	if session.privacyRevoked && session.contract.Renderer == "uikit" && pending != nil &&
 		pending.definition.StreamExport != nil && pending.transfer.ExportReady() {
-		session.revokedExport = &revokedExport{fileID: pending.id, result: pending.exportResult}
-		session.used = runtime.options.Now()
+		runtime.retainRevokedExport(session, pending)
 	}
 	runtime.releaseService(session)
 	runtime.releaseDraft(session)

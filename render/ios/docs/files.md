@@ -96,9 +96,11 @@ including if the scene suspends while the provider is finishing the move.
 Locking the exporting screen immediately dismisses its picker and revokes its
 editor and file ticket. If the source reached clean EOF, Go retains a bounded
 status-only settlement for that export so UIKit can report the move outcome
-using the original instance and file IDs. The retired screen sends no editor
-values and applies no continuation, announcement, or focus change. Cancelling
-the folder picker leaves the source unopened.
+using the original instance and file IDs. Retained outcomes do not take up live
+screen slots. A new Files task uses its own worker while the retired provider
+finishes. The retired screen sends no editor values and applies no continuation,
+announcement, or focus change. Cancelling the folder picker leaves the source
+unopened.
 
 ## Bounded inline handoff
 

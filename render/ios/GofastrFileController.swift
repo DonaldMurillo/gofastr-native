@@ -16,7 +16,8 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     private var state = MobileFileTaskState()
 
     init(_ model: MobileFiles, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
-         queue: DispatchQueue, fileStreams: GofastrIOSFileStreams? = nil,
+         queue: DispatchQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated),
+         fileStreams: GofastrIOSFileStreams? = nil,
          scratchDirectory: String = FileManager.default.temporaryDirectory.path,
          respond: @escaping (MobileFileResult) -> Void) {
         self.model = model

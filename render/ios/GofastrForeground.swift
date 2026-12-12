@@ -10,7 +10,7 @@ final class MobileForegroundCoordinator {
     private var active: MobileForegroundTask?
     private weak var owner: UIViewController?
     private var focus: MobileForegroundFocus?
-    private let fileQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated)
+    private let fileExtensionQueue = DispatchQueue(label: "gofastr.native.file-extensions", qos: .userInitiated)
 
     var isActive: Bool { active != nil }
 
@@ -81,13 +81,13 @@ final class MobileForegroundCoordinator {
               respond: @escaping (MobileFileResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         if let operation = model.operation {
-            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileQueue, respond: respond) else {
+            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileExtensionQueue, respond: respond) else {
                 respond(MobileFileResult(status: .unsupported))
                 return true
             }
             return present(adapter, from: source, focus: focus)
         }
-        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus, queue: fileQueue,
+        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus,
                                       fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(), respond: respond), from: source, focus: focus)
     }
 

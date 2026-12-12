@@ -150,7 +150,7 @@ func TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks(t *testing.T) {
 		{name: "published", announcement: "File saved", status: EffectCompleted, read: true},
 		{name: "move failed", announcement: "File access failed", status: EffectFailed, read: true},
 		{name: "resume existing connection", announcement: "File saved", status: EffectCompleted, read: true, resumeLate: true},
-		{name: "open first after resuming", announcement: "File saved", status: EffectCompleted, read: true, openAfterIdle: true},
+		{name: "open lock screen at session limit after resuming", announcement: "File saved", status: EffectCompleted, read: true, openAfterIdle: true},
 		{name: "submitted before lock", announcement: "File saved", status: EffectCompleted, read: true, submitFirst: true},
 		{name: "never read", status: EffectCompleted},
 	} {
@@ -194,6 +194,17 @@ func TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks(t *testing.T) {
 			}
 			if scenario.openAfterIdle {
 				advancePastIdle()
+				f.runtime.options.MaxSessions = 1
+				locked := f.send(Command{Kind: "open", Connection: f.connection, Route: "/locked"})
+				if locked.Error != nil || locked.Screen == nil || locked.Screen.Route != "/locked" {
+					t.Fatalf("detached export blocked the lock screen: %+v", locked)
+				}
+				if _, exists := f.runtime.sessions[f.instance]; exists {
+					t.Fatal("the revoked screen still occupies a live session")
+				}
+				if reply := f.send(Command{Kind: "close", Connection: f.connection, Instance: locked.Instance}); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
 			}
 			// Opening another screen reaps closed instances. Its foreground
 			// task must get a fresh ticket even while the old provider settles.
