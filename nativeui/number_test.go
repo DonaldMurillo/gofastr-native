@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -262,5 +264,125 @@ func TestUIKitNumberPreviewSettlesWithRawDraft(t *testing.T) {
 	send(command)
 	if reopened := send(open).Editor; reopened == nil || !reopened.Restored || reopened.Values["offset"] != "1,5" {
 		t.Fatalf("reopening did not restore entered text: %+v", reopened)
+	}
+}
+
+func TestUIKitForegroundReplayPreservesRawNumericDraft(t *testing.T) {
+	const task = "task"
+	for _, scenario := range []struct {
+		kind    string
+		effect  nativeui.Result
+		outcome func(nativeui.Reply, *nativeui.Command)
+	}{
+		{
+			kind: "respond",
+			effect: nativeui.Result{Presentation: &nativeui.Presentation{ID: task, Kind: nativeui.PresentationAlert,
+				Title: "Continue", Choices: []nativeui.PresentationChoice{{ID: "ok", Label: "OK"}}}},
+			outcome: func(reply nativeui.Reply, command *nativeui.Command) {
+				command.PresentationID, command.Choice = reply.PresentationID, "ok"
+			},
+		},
+		{
+			kind:   "file-result",
+			effect: nativeui.Result{Files: &nativeui.FileRequest{ID: task, Pick: &files.Pick{Title: "Pick", MaxBytes: 64}}},
+			outcome: func(reply nativeui.Reply, command *nativeui.Command) {
+				command.FileID = reply.FileID
+				command.FileResult = &nativeui.FileResult{Status: nativeui.EffectCompleted,
+					File: &files.Document{Name: "notes.txt", MediaType: "text/plain", Data: []byte("notes")}}
+			},
+		},
+		{
+			kind:   "service-result",
+			effect: nativeui.Result{Service: &nativeui.ServiceRequest{ID: task, Clipboard: &sharing.Clipboard{Text: "Copy"}}},
+			outcome: func(reply nativeui.Reply, command *nativeui.Command) {
+				command.ServiceID = reply.ServiceID
+				command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+			},
+		},
+	} {
+		t.Run(scenario.kind, func(t *testing.T) {
+			var calls int
+			continued := func(request nativeui.Request) (nativeui.Result, error) {
+				calls++
+				if got := request.Values["offset"]; got != "1.5" {
+					t.Errorf("continuation received %q, want normalized input", got)
+				}
+				return nativeui.Result{Announcement: "Finished"}, nil
+			}
+			app, err := nativeui.New("/amount", nativeui.Route{Path: "/amount",
+				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					screen := numberForm()
+					screen.Actions = []nativeui.Action{{ID: task, Label: "Start"}}
+					return screen, nil
+				},
+				Actions: map[string]nativeui.Handle{task: func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return scenario.effect, nil
+				}},
+				Presentations: map[string]nativeui.Respond{task: func(_ context.Context, request nativeui.Request, _ nativeui.PresentationResult) (nativeui.Result, error) {
+					return continued(request)
+				}},
+				Files: map[string]nativeui.FileRespond{task: func(_ context.Context, request nativeui.Request, _ nativeui.FileResult) (nativeui.Result, error) {
+					return continued(request)
+				}},
+				Services: map[string]nativeui.ServiceRespond{task: func(_ context.Context, request nativeui.Request, _ nativeui.ServiceResult) (nativeui.Result, error) {
+					return continued(request)
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := behavior.NewFileDraftStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(command nativeui.Command) nativeui.Reply {
+				t.Helper()
+				command.Version = nativeui.ProtocolVersion
+				reply := runtime.Handle(t.Context(), command)
+				if reply.Error != nil {
+					t.Fatalf("%s: %v", command.Kind, reply.Error)
+				}
+				return reply
+			}
+			hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "uikit",
+				Capabilities: map[nativeui.Capability]nativeui.Support{
+					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+					nativeui.CapabilityDrafts: nativeui.SupportAvailable, nativeui.CapabilityNumberField: nativeui.SupportAvailable,
+					nativeui.CapabilityPresentation: nativeui.SupportAvailable, nativeui.CapabilityFiles: nativeui.SupportAvailable,
+					nativeui.CapabilityClipboard: nativeui.SupportAvailable,
+				}}})
+			open := nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/amount"}
+			opened := send(open)
+			command := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance,
+				RequestID: "start", Action: task, Revision: 1, Values: map[string]string{"offset": "1.5", "scale": "0"},
+				DraftNumbers: map[string]string{"offset": "1,5"}}
+			send(command)
+			command.Kind = "complete"
+			shown := send(command)
+			command.Kind, command.RequestID = scenario.kind, "outcome"
+			scenario.outcome(shown, &command)
+			send(command)
+			if replay := send(command); replay.Response == nil || replay.Response.Announcement != "Finished" || calls != 1 {
+				t.Fatalf("exact replay did not return the cached result: %+v, calls = %d", replay, calls)
+			}
+			changed := command
+			changed.Version, changed.DraftNumbers = nativeui.ProtocolVersion, nil
+			if reply := runtime.Handle(t.Context(), changed); reply.Error == nil || reply.Error.Code != "conflict" {
+				t.Errorf("replay with different entered text did not conflict: %+v", reply)
+			}
+			command.Kind, command.Values, command.DraftNumbers = "complete", nil, nil
+			if reply := send(command); reply.Editor == nil || reply.Editor.Values["offset"] != "1,5" || calls != 1 {
+				t.Fatalf("a replay changed the active draft: %+v, calls = %d", reply, calls)
+			}
+			command.Kind = "close"
+			send(command)
+			if restored := send(open).Editor; restored == nil || !restored.Restored || restored.Values["offset"] != "1,5" {
+				t.Fatalf("a replay changed the stored draft: %+v", restored)
+			}
+		})
 	}
 }

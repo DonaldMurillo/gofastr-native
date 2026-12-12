@@ -80,7 +80,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 	}
 	fingerprint := "respond:" + command.PresentationID + ":" + command.Choice
 	if previous := session.actions[command.RequestID]; previous != nil {
-		if previous.action != fingerprint || !maps.Equal(previous.values, command.Values) || !slices.Equal(previous.selected, command.Selected) {
+		if !previous.matchesContinuation(command, fingerprint) || !slices.Equal(previous.selected, command.Selected) {
 			reply.Error = commandFailure("conflict", "A response identity cannot be reused for different input.")
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This presentation response is already running.")
@@ -115,7 +115,8 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 		return reply
 	}
 	response := PresentationResult{Choice: outcome.Choice, Selected: outcome.Selected, Cancelled: outcome.Cancelled}
-	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), sourceAction: pending.action, inputValues: maps.Clone(values), selected: slices.Clone(command.Selected), effectIDs: make(map[string]string), resolves: pending.id}
+	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
+		sourceAction: pending.action, inputValues: maps.Clone(values), selected: slices.Clone(command.Selected), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
 	definition, routeName := pending.definition, session.screen.Route
 	screen := runtime.actionScreen(session)

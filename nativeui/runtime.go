@@ -121,6 +121,7 @@ type runtimeAction struct {
 	dropRevision   *uint64
 	values         map[string]string
 	actionValues   [sha256.Size]byte
+	draftNumbers   map[string]string
 	sourceAction   string
 	inputValues    map[string]string
 	submitted      *behavior.Submission
@@ -135,6 +136,11 @@ type runtimeAction struct {
 	selected       []string
 	fileID         string
 	serviceID      string
+}
+
+func (record *runtimeAction) matchesContinuation(command Command, fingerprint string) bool {
+	return record.action == fingerprint && maps.Equal(record.values, command.Values) &&
+		maps.Equal(record.draftNumbers, command.DraftNumbers)
 }
 
 // NewRuntime creates a bounded coordinator for one application's local renderers.
@@ -374,7 +380,14 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	if command.Kind == "watch" {
 		return runtime.watch(ctx, session, command, reply)
 	}
-	runtime.cancelWatch(session)
+	replay := false
+	switch command.Kind {
+	case "respond", "file-result", "service-result":
+		replay = session.actions[command.RequestID] != nil
+	}
+	if !replay {
+		runtime.cancelWatch(session)
+	}
 	if command.Kind != "action" {
 		command.Values = maps.Clone(command.Values)
 		omitSecureValues(session.screen, command.Values)
@@ -396,8 +409,12 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 	}
-	session.revision = command.Revision
-	if session.editor != nil && command.Kind != "action" {
+	// The continuation checks its input identity before returning the cached
+	// result. A replay must leave the live editor and its revision alone.
+	if !replay {
+		session.revision = command.Revision
+	}
+	if !replay && session.editor != nil && command.Kind != "action" {
 		if command.Kind == "complete" {
 			record := session.actions[command.RequestID]
 			// An admitted save matches the normalized snapshot it submitted.
