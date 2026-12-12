@@ -17,6 +17,14 @@ This repository holds two Go modules, tagged separately:
   (`open`) over GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback,
   on both the main window and modal sheets. See
   [desktop renderers](docs/design/desktop-renderers.md#linux-gtk-4).
+- The Linux renderer (`render/linux`) supports bounded and streamed file Open
+  and Save (`files/v1`, operation `stream`) on GTK 4.12 or later via `purego`
+  without cgo. It uses the portal-capable `GtkFileDialog` and falls back to
+  `GtkFileChooserNative` when the `GtkFileDialog` symbols are missing. The
+  active window or modal sheet owns the dialogs. The renderer refuses symlinks
+  and non-regular files, writes exports atomically, cancels when the owner
+  closes, and supports legacy `hello` negotiation. See
+  [typed file services](docs/files-services.md#stream-a-file).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

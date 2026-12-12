@@ -336,10 +336,11 @@ dynamically and is not redistributed.
 | Sheets and presentations | A modal `GtkWindow` with the dialog role and its own header bar for a sheet; a modal window with the alert-dialog role, check or radio buttons and a row of buttons for a presentation |
 | `Form` fields | `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkDropDown`, a calendar popover for dates, an hour and minute popover for times |
 | Desktop services | `clipboard/v1` write over `GdkClipboard` and read on Wayland, plus `open-url/v1` open through GTK 4 `GtkUriLauncher` or `xdg-open` |
+| File actions | Portal-capable `GtkFileDialog`, with `GtkFileChooserNative` when `GtkFileDialog` symbols are missing, plus a modal cancellable copy dialog attached to the owning window or sheet |
 
-The renderer uses `purego` without cgo: it opens `libgtk-4.so.1` with
-`dlopen` at startup and binds the functions it calls. Signal handlers
-are `purego` callbacks, made once for each kind of handler because
+The renderer requires GTK 4.12 or later. It uses `purego` without cgo to open
+`libgtk-4.so.1` with `dlopen` at startup and bind the functions it calls. Signal
+handlers are `purego` callbacks, made once for each kind of handler because
 `purego` can make only a fixed number. `GtkStackSidebar` rather than
 `GtkStackSwitcher` holds the tabs: a switcher would take the header bar's
 title and fits only a few short labels.
@@ -372,8 +373,16 @@ on both the main window and modal sheets:
 `build` makes the executable from a generated main package placed
 through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any
 operating system; GOARCH comes from the environment. `hello` names the
-renderer `gtk`. Packaging (a `.desktop` file, AppImage, Flatpak) comes
-later.
+renderer `gtk` and advertises `files/v1` with the `stream` operation when
+a GTK file chooser binding is available (downgrading cleanly without
+`operations` if an older Go runtime rejects them). Open (`Pick`,
+`StreamPick`) and Save (`Export`, `StreamExport`) dialogs attach to the
+active window or modal sheet, keep OS paths out of command JSON and
+errors, refuse symlinks and non-regular files, write exports atomically
+through a sibling temporary file, and cancel in-flight transfers when the
+owner closes, the sheet dismisses, or the person cancels the copy dialog.
+See [typed file services](../files-services.md#stream-a-file). Packaging
+(a `.desktop` file, AppImage, Flatpak) comes later.
 
 ## Linux: the GPU window
 
