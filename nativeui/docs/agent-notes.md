@@ -12,7 +12,7 @@
 ## 2026-12-11 — Protected UIKit export settlement
 - Scope: UIKit streamed export, privacy lock.
 - Trigger: The provider could publish after the exporter locked and lose its terminal result.
-- Approach: Arbitrate cancellation at the move boundary. Revoke the Go bridge before checking clean EOF and retain only the opaque IDs and status needed for settlement. Order status-only commands after the Go lock so an old editor revision cannot reject them.
-- Evidence: `TestStreamedFilePickerLifecycle/locked-export` holds callback delivery until after publication. `TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks` exercises late terminal status and foreground slot reuse.
-- Next time: Exercise lock on the exporting owner with the result on both sides of the lock.
+- Approach: Arbitrate cancellation at the move boundary. Revoke the Go bridge before checking clean EOF and retain only the opaque IDs and status needed for settlement under a cap independent of screen slots. Reclaim settled receipts first at capacity. Give each Files picker its own serial worker. Order status-only commands after the Go lock so an old editor revision cannot reject them.
+- Evidence: `TestStreamedFilePickerLifecycle/blocked-export` holds the move until the next import completes. `TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks` opens the lock screen at `MaxSessions=1`. `TestRevokedExportReserveReclaimsSettledReceiptFirst` exercises admission at receipt capacity.
+- Next time: Exercise a second picker while publication is blocked, and open the lock screen at the live limit before settling the export.
 - Status: active.

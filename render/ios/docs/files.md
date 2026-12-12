@@ -96,9 +96,11 @@ including if the scene suspends while the provider is finishing the move.
 Locking the exporting screen immediately dismisses its picker and revokes its
 editor and file ticket. If the source reached clean EOF, Go retains a bounded
 status-only settlement for that export so UIKit can report the move outcome
-using the original instance and file IDs. Retained outcomes do not take up live
-screen slots. A new Files task uses its own worker while the retired provider
-finishes. The retired screen sends no editor values and applies no continuation,
+using the original instance and file IDs. The runtime reserves up to 128
+receipts separately from live screens. At capacity it reclaims a settled
+receipt first. If every receipt is pending, it replaces the oldest one.
+A new Files task uses its own worker while the retired provider finishes.
+The retired screen sends no editor values and applies no continuation,
 announcement, or focus change. Cancelling the folder picker leaves the source
 unopened.
 
@@ -127,10 +129,14 @@ the renderer package executes actual Swift DTO, bounded I/O, filename, export,
 permission mapping, and duplicate-callback state regressions on macOS.
 Picker delegate checks exercise suspension after a successful submission,
 owner loss before selection, export cancellation without a source read, and
-locking the exporting owner after publication and before callback delivery.
+locking the exporting owner during a blocked move and after publication but
+before callback delivery. The blocked-move check selects a file in a new
+picker and requires the import to finish before releasing the export.
 Go checks cover revocation before result admission, status-only settlement
-after privacy lock, and reuse of the window's foreground slot. Source contract checks guard shared foreground ownership, one-write/read-only-settle
-ordering, optional DTOs, and the existing system-alert delegate fix.
+after privacy lock, lock screen admission at `MaxSessions=1`, and receipt
+eviction at capacity. Source contract checks guard shared foreground
+ownership, one-write/read-only-settle ordering, optional DTOs, and the
+existing system-alert delegate fix.
 
 On November 5, 2026, a fresh bound simulator build displayed the synthetic private
 `files-qa.txt` card and opened its native detail/text preview via accessibility. The fixture
