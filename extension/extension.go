@@ -56,7 +56,7 @@ const (
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,79}/v[1-9][0-9]{0,2}$`)
 var factoryPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,99}$`)
 var bindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}(/[a-z][a-z0-9_]{0,39}){0,3}$`)
-var permissionPattern = regexp.MustCompile(`^android\.permission\.[A-Z][A-Z_]{0,63}$`)
+var permissionPattern = regexp.MustCompile(`^android\.permission\.(?:health\.)?[A-Z][A-Z_]{0,63}$`)
 
 // foregroundServiceTypes are the manifest types a library may declare.
 var foregroundServiceTypes = map[string]bool{"camera": true, "location": true, "microphone": true, "dataSync": true, "mediaPlayback": true, "connectedDevice": true}

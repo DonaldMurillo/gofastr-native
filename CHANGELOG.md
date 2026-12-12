@@ -18,6 +18,14 @@ This repository holds two Go modules, tagged separately:
   `CameraControlState.java`, API 24+ with `CONTROL_ZOOM_RATIO` on API 30+ and
   `SCALER_CROP_REGION` fallback on API 24–29). See
   [camera controls](docs/camera-controls.md).
+- Added the compiled `extension/health` service extension (`gofastr.health/v1`,
+  adapter API 2) with per-type authorization (`status`, `authorize`), bounded
+  time-window queries (`read`, up to 31 days and 64 records), and validated
+  record writes (`write`) for `steps`, `heart-rate`, `weight`, and `sleep`,
+  backed by a zero-dependency Android 14+ Health Connect adapter
+  (`GofastrHealth.java` and `HealthConnectPolicy.java`). Android extension
+  manifests now also validate `android.permission.health.*` permissions. See
+  [health data service extension](docs/health.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
