@@ -110,8 +110,12 @@ func Static(manifest extension.Manifest, assets fs.ReadFileFS) []Problem {
 		qualified := extension.JavaClass(manifest.Android.Factory)
 		pkg, class := qualified[:strings.LastIndex(qualified, ".")], qualified[strings.LastIndex(qualified, ".")+1:]
 		iface := javaInterfaces[kind]
+		ifacePattern := iface
+		if kind == extension.ServiceKind {
+			ifacePattern = `(?:Scoped|Action)?` + iface
+		}
 		packageLine := regexp.MustCompile(`(?m)^\s*package\s+` + regexp.QuoteMeta(pkg) + `\s*;`)
-		declaration := regexp.MustCompile(`\bpublic\s+(final\s+)?class\s+` + regexp.QuoteMeta(class) + `\b[^{]*\bimplements\b[^{]*\b(Extensions\.)?` + iface + `\b`)
+		declaration := regexp.MustCompile(`\bpublic\s+(final\s+)?class\s+` + regexp.QuoteMeta(class) + `\b[^{]*\bimplements\b[^{]*\b(Extensions\.)?` + ifacePattern + `\b`)
 		found := false
 		for _, source := range manifest.Android.Sources {
 			content, err := assets.ReadFile(source)

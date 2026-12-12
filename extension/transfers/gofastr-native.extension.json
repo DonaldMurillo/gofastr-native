@@ -1,0 +1,14 @@
+{
+  "name": "gofastr.transfers/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.transfers/v1"],
+  "android": {
+    "factory": "GofastrTransfers",
+    "sources": ["GofastrTransfers.java", "TransferPolicy.java"],
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.ACCESS_NETWORK_STATE"
+    ]
+  }
+}

@@ -105,9 +105,11 @@ type app struct {
 	PlayBilling         playBillingConfig
 	ARCoreAAR           string
 	AndroidMapConfig    string
+	HealthRationale     string
 	AndroidDocumentScan bool
 	OAuthRedirect       androidOAuthRedirect
 	androidMapConfig    string
+	healthRationaleJava []byte
 	ARCoreComponents    string
 	AppGroup            string
 	// BackgroundRefresh registers a BGAppRefreshTask on iOS, or a JobScheduler
