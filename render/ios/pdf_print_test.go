@@ -80,8 +80,8 @@ func TestPDFPreviewAndPrintUIKitSimulatorCompiles(t *testing.T) {
 import UIKit
 
 func verifyPDFPreviewAndPrintTypes() {
-    let preview = MobilePDFPreviewView()
-    preview.stop()
+    let preview = MobilePDFPreviewControl()
+    preview.suspend()
     let presenter = UIKitPrintPresenter(anchorView: preview)
     let controller = MobilePrintController(presenter: presenter, isForegroundActive: { true })
     controller.cancel()
@@ -101,8 +101,12 @@ func TestPDFPreviewAndPrintSourceWiring(t *testing.T) {
 			`if capabilities["print/v1"] == "available" { operations["print/v1"] = ["pdf"] }`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
 			`if !preservePermissionPrompts { host.foreground.suspendPrint() }`,
-			`MobilePDFPreviewView(preview)`,
-			`pdfPreview?.stop()`,
+			`makeWindow(MobileNativeWindow(windowScene: scene))`,
+			`let pdf = MobilePDFPreviewControl()`,
+			`self.updateFilePreview(model.filePreview)`,
+			`self.pdfPreview?.resume()`,
+			`host.command(["kind": "render-media", "instance": origin])`,
+			`let available = host.routeCapabilities`,
 			`host.foreground.cancelPrint(for: self)`,
 		},
 		"GofastrServiceRunner.swift": {
@@ -153,7 +157,7 @@ func TestPDFPreviewAndPrintSourceWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireTokens(t, string(mediaSource), "GofastrMedia.swift is missing PDF preview wiring",
-		`MobilePDFPreviewView()`, `pdfPreview.update(preview)`, `pdfPreview.stop()`)
+		`MobilePDFPreviewControl()`, `pdfPreview.update(media.preview)`, `pdfPreview.update(nil)`)
 	for _, forbidden := range []string{"import PDFKit", "PDFView"} {
 		if strings.Contains(string(mediaSource), forbidden) {
 			t.Errorf("GofastrMedia.swift must not mount interactive %s", forbidden)

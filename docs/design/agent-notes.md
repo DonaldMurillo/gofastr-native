@@ -1,5 +1,13 @@
 # Implementation notes
 
+## 2026-12-11 - UIKit PDF preview ownership
+- Scope: UIKit PDF attachment controls, foreground reads, and route admission.
+- Trigger: a CoreGraphics draw can outlive a closed preview, and an unscoped render can drop negotiated attachment payloads.
+- Approach: keep the viewer and its serial worker on the window. Refresh with `render-media` on the existing screen instance and compare the refreshed PDF before resuming.
+- Evidence: [mounted UIKit PDF checks](../../render/ios/docs/files.md#pdf-previews-and-system-printing) exercise window ownership, a retained controller, and local links after downgrade.
+- Next time: mount lifecycle tests in an application with a window scene so UIKit and the notification APIs have an application bundle.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

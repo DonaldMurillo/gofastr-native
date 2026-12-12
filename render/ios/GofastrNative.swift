@@ -175,6 +175,7 @@ final class MobileHost {
         return workers
     }()
     private var connection = ""
+    private var acceptedCapabilities: Set<String>?
     private var appEvents = false
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
@@ -251,13 +252,8 @@ final class MobileHost {
         return operation
     }
 
-    func connect(completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.connect(completion: completion) }
-            return
-        }
-        if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
-        let capabilities = [
+    private var advertisedCapabilities: [String: String] {
+        [
             "navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
@@ -266,13 +262,22 @@ final class MobileHost {
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
-        let accept: (Result<MobileReply, Error>) -> Void = { result in
-            if case .success(let reply) = result {
-                self.connection = reply.connection ?? ""
-                self.appEvents = reply.appEvents == true
-            }
-            completion(result)
+    }
+
+    var routeCapabilities: Set<String> {
+        if let acceptedCapabilities { return acceptedCapabilities }
+        // Cold links can queue before hello. Only admit requirements that survive negotiation.
+        return Set(advertisedCapabilities.filter { $0.value == "available" }.keys)
+            .subtracting(MobileHelloNegotiation.legacyCapabilities)
+    }
+
+    func connect(completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.connect(completion: completion) }
+            return
         }
+        if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
+        let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
@@ -283,11 +288,9 @@ final class MobileHost {
         if capabilities["print/v1"] == "available" { operations["print/v1"] = ["pdf"] }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
-        let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "uikit", "capabilities": capabilities]
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
-        let advertised = hello.merging(["operations": operations]) { _, details in details }
-        command(["kind": "hello", "hello": advertised]) { result in
-            self.finishHello(negotiation, result: result, completion: accept)
+        command(["kind": "hello", "hello": negotiation.payload]) { result in
+            self.finishHello(negotiation, result: result, completion: completion)
         }
     }
 
@@ -303,6 +306,11 @@ final class MobileHost {
                 self.finishHello(next, result: retry, completion: completion)
             }
         default:
+            if case .success(let reply) = result, reply.error == nil, let acceptedConnection = reply.connection, !acceptedConnection.isEmpty {
+                connection = acceptedConnection
+                appEvents = reply.appEvents == true
+                acceptedCapabilities = Set(negotiation.capabilities.filter { $0.value == "available" }.keys)
+            }
             completion(result)
         }
     }
@@ -368,13 +376,13 @@ public final class GofastrNativeRenderer {
             window.makeKeyAndVisible()
             return window
         }
-        return makeWindow(UIWindow(windowScene: scene))
+        return makeWindow(MobileNativeWindow(windowScene: scene))
     }
 
     /// Creates a window for an app without the scene lifecycle. iOS stops
     /// such an app at launch when it is built with the iOS 27 SDK.
     public func makeWindow() -> UIWindow {
-        makeWindow(UIWindow(frame: UIScreen.main.bounds))
+        makeWindow(MobileNativeWindow(frame: UIScreen.main.bounds))
     }
 
     private func makeWindow(_ window: UIWindow) -> UIWindow {
@@ -465,13 +473,9 @@ public final class GofastrNativeRenderer {
                       !screen.navigationBlocked, screen.presentedViewController == nil else { return false }
             } else { return false }
         }
-        let extensionCapabilities = MobileFileExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-            + MobileComponentExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
-            + MobileServiceExtensions.capabilities().filter { $0.value == "available" }.map(\.key)
+        let available = host.routeCapabilities
         let target = host.queue.sync { () -> MobileScreen? in
             guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
-            let services = GofastrServiceRunner.nativeCapabilities().filter { $0.value == "available" }.map(\.key)
-            let available = Set(["navigation/v1", "editor/v1", "drafts/v1", "share/v1", "haptics/v1", "sheets/v1", "announcement/v1", "presentation/v1", "files/v1", "pdf-preview/v1", "live/v1", "privacy/v1"] + services + extensionCapabilities)
             return MobileResponse.routeScreen(from: encoded, available: available)
         }
         guard let target else { return false }
@@ -701,7 +705,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var contentScroll: UIScrollView?
     private var imageGallery: MobileImageGallery?
     private var attachmentList: MobileAttachmentList?
-    private var pdfPreview: MobilePDFPreviewView?
+    private var filePreviewHeader: UIStackView?
+    private var filePreviewText: UIStackView?
+    private var pdfPreview: MobilePDFPreviewControl?
+    private var mediaRefreshGeneration = MobileReadGeneration()
     private var componentViews: MobileComponentViews?
     private var fieldErrors: [String: UILabel] = [:]
     private var detailsGroup: MobileDisclosureGroup?
@@ -766,10 +773,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         liveReadRecovery.reset()
-        componentViews?.activate(screen.components ?? [])
-        pdfPreview?.resumeIfNeeded()
-        if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
-        else if appeared { refreshImages() }
+        if host.active {
+            componentViews?.activate(screen.components ?? [])
+            if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+            else if appeared { refreshImages() }
+        }
         skipRefreshOnAppear = false
         appeared = true
         updateBack()
@@ -794,7 +802,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         liveVisible = false
         cancelWatch()
         attachmentList?.stop()
-        pdfPreview?.stop()
+        mediaRefreshGeneration.cancel()
+        pdfPreview?.suspend()
         componentViews?.dispose()
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
             host.foreground.cancelPrint(for: self)
@@ -1413,7 +1422,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func closeSession() {
         guard !privacyRevoked else { return }
-        pdfPreview?.stop()
+        mediaRefreshGeneration.cancel()
+        pdfPreview?.update(nil)
         host.foreground.cancelPrint(for: self)
         componentViews?.dispose()
         guard !hasUncertainEditor, !busy else { return }
@@ -1448,6 +1458,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.list = nil
         screen.text = "Protected content locked."
         screen.filePreview = nil
+        pdfPreview?.update(nil)
         screen.images = nil
         screen.attachments = nil
         screen.components = nil
@@ -1461,7 +1472,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard isViewLoaded else { return }
         cancelWatch()
         attachmentList?.stop()
-        pdfPreview?.stop()
+        mediaRefreshGeneration.cancel()
+        pdfPreview?.suspend()
         if preservePermissionPrompts { componentViews?.suspendForPermissionPrompts() }
         else { componentViews?.dispose() }
         pendingSearch?.cancel()
@@ -1477,7 +1489,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.activate(screen.components ?? [])
         liveReadRecovery.reset()
         if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
-        else { startWatch() }
+        else {
+            refreshImages()
+            startWatch()
+        }
     }
 
     func checkpointForBackground(completion: @escaping (Bool) -> Void) {
@@ -1701,25 +1716,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func buildFilePreview(_ preview: MobileFilePreview) {
         let stack = contentStack()
-        stack.addArrangedSubview(MobileFilePreviewHeader(preview))
+        let header = UIStackView()
+        stack.addArrangedSubview(header)
+        filePreviewHeader = header
         addImages(to: stack)
-        if preview.pdf != nil {
-            let pdf = MobilePDFPreviewView(preview)
-            stack.addArrangedSubview(pdf)
-            pdfPreview = pdf
-        }
-        if let text = preview.text, !text.isEmpty {
-            let divider = UIView()
-            divider.backgroundColor = .separator
-            divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-            stack.addArrangedSubview(divider)
-            let heading = MobileAppearance.label(preview.previewTitle ?? "Text preview", style: .footnote, color: .secondaryLabel)
-            heading.accessibilityTraits.insert(.header)
-            stack.addArrangedSubview(heading)
-            let body = MobileAppearance.label(text, style: .body)
-            body.accessibilityIdentifier = "native.file.preview"
-            stack.addArrangedSubview(body)
-        }
+        let pdf = MobilePDFPreviewControl()
+        stack.addArrangedSubview(pdf)
+        pdfPreview = pdf
+        let text = UIStackView()
+        stack.addArrangedSubview(text)
+        filePreviewText = text
+        updateFilePreview(preview)
         configureStatus()
         stack.addArrangedSubview(status)
     }
@@ -1792,24 +1799,48 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews = components
     }
 
+    private func updateFilePreview(_ preview: MobileFilePreview?) {
+        filePreviewHeader?.replaceArrangedSubviews(preview.map { [MobileFilePreviewHeader($0)] } ?? [])
+        filePreviewHeader?.isHidden = preview == nil
+        pdfPreview?.update(preview)
+        let text = preview.flatMap { $0.text?.isEmpty == false ? MobileFilePreviewText($0) : nil }
+        filePreviewText?.replaceArrangedSubviews(text.map { [$0] } ?? [])
+        filePreviewText?.isHidden = text == nil
+    }
+
     private func refreshImages() {
-        guard imageGallery != nil else { return }
-        let current = revision
-        host.render(screen.route, values: values) { [weak self] result in
-            guard let self, current == self.revision else { return }
-            switch result {
-            case .success(let response):
-                guard let model = response.screen else { return }
-                self.screen.images = model.images
-                self.imageGallery?.update(model.images ?? [])
-                self.screen.attachments = model.attachments
-                self.attachmentList?.update(model.attachments ?? [])
-                self.screen.components = model.components
-                self.componentViews?.reconcile(model.components ?? [])
-                self.sizeListHeader()
-            case .failure:
+        guard host.active, imageGallery != nil else { return }
+        let ticket = mediaRefreshGeneration.begin()
+        let origin = instance
+        let route = screen.route
+        pdfPreview?.suspend()
+        let receive: (MobileScreen?) -> Void = { [weak self] model in
+            guard let self, self.mediaRefreshGeneration.accepts(ticket), self.instance == origin,
+                  self.screen.route == route else { return }
+            guard let model, model.route == route else {
+                self.pdfPreview?.update(nil)
+                self.pdfPreview?.resume()
                 self.status.text = "Attachments could not be refreshed. Your text is still here."
+                return
             }
+            self.screen.images = model.images
+            self.imageGallery?.update(model.images ?? [])
+            self.screen.attachments = model.attachments
+            self.attachmentList?.update(model.attachments ?? [])
+            self.screen.components = model.components
+            self.componentViews?.reconcile(model.components ?? [])
+            self.screen.filePreview = model.filePreview
+            self.updateFilePreview(model.filePreview)
+            self.pdfPreview?.resume()
+            self.sizeListHeader()
+        }
+        if let origin {
+            host.command(["kind": "render-media", "instance": origin]) { result in
+                guard case .success(let reply) = result, reply.error == nil else { receive(nil); return }
+                receive(reply.screen)
+            }
+        } else {
+            host.render(route, values: values) { receive((try? $0.get())?.screen) }
         }
     }
 

@@ -243,22 +243,26 @@ the `pdf` operation (`nativeui.PrintPDFOperation`) when
 `UIPrintInteractionController.isPrintingAvailable` is true (or `unavailable`
 otherwise). During `hello`, UIKit strips `pdf-preview/v1`, `print/v1`,
 `lifecycle/v1`, or `operations` if connected to an older Go runtime that does
-not recognize them.
+not recognize them. Local link preflight uses the capabilities accepted by
+that connection. Before negotiation completes, cold links can require only
+capabilities that survive the fallback.
 
-For `FilePreview.PDF` (both direct `Screen.FilePreview` and `gofastr.media/v1`
-detail screens such as Notes), UIKit validates `application/pdf`, a plain leaf
-filename, matching attachment metadata and byte count, the 1 MiB ceiling, and
-the `%PDF-` signature. In-memory bytes are parsed via `CoreGraphics`
-(`CGDataProvider` + `CGPDFDocument`) on a dedicated serial background worker
-with a 10-second per-page deadline. UIKit never mounts an interactive
-`PDFView` (no JavaScript, annotations, or link activation). Encrypted or
-password-protected PDFs (`isEncrypted`), corrupt inputs, zero-page documents,
-documents exceeding 1,000 pages, and pages exceeding 16,384 points on either
-edge are refused with an accessible unavailable notice while keeping file
-actions available. Valid pages rasterize one at a time onto an opaque white
-background capped at 2,048 pixels per edge, with **Previous page** / **Next
-page** controls, `Page N of M` status, and immediate cancellation when the view
-detaches or the screen closes.
+Direct `Screen.FilePreview` attachments and `gofastr.media/v1` attachments
+such as those in Notes show a **Preview PDF** button. Opening the preview
+uses the window's one viewer and serial worker. UIKit validates
+`application/pdf`, a plain leaf filename, matching metadata and byte count,
+the 1 MiB ceiling, and the `%PDF-` signature before opening the in-memory
+document through CoreGraphics. Each page has a 10-second deadline and renders
+onto an opaque white background capped at 2,048 pixels per edge. Encrypted,
+corrupt, empty, over-1,000-page, and over-16,384-point-page PDFs show an
+accessible unavailable notice. **Previous page** and **Next page** update
+the `Page N of M` status.
+
+Closing, switching, or suspending the preview clears its bitmap and cancels
+delivery of pending results. A draw already running releases the worker when
+it returns. A retained direct attachment refreshes its snapshot before
+resuming. It keeps its page for the same document, starts at page one for
+changed bytes, and closes if the attachment disappears.
 
 For `PrintRequest` (`print/v1`, operation `pdf`), UIKit accepts an explicit
 non-committing foreground screen action while the owning view controller is

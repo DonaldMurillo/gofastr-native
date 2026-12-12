@@ -95,17 +95,20 @@ that runtime assertion remains guarded in the presentation adapter.
 
 ## PDF previews and system printing
 
-`GofastrPDFPreview.swift` implements `pdf-preview/v1` for both direct
-`Screen.FilePreview` views and `gofastr.media/v1` (`GofastrMedia.swift`).
-It validates `FilePreview.PDF` against attachment metadata (`application/pdf`,
-plain leaf filename, matching size, `<= 1 MiB`, `%PDF-`), parses in-memory
-bytes via `CoreGraphics` (`CGDataProvider` + `CGPDFDocument`) on a dedicated
-serial worker with a 10-second per-page timeout, and rasterizes one page at a
-time onto an opaque white background capped at 2,048 pixels per edge. It never
-mounts `PDFKit` or `PDFView`. Encrypted (`isEncrypted`), corrupt, zero-page,
-`> 1,000`-page, and `> 16,384`-point-page inputs display an accessible
-unavailable notice. Detaching from the window, disappearing, or closing the
-screen cancels pending renders and releases page bitmaps.
+`GofastrPDFPreview.swift` implements **Preview PDF** for both direct
+`Screen.FilePreview` and `gofastr.media/v1`. Mounting and updating a
+closed control leave it idle. The window owns the only viewer and its serial
+worker. Switching controls or suspending the viewer clears the page bitmap
+and fences stale callbacks. An active CoreGraphics draw holds the worker
+until it returns, including after cancellation or timeout.
+
+On back navigation or foreground resume, negotiated screens refresh media
+with `render-media` on their current instance. This read retains the
+renderer contract used to create PDF payloads and keeps the editor mounted.
+A direct viewer resumes its previous page only when the refreshed attachment
+ID, PDF metadata, and bytes still match. Changed documents start at page one
+and missing attachments close the viewer. Disposed media components close
+their viewer.
 
 `GofastrPrint.swift` implements `print/v1` (`pdf` operation) through
 `GofastrServiceRunner` and the shared `MobileForegroundCoordinator` slot. It
@@ -117,11 +120,17 @@ through the injectable `MobilePrintPresenter` seam, sanitizes the job name to
 task and single settlement, and cancels/dismisses cleanly on owning screen
 departure, sheet close, or app backgrounding. `MobileHelloNegotiation` strips
 `pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations` cleanly when
-connecting to older Go runtimes.
+connecting to older Go runtimes. Route preflight uses the successful
+`hello` capability set. Before `hello` succeeds, cold link preflight only
+admits requirements that survive downgrade.
 
-`render/ios/pdf_print_test.go` exercises real CoreGraphics multi-page parsing,
-pixel verification, 2,048 px cap, >16,384 pt / >1,000-page / encrypted /
-corrupt / oversized refusal, worker cancellation and timeout, print presenter
-policy and lifecycle checks, legacy `hello` downgrade, and optimized iOS
-Simulator SDK UIKit compilation. Interactive iOS Simulator UI runs, physical
-iOS device AirPrint / printing runs, and VoiceOver checks are **NOT RUN**.
+The macOS Swift fixtures cover CoreGraphics rendering and bounds, worker
+cancellation and timeout, and controlled print results. Run the mounted UIKit
+regressions on a selected simulator using
+`GOWORK=off GOFASTR_PDF_UIKIT_DEVICE=<simulator-id> go test ./render/ios -run '^TestPDFPreviewUIKitMounted$' -count=1`.
+They check direct and media preview activation, window ownership, refresh and
+page retention on a mounted controller, and local route rejection after a
+downgrade. The test app provides a window scene and application bundle for the
+renderer and notification APIs. Interactive iOS Simulator PDF preview and
+system print sheet, physical iOS device PDF preview and AirPrint, and
+VoiceOver checks are **NOT RUN**.
