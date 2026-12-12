@@ -80,7 +80,21 @@ private struct TransferRequest: Codable {
     let maxBytes: Int?
     let expectedSha256: String?
     var headers: [String: String]?
-    let allowMetered: Bool?
+    let allowMetered: Bool
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        operation = try fields.decode(String.self, forKey: .operation)
+        transferId = try fields.decodeIfPresent(String.self, forKey: .transferId)
+        direction = try fields.decodeIfPresent(String.self, forKey: .direction)
+        url = try fields.decodeIfPresent(String.self, forKey: .url)
+        localPath = try fields.decodeIfPresent(String.self, forKey: .localPath)
+        maxBytes = try fields.decodeIfPresent(Int.self, forKey: .maxBytes)
+        expectedSha256 = try fields.decodeIfPresent(String.self, forKey: .expectedSha256)
+        headers = try fields.decodeIfPresent([String: String].self, forKey: .headers)
+        // Only an omitted flag defaults to false. An explicit null is invalid.
+        allowMetered = fields.contains(.allowMetered) ? try fields.decode(Bool.self, forKey: .allowMetered) : false
+    }
 
     private static let forbidden: Set<String> = [
         "host", "content-length", "transfer-encoding", "connection", "cookie", "range", "if-range",
@@ -91,7 +105,7 @@ private struct TransferRequest: Codable {
         let id = transferId ?? ""
         if operation != "enqueue" {
             guard direction == nil, url == nil, localPath == nil, maxBytes == nil,
-                  expectedSha256 == nil, headers == nil, allowMetered == nil,
+                  expectedSha256 == nil, headers == nil, !allowMetered,
                   id.isEmpty ? ["status", "cleanup"].contains(operation) :
                     (["status", "pause", "resume", "cancel"].contains(operation) && matches(id, "xfer-[0-9a-f]{32}"))
             else { throw TransferFailure.invalid }
@@ -119,6 +133,8 @@ private struct TransferRequest: Codable {
 
 private enum TransferState: String, Codable {
     case queued, running, paused, completed, cancelled, failed
+    // Private to the manifest. The serial queue resolves this before serving status.
+    case committing
     var active: Bool { self == .queued || self == .running || self == .paused }
 }
 
@@ -182,12 +198,15 @@ private struct Checkpoint: Codable {
         try request.validate()
         guard request.operation == "enqueue", matches(id, "xfer-[0-9a-f]{32}"),
               info.direction == request.direction, info.localPath == request.localPath,
-              info.allowMetered == (request.allowMetered ?? false),
+              info.allowMetered == request.allowMetered,
               (0...limit).contains(info.bytesTransferred), (0...limit).contains(info.totalBytes),
               info.totalBytes == 0 || info.bytesTransferred <= info.totalBytes,
               info.sha256.map({ matches($0, "[0-9a-f]{64}") }) ?? true,
-              info.error == nil || info.error == "Transfer failed.",
               info.resumable == info.state.active else { throw TransferFailure.invalid }
+        if info.state == .committing || info.state == .completed {
+            guard info.state != .committing || download, info.bytesTransferred == info.totalBytes,
+                  let sha = info.sha256, request.expectedSha256 ?? sha == sha else { throw TransferFailure.invalid }
+        }
         if let validator {
             guard validETag(validator) || httpDate(validator) != nil,
                   matches(validatorResource ?? "", "[0-9a-f]{64}") else { throw TransferFailure.invalid }
@@ -294,8 +313,10 @@ private struct TransferStorage {
               let records = manifest["records"] as? [Any] else { return [] }
         return records.prefix(8).compactMap {
             guard let object = $0 as? [String: Any], let bytes = try? JSONSerialization.data(withJSONObject: object),
-                  let record = try? JSONDecoder().decode(Checkpoint.self, from: bytes),
+                  var record = try? JSONDecoder().decode(Checkpoint.self, from: bytes),
                   (try? record.validate()) != nil else { return nil }
+            // Derive the public error and terminal fields from the validated state.
+            record.transition(record.info.state)
             return record.persisted
         }
     }
@@ -487,7 +508,14 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
         storage = try TransferStorage(base: base)
         super.init()
         for var record in try storage.load() where records[record.id] == nil {
-            if record.info.state.active {
+            if record.info.state == .committing {
+                do {
+                    try recoverPromotion(record)
+                    record.transition(.completed)
+                } catch {
+                    record.transition(.failed)
+                }
+            } else if record.info.state.active {
                 do {
                     guard !record.requiresCredentials, !conflicts(record) else { throw TransferFailure.invalid }
                     try reconcile(&record)
@@ -507,6 +535,14 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
             $0.info.state.active && ($0.download || record.download) &&
                 $0.info.localPath.caseInsensitiveCompare(record.info.localPath) == .orderedSame
         }
+    }
+
+    private func recoverPromotion(_ record: Checkpoint) throws {
+        let staged = try storage.exists(storage.staging, record.part)
+        let file = try staged ? storage.regular(storage.staging, record.part) : storage.source(record.info.localPath)
+        guard try digest(file, size: record.info.bytesTransferred, limit: record.limit) == record.info.sha256
+        else { throw TransferFailure.checksum }
+        if staged { try storage.promote(record, verified: file) }
     }
 
     private func reconcile(_ record: inout Checkpoint) throws {
@@ -550,7 +586,7 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
                 throw TransferFailure.invalid
             }
             let newID = "xfer-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-            let info = TransferSnapshot(id: newID, direction: direction, localPath: path, allowMetered: request.allowMetered ?? false)
+            let info = TransferSnapshot(id: newID, direction: direction, localPath: path, allowMetered: request.allowMetered)
             var record = Checkpoint(request: request, info: info)
             guard !conflicts(record) else { throw TransferFailure.invalid }
             try reconcile(&record)
@@ -750,9 +786,12 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
                 let file = try storage.regular(storage.staging, record.part)
                 let sha = try digest(file, size: count, limit: record.limit)
                 guard record.request.expectedSha256 ?? sha == sha else { throw TransferFailure.checksum }
-                try storage.promote(record, verified: file)
                 record.info.sha256 = sha
                 record.info.totalBytes = count
+                record.transition(.committing)
+                records[record.id] = record
+                try save()
+                try storage.promote(record, verified: file)
             } else {
                 guard task.countOfBytesSent == record.info.totalBytes, let sha = run.uploadDigest else {
                     try stop(record, .paused)
@@ -761,9 +800,12 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
                 record.info.bytesTransferred = record.info.totalBytes
                 record.info.sha256 = sha
             }
-            try stop(record, .completed)
         } catch {
             try? stop(record, .failed)
+            return
         }
+        // The rename has committed. If the final save fails, the verified
+        // checkpoint still identifies the destination on the next launch.
+        try? stop(record, .completed)
     }
 }

@@ -3,6 +3,8 @@ import Foundation
 // Intercept every request. A short first response leaves a checkpoint for a
 // second manager to resume without using a live server.
 private final class TransferProtocol: URLProtocol {
+    static let finishDownload = DispatchSemaphore(value: 0)
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -36,6 +38,9 @@ private final class TransferProtocol: URLProtocol {
         let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
         client!.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client!.urlProtocol(self, didLoad: Data(body.utf8))
+        if url.path == "/checkpoint" {
+            precondition(Self.finishDownload.wait(timeout: .now() + 10) == .success)
+        }
         client!.urlProtocolDidFinishLoading(self)
     }
 }
@@ -61,7 +66,7 @@ private final class Checks {
         }
     }
 
-    func call(_ request: Object) throws -> Object {
+    func reply(_ request: Object) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: request)
         let operation = BlockOperation {
             self.answer = Result { try self.manager.perform(String(decoding: data, as: UTF8.self)) }
@@ -71,7 +76,11 @@ private final class Checks {
         for forbidden in [base.path, "https:", "secret", "Authorization", "X-Client", "headers"] {
             precondition(!reply.contains(forbidden))
         }
-        let result = try JSONSerialization.jsonObject(with: Data(reply.utf8)) as! Object
+        return reply
+    }
+
+    func call(_ request: Object) throws -> Object {
+        let result = try JSONSerialization.jsonObject(with: Data(reply(request).utf8)) as! Object
         return result["transfer"] as? Object ?? result
     }
 
@@ -79,10 +88,12 @@ private final class Checks {
         if (try? call(request)) != nil { fatalError("Invalid request accepted") }
     }
 
-    func wait(_ id: String, _ state: String) throws -> Object {
+    func wait(_ id: String, _ state: String, bytes: Int? = nil) throws -> Object {
         for _ in 0..<500 {
             let info = try call(["operation": "status", "transferId": id])
-            if info["state"] as? String == state { return info }
+            if info["state"] as? String == state, bytes == nil || info["bytesTransferred"] as? Int == bytes {
+                return info
+            }
             Thread.sleep(forTimeInterval: 0.01)
         }
         fatalError("Transfer did not reach \(state)")
@@ -93,11 +104,94 @@ private final class Checks {
          "direction": "download", "localPath": name, "maxBytes": 6]
     }
 
+    func checkPromotion(_ root: URL) throws {
+        let files = FileManager.default
+        let target = root.appendingPathComponent("files/checkpoint")
+        let temporary = root.appendingPathComponent("checkpoints.tmp")
+        let manifest = root.appendingPathComponent("checkpoints.json")
+        let old = Data("old".utf8)
+        let new = Data("abc".utf8)
+        try old.write(to: target)
+        let id = try call(request("checkpoint", "checkpoint"))["id"] as! String
+        // Block manifest replacement after the data callback has saved its progress.
+        _ = try wait(id, "running", bytes: 3)
+        try files.createDirectory(at: temporary, withIntermediateDirectories: false)
+        TransferProtocol.finishDownload.signal()
+        _ = try wait(id, "failed")
+        try files.removeItem(at: temporary)
+        let unchanged = try Data(contentsOf: target)
+        precondition(unchanged == old)
+        try restart()
+        _ = try call(["operation": "cleanup"])
+
+        // Replay the verified manifest on either side of the atomic rename.
+        let completedID = try call(request("digest", "checkpoint"))["id"] as! String
+        let completed = try wait(completedID, "completed")
+        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        precondition(completed["sha256"] as? String == sha)
+        var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as! Object
+        var records = saved["records"] as! [Object]
+        var info = records[0]["info"] as! Object
+        info["state"] = "committing"
+        records[0]["info"] = info
+        saved["records"] = records
+        let pending = try JSONSerialization.data(withJSONObject: saved)
+        let part = root.appendingPathComponent("staging/" + completedID + ".part")
+        for staged in [false, true] {
+            if staged {
+                try old.write(to: target)
+                try new.write(to: part)
+            }
+            try pending.write(to: manifest)
+            try restart()
+            let recovered = try wait(completedID, "completed")
+            precondition(recovered["bytesTransferred"] as? Int == 3 && recovered["totalBytes"] as? Int == 3)
+            precondition(recovered["sha256"] as? String == sha && recovered["error"] == nil)
+            let contents = try Data(contentsOf: target)
+            precondition(contents == new && !files.fileExists(atPath: part.path))
+        }
+        try old.write(to: target)
+        try pending.write(to: manifest)
+        try restart()
+        _ = try wait(completedID, "failed")
+    }
+
+    func checkRestoredStatus(_ root: URL) throws {
+        let manifest = root.appendingPathComponent("checkpoints.json")
+        var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as! Object
+        var records = saved["records"] as! [Object]
+        var cancelled = records[0]["info"] as! Object
+        precondition(cancelled["state"] as? String == "cancelled")
+        cancelled["error"] = "Transfer failed."
+        records[0]["info"] = cancelled
+        var failed = records[1]["info"] as! Object
+        failed["state"] = "failed"
+        records[1]["info"] = failed
+        var incomplete = records[2]["info"] as! Object
+        incomplete["state"] = "completed"
+        records[2]["info"] = incomplete
+        saved["records"] = records
+        try JSONSerialization.data(withJSONObject: saved).write(to: manifest)
+        try restart()
+        let raw = try reply(["operation": "status", "allowMetered": false])
+        let status = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! Object
+        let list = status["transfers"] as! [Object]
+        precondition(list.count == 7)
+        precondition(list.filter { $0["state"] as? String == "cancelled" && $0["error"] == nil }.count == 6)
+        precondition(list.contains { $0["state"] as? String == "failed" && $0["error"] as? String == "Transfer failed." })
+        try Data(raw.utf8).write(to: base.appendingPathComponent("status.json"))
+    }
+
     func run() throws {
         let root = base.appendingPathComponent("gofastr-transfers")
         let files = root.appendingPathComponent("files")
         let staging = root.appendingPathComponent("staging")
         let manager = FileManager.default
+        for flag: Any in [true, "false", 0, NSNull()] {
+            reject(["operation": "status", "allowMetered": flag])
+        }
+        try checkPromotion(root)
+        _ = try call(["operation": "cleanup", "allowMetered": false])
         let valid = request("resume", "reports/item")
         for path in ["../escape", "/absolute", "a//b", "a/../b", "a\0b", "a\nb", "a\\b", "a:b", "a/ b",
                      String(repeating: "é", count: 129)] {
@@ -127,7 +221,7 @@ private final class Checks {
         try Data().write(to: orphan)
         try restart()
         precondition(!manager.fileExists(atPath: orphan.path))
-        _ = try call(["operation": "resume", "transferId": id])
+        _ = try call(["operation": "resume", "transferId": id, "allowMetered": false])
         let completed = try wait(id, "completed")
         precondition(completed["sha256"] as? String == "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721")
         let saved = try Data(contentsOf: files.appendingPathComponent("reports/item"))
@@ -145,7 +239,7 @@ private final class Checks {
         let retry = try call(upload)["id"] as! String
         let reset = try wait(retry, "paused")
         precondition(reset["bytesTransferred"] as? Int == 0)
-        _ = try call(["operation": "cancel", "transferId": retry])
+        _ = try call(["operation": "cancel", "transferId": retry, "allowMetered": false])
 
         var mismatch = request("digest", "reports/item")
         mismatch["expectedSha256"] = String(repeating: "0", count: 64)
@@ -159,7 +253,7 @@ private final class Checks {
         var auth = request("hold", "private")
         auth["headers"] = ["Authorization": "Bearer hidden", "Proxy-Authorization": "hidden", "X-Client": "test"]
         let held = try call(auth)["id"] as! String
-        _ = try call(["operation": "pause", "transferId": held])
+        _ = try call(["operation": "pause", "transferId": held, "allowMetered": false])
         let json = try String(contentsOf: root.appendingPathComponent("checkpoints.json"), encoding: .utf8)
         precondition(!json.contains("hidden") && json.contains("X-Client"))
         try restart()
@@ -174,6 +268,7 @@ private final class Checks {
         reject(request("hold", "ninth"))
         let list = try call(["operation": "status"])["transfers"] as! [Object]
         precondition(list.count == 8 && list.allSatisfy { $0["state"] as? String == "cancelled" })
+        try checkRestoredStatus(root)
     }
 }
 
