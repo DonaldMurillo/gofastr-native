@@ -73,7 +73,7 @@ func TestGTKFileDrop(t *testing.T) {
 	}
 	w.files = newFileManager(w.newGTKFileHost())
 	w.controller = nativeframe.NewController(rendererFor(true), f.App, newFileSurface(gtkCollectionSurface{w, t}, w.files), func(work func() func()) { work()() })
-	current = w
+	w.register(t)
 	var refs []unsafe.Pointer
 	defer func() {
 		w.closing = true
@@ -82,7 +82,7 @@ func TestGTKFileDrop(t *testing.T) {
 		w.teardownPane(w.main)
 		gtkWindowDestroy(w.win)
 		gObjectUnref(w.main.box)
-		current = nil
+		delete(windows, w.id)
 		gApplicationRun(w.gapp, 0, 0)
 		for _, ref := range refs {
 			if target := weakGet(ref); target != 0 {

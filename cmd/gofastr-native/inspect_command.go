@@ -195,7 +195,7 @@ func inspectProfiles() []inspectProfile {
 		}
 		if renderer == "gtk" {
 			// This synthetic profile represents GTK on Wayland.
-			setSupport(caps, "available", "clipboard", "open-url", "files")
+			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
 			setSupport(caps, "available", "number-field", "progress", "slider", "secure-text-field")
 			setSupport(caps, "available", "rich-text", "grid", "table")
 			setSupport(caps, "available", "sectioned-list", "list-reorder")

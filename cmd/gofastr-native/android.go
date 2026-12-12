@@ -2,10 +2,12 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"debug/elf"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"io/fs"
 	"os"
@@ -18,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 // The Android build never touches Gradle or Android Studio. It drives the
@@ -417,50 +421,109 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 	if err != nil {
 		return &deviceLookupError{err}
 	}
-	out := r.out
-	marker := &markerWriter{w: out, needles: androidInstallFailures}
-	r.out = marker
-	err = r.run("install the app", sdk.adb, "-s", serial, "install", "-r", "--no-incremental", apk)
-	r.out = out
-	if err != nil {
-		if hint := androidInstallHint(marker.found, a.ID, serial, sdk.adb); hint != "" {
-			return fmt.Errorf("%w\n    %s", err, hint)
-		}
+	if _, err := installAndroidAPK(r, sdk, serial, a.ID, apk); err != nil {
 		return err
 	}
-	if err := r.run("launch the app", sdk.adb, "-s", serial, "shell", "am", "start", "-W", "-n", a.ID+"/.MainActivity"); err != nil {
+	if err := launchAndroid(r, sdk, serial, a.ID); err != nil {
 		return err
 	}
 	if opts.screenshot != "" {
-		r.sleep(opts.wait, "for the first page")
-		png, err := r.outputBytes("take a screenshot", nil, sdk.adb, "-s", serial, "exec-out", "screencap", "-p")
-		if err != nil {
-			return err
-		}
-		if err := r.do("write "+opts.screenshot, func() error { return writeOwnerOnly(opts.screenshot, png) }); err != nil {
+		if err := screenshotAndroid(r, sdk, serial, opts.screenshot, opts.wait); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintf(r.out, "\nRunning on %s.\n  Logs:     %s -s %s logcat -s gofastr-native GoLog chromium\n", serial, sdk.adb, serial)
-	if opts.phone {
+	androidRunning(r, sdk, serial, a, opts.phone)
+	return nil
+}
+
+// Return the package manager's failure codes so dev can distinguish a
+// rejected update from a lost connection with an unknown install outcome.
+func installAndroidAPK(r *runner, sdk androidSDK, serial, id, apk string) (map[string]bool, error) {
+	out := r.out
+	marker := &markerWriter{w: out, needles: slices.Concat(androidInstallFailures, []string{"INSTALL_FAILED", "INSTALL_PARSE_FAILED"})}
+	r.out = marker
+	err := r.run("install the app", sdk.adb, "-s", serial, "install", "-r", "--no-incremental", apk)
+	r.out = out
+	if err != nil {
+		if hint := androidInstallHint(marker.found, id, serial, sdk.adb); hint != "" {
+			err = fmt.Errorf("%w\n    %s", err, hint)
+		}
+	}
+	return marker.found, err
+}
+
+func launchAndroid(r *runner, sdk androidSDK, serial, id string) error {
+	return r.run("launch the app", sdk.adb, "-s", serial, "shell", "am", "start", "-W", "-n", id+"/.MainActivity")
+}
+
+func screenshotAndroid(r *runner, sdk androidSDK, serial, path string, wait time.Duration) error {
+	r.sleep(wait, "for the first page")
+	data, err := r.outputBytes("take a screenshot", nil, sdk.adb, "-s", serial, "exec-out", "screencap", "-p")
+	if err != nil {
+		return err
+	}
+	return r.do("write "+path, func() error {
+		src := bytes.NewReader(data)
+		if _, err := png.Decode(src); err != nil {
+			return fmt.Errorf("invalid PNG screenshot from %s: %w", serial, err)
+		}
+		if src.Len() != 0 {
+			return fmt.Errorf("invalid PNG screenshot from %s: trailing data", serial)
+		}
+		f, err := os.CreateTemp(filepath.Dir(path), ".screenshot-*.tmp")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		return os.Rename(f.Name(), path)
+	})
+}
+
+func androidLogArgs(serial string, options ...string) []string {
+	args := append([]string{"-s", serial, "logcat"}, options...)
+	return append(args, "-s", "gofastr-native", "GoLog", "chromium")
+}
+
+func androidRunning(r *runner, sdk androidSDK, serial string, a app, phone bool) {
+	fmt.Fprintf(r.out, "\nRunning on %s.\n  Logs:     %s\n", serial, shellJoin(sdk.adb, androidLogArgs(serial)))
+	if phone {
 		fmt.Fprintln(r.out, "  The app stays installed when the phone is disconnected.")
 	}
 	if a.HostTemplate == "" && a.Renderer != "native" {
 		fmt.Fprintln(r.out, "  DevTools: chrome://inspect in desktop Chrome")
 	}
-	return nil
+}
+
+// Bound discovery separately from device probes and installation.
+func (r *runner) listAndroidDevices(adb, step, placeholder string, startServer bool) (string, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, adbProbeTimeout)
+	defer cancel()
+	list := *r
+	list.ctx = ctx
+	if startServer {
+		list.tolerate("start the adb server", adb, "start-server")
+	}
+	out, err := list.output(step, placeholder, adb, "devices")
+	r.step = list.step
+	return out, err
 }
 
 // androidDevice returns the serial of a running device or emulator,
 // booting an AVD when none is attached. With phone set (--platform
 // android-device) it returns only a physical device and never boots one.
 func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, error) {
-	r.tolerate("start the adb server", sdk.adb, "start-server")
 	step := "list attached devices"
 	if phone {
 		step = "select an attached phone for android-device"
 	}
-	listing, err := r.output(step, "", sdk.adb, "devices")
+	listing, err := r.listAndroidDevices(sdk.adb, step, "", true)
 	if err != nil {
 		return "", err
 	}
@@ -469,14 +532,18 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 			return firstNonEmpty(want, "<phone-serial>"), nil
 		}
 		devices := parseADBDeviceStates(listing)
-		markVirtualDevices(devices, sdk.adb, r.quietOutput)
+		markVirtualDevices(devices, want, sdk.adb, r.adbProbe)
 		return pickAndroidPhone(devices, want)
 	}
-	if !r.dryRun {
+	if !r.dryRun && want != "" {
 		for _, d := range parseADBDeviceStates(listing) {
-			if d.serial == want && !d.ready() {
+			if d.serial != want {
+				continue
+			}
+			if !d.ready() {
 				return "", fmt.Errorf("device %s is %s: %s", want, d.state, androidStateFix(d))
 			}
+			return want, nil
 		}
 	}
 	serials := parseADBDevices(listing)
@@ -496,17 +563,14 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 			return serials[0], nil
 		}
 		for _, s := range serials {
-			if s == want {
-				return s, nil
-			}
 			if strings.HasPrefix(s, "emulator-") {
-				if name, err := r.quietOutput(sdk.adb, "-s", s, "emu", "avd", "name"); err == nil && consoleAVDName(name) == want {
+				if name, err := r.adbProbe(sdk.adb, "-s", s, "emu", "avd", "name"); err == nil && consoleAVDName(name) == want {
 					return s, nil
 				}
 			}
 		}
 	}
-	if !r.dryRun && (strings.HasPrefix(want, "emulator-") || strings.Contains(want, ":")) {
+	if !r.dryRun && (strings.HasPrefix(want, "emulator-") || devicekit.AndroidNetworkSerial(want)) {
 		return "", fmt.Errorf("requested adb device %q is not attached", want)
 	}
 	avd := want
@@ -557,7 +621,7 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 			time.Sleep(2 * time.Second)
 		}
 	}
-	listing, err = r.output("find the emulator's serial", "emulator-5554", sdk.adb, "devices")
+	listing, err = r.listAndroidDevices(sdk.adb, "find the emulator's serial", "emulator-5554", false)
 	if err != nil {
 		return "", err
 	}

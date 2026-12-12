@@ -11,9 +11,24 @@ import (
 // EmulatorProbe is the adb shell command whose output LooksLikeEmulator
 // reads. Its first three lines are the emulator markers; androidProbe adds
 // the Android version and model after them.
-const EmulatorProbe = "getprop ro.boot.qemu; getprop ro.kernel.qemu; getprop ro.hardware"
+const EmulatorProbe = "getprop ro.boot.qemu && getprop ro.kernel.qemu && getprop ro.hardware"
 
 const androidProbe = EmulatorProbe + "; getprop ro.build.version.release; getprop ro.product.model"
+
+// CompleteEmulatorProbe requires three newline-terminated property values.
+// Either QEMU flag may be unset. A partial hardware name could hide an emulator.
+func CompleteEmulatorProbe(out string) bool {
+	lines := probeLines(out)
+	if len(lines) != 4 || !strings.HasSuffix(out, "\n") || lines[2] == "" {
+		return false
+	}
+	for _, flag := range lines[:2] {
+		if flag != "" && flag != "0" && flag != "1" {
+			return false
+		}
+	}
+	return true
+}
 
 // LooksLikeEmulator reads EmulatorProbe's output: the Android emulator sets
 // ro.boot.qemu or ro.kernel.qemu to 1, and emulators report a virtual
@@ -44,6 +59,11 @@ func probeLines(out string) []string {
 
 // adbDetail matches the key:value fields `adb devices -l` appends.
 var adbDetail = regexp.MustCompile(`^[a-z_]+:\S*$`)
+
+// AndroidNetworkSerial identifies adb connect addresses and mDNS services.
+func AndroidNetworkSerial(serial string) bool {
+	return strings.Contains(serial, ":") || strings.Contains(serial, "._adb-tls-connect.")
+}
 
 // ParseADBDevices reads `adb devices` or `adb devices -l`, every device
 // whatever its state. A Linux host without udev rules reports "no
@@ -78,7 +98,7 @@ func ParseADBDevices(out string) []Device {
 		switch {
 		case strings.HasPrefix(d.ID, "emulator-"):
 			d.Kind = Emulator
-		case strings.Contains(d.ID, ":") || strings.Contains(d.ID, "._adb-tls-connect."):
+		case AndroidNetworkSerial(d.ID):
 			d.Transport = Network
 		default:
 			d.Transport = USB
