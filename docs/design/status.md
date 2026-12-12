@@ -2218,10 +2218,12 @@ Win32 and Windows GPU advertise `read-files` and `write-files` under
 nonempty documents, up to 1 MiB combined, using Unicode `CF_HDROP`.
 Reads accept regular files on fixed local drives. Writes use temporary
 copies with the [Windows share expiry policy](device-services.md#reading-and-copying-clipboard-files).
+Clipboard and share writes refuse reparse points in the staging path.
 Windows tests used local memory blocks and temporary files to check shell
 format recognition, ordered reads, malformed lists, size limits, owner loss,
-permission denial and cleanup after refused writes. Live cross-application
-paste, hardware and accessibility checks for clipboard files were NOT RUN.
+permission denial, linked staging directories and cleanup after refused writes.
+Live cross-application paste, hardware and accessibility checks for
+clipboard files were NOT RUN.
 
 On supported Windows systems, Win32 and GPU advertise `text` and `files`
 for `sharing/v1`. An explicit action can hand off bounded text or up to

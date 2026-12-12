@@ -36,9 +36,6 @@ func (clipboard binaryClipboard) writeFiles(hwnd uintptr, temp string, documents
 	if err := clipboard.checkOwner(hwnd); err != nil {
 		return clipboardFailure(err)
 	}
-	if !fixedDropDrive(temp) {
-		return clipboardFailure(errClipboardFilesWrite)
-	}
 	dir, paths, err := stageShareFiles(temp, documents)
 	if err != nil {
 		return clipboardFileFailure(err, errClipboardFilesWrite)

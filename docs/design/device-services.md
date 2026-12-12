@@ -276,7 +276,9 @@ device paths, alternate streams, directories and reparse points are refused.
 Only the basename and bytes leave the host, with a media type inferred from
 the extension or `application/octet-stream` for unknown extensions.
 Writes stage temporary copies using the Windows share policy before replacing
-the clipboard. Successful copies are scheduled for removal after 15 minutes.
+the clipboard. Both file sharing and clipboard writes require a temporary
+directory on a fixed local drive and refuse reparse points along the staging
+path. Successful copies are scheduled for removal after 15 minutes.
 If the process exits first, a later file share or clipboard write prunes
 expired copies. Paste before expiry. Windows applications that read the
 clipboard can access the staged paths and files during that interval.
