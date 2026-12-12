@@ -42,7 +42,11 @@ final class AndroidFolderImportFixture {
                 @Override public int getCount() { return rows.size(); }
                 @Override public boolean moveToNext() {
                     if (onRow != null) onRow.run();
-                    return ++index < rows.size() && index != truncateAfter;
+                    if (++index == truncateAfter) {
+                        index = -1;
+                        return false;
+                    }
+                    return index < rows.size();
                 }
                 @Override public String getString(int i) { return (String)rows.get(index)[i]; }
                 @Override public long getLong(int i) { return ((Number)rows.get(index)[i]).longValue(); }
@@ -153,17 +157,39 @@ final class AndroidFolderImportFixture {
         f.file("root", "one", "a.txt", "a", 1L);
         f.file("root", "two", "b.txt", "b", 1L);
         f.reject();
-        check(f.bridge.beginCalls == 0, "opened a snapshot from an incomplete listing");
+        check(f.closed == 1 && f.bridge.beginCalls == 0 && f.bridge.importedNames().isEmpty(),
+                "incomplete cursor leaked or started a copy");
 
         f = new AndroidFolderImportFixture();
-        f.pick.put("extensions", new JSONArray(List.of(".css", ".i")));
+        f.file("root", "one", "a.txt", "a", 1L);
+        Bundle listing = f.extras;
+        f.onRow = () -> listing.put(DocumentsContract.EXTRA_ERROR, "provider failed");
+        f.reject();
+        check(f.bridge.beginCalls == 0, "late provider error started a copy");
+
+        f = new AndroidFolderImportFixture();
+        f.pick.put("extensions", new JSONArray(List.of(".css")));
         f.file("root", "one", "a.css", "a", 1L);
         f.file("root", "two", "b.c\u017fs", "b", 1L);
-        f.file("root", "sharp-s", "c.c\u00df", "skip", 4L);
-        f.file("root", "dotless-i", "d.\u0131", "skip", 4L);
         f.select();
         f.finish("completed");
-        check(f.bridge.importedNames().equals(List.of("a.css", "b.c\u017fs")), "folder extensions use simple case folding");
+        check(f.bridge.importedNames().equals(List.of("a.css", "b.c\u017fs")),
+                "missing folded extension: " + f.bridge.importedNames());
+
+        f = new AndroidFolderImportFixture();
+        f.pick.put("maxFiles", 4);
+        f.pick.put("extensions", new JSONArray(List.of(".k", ".\u03c3", ".\uD801\uDC28", ".\ufb06", ".i", ".ss")));
+        f.file("root", "kelvin", "a.\u212a", "", null);
+        f.file("root", "final-sigma", "b.\u03c2", "", null);
+        f.file("root", "deseret", "c.\uD801\uDC00", "", null);
+        f.file("root", "ligature", "c.\ufb05", "", null);
+        f.file("root", "dotless", "d.\u0131", "", null);
+        f.file("root", "dotted", "e.\u0130", "", null);
+        f.file("root", "sharp-s", "f.\u00df", "", null);
+        f.select();
+        f.finish("completed");
+        check(f.bridge.importedNames().equals(List.of("a.\u212a", "b.\u03c2", "c.\ufb05", "c.\uD801\uDC00")),
+                "wrong Unicode folds: " + f.bridge.importedNames());
 
         for (String unsafe : new String[]{null, "", ".", "..", "/x", "a/b", "a\\b", "C:file", "ab\n", "\uD800", "é".repeat(101)}) {
             f = new AndroidFolderImportFixture();

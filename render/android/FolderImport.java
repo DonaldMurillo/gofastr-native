@@ -4,7 +4,6 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
-import android.icu.lang.UCharacter;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -13,6 +12,7 @@ import android.provider.DocumentsContract.Document;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -72,23 +72,28 @@ final class FolderImport {
         }
     }
 
+    private static void checkListing(Cursor rows) throws IOException {
+        Bundle extras = rows.getExtras();
+        if (extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING)
+                || extras.containsKey(DocumentsContract.EXTRA_ERROR))) {
+            throw new IOException("Incomplete folder listing");
+        }
+    }
+
     private void walk(String parent, String prefix, int depth) throws IOException {
         checkCancelled.run();
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
         try (Cursor rows = resolver.query(children, COLUMNS, null, null, null, signal)) {
             if (rows == null) throw new IOException("Missing folder listing");
-            Bundle extras = rows.getExtras();
-            if (extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING)
-                    || extras.containsKey(DocumentsContract.EXTRA_ERROR))) {
-                throw new IOException("Incomplete folder listing");
-            }
+            int expectedRows = rows.getCount();
+            if (expectedRows < 0) throw new IOException("Invalid folder row count");
+            checkListing(rows);
             int idColumn = rows.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID);
             int nameColumn = rows.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME);
             int typeColumn = rows.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE);
             int flagsColumn = rows.getColumnIndexOrThrow(Document.COLUMN_FLAGS);
             int sizeColumn = rows.getColumnIndex(Document.COLUMN_SIZE);
             Set<String> names = new HashSet<>();
-            int expectedRows = rows.getCount();
             int visitedRows = 0;
             while (rows.moveToNext()) {
                 checkCancelled.run();
@@ -128,7 +133,9 @@ final class FolderImport {
                 selected.add(new MultiImport.FileMeta(document, relative, type, size));
             }
             checkCancelled.run();
+            // A remote cursor can also return false when fetching its next window fails.
             if (visitedRows != expectedRows) throw new IOException("Incomplete folder listing");
+            checkListing(rows);
         }
     }
 
@@ -148,11 +155,16 @@ final class FolderImport {
         int i = 0, j = 0;
         while (i < a.length() && j < b.length()) {
             int left = a.codePointAt(i), right = b.codePointAt(j);
-            if (UCharacter.foldCase(left, true) != UCharacter.foldCase(right, true)) return false;
+            if (left != right && fold(left) != fold(right)) return false;
             i += Character.charCount(left);
             j += Character.charCount(right);
         }
         return i == a.length() && j == b.length();
+    }
+
+    private static int fold(int codePoint) {
+        int index = Arrays.binarySearch(SimpleFoldTable.FROM, codePoint);
+        return index < 0 ? codePoint : SimpleFoldTable.TO[index];
     }
 
     // Go orders UTF-8 names by code point. String.compareTo orders UTF-16 code units.

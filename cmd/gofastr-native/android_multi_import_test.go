@@ -23,6 +23,7 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	}
 	dir := t.TempDir()
 	files := map[string]string{}
+	files[filepath.Join("dev", "gofastr", "nativeui", "SimpleFoldTable.java")] = androidSimpleFoldTable()
 	for _, name := range []string{"MultiImport.java", "FolderImport.java", "StreamFiles.java", "JSON.java"} {
 		raw, err := renderandroid.Sources.ReadFile(name)
 		if err != nil {
@@ -466,15 +467,6 @@ public class Cursor implements Closeable {
     public String getString(int column) { return column == 0 ? displayName : null; }
     public long getLong(int column) { return column == 1 ? size : -1L; }
     @Override public void close() {}
-}`,
-		"android/icu/lang/UCharacter.java": `package android.icu.lang;
-public final class UCharacter {
-    public static int foldCase(int codePoint, boolean defaultMapping) {
-        if (!defaultMapping) throw new AssertionError("expected default fold mapping");
-        // The fixture covers the default non-Turkic fold for these code points.
-        if (codePoint == 0x0130 || codePoint == 0x0131) return codePoint;
-        return Character.toLowerCase(Character.toUpperCase(codePoint));
-    }
 }`,
 		"android/provider/OpenableColumns.java": `package android.provider;
 public interface OpenableColumns {
