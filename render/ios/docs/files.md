@@ -103,11 +103,13 @@ and fences stale callbacks. An active CoreGraphics draw holds the worker
 until it returns, including after cancellation or timeout.
 
 On back navigation or foreground resume, negotiated screens refresh media
-with `render-media` on their current instance. This read retains the
-renderer contract used to create PDF payloads and keeps the editor mounted.
-An older runtime that replies with `invalid_request` and “Unknown mobile
-command.” uses the legacy route render with current screen values. Other
-command failures report a refresh error.
+with `render-media` on their current instance. UIKit includes the current
+editor buffer revision because older runtimes check it before rejecting
+unknown commands. The read retains the renderer contract used to
+create PDF payloads and keeps the editor mounted. On an explicit
+`invalid_request` reply with “Unknown mobile command.”, UIKit uses the legacy
+route render with current screen values. Other command failures report a
+refresh error.
 A direct viewer resumes its previous page only when the refreshed attachment
 ID, PDF metadata, and bytes still match. Changed documents start at page one
 and missing attachments close the viewer. Disposed media components close
@@ -134,9 +136,9 @@ cancellation and timeout, and controlled print results. Run the mounted UIKit
 regressions on a selected simulator using
 `GOWORK=off GOFASTR_PDF_UIKIT_DEVICE=<simulator-id> go test ./render/ios -run '^TestPDFPreviewUIKitMounted$' -count=1`.
 They check direct and media preview activation, window ownership, refresh and
-page retention on a mounted controller, ordinary attachment updates after a
-downgrade, and link admission against a Go-generated contract without draft
-support. The test app provides a window scene and application bundle for the
-renderer and notification APIs. Interactive iOS Simulator PDF preview and
-system print sheet, physical iOS device PDF preview and AirPrint, and
-VoiceOver checks are **NOT RUN**.
+page retention on a mounted controller, ordinary attachment updates on a
+downgraded runtime after editor checkpoints, and link admission against a
+Go-generated contract without draft support. The test app provides a window
+scene and application bundle for the renderer and notification APIs.
+Interactive iOS Simulator PDF preview and system print sheet, physical iOS
+device PDF preview and AirPrint, and VoiceOver checks are **NOT RUN**.

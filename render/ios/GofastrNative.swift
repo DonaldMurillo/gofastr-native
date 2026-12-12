@@ -1851,7 +1851,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.host.render(route, values: self.values) { receive((try? $0.get())?.screen) }
         }
         if let origin {
-            host.command(["kind": "render-media", "instance": origin]) { result in
+            // Older runtimes check the editor revision before rejecting unknown commands.
+            host.command(["kind": "render-media", "instance": origin, "revision": bufferRevision]) { result in
                 switch result {
                 case .success(let reply) where reply.error == nil:
                     receive(reply.screen)

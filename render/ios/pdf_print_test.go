@@ -105,7 +105,7 @@ func TestPDFPreviewAndPrintSourceWiring(t *testing.T) {
 			`let pdf = MobilePDFPreviewControl()`,
 			`self.updateFilePreview(model.filePreview)`,
 			`self.pdfPreview?.resume()`,
-			`host.command(["kind": "render-media", "instance": origin])`,
+			`host.command(["kind": "render-media", "instance": origin, "revision": bufferRevision])`,
 			`let capabilities = host.routeCapabilities`,
 			`host.foreground.cancelPrint(for: self)`,
 		},
