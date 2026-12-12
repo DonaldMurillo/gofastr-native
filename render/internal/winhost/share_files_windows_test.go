@@ -47,6 +47,44 @@ func TestShareFilesValidateBeforeAcquiringOwner(t *testing.T) {
 	assertRejected(t, []files.Document{document("note.txt", sharing.MaxBytes)}, 1)
 }
 
+func TestShareFilesPinThroughHandoffAndExpireAtOriginalRoot(t *testing.T) {
+	temp, target := t.TempDir(), t.TempDir()
+	doc := files.Document{Name: "note.txt", MediaType: "text/plain", Data: []byte("test")}
+	staged, paths, err := stageShareFiles(temp, []files.Document{doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer staged.root.Close()
+	defer staged.unpin()
+	root := staged.root.Name()
+	for _, path := range []string{root, filepath.Join(root, staged.name), filepath.Dir(paths[0]), paths[0]} {
+		if err := os.Rename(path, path+"-moved"); err == nil {
+			t.Fatalf("replaced a staged component before handoff: %s", filepath.Base(path))
+		}
+	}
+	staged.unpin()
+	moved := root + "-moved"
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, root); err != nil {
+		t.Skipf("OS symlinks unavailable: %v", err)
+	}
+	sentinel := filepath.Join(target, staged.name)
+	if err := os.Mkdir(sentinel, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := staged.remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(moved, staged.name)); !os.IsNotExist(err) {
+		t.Fatalf("original batch remained after expiry: %v", err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("expiry changed the linked directory: %v", err)
+	}
+}
+
 func TestShareFilesPackageRoundTrip(t *testing.T) {
 	if _, supported := shareSupport(); !supported {
 		t.Skip("Windows file sharing is unavailable")

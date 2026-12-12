@@ -2243,6 +2243,18 @@ acknowledgement was lost. Live clipboard and cross-application round trips,
 hardware acceptance, screen-reader checks and other-platform runtime
 acceptance for clipboard images: NOT RUN.
 
+Win32 and Windows GPU advertise `read-files` and `write-files` under
+`clipboard/v1`. An explicit foreground action transfers one to four
+nonempty documents, up to 1 MiB combined, using Unicode `CF_HDROP`.
+Reads accept regular files on fixed local drives. Writes use temporary
+copies with the [Windows share expiry policy](device-services.md#reading-and-copying-clipboard-files).
+Clipboard and share writes refuse reparse points in the staging path.
+Windows tests used local memory blocks and temporary files to check shell
+format recognition, ordered reads, malformed lists, size limits, owner loss,
+permission denial, linked staging directories and cleanup after refused writes.
+Live cross-application paste, hardware and accessibility checks for
+clipboard files were NOT RUN.
+
 On supported Windows systems, Win32 and GPU advertise `text` and `files`
 for `sharing/v1`. An explicit action can hand off bounded text or up to
 four app-owned documents with at most 1 MiB of combined decoded bytes.
@@ -4033,7 +4045,7 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
 - Sheets, the keep-or-discard question, presentations and alerts are
   modal dialogs. Escape cancels a sheet, keeps editing, and answers a
   dismissible presentation with its cancel choice.
-- On Windows, the GPU window advertises text and PNG clipboard reading and writing
+- On Windows, the GPU window advertises text, PNG and file clipboard reading and writing
   and external HTTP(S) handoff, plus text sharing when the chooser is available.
   It calls the Windows APIs on the GPU window's owning thread and sends the outcome through the same Go
   service protocol as Win32. GPU screen tests with simulated handlers

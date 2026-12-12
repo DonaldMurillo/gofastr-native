@@ -63,6 +63,10 @@ func (dir *folderDir) openSource(name string) (*os.File, error) {
 }
 
 func (dir *folderDir) openChild(name string, access, sharing, options uint32) (*os.File, error) {
+	return dir.child(name, access, sharing, windows.FILE_OPEN, options)
+}
+
+func (dir *folderDir) child(name string, access, sharing, disposition, options uint32) (*os.File, error) {
 	// Open one component relative to the verified parent handle. Opening the
 	// reparse point itself lets the caller reject it using handle metadata.
 	name16, err := windows.NewNTUnicodeString(name)
@@ -76,7 +80,7 @@ func (dir *folderDir) openChild(name string, access, sharing, options uint32) (*
 	}
 	attrs.Length = uint32(unsafe.Sizeof(attrs))
 	var handle windows.Handle
-	err = windows.NtCreateFile(&handle, access, &attrs, &windows.IO_STATUS_BLOCK{}, nil, 0, sharing, windows.FILE_OPEN,
+	err = windows.NtCreateFile(&handle, access, &attrs, &windows.IO_STATUS_BLOCK{}, nil, 0, sharing, disposition,
 		options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	runtime.KeepAlive(dir)
 	fileName := filepath.Join(dir.Name(), name)

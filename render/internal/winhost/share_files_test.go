@@ -30,11 +30,14 @@ func TestValidShareFilenames(t *testing.T) {
 func TestShareFilesPruneExpiredCopies(t *testing.T) {
 	temp := t.TempDir()
 	doc := files.Document{Name: "note.txt", MediaType: "text/plain", Data: []byte("test")}
-	expired, _, err := stageShareFiles(temp, []files.Document{doc})
+	old, _, err := stageShareFiles(temp, []files.Document{doc})
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Dir(expired)
+	root := old.root.Name()
+	expired := filepath.Join(root, old.name)
+	old.unpin()
+	old.root.Close()
 	unrelated := filepath.Join(root, "unrelated")
 	if err := os.Mkdir(unrelated, 0700); err != nil {
 		t.Fatal(err)
@@ -56,17 +59,17 @@ func TestShareFilesPruneExpiredCopies(t *testing.T) {
 	if _, err := os.Stat(unrelated); err != nil {
 		t.Fatalf("staging pruned an unrelated directory: %v", err)
 	}
-	if err := os.Chtimes(staged, then, then); err != nil {
+	if err := os.Chtimes(filepath.Join(root, staged.name), then, then); err != nil {
 		t.Fatal(err)
 	}
 	retireStagedShare(staged, true)
-	pruneStagedShares(root, time.Now())
+	pruneStagedShares(staged.root, time.Now())
 	got, err := os.ReadFile(paths[0])
 	if err != nil || string(got) != "test" {
 		t.Fatalf("handoff did not retain the staged file: %q, %v", got, err)
 	}
-	pruneStagedShares(root, time.Now().Add(2*shareFileLifetime))
-	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+	pruneStagedShares(staged.root, time.Now().Add(2*shareFileLifetime))
+	if _, err := os.Stat(filepath.Join(staged.root.Name(), staged.name)); !os.IsNotExist(err) {
 		t.Fatalf("expired copies remained: %v", err)
 	}
 }
@@ -79,16 +82,16 @@ func TestShareFilesRemoveCancelledAndPartiallyStagedCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	retireStagedShare(staged, false)
-	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(staged.root.Name(), staged.name)); !os.IsNotExist(err) {
 		t.Fatalf("cancelled share left a staged directory: %v", err)
 	}
 
-	// An empty name makes the second write target its directory.
+	// The second document fails validation after the first was staged.
 	_, _, err = stageShareFiles(temp, []files.Document{doc, {Name: ""}})
 	if err == nil {
 		t.Fatal("expected the second staging write to fail")
 	}
-	entries, err := os.ReadDir(filepath.Dir(staged))
+	entries, err := os.ReadDir(staged.root.Name())
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("partially staged share remained: %v, %v", entries, err)
 	}
