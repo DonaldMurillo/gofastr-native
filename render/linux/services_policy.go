@@ -263,7 +263,7 @@ func (m *serviceManager) writeClipboard(text string) bool {
 	return m.backend.writeClipboard(owner, text)
 }
 
-func (m *serviceManager) readClipboard(answer func(nativeui.ServiceResult)) {
+func (m *serviceManager) readClipboard(_ context.Context, answer func(nativeui.ServiceResult)) {
 	if m.isClosed() {
 		answer(clipboardReadOutcome(clipboardReadInput{err: errClipboardOwnerUnavailable}))
 		return
@@ -289,7 +289,7 @@ func (m *serviceManager) readClipboard(answer func(nativeui.ServiceResult)) {
 	m.setCancel(op.id, cancel)
 }
 
-func (m *serviceManager) openURL(target string, answer func(nativeui.ServiceResult)) {
+func (m *serviceManager) openURL(_ context.Context, target string, answer func(nativeui.ServiceResult)) {
 	if validateExternalURL(target) != nil {
 		answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "Could not hand off the link."})
 		return

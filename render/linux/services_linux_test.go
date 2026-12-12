@@ -159,7 +159,7 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 			manager := newServiceManager(&gtkServiceBackend{w: current})
 			defer manager.shutdown()
 			var outcomes []nativeui.ServiceResult
-			manager.readClipboard(func(outcome nativeui.ServiceResult) {
+			manager.readClipboard(t.Context(), func(outcome nativeui.ServiceResult) {
 				outcomes = append(outcomes, outcome)
 			})
 			if !tc.delayStream {

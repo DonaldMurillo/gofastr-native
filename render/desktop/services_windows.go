@@ -25,6 +25,10 @@ func platformServices(post func(func())) nativeframe.DesktopServices {
 	return services
 }
 
+func (w *screens) platformServices(context.Context) nativeframe.DesktopServices {
+	return platformServices(w.post)
+}
+
 func platformPDFDecoder() pdfDecoder { return winhost.DecodePDF }
 
 func (w *screens) platformPDFPrinter(ctx context.Context) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {

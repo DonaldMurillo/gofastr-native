@@ -37,6 +37,13 @@ This repository holds two Go modules, tagged separately:
   via `GtkEventControllerKey` (purego, zero cgo), preserving standard
   text-editing shortcuts in editable fields and honoring busy and modal
   sheet/presentation/dialog gating.
+- Linux GPU (`render/desktop`) now advertises bounded UTF-8 `clipboard/v1`
+  (`read`, `write`) and `open-url/v1` (`open`) when host display tools
+  (`wl-paste`/`wl-copy`, `xclip`/`xsel`, `gio`) resolve without prompting,
+  enforcing explicit-action admission for clipboard reads and URL opens,
+  foreground and cancellation gating, sanitized helper environments, a single
+  URL argument, worker cancellation and join on window close, and cancellation
+  on standalone `Controller.Shutdown`.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

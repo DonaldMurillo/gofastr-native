@@ -1,6 +1,7 @@
 package nativeframe
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -202,6 +203,8 @@ type Controller struct {
 	started           bool
 	failed            string
 	wide              bool
+	serviceCancel     context.CancelFunc
+	serviceOwner      *session
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
@@ -391,6 +394,7 @@ func (c *Controller) Shutdown() error {
 		return nil
 	}
 	c.shutdown = true
+	c.cancelService()
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
 	}
@@ -1867,6 +1871,10 @@ func (c *Controller) closeSession(s *session) {
 	if c.ocr != nil && c.ocr.owner == s {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()
+	}
+	if c.serviceOwner == s {
+		c.cancelService()
+		c.busy, c.servicePending = false, false
 	}
 	s.stopCheckpoint()
 	c.send(s, "close", nil, func(nativeui.Reply, error) {})

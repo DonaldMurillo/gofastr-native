@@ -371,7 +371,7 @@ func TestClipboardReadOutcomesAndBounds(t *testing.T) {
 			services := manager.desktopServices()
 
 			var outcomes []nativeui.ServiceResult
-			services.ReadClipboardAsync(func(res nativeui.ServiceResult) {
+			services.ReadClipboardAsync(t.Context(), func(res nativeui.ServiceResult) {
 				outcomes = append(outcomes, res)
 			})
 			if backend.readDone != nil {
@@ -405,7 +405,7 @@ func TestClipboardReadCancelOnOwnerCloseAndShutdown(t *testing.T) {
 	services := manager.desktopServices()
 
 	var outcomes []nativeui.ServiceResult
-	services.ReadClipboardAsync(func(res nativeui.ServiceResult) {
+	services.ReadClipboardAsync(t.Context(), func(res nativeui.ServiceResult) {
 		outcomes = append(outcomes, res)
 	})
 	if backend.readStarts != 1 || backend.readDone == nil {
@@ -428,7 +428,7 @@ func TestClipboardReadCancelOnOwnerCloseAndShutdown(t *testing.T) {
 	backend.activeOwner = 0x1001
 	backend.readDone = nil
 	var postShutdown int
-	services.ReadClipboardAsync(func(nativeui.ServiceResult) { postShutdown++ })
+	services.ReadClipboardAsync(t.Context(), func(nativeui.ServiceResult) { postShutdown++ })
 	manager.shutdown()
 	if backend.readCancelCount != 2 {
 		t.Fatalf("shutdown did not cancel in-flight read: cancels=%d", backend.readCancelCount)
@@ -462,7 +462,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 		} {
 			var got nativeui.ServiceResult
 			called := 0
-			services.OpenURLAsync(bad, func(res nativeui.ServiceResult) {
+			services.OpenURLAsync(t.Context(), bad, func(res nativeui.ServiceResult) {
 				called++
 				got = res
 			})
@@ -485,7 +485,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 			manager := newServiceManager(backend)
 			services := manager.desktopServices()
 			var got nativeui.ServiceResult
-			services.OpenURLAsync(target, func(res nativeui.ServiceResult) { got = res })
+			services.OpenURLAsync(t.Context(), target, func(res nativeui.ServiceResult) { got = res })
 			if backend.launchStarts != 1 || backend.launchURL != target || backend.xdgCalls != 0 {
 				t.Fatalf("%s: gtk=%d url=%q xdg=%d", target, backend.launchStarts, backend.launchURL, backend.xdgCalls)
 			}
@@ -504,7 +504,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 		manager := newServiceManager(backend)
 		services := manager.desktopServices()
 		var got nativeui.ServiceResult
-		services.OpenURLAsync("https://example.org/cancel", func(res nativeui.ServiceResult) { got = res })
+		services.OpenURLAsync(t.Context(), "https://example.org/cancel", func(res nativeui.ServiceResult) { got = res })
 		backend.launchDone(uriLaunchInput{cancelled: true})
 		if got.Status != nativeui.EffectCancelled || backend.xdgCalls != 0 {
 			t.Fatalf("cancelled: %+v xdg=%d", got, backend.xdgCalls)
@@ -515,7 +515,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 		backend = newFakeServiceBackend()
 		manager = newServiceManager(backend)
 		services = manager.desktopServices()
-		services.OpenURLAsync("https://example.org/fail", func(res nativeui.ServiceResult) { got = res })
+		services.OpenURLAsync(t.Context(), "https://example.org/fail", func(res nativeui.ServiceResult) { got = res })
 		backend.launchDone(uriLaunchInput{err: errors.New("boom")})
 		if got.Status != nativeui.EffectFailed || backend.xdgCalls != 0 {
 			t.Fatalf("failed: %+v xdg=%d", got, backend.xdgCalls)
@@ -527,7 +527,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 		done := make(chan nativeui.ServiceResult, 1)
 		manager = newServiceManager(backend)
 		services = manager.desktopServices()
-		services.OpenURLAsync("https://example.org/fallback", func(res nativeui.ServiceResult) { done <- res })
+		services.OpenURLAsync(t.Context(), "https://example.org/fallback", func(res nativeui.ServiceResult) { done <- res })
 		backend.launchDone(uriLaunchInput{unsupported: true})
 		select {
 		case got = <-done:
@@ -549,7 +549,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 		done := make(chan nativeui.ServiceResult, 1)
 		manager := newServiceManager(backend)
 		services := manager.desktopServices()
-		services.OpenURLAsync("https://example.org/help", func(res nativeui.ServiceResult) { done <- res })
+		services.OpenURLAsync(t.Context(), "https://example.org/help", func(res nativeui.ServiceResult) { done <- res })
 		select {
 		case got := <-done:
 			if got.Status != nativeui.EffectUnsupported || backend.launchStarts != 0 || backend.xdgCalls != 1 {
@@ -570,7 +570,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 		services := manager.desktopServices()
 
 		var outcomes []nativeui.ServiceResult
-		services.OpenURLAsync("https://example.org/slow", func(res nativeui.ServiceResult) {
+		services.OpenURLAsync(t.Context(), "https://example.org/slow", func(res nativeui.ServiceResult) {
 			outcomes = append(outcomes, res)
 		})
 		manager.cancelOwner(sheetOwner)
@@ -589,7 +589,7 @@ func TestExternalURLValidationAndLauncherSelection(t *testing.T) {
 		manager := newServiceManager(backend)
 		defer manager.shutdown()
 		var got nativeui.ServiceResult
-		manager.desktopServices().OpenURLAsync("https://example.org/help", func(res nativeui.ServiceResult) { got = res })
+		manager.desktopServices().OpenURLAsync(t.Context(), "https://example.org/help", func(res nativeui.ServiceResult) { got = res })
 		if got.Status != nativeui.EffectUnsupported || backend.launchStarts != 0 || backend.xdgCalls != 0 {
 			t.Fatalf("missing owner: got=%+v gtk=%d xdg=%d", got, backend.launchStarts, backend.xdgCalls)
 		}
