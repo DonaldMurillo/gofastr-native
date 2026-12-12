@@ -111,14 +111,19 @@ final class NavigationAndSheetsTests: XCTestCase {
     }
 
     private func checkDraftLeaveAfterResume(pending: Bool, unknown: Bool) async throws {
-        let navigation = UINavigationController(rootViewController: UIViewController())
-        let window = try await mount(navigation)
-        defer { window.isHidden = true }
+        let root = #"{"version":1,"screen":{"route":"/","title":"Notes"}}"#
         let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
-            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            render: { _, _ in root }, dispatch: { _, _, _ in preconditionFailure() },
             command: { encoded in
                 let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
-                let revision = command["revision"] as? Int ?? 0
+                switch command["kind"] as? String {
+                case "hello": return #"{"version":1,"connection":"connection"}"#
+                case "open": return root
+                case "checkpoint": break
+                default: return #"{"version":1}"#
+                }
+                XCTAssertEqual((command["values"] as? [String: String])?["body"], "Draft")
+                let revision = try XCTUnwrap(command["revision"] as? Int)
                 return #"""
                     {"version":1,"revision":\#(revision),
                      "editor":{"values":{"body":"Draft"},"baseline":{"body":"Original"},"dirty":true,
@@ -133,6 +138,13 @@ final class NavigationAndSheetsTests: XCTestCase {
              "message":"Keep changes?","keepEditing":"Edit","keepDraft":"Keep","discard":"Discard"}}}}
             """#.utf8))
         let host = MobileHost(backend)
+        let renderer = GofastrNativeRenderer(host: host)
+        try await waitUntil { UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene } }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = renderer.makeWindow(scene: scene)
+        defer { renderer.stop(); window.isHidden = true }
+        let navigation = try XCTUnwrap(window.rootViewController as? UINavigationController)
+        try await waitUntil { navigation.topViewController is NativeScreenController && UIApplication.shared.applicationState == .active }
         let controller = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
         navigation.pushViewController(controller, animated: false)
         try await waitUntil { controller.viewIfLoaded?.window === window }
@@ -140,20 +152,32 @@ final class NavigationAndSheetsTests: XCTestCase {
         input.text = "Draft"
         controller.textViewDidChange(input)
         let leave = try XCTUnwrap(controller.navigationItem.leftBarButtonItem)
+        XCTAssertEqual(leave.title, "Leave")
         XCTAssertTrue(leave.isEnabled)
 
-        host.active = false
-        controller.suspendReads()
-        let checkpoint = expectation(description: "Background draft checkpoint")
-        controller.checkpointForBackground { _ in checkpoint.fulfill() }
-        await fulfillment(of: [checkpoint], timeout: 4)
+        let status = try XCTUnwrap(descendants(controller.view).first { $0.accessibilityIdentifier == "native.status" } as? UILabel)
+        renderer.suspend()
+        try await waitUntil { status.text == "Changed" }
+        XCTAssertTrue(controller.navigationBlocked)
         XCTAssertFalse(leave.isEnabled)
 
-        host.active = true
-        controller.resumeVisibleReads()
+        renderer.resume()
+        XCTAssertTrue(host.active)
         XCTAssertEqual(controller.navigationBlocked, pending || unknown)
         XCTAssertEqual(leave.isEnabled, !pending && !unknown)
+        XCTAssertEqual(input.text, "Draft")
+        XCTAssertTrue(controller.navigationItem.hidesBackButton)
+        XCTAssertTrue(controller.navigationItem.leftBarButtonItem === leave)
         XCTAssertFalse(try XCTUnwrap(navigation.interactivePopGestureRecognizer).isEnabled)
+        XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(leave.action), to: leave.target, from: leave, for: nil))
+        if pending || unknown {
+            XCTAssertNil(controller.presentedViewController)
+        } else {
+            let prompt = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+            try await waitUntil { prompt.viewIfLoaded?.window === window && prompt.transitionCoordinator == nil }
+            XCTAssertEqual(prompt.actions.compactMap(\.title), ["Edit", "Keep", "Discard"])
+            controller.dismiss(animated: false)
+        }
     }
 
     func testServiceAppliesDirtyDraftWithoutClearingLeaveProtection() async throws {
