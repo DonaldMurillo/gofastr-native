@@ -44,6 +44,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected abstract Backend createBackend();
     protected String urlScheme() { return ""; }
     protected String oauthRedirectURI() { return ""; }
+    protected List<String> passkeyRPIDs() { return Collections.emptyList(); }
     protected List<String> appLinkHosts() { return Collections.emptyList(); }
     protected boolean cameraEnabled() { return false; }
     protected boolean documentScanEnabled() { return false; }
@@ -191,6 +192,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 if (services.supportsFileStreams()) operations.put("files/v1", services.supportsDocumentScan()
                     ? Arrays.asList("stream", "scan-document") : Collections.singletonList("stream"));
+                applyPasskeySupport(caps, operations);
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
@@ -355,6 +357,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         privacyGeneration++;navigationPending=false;privacyLockPending=true;
         if(current!=null && current.retired) {
             services.cancelOAuth();
+            services.cancelPasskeys();
             services.cancelDocumentScan();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
@@ -449,6 +452,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         return false;
     }
+    private void applyPasskeySupport(Map<String,String> capabilities, Map<String,List<String>> operations) {
+        // The core passkey service owns this capability after extension discovery.
+        boolean passkeys = services.supportsPasskeys();
+        capabilities.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable");
+        if (passkeys) operations.put(Passkeys.CAPABILITY, Passkeys.operations());
+        else operations.remove(Passkeys.CAPABILITY);
+    }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
         JSONObject advertised = new JSONObject(capabilities);
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
@@ -469,6 +479,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, NfcReader.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "notification-actions/v1", message)) continue;
+                if (omitUnknownCapability(hello, Passkeys.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
@@ -481,6 +492,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitStatusBar(hello);
                     omitNfc(hello);
                     advertised.remove("notification-actions/v1");
+                    omitPasskeys(hello);
                     omitStoreReview(hello);
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
@@ -500,6 +512,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitScreenOrientation(hello);
             omitStatusBar(hello);
             omitNfc(hello);
+            omitPasskeys(hello);
             omitStoreReview(hello);
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
@@ -533,6 +546,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static void omitNfc(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(NfcReader.CAPABILITY);
         hello.getJSONObject("operations").remove(NfcReader.CAPABILITY);
+    }
+    private static void omitPasskeys(JSONObject hello) throws Exception {
+        hello.getJSONObject("capabilities").remove(Passkeys.CAPABILITY);
+        hello.getJSONObject("operations").remove(Passkeys.CAPABILITY);
     }
     private JSONObject request(Frame f,String kind) {
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));

@@ -65,6 +65,7 @@ const (
 	CapabilityPrivacy         Capability = "privacy/v1"
 	CapabilitySignInWithApple Capability = "sign-in-with-apple/v1"
 	CapabilityOAuthWebLogin   Capability = "oauth-web-login/v1"
+	CapabilityPasskeys        Capability = "passkeys/v1"
 	CapabilityCalendar        Capability = "calendar/v1"
 	// CapabilityBackgroundRefresh schedules periodic work while the app is closed.
 	CapabilityBackgroundRefresh Capability = "background-refresh/v1"
@@ -257,7 +258,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityFiles: true, CapabilityGrid: true, CapabilityHaptics: true, CapabilityIAP: true, CapabilityIncomingShares: true, CapabilityKeepAwake: true,
 	CapabilityLifecycle: true, CapabilityLive: true, CapabilityLocation: true, CapabilityMotion: true, CapabilityNavigation: true, CapabilityNetwork: true, CapabilityNFC: true,
 	CapabilityListReorder:   true,
-	CapabilityNotifications: true, CapabilityNotificationActions: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPhotos: true,
+	CapabilityNotifications: true, CapabilityNotificationActions: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPasskeys: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
 	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityWidgets: true,

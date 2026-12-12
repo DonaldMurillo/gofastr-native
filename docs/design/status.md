@@ -51,6 +51,39 @@ native Android renderer compiled against the Android SDK and generated Go bindin
 Physical Android NFC hardware, Android emulator runtime, and TalkBack checks are
 **NOT RUN**.
 
+## Android passkeys
+
+`device/passkeys` defines WebAuthn passkey creation (`create`) and sign-in
+(`sign-in`) under `passkeys/v1`. Native Android implements the adapter using
+the platform `android.credentials.CredentialManager` API on Android 14 (API 34)
+and newer with no external dependencies. The feature is opt-in via
+`--android-passkeys-rp-id` (one or more lowercase registrable domains, native
+renderer only): `passkeys/v1` and its operations are advertised only when at
+least one relying party ID is configured and the platform service is present
+without prompting, and `Passkeys.java` refuses any request whose `rp.id` or
+`rpId` does not match the build-time domain(s) before calling Credential
+Manager. Challenge issuance and WebAuthn verification remain strictly with the
+Go application. Sensitive `RequestJSON` and `ResponseJSON` payloads are
+withheld from unadmitted replies, traces, error messages, and post-settlement
+replay records. Credential Manager receives the original request in the full
+bundle for the selected provider. Its candidate query carries the subtype,
+validated relying party ID, and a fixed placeholder challenge for sign-in.
+See [passkeys](../passkeys.md).
+
+Go tests cover `device/passkeys` validation, `nativeui` request validation
+wiring, discovery, non-committing action and continuation guards, and
+sensitive-payload redaction across first replies and replays (`action`,
+`file-result`, `respond`, and `service-result`). SDK-free CLI tests cover
+`--android-passkeys-rp-id` flag validation, native activity template opt-in,
+and inspect-profile alignment. Controlled JVM tests cover the activity's hello
+after extension discovery, including absent configuration or Credential Manager,
+API-level gating, RP ID mismatch refusal, redaction in candidate queries and
+exact forwarding in full request bundles, error mapping, `CancellationSignal`
+teardown and stale-callback fencing, `Services` admission gating, and
+legacy-hello fallback. The native Android renderer compiled against the Android
+SDK and generated Go bindings. Android 14+ device/emulator Credential Manager
+UI, Digital Asset Links verification, and TalkBack checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

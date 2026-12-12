@@ -79,6 +79,7 @@ Flags (build, run):
   --url-scheme  optional application-specific deep-link scheme (native renderer)
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
   --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
+  --android-passkeys-rp-id  comma-separated WebAuthn relying party domain(s) (native Android)
   --receive-shares  accept shared text and files into the app's private inbox
   --calendar        enable iOS calendar events and Android calendar provider access
   --secure-storage  enable Keychain/Keystore storage and authentication

@@ -319,6 +319,25 @@ no build flag or permission.
 In the Device features example, open **Device and battery** and choose
 **Keep screen awake** or **Allow screen sleep** from the action menu.
 
+## Passkeys
+
+Native Android passkeys are opt-in: build with `--android-passkeys-rp-id` (one
+or more comma-separated lowercase registrable domains, native renderer only).
+When configured on Android 14 (API 34) and newer with
+`android.credentials.CredentialManager` present, the renderer advertises
+`passkeys/v1` with `create` and `sign-in`. Without `--android-passkeys-rp-id`
+or on older Android versions, `passkeys/v1` is reported as `unavailable` with
+no operations. Discovery checks only the build configuration and platform
+service and never prompts.
+
+Return a `device/passkeys.Request` from an explicit, non-committing screen
+action and verify the returned WebAuthn JSON payload on your relying party.
+`Passkeys.java` refuses any `rp.id` / `rpId` that does not match the build-time
+configured domain(s) before calling Credential Manager. Each configured domain
+must publish `/.well-known/assetlinks.json` authorizing the Android package and
+signing certificate. No external Maven dependency is required. See
+[passkeys](passkeys.md).
+
 ## App window brightness
 
 Native Android advertises `nativeui.CapabilityWindowBrightness`
