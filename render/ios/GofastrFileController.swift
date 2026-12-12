@@ -173,20 +173,24 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
                 }
             }
         } else if let streamExport = model.streamExport, let stream {
-            guard source?.viewIfLoaded?.window != nil else {
+            guard let source, source.viewIfLoaded?.window != nil else {
                 cancelStream()
                 return
             }
-            queue.async { [self] in
+            queue.async { [self, source] in
                 let result = Result { try stream.writeExport(streamExport, to: url) }
                 DispatchQueue.main.async {
-                    switch result {
-                    case .success:
-                        self.report(MobileFileResult(status: .completed))
-                    case .failure(let error):
-                        stream.discard()
-                        let status: MobileFileStatus = stream.isCancelled ? .cancelled : MobileFileAccess.status(for: error)
-                        self.report(MobileFileResult(status: status))
+                    // Removal must leave the command owner alive until it submits
+                    // the worker's result and can retire its Go instance.
+                    withExtendedLifetime(source) {
+                        switch result {
+                        case .success:
+                            self.report(MobileFileResult(status: .completed))
+                        case .failure(let error):
+                            stream.discard()
+                            let status: MobileFileStatus = stream.isCancelled ? .cancelled : MobileFileAccess.status(for: error)
+                            self.report(MobileFileResult(status: status))
+                        }
                     }
                 }
             }

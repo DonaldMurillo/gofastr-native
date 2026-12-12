@@ -28,6 +28,7 @@ func TestFileStreamsSourceContracts(t *testing.T) {
 			"MobileHelloNegotiation.handleReply(",
 			"if !preservePermissionPrompts { host.foreground.suspendFileStreams() }",
 			"host.foreground.cancelFileStream(ownedBy: self)",
+			"host.foreground.cancel(ownedBy: self)",
 			"if self.ownerClosed {",
 			"self.finishClosedForeground(foregroundID)",
 			"fileGeneration != host.filePresentationGeneration",
