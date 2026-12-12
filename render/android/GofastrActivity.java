@@ -175,7 +175,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
                 else operations.remove(StoreReview.CAPABILITY);
-                if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, Collections.singletonList(BluetoothLE.SCAN));
+                if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, BluetoothLE.operations());
                 else operations.remove(BluetoothLE.CAPABILITY);
                 if (nfc) operations.put(NfcReader.CAPABILITY, Collections.singletonList(NfcReader.READ_NDEF));
                 else operations.remove(NfcReader.CAPABILITY);
@@ -508,6 +508,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private JSONObject connect(Map<String,String> capabilities, Map<String,List<String>> operations) throws Exception {
         JSONObject advertised = new JSONObject(capabilities);
+        List<String> bluetoothOperations = operations.get(BluetoothLE.CAPABILITY);
+        if (bluetoothOperations != null && bluetoothOperations.contains(BluetoothLE.CONNECT)) {
+            advertised.put(BluetoothLE.GATT_CAPABILITY, "available");
+        }
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         try {
@@ -531,6 +535,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
                 if (omitUnknownCapability(hello, "widget-actions/v1", message)) continue;
+                if (omitUnknownCapability(hello, BluetoothLE.CAPABILITY, message)) {
+                    advertised.remove(BluetoothLE.GATT_CAPABILITY);
+                    continue;
+                }
+                // A scan-only runtime echoes operation names it cannot handle.
+                if (omitUnknownCapability(hello, BluetoothLE.GATT_CAPABILITY, message)) {
+                    hello.getJSONObject("operations").put(BluetoothLE.CAPABILITY,
+                            new JSONArray(Collections.singletonList(BluetoothLE.SCAN)));
+                    continue;
+                }
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -557,6 +571,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
             advertised.remove("widget-actions/v1");
+            advertised.remove(BluetoothLE.CAPABILITY);
+            advertised.remove(BluetoothLE.GATT_CAPABILITY);
             advertised.remove("background-jobs/v1");
             advertised.remove("notification-actions/v1");
             downgradeAudio(hello, operations);

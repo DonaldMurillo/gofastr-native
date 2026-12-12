@@ -221,6 +221,10 @@ public final class Services {
         run(request, false, null, null, null, ScreenOrientation.INELIGIBLE, callback);
     }
     void run(JSONObject request,boolean admittedAction,Object owner,KeepAwake.Scope scope,BooleanSupplier clipboardOwner,long orientationLease,Consumer<JSONObject> callback) {
+        if (request.has("bluetoothLE") && (!admittedAction || !foreground)) {
+            callback.accept(BluetoothLE.cancelled());
+            return;
+        }
         if(!begin(callback))return;
         try {
             if(request.has("calendar")) calendar(request.getJSONObject("calendar"));
@@ -449,7 +453,7 @@ public final class Services {
     boolean back(){if(browser.cancel() || bluetoothLE.cancel() || nfc.cancel() || documentScan.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
     void resume(){foreground=true;if(geofenceRelay!=null)geofenceRelay.foreground(true);bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
     void pause(){foreground=false;if(geofenceRelay!=null)geofenceRelay.foreground(false);bluetoothLE.pause();nfc.pause();documentScan.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();browser.stopped();}
+    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();bluetoothLE.closeSessions();browser.stopped();}
     void ownerLost(Object owner){bluetoothLE.ownerLost(owner);nfc.ownerLost(owner);passkeys.ownerLost(owner);documentScan.ownerLost(owner);}
     void save(Bundle state){browser.save(state);documentScan.save(state);}
     void dispose(){disposed=true;if(geofenceRelay!=null){geofenceRelay.stop();geofenceRelay=null;}brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();nfc.dispose();calendar.dispose();contacts.dispose();oauth.dispose();passkeys.dispose();browser.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}

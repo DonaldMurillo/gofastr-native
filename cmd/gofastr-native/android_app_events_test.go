@@ -118,6 +118,12 @@ class AppEventHelloChecks {
     static class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+    static class BluetoothLE {
+        static final String CAPABILITY = "bluetooth-le/v1";
+        static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
+        static final String SCAN = "scan";
+        static final String CONNECT = "connect";
+    }
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }

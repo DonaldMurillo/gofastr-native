@@ -206,6 +206,14 @@ func TestServicesAllOutcomesUseOneShotPublicCommands(t *testing.T) {
 			hello.Capabilities[CapabilityAppSettings] = SupportAvailable
 			hello.Operations = map[Capability][]string{CapabilityAppSettings: {settings.OpenApp}}
 		}
+		if definition.BluetoothLE != nil {
+			hello.Capabilities[CapabilityBluetoothLE] = SupportAvailable
+			hello.Capabilities[CapabilityBluetoothLEGATT] = SupportAvailable
+			hello.Operations = map[Capability][]string{CapabilityBluetoothLE: {
+				bluetoothle.Scan, bluetoothle.Connect, bluetoothle.Disconnect,
+				bluetoothle.Read, bluetoothle.Write, bluetoothle.ReadNotifications,
+			}}
+		}
 		for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
 			t.Run(name+"/"+string(status), func(t *testing.T) {
 				var calls atomic.Int32

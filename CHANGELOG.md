@@ -52,6 +52,14 @@ This repository holds two Go modules, tagged separately:
   Plain snapshots without actions continue to require only `widgets/v1`.
   Interactive widget actions are not yet implemented on iOS, desktop, or
   WebView. See [home-screen widgets](docs/widgets.md).
+- Native Android apps built with `--bluetooth-le` can run bounded foreground
+  Bluetooth LE GATT operations (`connect`, `disconnect`, `read`, `write`, and
+  `read-notifications`) alongside `scan` under `device/bluetoothle` and
+  `bluetooth-le/v1` on Android 12 or later. GATT sessions use opaque
+  process-scoped IDs (`bles-...`), enforce 512-byte characteristic limits,
+  bound notification windows to 15 seconds / 32 events with automatic CCCD
+  cleanup, and declare `BLUETOOTH_CONNECT` only when `--bluetooth-le` is
+  enabled. See [Bluetooth LE discovery and GATT](docs/android.md#bluetooth-le-discovery).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

@@ -206,19 +206,33 @@ The renderer compiles against the Android SDK and generated Go bindings.
 The Android 14 emulator exited before boot. Emulator and physical-device
 runtime checks and TalkBack acceptance: **NOT RUN**.
 
-## Android Bluetooth LE discovery
+## Android Bluetooth LE discovery and GATT
 
-Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
-for advertised service UUIDs on Android 12 and later. Capability discovery
-does not request permission. Each scan has a duration and result limit, and
-device IDs are opaque and scoped to the app process.
+Native Android builds can opt into [foreground BLE discovery and bounded GATT operations](../android.md#bluetooth-le-discovery)
+(`scan`, `connect`, `disconnect`, `read`, `write`, and `read-notifications`) on
+Android 12 and later (`--bluetooth-le`). Capability discovery does not request
+permission. Device IDs (`ble-...`) and GATT session IDs (`bles-...`) are opaque
+and scoped to the app process; raw Bluetooth MAC addresses never cross the
+Go/Java boundary. Characteristics and notifications are capped at 512 bytes,
+notification windows at 15 seconds / 32 events, and concurrent GATT sessions at
+4. The renderer retires sessions when a read or write times out or is
+cancelled. Notification reads hold their session until the matching CCCD
+disable callback arrives, and close it if cleanup cannot be confirmed within
+5 seconds. Pause and screen changes cancel pending replies from the previous
+foreground session.
 
-Go checks cover capability negotiation, request and result validation, and
-one-shot outcomes. The controlled JVM provider checks filtered discovery,
-permission failure, cancellation, owner loss, and late callbacks. The renderer
-compiled against the Android SDK and generated Go bindings. Android emulator
-runtime and service smoke, real BLE accessory discovery, physical-device
-acceptance, and TalkBack checks are **NOT RUN**.
+Go checks cover per-operation capability negotiation, the explicit GATT
+capability, non-committing admission, request and result validation,
+and one-shot outcomes. Controlled JVM provider checks cover filtered discovery,
+API 31-32 and API 33+ GATT read/write/notify/indicate flows, `BLUETOOTH_SCAN`
+and `BLUETOOTH_CONNECT` permission denial/revocation, unexpected disconnect,
+timeout, cancellation, pause, owner loss, and disposal. Regressions also cover
+callbacks arriving during a retry, a provider busy during CCCD writes, BLE
+replies delivered after pause and resume on the same screen, and negotiation
+with a scan-only peer. The renderer compiled against the Android SDK and
+generated Go bindings. Android emulator runtime and service smoke, real BLE
+peripheral hardware tests, physical-device acceptance, and TalkBack checks are
+**NOT RUN**.
 
 ## Android local reminder actions
 
