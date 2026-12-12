@@ -510,6 +510,7 @@ dynamically and is not redistributed.
 | `Progress` | `GtkProgressBar` with plain-text label above the screen content, clamped to `[0.0, 1.0]` for determinate progress, pulsing for indeterminate progress, and hidden when absent |
 | Desktop services | `clipboard/v1` write over `GdkClipboard` and read on Wayland, plus `open-url/v1` open through GTK 4 `GtkUriLauncher` or `xdg-open` |
 | File actions | Portal-capable `GtkFileDialog`, with `GtkFileChooserNative` when `GtkFileDialog` symbols are missing, plus a modal cancellable copy dialog attached to the owning window or sheet |
+| Attachments and previews | Shared screen fields and `gofastr.media/v1` in a scrollable panel with file metadata, bounded JPEGs, selectable plain text and fallback notices. Linked rows and thumbnails open a sheet or navigate inside the current sheet. |
 
 The renderer requires GTK 4.12 or later. It uses `purego` without cgo to open
 `libgtk-4.so.1` with `dlopen` at startup and bind the functions it calls. Signal

@@ -31,6 +31,7 @@ const (
 	collectionTableOpen
 	collectionGridToggle
 	collectionGridOpen
+	collectionMediaOpen
 	collectionEventShift = 1
 )
 
@@ -102,6 +103,7 @@ func (w *window) teardownPane(p *pane) {
 	w.teardownTable(p)
 	w.teardownGrid(p)
 	w.teardownRichText(p)
+	p.removeMedia()
 	p.list, p.form, p.progress = nil, nil, nil
 }
 
@@ -117,6 +119,15 @@ func (w *window) collectionEvent(widget, data uintptr) {
 	event := int(data >> collectionEventShift)
 	busy, modal := w.shown.Busy, w.paneBlocked(p)
 	switch event {
+	case collectionMediaOpen:
+		if w.win == 0 || w.closing || w.controller == nil || busy || modal || p.shown.Busy ||
+			len(w.dialogs) != 0 || w.fileProgress != nil || p.media == nil {
+			return
+		}
+		if key, ok := p.media.buttons[widget]; ok {
+			w.remaskPane(p)
+			w.controller.OpenMedia(p.shown.Level, p.shown.Key, key)
+		}
 	case collectionTableSort:
 		if p.table == nil || !tableInteractionAllowed(busy, modal) {
 			return

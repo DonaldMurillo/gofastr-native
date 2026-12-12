@@ -101,6 +101,7 @@ type pane struct {
 	table    *tableWidgets
 	grid     *gridWidgets
 	richText *richTextWidgets
+	media    *mediaWidgets
 	progress *progressWidgets
 }
 
@@ -222,6 +223,8 @@ var (
 	onDestroy uintptr
 	// onCollection handles table and grid button/toggle signals.
 	onCollection uintptr
+	// onMediaImage fills one picture per idle iteration.
+	onMediaImage uintptr
 	// onTableOpen handles the Enter shortcut on a selected row toggle.
 	onTableOpen uintptr
 )
@@ -483,6 +486,7 @@ func makeHandlers() {
 			w.collectionEvent(widget, data)
 		}
 	})
+	onMediaImage = purego.NewCallback(loadMediaImage)
 	onTableOpen = purego.NewCallback(func(widget, args, data uintptr) uintptr {
 		if w := current; w != nil && !w.reconciling {
 			p := w.pane(data)
@@ -746,7 +750,9 @@ func (w *window) drawPane(p *pane, c content, owner, back uintptr) {
 	}
 	// Only values changed: typing, a checkpoint, a failed save, a
 	// selection, progress, or the list/table/grid/rich-text read again. The widgets stay.
+	previous := p.shown
 	p.shown = c
+	p.updateMedia(previous)
 	w.updateProgress(p, c.Progress)
 	if c.Form != nil {
 		w.updateForm(p, c.Form)
@@ -990,6 +996,7 @@ func (w *window) setContent(p *pane, c content) {
 		gtkWidgetSetVexpand(scroller, true)
 		gtkBoxAppend(p.box, scroller)
 	}
+	p.updateMedia(content{})
 }
 
 // goBack is the Back button and Alt+Left. The sheet has its own.

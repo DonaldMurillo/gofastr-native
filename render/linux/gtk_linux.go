@@ -114,6 +114,12 @@ var (
 	gtkHeaderBarPackEnd   func(bar, child uintptr)
 
 	gtkButtonNewFromIconName          func(icon string) uintptr
+	gtkImageNewFromIconName           func(icon string) uintptr
+	gtkPictureNew                     func() uintptr
+	gtkPictureSetPaintable            func(picture, paintable uintptr)
+	gtkPictureSetAlternativeText      func(picture uintptr, text string)
+	gBytesNew                         func(data *byte, size uintptr) uintptr
+	gdkMemoryTextureNew               func(width, height, format int32, bytes, stride uintptr) uintptr
 	gtkButtonNewWithLabel             func(label string) uintptr
 	gtkActionableSetActionName        func(actionable uintptr, name string)
 	gtkActionableSetActionTargetValue func(actionable, target uintptr)
@@ -476,6 +482,12 @@ func loadGTK() error {
 		{&gtkHeaderBarPackStart, "gtk_header_bar_pack_start"},
 		{&gtkHeaderBarPackEnd, "gtk_header_bar_pack_end"},
 		{&gtkButtonNewFromIconName, "gtk_button_new_from_icon_name"},
+		{&gtkImageNewFromIconName, "gtk_image_new_from_icon_name"},
+		{&gtkPictureNew, "gtk_picture_new"},
+		{&gtkPictureSetPaintable, "gtk_picture_set_paintable"},
+		{&gtkPictureSetAlternativeText, "gtk_picture_set_alternative_text"},
+		{&gBytesNew, "g_bytes_new"},
+		{&gdkMemoryTextureNew, "gdk_memory_texture_new"},
 		{&gtkButtonNewWithLabel, "gtk_button_new_with_label"},
 		{&gtkActionableSetActionName, "gtk_actionable_set_action_name"},
 		{&gtkActionableSetActionTargetValue, "gtk_actionable_set_action_target_value"},

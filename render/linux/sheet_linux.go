@@ -21,7 +21,7 @@ import "reflect"
 type sheetWindow struct {
 	id                                  uint64
 	win, back, dismiss, actions, status uintptr
-	backAction                          uintptr
+	backAction                          uintptr // borrowed from the sheet's action group
 	// primary is the suggested action's button, or 0.
 	primary uintptr
 	pane    *pane
@@ -34,6 +34,7 @@ func (w *window) updateSheet(s *sheet, status string) {
 	if s == nil {
 		if ws := w.sheet; ws != nil {
 			w.teardownPane(ws.pane)
+			ws.backAction = 0
 			w.sheet = nil
 			if w.services != nil {
 				w.services.cancelOwner(ws.win)
@@ -118,14 +119,17 @@ func (w *window) openSheet() bool {
 	ws.backAction = gSimpleActionNew("back", 0)
 	connect(ws.backAction, "activate", onAction, actionSheetBack)
 	gActionMapAddAction(group, ws.backAction)
+	gObjectUnref(ws.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
 	rowAction := gSimpleActionNew("row-action", stringType)
 	gVariantTypeFree(stringType)
 	connect(run, "activate", onAction, actionSheetRun)
 	gActionMapAddAction(group, run)
+	gObjectUnref(run)
 	connect(rowAction, "activate", onAction, actionSheetRowAction)
 	gActionMapAddAction(group, rowAction)
+	gObjectUnref(rowAction)
 	gtkWidgetInsertActionGroup(win, "win", group)
 	gObjectUnref(group)
 
