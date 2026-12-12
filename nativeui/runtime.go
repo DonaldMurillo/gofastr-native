@@ -55,6 +55,8 @@ type Runtime struct {
 	watchSlots         chan struct{}
 	connections        map[string]runtimeConnection
 	sessions           map[string]*runtimeSession
+	revokedExportsMu   sync.Mutex
+	revokedExports     map[string]*revokedExport
 	privacyGeneration  uint64
 	traceSalt          [32]byte
 	traceSeq           atomic.Uint64
@@ -65,6 +67,10 @@ type runtimeConnection struct {
 	used     time.Time
 }
 
+func (connection runtimeConnection) idle(now time.Time, timeout time.Duration) bool {
+	return connection.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(connection.used) > timeout
+}
+
 type draftOwner struct {
 	instance, connection string
 	win32                bool
@@ -72,6 +78,7 @@ type draftOwner struct {
 
 type runtimeSession struct {
 	mu              sync.Mutex
+	instance        string
 	connection      string
 	contract        Contract
 	screen          Screen
@@ -120,25 +127,33 @@ func (session *runtimeSession) foreground() string {
 }
 
 type runtimeAction struct {
-	action          string
-	dropRevision    *uint64
-	values          map[string]string
-	actionValues    [sha256.Size]byte
-	sourceAction    string
-	inputValues     map[string]string
-	submitted       *behavior.Submission
-	response        Response
-	failure         *ActionError
-	finished        bool
-	settled         bool
-	unknown         bool
-	effectIDs       map[string]string
-	presentationID  string
-	resolves        string
-	selected        []string
-	fileID          string
-	serviceID       string
-	appKitImageCopy bool
+	action                     string
+	dropRevision               *uint64
+	values                     map[string]string
+	actionValues               [sha256.Size]byte
+	draftNumbers               map[string]string
+	sourceAction               string
+	inputValues                map[string]string
+	submitted                  *behavior.Submission
+	response                   Response
+	failure                    *ActionError
+	serviceFailure             *ActionError
+	admittingImage             bool
+	finished                   bool
+	settled                    bool
+	unknown                    bool
+	effectIDs                  map[string]string
+	presentationID             string
+	resolves                   string
+	selected                   []string
+	fileID                     string
+	serviceID                  string
+	clipboardImageContinuation bool
+}
+
+func (record *runtimeAction) matchesContinuation(command Command, fingerprint string) bool {
+	return record.action == fingerprint && maps.Equal(record.values, command.Values) &&
+		maps.Equal(record.draftNumbers, command.DraftNumbers)
 }
 
 // NewRuntime creates a bounded coordinator for one application's local renderers.
@@ -159,6 +174,7 @@ func NewRuntime(app *App, options RuntimeOptions) (*Runtime, error) {
 		return nil, errors.New("nativeui: invalid runtime limits")
 	}
 	runtime := &Runtime{app: app, options: options, connections: make(map[string]runtimeConnection), sessions: make(map[string]*runtimeSession), draftOwners: make(map[string]draftOwner), presentationOwners: make(map[string]string), watchSlots: make(chan struct{}, options.MaxSessions)}
+	runtime.revokedExports = make(map[string]*revokedExport)
 	if _, err := rand.Read(runtime.traceSalt[:]); err != nil {
 		return nil, errors.New("nativeui: secure diagnostics salt unavailable")
 	}
@@ -250,6 +266,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 		reply.Connection = runtimeID()
+		reply.DraftNumbers = contract.Capabilities[CapabilityNumberField] == SupportAvailable
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		android := contract.Renderer == "android"
 		androidOrWebView := android || contract.Renderer == "webview"
@@ -375,8 +392,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	session := runtime.sessions[command.Instance]
 	runtime.mu.Unlock()
 	if session == nil {
-		reply.Error = commandFailure("expired", "This screen instance expired. Reopen it; actions were not retried.")
-		return reply
+		return runtime.settleRevokedExport(command, reply, "This screen instance expired. Reopen it; actions were not retried.")
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
@@ -397,8 +413,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.ack(session, command, reply)
 	}
 	if session.closed {
-		reply.Error = commandFailure("expired", "This screen instance is no longer active.")
-		return reply
+		return runtime.settleRevokedExport(command, reply, "This screen instance is no longer active.")
 	}
 	if command.Kind == "close" {
 		if session.active {
@@ -451,7 +466,14 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	if command.Kind == "watch" {
 		return runtime.watch(ctx, session, command, reply)
 	}
-	runtime.cancelWatch(session)
+	replay := false
+	switch command.Kind {
+	case "respond", "file-result", "service-result":
+		replay = session.actions[command.RequestID] != nil
+	}
+	if !replay {
+		runtime.cancelWatch(session)
+	}
 	if command.Kind != "action" {
 		command.Values = maps.Clone(command.Values)
 		omitSecureValues(session.screen, command.Values)
@@ -460,9 +482,33 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Error = commandFailure("invalid_request", "Invalid field values.")
 		return reply
 	}
-	session.revision = command.Revision
-	if session.editor != nil && command.Kind != "action" {
-		values := currentEditorValues(session, command.Values)
+	draftValues := command.Values
+	if len(command.DraftNumbers) != 0 {
+		var ok bool
+		draftValues, ok = commandValuesWithDraftNumbers(session.screen, command)
+		if !ok || connection.contract.Capabilities[CapabilityNumberField] != SupportAvailable {
+			reply.Error = commandFailure("invalid_request", "Invalid numeric draft fields.")
+			return reply
+		}
+		if _, _, err := runtime.app.resolve(session.screen.Route, draftValues); err != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid field values.")
+			return reply
+		}
+	}
+	// The continuation checks its input identity before returning the cached
+	// result. A replay must leave the live editor and its revision alone.
+	if !replay {
+		session.revision = command.Revision
+	}
+	if !replay && session.editor != nil && command.Kind != "action" {
+		if command.Kind == "complete" {
+			record := session.actions[command.RequestID]
+			// An admitted save matches the normalized snapshot it submitted.
+			if record != nil && record.submitted != nil {
+				draftValues = command.Values
+			}
+		}
+		values := currentEditorValues(session, draftValues)
 		if failure := editorFieldChanges(session.screen, values); failure != nil {
 			reply.Error, reply.Editor = failure, runtime.editorState(session)
 			return reply
@@ -549,7 +595,7 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		return reply
 	}
 	reply.Instance = runtimeID()
-	session := &runtimeSession{connection: command.Connection, contract: contract, screen: screen, used: runtime.options.Now(), actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
+	session := &runtimeSession{instance: reply.Instance, connection: command.Connection, contract: contract, screen: screen, used: runtime.options.Now(), actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
 	if screen.Form != nil {
 		baseline := editorValues(screen, nil)
 		session.editor, err = behavior.NewEditor(reply.Instance, screen.Route, baseline)
@@ -626,10 +672,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	var inputHash [sha256.Size]byte
 	actionValues := maps.Clone(command.Values)
 	omitSecureValues(session.screen, actionValues)
-	if len(actionValues) != len(command.Values) {
-		// Keep a fingerprint for duplicate submissions without retaining
-		// the submitted text in the action cache.
-		encoded, _ := json.Marshal(command.Values)
+	if len(actionValues) != len(command.Values) || len(command.DraftNumbers) != 0 {
+		// Compare the full submission on retries without caching secure input.
+		encoded, _ := json.Marshal(struct {
+			Values, DraftNumbers map[string]string
+		}{command.Values, command.DraftNumbers})
 		inputHash = sha256.Sum256(encoded)
 	}
 	if previous := session.actions[command.RequestID]; previous != nil {
@@ -678,6 +725,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	if err != nil {
 		if session.editor != nil {
 			fields := editorValues(session.screen, inputValues)
+			maps.Copy(fields, command.DraftNumbers)
 			_, unavailable := availableAction(session.screen, command.Action, inputValues)
 			if unavailable == nil && editorFieldChanges(session.screen, fields) == nil {
 				session.editor.Checkpoint(fields)
@@ -697,7 +745,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		record.dropRevision = &revision
 	}
 	if session.editor != nil {
-		session.editor.Checkpoint(editorValues(session.screen, values))
+		fields := editorValues(session.screen, values)
+		if !definition.Commit {
+			maps.Copy(fields, command.DraftNumbers)
+		}
+		session.editor.Checkpoint(fields)
 	}
 	if definition.Commit && session.editor != nil {
 		begin := session.editor.Begin(editorValues(session.screen, values))
@@ -767,6 +819,10 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
 		return reply
 	}
+	if record.admittingImage {
+		reply.Error = commandFailure("pending", "The clipboard image is being admitted.")
+		return reply
+	}
 	if !record.settled && record.submitted != nil {
 		outcome := behavior.SaveSucceeded
 		if record.failure != nil {
@@ -802,6 +858,16 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		}
 	}
 	record.settled = true
+	if service := record.response.Service; service != nil && service.Clipboard != nil && service.Clipboard.Image != nil {
+		record.admittingImage = true
+		defer func() {
+			record.admittingImage = false
+			if reply.Error != nil {
+				record.response.Service = nil
+				record.serviceFailure = reply.Error
+			}
+		}()
+	}
 	if record.resolves != "" && session.presentation != nil && session.presentation.id == record.resolves {
 		runtime.releasePresentation(session)
 	}
@@ -813,6 +879,9 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	}
 	persistFailure := runtime.persist(ctx, session)
 	reply.Editor, reply.Error = runtime.editorState(session), record.failure
+	if record.serviceFailure != nil {
+		reply.Error = record.serviceFailure
+	}
 	response := record.response
 	if persistFailure != nil {
 		reply.Error = persistFailure
@@ -1019,11 +1088,12 @@ func (runtime *Runtime) expire() {
 	for identifier, connection := range runtime.connections {
 		// Win32 releases its own connections. An idle window can still be
 		// showing a draft or waiting for a system dialog to answer.
-		if connection.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(connection.used) > runtime.options.IdleTimeout {
+		if connection.idle(now, runtime.options.IdleTimeout) {
 			delete(runtime.connections, identifier)
 			runtime.options.Events.detach(identifier)
 		}
 	}
+	runtime.reapRevokedExports()
 }
 
 func editorValues(screen Screen, values map[string]string) behavior.Values {
@@ -1041,6 +1111,33 @@ func editorValues(screen Screen, values map[string]string) behavior.Values {
 		}
 	}
 	return fields
+}
+
+// commandValuesWithDraftNumbers builds the draft snapshot independently of the
+// values offered to handlers. Only submitted, editable number fields can differ.
+func commandValuesWithDraftNumbers(screen Screen, command Command) (map[string]string, bool) {
+	switch command.Kind {
+	case "action", "respond", "file-result", "service-result", "complete":
+	default:
+		return nil, false
+	}
+	if screen.Form == nil {
+		return nil, false
+	}
+	values := maps.Clone(command.Values)
+	matched := 0
+	for _, field := range screen.Form.Fields {
+		raw, supplied := command.DraftNumbers[field.Key]
+		if !supplied {
+			continue
+		}
+		if _, submitted := values[field.Key]; !submitted || field.Kind != "number" || field.Disabled || field.ReadOnly {
+			return nil, false
+		}
+		values[field.Key] = raw
+		matched++
+	}
+	return values, matched == len(command.DraftNumbers)
 }
 
 func currentEditorValues(session *runtimeSession, values map[string]string) behavior.Values {

@@ -1,6 +1,8 @@
 package ios
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -26,11 +28,13 @@ func requireSwift(t *testing.T) {
 
 // rendererSourceFiles lists every renderer Swift source compiled by the executable Foundation checks.
 var rendererSourceFiles = []string{
-	"GofastrComponents.swift", "GofastrComponentExtensions.swift", "GofastrActions.swift", "GofastrFiles.swift",
+	"GofastrComponents.swift", "GofastrComponentExtensions.swift", "GofastrActions.swift", "GofastrFiles.swift", "GofastrFileStreams.swift",
 	"GofastrPresentation.swift", "GofastrImages.swift", "GofastrAttachments.swift", "GofastrServices.swift", "GofastrServiceExtensions.swift",
 	"GofastrIncomingShares.swift", "GofastrSecureStorage.swift", "GofastrCalendar.swift", "GofastrWidgets.swift", "GofastrLocation.swift", "GofastrScanner.swift", "GofastrBackgroundRefresh.swift", "GofastrIAPWire.swift",
 	"GofastrDeviceSnapshots.swift", "GofastrSpeechSession.swift",
-	"GofastrWebLinks.swift", "GofastrARPlacement.swift", "GofastrPushInbox.swift",
+	"GofastrWebLinks.swift", "GofastrARPlacement.swift", "GofastrPushInbox.swift", "GofastrClipboard.swift",
+	"GofastrPDFPreview.swift", "GofastrPrint.swift",
+	"GofastrStoreReview.swift",
 }
 
 // readSource returns one source file of fsys as a string.
@@ -161,5 +165,93 @@ func requireTokenMap(t *testing.T, checks map[string][]string, format string) {
 	t.Helper()
 	for name, tokens := range checks {
 		requireTokens(t, readSource(t, Sources, name), fmt.Sprintf(format, name), tokens...)
+	}
+}
+
+// runUIKitCatalystChecks executes UIKit on the macOS test host with a real application bundle.
+func runUIKitCatalystChecks(t *testing.T, program string) {
+	t.Helper()
+	runUIKitCatalystCommandChecks(t, program, nil)
+}
+
+func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(string) (string, error), arguments ...string) {
+	t.Helper()
+	requireSwift(t)
+	directory := t.TempDir()
+	sources := swiftDirectorySources(t, directory, Sources)
+	contents := filepath.Join(directory, "UIKitChecks.app", "Contents")
+	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const info = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.gofastr.uikit-checks</string>
+<key>CFBundleExecutable</key><string>UIKitChecks</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(directory, "UIKitChecks.swift")
+	if err := os.WriteFile(fixture, []byte(program), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sdkOutput, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
+	if err != nil {
+		t.Fatalf("find Mac Catalyst SDK: %v", err)
+	}
+	sdk := strings.TrimSpace(string(sdkOutput))
+	executable := filepath.Join(contents, "MacOS", "UIKitChecks")
+	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
+		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
+		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
+		"-module-cache-path", filepath.Join(directory, "module-cache")}
+	args = append(args, sources...)
+	args = append(args, fixture, "-o", executable)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile UIKit check: %v\n%s", err, output)
+	}
+	run, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	process := exec.CommandContext(run, executable, arguments...)
+	if command == nil {
+		if output, err := process.CombinedOutput(); err != nil {
+			t.Fatalf("run UIKit check: %v\n%s", err, output)
+		}
+		return
+	}
+	input, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := process.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diagnostics bytes.Buffer
+	process.Stderr = &diagnostics
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(output)
+	for lines.Scan() {
+		reply, err := command(lines.Text())
+		if err == nil {
+			_, err = fmt.Fprintln(input, reply)
+		}
+		if err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	if err := lines.Err(); err != nil {
+		t.Error(err)
+	}
+	_ = input.Close()
+	if err := process.Wait(); err != nil {
+		t.Fatalf("run UIKit command check: %v\n%s", err, diagnostics.String())
 	}
 }

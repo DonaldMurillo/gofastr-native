@@ -95,6 +95,7 @@ func (runtime *Runtime) disconnect(connection string) *ActionError {
 		delete(runtime.sessions, id)
 	}
 	delete(runtime.connections, connection)
+	runtime.reapRevokedExports()
 	runtime.options.Events.detach(connection)
 	return nil
 }

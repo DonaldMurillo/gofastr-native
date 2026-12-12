@@ -68,6 +68,15 @@ until its editor closes. Obsolete checkpoints cannot overwrite a draft.
 Full snapshots are used; there is no general tree-diff, streaming patch
 protocol, or remote UI loading.
 
+When a `hello` reply advertises `draftNumbers: true`, the renderer can include
+a `draftNumbers` map on `action`, `respond`, `file-result`, `service-result`,
+and `complete`. Each entry carries the entered text for an editable number
+field also present in `values`. Go validates the normalized `values` for
+dispatch and uses the entered text for non-committing draft snapshots.
+An admitted save still settles against its normalized submission. A repeated
+foreground result must include the original entered values. It cannot update
+the editor or advance its revision.
+
 ## Threading and storage guarantees
 
 Typing, IME, selection, focus and scrolling remain renderer-local. Both adapters

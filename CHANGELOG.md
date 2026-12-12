@@ -12,6 +12,69 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- UIKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
+  `progress/v1` with native `UITextField` numeric and masked controls, stepped
+  `UISlider` controls with VoiceOver adjustment, and determinate indicators
+  with `UIProgressView`. Secure inputs preserve the entered UTF-8 bytes, stay
+  in volatile memory, remain excluded from drafts and checkpoints, and block
+  copy and cut. They re-mask on resign-active, background, or leave. Submitted
+  values clear on acceptance or an admitted unknown commit outcome, and all
+  secure values clear on unmount. Local URL preflight uses the capabilities
+  accepted by the Go runtime after any compatibility retries. See
+  [UIKit controls](render/ios/docs/components.md).
+- UIKit (`render/ios`) now advertises `pdf-preview/v1` and `print/v1`
+  (operation `pdf`, when `UIPrintInteractionController.isPrintingAvailable` is
+  true), with legacy `hello` capability downgrade for older Go runtimes.
+  Bounded PDF attachment previews (`FilePreview.PDF`, up to 1 MiB, 1–1,000
+  pages, 16,384 pt max page edge, 2,048 px max raster edge, 10 s per-page
+  timeout) start with **Preview PDF** and share a single viewer per window.
+  CoreGraphics rasterizes one static page at a time. **Previous page** and
+  **Next page** update `Page N of M` status, and unsupported PDFs show an
+  accessible notice. Returning to a direct attachment refreshes its PDF and
+  restores the page for the same document. Local links respect the negotiated
+  capabilities. System PDF printing validates in-memory snapshots before
+  presenting `UIPrintInteractionController`, enforces one active print task
+  and one settlement, and cancels on owning screen departure or backgrounding.
+  See [typed file services](docs/files-services.md#pdf-previews-and-printing-on-uikit)
+  and [UIKit typed files adapter](render/ios/docs/files.md#pdf-previews-and-system-printing).
+- Native iOS UIKit screens (`render/ios`) now support sortable tables
+  (`table/v1`), responsive collection grids (`grid/v1`), and read-only rich
+  text (`rich-text/v1`), advertising all three capabilities in `hello` with
+  clean legacy downgrade for older Go runtimes and updating the `uikit`
+  synthetic `inspect` profile. See [UIKit components](render/ios/docs/components.md).
+- Native iOS UIKit now advertises `sectioned-list/v1` and `list-reorder/v1`
+  (with selective legacy `hello` downgrade for older Go runtimes). Sectioned
+  lists render non-empty groups with plain-text Dynamic Type headers (`.header`
+  VoiceOver trait) while preserving selection, row actions, disabled rows,
+  empty states, and scroll anchors across sections. Reorderable flat lists
+  support edit-mode drag reordering, VoiceOver `Move up` / `Move down` custom
+  actions, and labelled non-drag menu actions with authoritative Go refresh
+  and failure rollback. See
+  [UIKit components](render/ios/docs/components.md).
+- Native iOS UIKit screens can explicitly read and copy bounded PNG clipboard
+  images (up to 1 MiB and 2048 pixels per side) through `clipboard/v1`
+  operations `read-image` and `write-image` using strict `public.png`
+  pasteboard access, foreground active-scene and admitted-action gating, and
+  selective legacy `hello` downgrade. Plain-text `read` remains unadvertised on
+  UIKit and iOS WKWebView hosts remain text-write-only. See
+  [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images)
+  and [UIKit services](render/ios/docs/services.md#sharing-and-clipboard).
+- Native iOS UIKit supports bounded multi-file streamed import (`files/v1`,
+  operation `multi-import`, `FileRequest.MultiPick`) alongside single-file
+  `stream` transfers through `render/ios/iosfilebind` and
+  `UIDocumentPickerViewController` (`allowsMultipleSelection = true`), with
+  selective legacy `hello` downgrade back to `stream`, security-scoped resource
+  pairing, ordered chunked streaming, whole-batch limit and regular-file
+  enforcement, and cancellation cleanup on user cancel, backgrounding, owner
+  loss, and disposal. See
+  [typed file services](docs/files-services.md#import-multiple-files-on-uikit).
+- Native iOS UIKit screens can request a [store review handoff](docs/store-review.md)
+  through `device/storereview` and `store-review/v1` (`request`) from an
+  explicit, non-committing foreground screen action using `StoreKit`
+  (`SKStoreReviewController.requestReview(in:)`), with selective legacy `hello`
+  downgrade for older Go runtimes and explicit `unsupported` refusal in iOS
+  WebView hosts. `HandedOff: true` reports only OS handoff acceptance, not
+  prompt display or submission.
 - Shared `device/passkeys` contract (`passkeys/v1`, operations `create` and
   `sign-in`) and opt-in native Android 14+ `android.credentials.CredentialManager`
   adapter enabled with `--android-passkeys-rp-id`. Challenges and WebAuthn

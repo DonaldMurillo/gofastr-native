@@ -96,7 +96,8 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			"public static func capabilities() -> [String: String]", "public func perform(requestJSON: String, completion: @escaping (String) -> Void)", "public func cancel()",
 			"NSMicrophoneUsageDescription", "UNUserNotificationCenterDelegate", "UNNotificationDefaultActionIdentifier", "self.routes.enqueue(route", "completionHandler([.banner, .sound])",
 			"request.scheduledDate()", "requestAuthorization(options: [.alert, .sound])", "getPendingNotificationRequests", "removePendingNotificationRequests",
-			"UIActivityViewController(activityItems: items", "completionWithItemsHandler", "removeItem(at: temporary)", "UIPasteboard.general.string = clipboard.text",
+			"UIActivityViewController(activityItems: items", "completionWithItemsHandler", "removeItem(at: temporary)",
+			"performClipboard(clipboard, token: token)", "UIPasteboard.general.data(forPasteboardType: type)", "UIPasteboard.general.items = [[type: data]]",
 			"settlement.finish(token)", "queue.async", "DispatchQueue.main.async",
 			"guard speech.operation == .speak || Self.speechCapabilities.recognitionConfigured else",
 			"guard MobileSpeechController.isActive(window.windowScene) else",
@@ -108,10 +109,10 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 		},
 		"GofastrNative.swift": {
 			"let service: MobileServiceRequest?", "let serviceId: String?", "let live: MobileLive?", "let dataVersion: String?", "let changed: Bool?",
-			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire])`,
+			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted], numbers: numbers)`,
 			"serviceID: reply.serviceId", "observedServices.insert(serviceID).inserted", "reply.response?.service != nil", "response.service == nil",
 			`"live/v1": "available"`, "GofastrServiceRunner.nativeCapabilities()", "liveVisible", "screen.form == nil, let list = screen.list", "watchGeneration.accepts(token)",
-			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "self.selection.reconcile(model.list?.rows ?? [])",
+			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "selection.reconcile(list.orderedRows)",
 			"restoreListScroll(anchor)", "private func cancelListRead()", "private func cancelWatch()", "operation.cancel()", "watchWorkers", `"native.list.retry"`, `"native.list.cancel"`,
 			"liveReadRecovery.recover(error.code)", "self.reloadList()", "liveReadRecovery.reset()",
 			`if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }`,
@@ -120,8 +121,8 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 		"GofastrAttachments.swift": {"let audio: MobileAudioDocument?", "MobileAudioPreview(audio, identifier: file.id)", "players.forEach { $0.stop() }"},
 	}, "%s lost native services contract")
 	runner, _ := Sources.ReadFile("GofastrServiceRunner.swift")
-	if strings.Contains(string(runner), "UIPasteboard.general.string\n") || strings.Contains(string(runner), "import Go") {
-		t.Fatal("runner must not read clipboard or import application bindings")
+	if strings.Contains(string(runner), "UIPasteboard.general.string\n") || strings.Contains(string(runner), "UIPasteboard.general.image") || strings.Contains(string(runner), "import Go") {
+		t.Fatal("runner must not read text clipboard, decode UIPasteboard.general.image, or import application bindings")
 	}
 	speech := string(runner)
 	configured := strings.Index(speech, "Self.speechCapabilities.recognitionConfigured else")
@@ -139,7 +140,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 	if end <= start {
 		t.Fatal("missing one-shot service result boundary")
 	}
-	if strings.Count(string(native)[start:end], `send("service-result"`) != 1 || !strings.Contains(string(native)[start:end], "self?.complete(request, foregroundID: identifier)") {
+	if strings.Count(string(native)[start:end], `send("service-result"`) != 1 || !strings.Contains(string(native)[start:end], "self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, numbers: self.host.supportsDraftNumbers || commits ? numbers : [:])") {
 		t.Fatal("service results must write once and recover through read-only completion")
 	}
 }
@@ -414,7 +415,7 @@ enum ServiceChecks {
         precondition(recovery.recover("stale"))
         let list = try decoder.decode(MobileList.self, from: Data(#"{"rows":[{"id":"kept","title":"Kept","destination":"/notes/kept"}],"selection":{"key":"selected","selected":["kept","deleted"],"maximum":10}}"#.utf8))
         var selection = MobileListSelectionState(list.selection)
-        selection.reconcile(list.rows)
+        selection.reconcile(list.orderedRows)
         precondition(selection.selected == ["kept"])
         let live = try decoder.decode(MobileScreen.self, from: Data(#"{"route":"/notes","title":"Notes","list":{"rows":[]},"live":{"version":"epoch:1"}}"#.utf8))
         precondition(live.live?.version == "epoch:1" && live.form == nil)

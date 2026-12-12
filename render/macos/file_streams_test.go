@@ -266,7 +266,7 @@ func TestMacFileBindMultiImportEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("revocation after copy before settlement rejects continuation", func(t *testing.T) {
+	t.Run("revocation after copy before settlement cancels without invoking continuation", func(t *testing.T) {
 		scratch := t.TempDir()
 		pick := files.MultiPick{Title: "Choose Files", Extensions: []string{".txt"}, MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 8}
 		var calls int
@@ -296,8 +296,8 @@ func TestMacFileBindMultiImportEndToEnd(t *testing.T) {
 			Kind: "file-result", Connection: conn, Instance: inst, RequestID: "res-revoked",
 			FileID: id, FileResult: &nativeui.FileResult{Status: nativeui.EffectCompleted},
 		})
-		if res.Error == nil || res.Error.Code != "validation" || calls != 0 {
-			t.Fatalf("revoked multi-import settled: %+v, calls %d", res, calls)
+		if res.Error != nil || res.Response == nil || res.Response.Announcement != "File task cancelled" || calls != 0 {
+			t.Fatalf("revoked multi-import did not settle as cancelled: %+v, calls %d", res, calls)
 		}
 		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
 			t.Fatalf("scratch files survived revocation: %v, %v", entries, err)

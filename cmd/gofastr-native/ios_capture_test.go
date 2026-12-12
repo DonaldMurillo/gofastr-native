@@ -15,6 +15,7 @@ import (
 )
 
 const captureApp = "github.com/DonaldMurillo/gofastr-native/examples/capture/capturenative"
+const iosFileBinding = "github.com/DonaldMurillo/gofastr-native/render/ios/iosfilebind"
 const captureBinding = "github.com/DonaldMurillo/gofastr-native/extension/capture/capturebind"
 
 func TestIOSCaptureExtensionPackaging(t *testing.T) {
@@ -28,7 +29,7 @@ func TestIOSCaptureExtensionPackaging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := a.iosBindPackages(); !slices.Equal(got, []string{captureApp, captureBinding}) {
+	if got := a.iosBindPackages(); !slices.Equal(got, []string{captureApp, iosFileBinding, captureBinding}) {
 		t.Fatalf("bindings = %v", got)
 	}
 	dir := filepath.Join(t.TempDir(), "host")
@@ -70,7 +71,7 @@ func TestIOSCaptureGomobileBindCommand(t *testing.T) {
 		t.Fatalf("plan iOS build: %v\n%s", err, &output)
 	}
 	command := "    $ " + shellQuote(filepath.Join(out, "work", "bin", "gomobile")) + " bind "
-	packages := captureApp + " " + captureBinding
+	packages := captureApp + " " + iosFileBinding + " " + captureBinding
 	for line := range strings.SplitSeq(output.String(), "\n") {
 		if strings.HasPrefix(line, command) {
 			if !strings.HasSuffix(line, " "+packages) {

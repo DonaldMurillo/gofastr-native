@@ -563,9 +563,14 @@ func checkTableRendererWiring(in dir: URL) throws {
         expect(NSApp.sendAction(item.action!, to: item.target, from: item), "click toolbar \(label)")
     }
 
-    awaitUI("root gallery list opens") { log.matching("open").count == 1 }
+    func galleryList() -> MacTableView? {
+        mediaViews(MacTableView.self, in: host.contentView!).first { !$0.isHiddenOrHasHiddenAncestor && $0.numberOfRows == 1 }
+    }
+    awaitUI("root gallery list opens") {
+        log.matching("open").count == 1 && !renderer.isBusy && galleryList() != nil
+    }
     // Select the Sortable table row in the content list to open /gallery/table in detail.
-    let listView = mediaViews(MacTableView.self, in: host.contentView!).first!
+    let listView = galleryList()!
     listView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     awaitUI("gallery table opens in detail") { toolbarItem("Refresh counts") != nil }
 

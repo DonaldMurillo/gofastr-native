@@ -10,7 +10,13 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private weak var presenter: UIViewController?
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
-    private let queue = DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
+    private let admittedAction: Bool
+    private let isForegroundActive: () -> Bool
+    private let queue: DispatchQueue
+    private lazy var clipboardAdapter = MobileClipboardAdapter(
+        pasteboard: GofastrSystemPasteboard(),
+        isForeground: { [weak self] in self?.clipboardForegroundActive ?? false }
+    )
     private var settlement = MobileServiceSettlement()
     private var completion: ((String) -> Void)?
     private var controller: UIViewController?
@@ -29,25 +35,38 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
     private var networkSnapshot: GofastrNetworkSnapshot?
+    private var printController: MobilePrintController?
     private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] presented in
         guard let self, self.controller === presented else { return }
         self.cancel()
     }
 
     public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool) {
-        self.init(presenter: presenter, openRoute: openRoute, nativeServices: false)
+        self.init(presenter: presenter, openRoute: openRoute, nativeServices: false, admittedAction: false)
     }
 
-    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool) {
+    init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false,
+         isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+         queue: DispatchQueue? = nil,
+         clipboardAdapter: MobileClipboardAdapter? = nil) {
         self.presenter = presenter
         self.openRoute = openRoute
         self.nativeServices = nativeServices
+        self.admittedAction = admittedAction
+        self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
+        self.isForegroundActive = isForegroundActive
         super.init()
+        if let clipboardAdapter { self.clipboardAdapter = clipboardAdapter }
         MobileNotificationRouter.shared.install(openRoute)
     }
 
     static func nativeCapabilities() -> [String: String] {
-        capabilities().merging(["open-url/v1": "available", "ar/v1": "available"]) { _, native in native }
+        capabilities().merging([
+            "open-url/v1": "available",
+            "ar/v1": "available",
+            "store-review/v1": "available",
+            "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
+        ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
     }
 
@@ -102,7 +121,9 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             DispatchQueue.main.async {
                 guard self.settlement.active == token else { return }
                 switch decoded {
-                case .failure(let error): self.finish(token, MobileServiceResult(status: "failed", message: error.localizedDescription))
+                case .failure(let error):
+                    let status = (error as? MobileServiceFailure) == .unsupported ? "unsupported" : "failed"
+                    self.finish(token, MobileServiceResult(status: status, message: error.localizedDescription))
                 case .success(let request): self.execute(request, token: token)
                 }
             }
@@ -113,6 +134,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         guard Thread.isMainThread else { DispatchQueue.main.async { self.cancel() }; return }
         guard let token = settlement.active else { return }
         if let ar = controller as? MobileARPlacementController { ar.cancel(); return }
+        if let printController { printController.cancel(); return }
         if let imageScanner { imageScanner.cancel(); return }
         if let scanner = (controller as? UINavigationController)?.viewControllers.first as? MobileScannerController { scanner.cancel(); return }
         if let speech = (controller as? UINavigationController)?.viewControllers.first as? MobileSpeechController { speech.cancel(); return }
@@ -135,11 +157,24 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
+        if let storeReview = request.storeReview {
+            MobileStoreReviewCoordinator.perform(
+                storeReview,
+                nativeServices: nativeServices,
+                admittedAction: admittedAction,
+                isForegroundActive: isForegroundActive(),
+                provider: GofastrStoreReviewProvider(presenter: presenter)
+            ) { [weak self] result in
+                self?.finish(token, result)
+            }
+            return
+        }
         if let ar = request.ar { performAR(ar, token: token); return }
+        if let printRequest = request.print { performPrint(printRequest, token: token); return }
         if request.network != nil {
             let snapshot = GofastrNetworkSnapshot()
             networkSnapshot = snapshot
@@ -242,8 +277,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let notification = request.notification { performNotification(notification, token: token); return }
         if let clipboard = request.clipboard {
-            UIPasteboard.general.string = clipboard.text
-            finish(token, MobileServiceResult(status: "completed"))
+            performClipboard(clipboard, token: token)
             return
         }
         if let request = request.openURL {
@@ -320,6 +354,29 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             }
             authentication = task
             task.start(signIn)
+        }
+    }
+
+    private var clipboardForegroundActive: Bool {
+        guard let presenter, let window = presenter.viewIfLoaded?.window,
+              presenter.presentedViewController == nil else { return false }
+        if let scene = window.windowScene {
+            return scene.activationState == .foregroundActive
+        }
+        return UIApplication.shared.applicationState == .active
+    }
+
+    private func performClipboard(_ clipboard: MobileClipboardRequest, token: UUID) {
+        clipboardAdapter.perform(
+            clipboard,
+            admittedAction: admittedAction,
+            allowImage: nativeServices,
+            isActive: { [weak self] in self?.settlement.active == token },
+            offMain: { [queue] work in queue.async(execute: work) },
+            onMain: { work in DispatchQueue.main.async(execute: work) }
+        ) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.finish(token, result)
         }
     }
 
@@ -481,11 +538,32 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         presenter.present(placement, animated: true)
     }
 
+    private func performPrint(_ request: MobilePrintRequest, token: UUID) {
+        let anchor = presenter?.viewIfLoaded
+        let printSession = MobilePrintController(
+            presenter: UIKitPrintPresenter(anchorView: anchor),
+            isForegroundActive: { [weak self] in
+                guard let presenter = self?.presenter,
+                      let window = presenter.viewIfLoaded?.window,
+                      presenter.presentedViewController == nil else { return false }
+                return window.windowScene?.activationState == .foregroundActive ||
+                    (window.windowScene == nil && UIApplication.shared.applicationState == .active)
+            }
+        )
+        printController = printSession
+        printSession.perform(request) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.printController = nil
+            self.finish(token, result)
+        }
+    }
+
     private func finish(_ token: UUID, _ result: MobileServiceResult) {
         precondition(Thread.isMainThread)
         guard settlement.finish(token) else { return }
         networkSnapshot?.cancel()
         networkSnapshot = nil
+        printController = nil
         scheduling = false
         cancellingSchedule = false
         let completion = self.completion
@@ -592,9 +670,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let directory { queue.async { try? FileManager.default.removeItem(at: directory) } }
         let presented = controller
         let authentication = authentication
+        let activePrint = printController
         let recording = (presented as? UINavigationController)?.viewControllers.first as? MobileAudioRecorderController
         if Thread.isMainThread {
             (presented as? MobileARPlacementController)?.cancel()
+            activePrint?.cancel()
             ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
             authentication?.cancel()
             recording?.shutdown()
@@ -602,11 +682,34 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         } else {
             DispatchQueue.main.async {
                 (presented as? MobileARPlacementController)?.cancel()
+                activePrint?.cancel()
                 ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
                 authentication?.cancel()
                 recording?.shutdown()
                 MobileForegroundDismissal.dismiss(presented) {}
             }
+        }
+    }
+}
+
+private final class GofastrSystemPasteboard: MobilePasteboard {
+    func hasType(_ type: String) -> Bool {
+        UIPasteboard.general.types.contains(type)
+    }
+
+    func data(forPasteboardType type: String) -> Data? {
+        UIPasteboard.general.data(forPasteboardType: type)
+    }
+
+    func setData(_ data: Data, forPasteboardType type: String) {
+        UIPasteboard.general.items = [[type: data]]
+    }
+
+    func setString(_ text: String) {
+        if text.isEmpty {
+            UIPasteboard.general.items = []
+        } else {
+            UIPasteboard.general.string = text
         }
     }
 }

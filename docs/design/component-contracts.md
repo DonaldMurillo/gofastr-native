@@ -12,17 +12,17 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   order is supported, including multiple multiline fields before other controls.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
-  strict `number-field/v1` requirement. Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView
+  strict `number-field/v1` requirement. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView
   advertise it. Negotiated renderers without that capability refuse these
   screens.
   Slider fields require `Slider *nativeui.SliderRange`. On the wire,
   `slider` contains numeric `min`, `max`, and `step`. Go adds a strict
-  `slider/v1` requirement. Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise it.
+  `slider/v1` requirement. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise it.
 - `nativeui.List` adds `Filters []Field`, `Selection *Selection`, and
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
   stable row IDs and optional single-row selection binding. Go adds a strict
-  `table/v1` requirement. Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise it
+  `table/v1` requirement. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise it
   independently of form and navigation capabilities.
 - `nativeui.List.Sections []ListSection` groups rows in slice order. Each
   section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
@@ -49,7 +49,7 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   in order for an opt-in Windows notification-area icon. Each entry names a
   distinct action declared by the same screen and uses a plain-text label.
 - `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
-  bold emphasis. Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1`.
+  bold emphasis. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1`.
 - `nativeui.Screen.Video` holds a bounded `*video.Player` (`device/video`) for
   foreground playback of either a relative app-private `.mp4`/`.webm`/`.m4v`
   file or a credential-free `https://` stream. Go adds a strict `video/v1`
@@ -147,14 +147,14 @@ message appears when there are no rows in any section.
 
 Selection, destinations, row actions, search, filters, and paging keep
 their existing contracts. Selection IDs and the `row` action value always
-identify rows. AppKit, Win32, Windows GPU, Linux GTK 4, and WebView display headers in reading order;
+identify rows. AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView display headers in reading order;
 AppKit, Win32, Windows GPU, and Linux GTK 4 skip them when moving through rows with the keyboard.
 Native Android displays non-empty headers in declared order and marks them as
 accessibility headings on API 28+. It preserves row focus and selection by
 stable ID while pruning removed or disabled IDs.
 
 Go adds a strict `sectioned-list/v1` requirement when the list declares
-sections. Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise it. Other negotiated
+sections. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise it. Other negotiated
 renderers refuse the screen. An application that can offer a flat view can
 return an ordinary list for those renderers.
 
@@ -176,6 +176,11 @@ value. An optional empty value returns `present == false` with no error.
 exact string, including trailing zeros and partial edits such as `-1.`. The
 action rejects a partial value. The person can correct it or, for an optional
 field, clear it.
+
+UIKit sends a complete decimal in the current locale with a period for Go
+validation and dispatch. A checkpoint or a non-committing action keeps the
+entered separator in the draft. For example, Preview submits `1.5` to the
+handler and reopening the draft restores `1,5` in a comma-decimal locale.
 
 Number fields are available in forms. Collection filters use the existing
 field kinds. WebView renders them with `<input type="text">` and `inputmode`
@@ -226,7 +231,7 @@ text. `Required` rejects empty or whitespace-only input. Submission preserves
 the exact text, including leading and trailing spaces. A disabled field is
 unavailable, and a read-only field can take focus. Both refuse edits.
 
-Go adds the strict `secure-text-field/v1` requirement. Native Android, AppKit,
+Go adds the strict `secure-text-field/v1` requirement. Native Android, AppKit, UIKit,
 Win32, Windows GPU, Linux GTK 4, and WebView advertise it. Win32 and Windows GPU
 mask committed text, allow keyboard paste and block copy, cut and reveal.
 The Windows controls identify the input as a password field and omit its
@@ -234,6 +239,10 @@ accessibility value. Windows GPU takes direct keyboard characters without
 opening an input-method composition session. AppKit uses `NSSecureTextField`
 to mask text in the control, editor and accessibility value and to block
 copy and cut. It disables smart substitutions and spelling.
+UIKit masks input by default with an optional
+Show/Hide toggle that re-masks on resign-active, background, or screen leave,
+disables autocorrection and smart punctuation, blocks copy and cut, and omits
+the value from accessibility properties.
 Linux GTK 4 uses `GtkPasswordEntry` with private input hints and an
 accessible Show/Hide toggle. The entry holds only mask characters and
 blocks native copy and cut. Show draws the value on screen while keeping
@@ -290,7 +299,9 @@ bounds, value, and small change in the same units as the form. Disabled sliders
 expose their current value as read-only. Native Android maps the range onto a bounded `SeekBar` step count,
 clamps and snaps values, displays the current value and accessible description,
 and gates edits while disabled, busy, or blocked by a modal presentation.
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1`. WebView
+UIKit uses a stepped `UISlider` with a live value readout and
+VoiceOver `accessibilityIncrement`/`accessibilityDecrement` stepping by `step`.
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1`. WebView
 renders `<input type="range">` with matching `min`, `max`, and `step`, clamps
 and snaps values, updates a live `<output>` readout and `aria-valuetext`, and
 disables the slider while an action is in flight.
@@ -329,7 +340,7 @@ mutations that attempt to bypass that transition with a stale query/selection.
 An ordinary list can set `List.ReorderAction` to the ID of a registered Go
 handler reserved for moves. Each row needs a unique, stable ID. Use this
 option on a list without search, filters, paging or multiple selection.
-Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. A screen
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. A screen
 can require that capability when reordering is essential to the task. On
 native Android, reorderable rows expose accessible **Move up** and **Move
 down** buttons disabled at boundaries and disabled neighbors, gated while

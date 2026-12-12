@@ -8,9 +8,34 @@ are embedded unchanged by `sources.go`; no production dependencies are added.
 ## Controls and list state
 
 `GofastrComponents.swift` contains binding-independent component DTOs, stable-ID
-selection state, strict local-route normalization, date/time formatting, and
-bounded navigation metadata. `GofastrFieldControl.swift` supplies `UISwitch`,
-`UIMenu` selection with disabled options, and native compact `UIDatePicker`s.
+selection state, strict local-route normalization, date/time formatting,
+numeric/slider range and progress helpers, volatile secure-field state, legacy
+`hello` capability downgrade logic, and bounded navigation metadata.
+`GofastrFieldControl.swift` supplies `UISwitch`, `UIMenu` selection with
+disabled options, and native compact `UIDatePicker`s.
+`GofastrFormControls.swift` supplies native UIKit controls for `number-field/v1`
+(`UITextField` with range-aware `decimalPad`, `numberPad`, or
+`numbersAndPunctuation` keyboard), `secure-text-field/v1` (masked `UITextField`
+with autocorrection/smart-punctuation disabled, copy/cut blocked, optional
+Show/Hide toggle, volatile-only memory excluded from drafts and checkpoints,
+automatic re-masking on resign-active, background, or leave, and nil
+accessibility value/hint), `slider/v1`
+(stepped `UISlider` with exact integer snapping, live value readout, VoiceOver
+increment/decrement by `step`, and disabled/busy/modal gating), and
+`progress/v1` (determinate `UIProgressView` for the shared zero-to-`Max` unit
+count, updated in place across refreshes while retaining unchanged navigation
+actions). Go requires a positive maximum. If reopening a live progress screen
+fails, UIKit retains the last snapshot and pauses automatic reads. Returning to
+the screen or foregrounding it allows another watch. A successful action
+refresh can also resume live reads.
+
+Numeric controls send Go a period for a complete localized decimal and
+retain the entered separator in checkpoints and non-committing drafts.
+
+Secure fields submit their exact UTF-8 bytes. An accepted action or an admitted
+commit with an unknown outcome clears and re-masks only the submitted revision.
+Edits made after submission and input rejected before admission stay available.
+Leaving or unmounting the screen clears all secure values.
 Date/time use a POSIX locale, Gregorian calendar, and fixed GMT formatter solely
 to encode calendar strings (`yyyy-MM-dd` / `HH:mm`), not timestamps, timezones,
 or notifications. Empty dates/times have explicit Set and optional Clear buttons;
@@ -46,8 +71,37 @@ no-navigation mutations refresh the current list. Other retained lists refresh
 when next visible if a mutation occurred; live editors remain intact.
 Read refresh submits only declared filter/search/paging keys, never selection,
 row context, or undo tokens. Refreshed `Screen.Values` replaces action metadata
-so the next action receives the latest undo token (or none); retained local
-controls and stable-ID selection are not recreated or reset.
+so the next action receives the latest undo token (or none). A refresh with the
+same selection key keeps local selection and prunes IDs missing from the new
+rows or now disabled. A new key initializes selection from the refreshed list.
+When the binding disappears, UIKit clears selection and exits selection mode
+so row taps open destinations again, including after a grid becomes a flat list.
+
+Sectioned lists (`sectioned-list/v1`) render non-empty sections in slice order
+using native `.insetGrouped` section headers with plain-text casing, Dynamic
+Type, and the `.header` VoiceOver trait. Empty sections are omitted; if every
+section is empty, the table renders the single `native.list-empty` cell with no
+section headers. Flat lists without `sections` keep their existing single-section
+behavior. Selection, row actions, disabled rows, pull-to-refresh, load-more,
+and scroll-anchor restoration resolve rows by stable ID across sections.
+If a response omits a section heading or provides null, UIKit still displays
+the section's rows and skips the heading view.
+
+Ordinary flat lists declaring `reorderAction` (`list-reorder/v1`) support
+adjacent single-step moves through three accessible paths: edit-mode drag
+reordering via the `Reorder` / `Done` toolbar button (clamped to adjacent
+enabled neighbors), VoiceOver `UIAccessibilityCustomAction` entries (`Move up`
+and `Move down`), and labelled non-drag `Move up` / `Move down` rows in the
+row Actions menu. Move up submits `row` and `moveBefore`; Move down submits
+`row` and `moveAfter`. Reordering is disabled when the list is empty or has a
+single movable row, when the row or adjacent neighbor is disabled, while busy,
+loading, or a modal/alert/presentation is active, when incompatible list
+features (sections, selection, paging, search, filters) are present, or when
+an older Go runtime downgrades `list-reorder/v1`. Go remains authoritative:
+successful moves refresh and return VoiceOver focus to the moved row, and
+rejected or failed moves reload the table back to the last authoritative order.
+During `hello`, `MobileHelloNegotiation` selectively omits `sectioned-list/v1`,
+`list-reorder/v1`, or `lifecycle/v1` when an older Go runtime rejects them.
 
 ## Tabs, restoration, and pending policy
 
@@ -110,20 +164,24 @@ Go route entry as `openURL`.
 such as `URL(string: "/notes")` are also supported by `openURL`. HTTP(S), file and other
 external-service schemes, userinfo, ports, fragments, nonlocal paths, traversal,
 encoded slashes/control characters, and malformed/bounded-out input return false.
-No bootstrap domain validator is required: a synchronous, read-only backend
-render preflight checks the registered route/current screen and supported required
-capabilities before acceptance. Only this infrequent URL admission can synchronously
-enter Go; typing/filter updates never do. New destinations then use `host.open`
-and the existing authoritative draft/leave policy. A retained route/semantic draft
-reuses its controller rather than opening a second editor for the same draft.
+A synchronous, read-only backend render preflight checks the registered route and
+current screen. Once hello succeeds it also checks the screen's requirements
+against the negotiated capabilities. New destinations use `host.open` and the
+existing draft and leave policy. A retained route or semantic draft reuses its
+controller.
 
-The Bool means **validated URL admitted**, not a promise that an asynchronous
-checkpoint, fresh Go open, or OS transition finished. Later failures are reported
-without retrying writes. Malformed, unregistered, unsupported, stopped, or currently
-blocked targets return false, rather than launching another app or faking a screen.
-One validated cold-start target is queued until host negotiation/tab restoration
-finish; another URL while that slot is occupied returns false. URL handling requires
-the versioned command backend; legacy render/dispatch applications return false.
+Before hello, preflight can retain one candidate URL and its requirements without
+probing device capabilities. When negotiation and tab restoration finish, UIKit
+checks those requirements against the successful hello, then revalidates the
+current screen before opening it. A declined capability discards the candidate
+and leaves the startup destination in place.
+
+`true` accepts a URL for handling. For a cold URL, this can mean retaining a
+candidate while negotiation is pending. Checkpoint, open, and OS transitions may
+complete later. Malformed, unregistered, stopped, or currently blocked requests
+return `false`, as do requests for a capability already known to be unavailable
+and requests received while the startup slot is occupied. Both URL entry points
+require the versioned command backend.
 
 The renderer observes will-resign-active/did-enter-background to call `suspend()`,
 did-become-active to call `resume()`, and will-terminate for a best-effort checkpoint.
@@ -138,19 +196,72 @@ contract, and limits in [native reliability](reliability.md).
 
 ## Accessibility identifiers
 
-- `native.field.<key>`: actual text view/text field/switch/select/date/time input.
+- `native.field.<key>`: actual text view/text field/number field/secure field/slider/switch/select/date/time input.
+- `native.field.<key>.toggle`: Show/Hide visibility toggle for an editable secure text field (`Show <label>` / `Hide <label>`).
+- `native.field.<key>.value`: visual value readout beside a slider (excluded from VoiceOver duplication because the slider exposes `accessibilityValue`).
 - `native.field.<key>.error`: inline field validation label.
 - `native.field.<key>.set` / `.clear`: explicit date/time value controls.
+- `native.progress`: read-only progress indicator container carrying task label and status/percentage value.
 - `native.tab.<id>`: tab bar item.
 - `native.row.<row>`: stable record cell; `native.select.<row>`: selection checkbox.
+- `native.section.<id>`: plain-text section header view for a visible list section.
+- `native.list-header`: optional list-level header above sectioned groups.
 - `native.selection-mode`: Select/Done toolbar button.
+- `native.reorder-mode`: Reorder/Done toolbar button for edit-mode drag reordering.
 - `native.row-actions.<row>`: labelled non-gesture Actions menu opener.
 - `native.row-action.<row>.<action>`: individual action cell in that menu.
+- `native.reorder.up.<row>` / `native.reorder.down.<row>`: labelled non-drag Move up / Move down items in that menu.
 - `native.load-more`: explicit paging button.
 - `native.list-empty`: accessible non-action cell for an empty collection.
+- `native.table.header.<column>`: table column header button or plain header label.
+- `native.table.row.<row>`: table row cell; `native.table.select.<row>`: single-row selection button; `native.table.empty`: empty table cell.
+- `native.grid.tile.<row>`: responsive collection grid tile cell.
+- `native.rich-text`: read-only selectable rich text view.
 - Existing `native.search`, `native.status`, `native.action.<id>`, and attachment/
   image identifiers retain their meanings. Native swipe labels use the declared
   action label; use the menu action cell IDs for deterministic accessibility tests.
+
+## Sortable tables, collection grids, and read-only rich text
+
+UIKit advertises `table/v1`, `grid/v1`, and `rich-text/v1` in `hello` and
+downgrades selectively through `MobileHelloNegotiation` when an older Go
+runtime rejects any of `lifecycle/v1`, `table/v1`, `grid/v1`, or `rich-text/v1`
+with `nativeui: invalid capability "..."`, or rejects the `operations` field
+with `nativeui: invalid command`.
+
+- **Sortable tables (`table/v1`)**: `MobileSortableTableView` pins column
+  headers above a `UITableView`. Sortable headers cycle ascending/descending
+  locally with stable tie preservation matching Go's case-sensitive UTF-8
+  (`text`) and signed `int64` (`integer`) order without calling a Go action.
+  Headers expose sort direction via visible indicators (`↑`/`↓`), VoiceOver
+  labels, values, hints, and traits. Disabled rows and busy states block
+  sorting, selection, and navigation. Sort order, single-row selection, and
+  scroll anchor survive refreshes and Back navigation while the column remains
+  sortable and the selected row stays enabled.
+- **Collection grids (`grid/v1`)**: `MobileCollectionGridView` renders up to
+  128 tiles in a `UICollectionViewCompositionalLayout` whose column count is
+  clamped to `1..min(6, columns)` (and at most 2 at accessibility Dynamic Type
+  categories) by `MobileGridLayoutMetrics`. Tiles preserve search, filters,
+  paging, refresh, selection caps (`Selection.Maximum`), and stable-ID
+  reconciliation across reflows while guarding disabled rows, stale indices,
+  and busy states.
+- **Read-only rich text (`rich-text/v1`)**: `MobileRichTextView` renders up to
+  64 literal UTF-8 spans via `NSMutableAttributedString` on a read-only,
+  selectable `UITextView` (`isEditable = false`, `isSelectable = true`,
+  `dataDetectorTypes = []`) with Dynamic Type font scaling (including bold
+  runs and live `preferredContentSizeCategory` updates) and exact UTF-16
+  ranges across line breaks and supplementary Unicode characters. Link
+  interaction delegates validate strictly through `MobileRichTextLinkGuard`
+  (`http`/`https` only via `MobileWebURL`), blocking arbitrary schemes.
+
+Verification for `table/v1`, `grid/v1`, and `rich-text/v1` covers Go
+`RenderJSON` wire-key pinning, `nativeui.Runtime` admission, executable Swift
+Foundation checks (`table_grid_richtext_test.go`), `inspect` profile
+alignment, and optimized iOS simulator dylib compilation. A Mac Catalyst
+regression checks that a refresh can replace a preselected grid with a flat
+list of 129 rows and that tapping the last row pushes its destination.
+Interactive iOS Simulator runs, physical iOS devices, VoiceOver, and Dynamic
+Type visual checks are **NOT RUN**.
 
 ## Verification and next-time notes
 
@@ -163,8 +274,8 @@ simulator dylib compile/link catches Swift definite-
 initialization and UIKit API errors that `-typecheck` can miss. Run:
 
 ```sh
-go test ./cmd/gofastr-native ./render/ios
-go vet ./cmd/gofastr-native ./render/ios
+GOWORK=off go test ./cmd/gofastr-native ./render/ios ./nativeui
+GOWORK=off go vet ./...
 ```
 
 November 5 parent acceptance also built/bound/linked/installed/launched the app
@@ -173,8 +284,37 @@ switch/save, retained tabs and dirty editor text. Empty filters remain in the AX
 tree because the empty message is a real cell; background/zero-row footer labels
 did not suffice. Public compose/share tab symbols now map to actual SF Symbols.
 See [measured acceptance and limits](../../../docs/design/mobile-components.md#verification).
-Actual native swipes, cold/warm URL delivery past the OS confirmation, VoiceOver,
-physical devices, IME, and rotation remain unverified. Native Android is deferred.
+For `number-field/v1`,
+`secure-text-field/v1`, `slider/v1`, and `progress/v1`, `form_controls_test.go`
+exercises Go-marshaled Gallery screens in executable Foundation Swift checks.
+It also checks byte-distinct secure edits, validation and unknown action
+settlement, and preflight rejection of a route that Go refuses after a
+capability downgrade. Mac Catalyst tests exercise the UIKit controller and
+host preflight, plus localized draft reopening and progress watch pausing
+against the Go runtime. The UIKit controls compile and link against the iOS
+Simulator SDK with optimization.
+
+Actual native swipes, cold/warm URL delivery past the OS confirmation,
+interactive iOS Simulator runs for form controls, progress, sectioned lists
+and list reordering, physical iOS devices, VoiceOver (including drag and
+Move Up / Move Down), Dynamic Type visual checks, hardware keyboard input,
+IME, and rotation are **NOT RUN**. Native Android
+is deferred.
+
+### 2026-12-11 — sectioned list decoding and layout
+
+- Scope: UIKit sectioned lists.
+- Trigger: an omitted section header failed decoding before empty sections could be filtered.
+- Approach: decode the heading as optional and index non-empty sections once per snapshot.
+- Evidence: `TestSectionedListAndReorderSwiftContracts` covers omitted and null headers and queries the row count, section and row for 10,000 one-row sections.
+- Next time: keep section count and indexed table lookups independent of flattened rows.
+- Status: active.
+
+### 2026-12-11 — cold links and Catalyst capability discovery
+
+- Catalyst sampling located the startup fixture timeout in `AVCaptureDevice.default(for:)` during route preflight.
+- Keep capability discovery in hello and skip camera discovery when the camera usage description is absent or a scanner fixture supplies live mode.
+- Run `TestSectionedListAndReorderSwiftContracts` for legacy and contract declines. Use `TestUIKitReorderKeepsBackOnPushedList` for the pushed navigation item and `TestScannerSwiftContract` for the camera probe guard.
 
 ### 2026-11-05 — component and restoration maintenance
 - Scope: UIKit components/navigation.

@@ -783,11 +783,9 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 				progress = screen
 			case "/lists/reorder":
 				reorder = screen
-			}
-			if screen.Pattern == "/gallery/table" {
+			case "/gallery/table":
 				table = screen
-			}
-			if screen.Pattern == "/gallery/rich-text" {
+			case "/gallery/rich-text":
 				richText = screen
 			}
 			if screen.Pattern == "/lists/grid" {
@@ -893,7 +891,7 @@ func TestInspectGridProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectWindowsFormFieldProfiles(t *testing.T) {
+func TestInspectFormAndProgressProfiles(t *testing.T) {
 	for kind, capability := range map[string]string{"number": "number-field/v1", "slider": "slider/v1", "secure-text": "secure-text-field/v1"} {
 		if !slices.Contains(inspectFieldKinds, kind) {
 			t.Errorf("%s fields are missing from inspect output", kind)
@@ -920,7 +918,7 @@ func TestInspectRichTextProfiles(t *testing.T) {
 }
 
 func inspectSupportsSharedControls(profile string) bool {
-	return profile == "android" || profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
+	return profile == "uikit" || profile == "android" || profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
 }
 
 func TestInspectOCRProfiles(t *testing.T) {
@@ -966,7 +964,7 @@ func TestInspectAppKitClipboardProfile(t *testing.T) {
 func TestPrintInspectProfiles(t *testing.T) {
 	seenAppKit := false
 	for _, profile := range inspectProfiles() {
-		want := profile.Name == "android" || profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		want := profile.Name == "android" || profile.Name == "appkit" || profile.Name == "uikit" || profile.Name == "win32" || profile.Name == "windows-gpu"
 		if profile.Name == "appkit" {
 			seenAppKit = true
 		}

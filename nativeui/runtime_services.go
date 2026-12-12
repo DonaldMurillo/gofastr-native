@@ -105,7 +105,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
 			return
 		}
-		if session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "uikit") ||
+			session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "Store review is unavailable in this window.")
 			return
 		}
@@ -254,7 +255,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if clipboard := definition.Clipboard; clipboard != nil {
-		if record.dropRevision != nil || record.resolves != "" && !record.appKitImageCopy {
+		if record.dropRevision != nil || record.resolves != "" && !record.clipboardImageContinuation {
 			record.response.Service = nil
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to use the clipboard.")
 			return
@@ -419,7 +420,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	digest := sha256.Sum256(encoded)
 	fingerprint := "service-result:" + hex.EncodeToString(digest[:])
 	if previous := session.actions[command.RequestID]; previous != nil {
-		if previous.action != fingerprint || !maps.Equal(previous.values, command.Values) {
+		if !previous.matchesContinuation(command, fingerprint) {
 			reply.Error = commandFailure("conflict", "A service result identity cannot be reused for different input.")
 		} else if !previous.finished {
 			reply.Error = commandFailure("pending", "This service result is already running.")
@@ -479,7 +480,8 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("conflict", "The admitted service target cannot change.")
 		return reply
 	}
-	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
+	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
+		sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
 	definition, screen := pending.definition, session.screen
 	session.mu.Unlock()
@@ -531,13 +533,19 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		pending.definition.Passkey = nil
 	}
 	session.active, record.finished, record.response = false, true, response
-	if err == nil && session.contract.Renderer == "appkit" && outcome.Status == EffectCompleted &&
-		definition.Clipboard != nil && definition.Clipboard.Operation == sharing.ClipboardReadImage &&
-		response.Service != nil && response.Service.Clipboard != nil {
+	if err == nil && outcome.Status == EffectCompleted && response.Service != nil && response.Service.Clipboard != nil {
 		copyRequest := response.Service.Clipboard
-		read := command.ServiceResult.Clipboard
-		record.appKitImageCopy = copyRequest.Operation == sharing.ClipboardWriteImage && copyRequest.Image != nil &&
-			read != nil && read.Image != nil && bytes.Equal(read.Image.Data, copyRequest.Image.Data)
+		if copyRequest.Operation == sharing.ClipboardWriteImage && copyRequest.Image != nil {
+			switch session.contract.Renderer {
+			case "uikit":
+				record.clipboardImageContinuation = true
+			case "appkit":
+				read := command.ServiceResult.Clipboard
+				record.clipboardImageContinuation = definition.Clipboard != nil &&
+					definition.Clipboard.Operation == sharing.ClipboardReadImage &&
+					read != nil && read.Image != nil && bytes.Equal(read.Image.Data, copyRequest.Image.Data)
+			}
+		}
 	}
 	if err == nil && response.Saved != nil && session.editor != nil {
 		begin := session.editor.Begin(editorValues(screen, pending.values))

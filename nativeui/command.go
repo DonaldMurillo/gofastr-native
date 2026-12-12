@@ -48,6 +48,10 @@ type Command struct {
 	Heading         *motion.Heading         `json:"heading,omitempty"`
 	Pressure        *motion.Pressure        `json:"pressure,omitempty"`
 
+	// DraftNumbers carries entered text for writable number fields whose Values
+	// entries were normalized for submission. Hello replies advertise support.
+	DraftNumbers map[string]string `json:"draftNumbers,omitempty"`
+
 	// FileDrop marks an action started by an incoming drop. The selected
 	// path stays with the renderer and the file uses the stream continuation.
 	FileDrop bool `json:"fileDrop,omitempty"`
@@ -94,10 +98,12 @@ type Reply struct {
 	ServiceID      string            `json:"serviceId,omitempty"`
 	DataVersion    string            `json:"dataVersion,omitempty"`
 	Changed        bool              `json:"changed"`
-	AppEvents      bool              `json:"appEvents,omitempty"`
-	NetworkWatch   *NetworkWatch     `json:"networkWatch,omitempty"`
-	BatteryWatch   *BatteryWatch     `json:"batteryWatch,omitempty"`
-	LocaleWatch    *LocaleWatch      `json:"localeWatch,omitempty"`
+	// DraftNumbers confirms that commands may supply the entered number text.
+	DraftNumbers bool          `json:"draftNumbers,omitempty"`
+	AppEvents    bool          `json:"appEvents,omitempty"`
+	NetworkWatch *NetworkWatch `json:"networkWatch,omitempty"`
+	BatteryWatch *BatteryWatch `json:"batteryWatch,omitempty"`
+	LocaleWatch  *LocaleWatch  `json:"localeWatch,omitempty"`
 	// ThermalEvents confirms the app runtime implements thermal event commands.
 	// Older runtimes can echo operation names without implementing them.
 	ThermalEvents bool          `json:"thermalEvents,omitempty"`
