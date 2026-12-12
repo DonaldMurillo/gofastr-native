@@ -51,7 +51,16 @@ func runMountedUIKitTests(t *testing.T, device, launchScreen string, prepare fun
 	if prepare != nil {
 		prepare(t, sources)
 	}
+	var settings []string
 	for _, path := range files {
+		if filepath.Ext(path) == ".plist" {
+			absolute, err := filepath.Abs(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings = append(settings, "INFOPLIST_FILE="+absolute)
+			continue
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -70,10 +79,11 @@ func runMountedUIKitTests(t *testing.T, device, launchScreen string, prepare fun
 	if err := os.WriteFile(filepath.Join(project, "project.pbxproj"), []byte(pdfUIKitProject), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command("xcodebuild", "test", "-project", project, "-scheme", "PDFUIKit",
-		"-destination", "platform=iOS Simulator,id="+device, "-derivedDataPath", filepath.Join(directory, "build"),
+	args := []string{"test", "-project", project, "-scheme", "PDFUIKit",
+		"-destination", "platform=iOS Simulator,id=" + device, "-derivedDataPath", filepath.Join(directory, "build"),
 		"-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never", "CODE_SIGNING_ALLOWED=NO",
-		"INFOPLIST_KEY_UILaunchScreen_Generation="+launchScreen).CombinedOutput()
+		"INFOPLIST_KEY_UILaunchScreen_Generation=" + launchScreen}
+	output, err := exec.Command("xcodebuild", append(args, settings...)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("mounted UIKit tests: %v\n%s", err, output)
 	}
