@@ -142,7 +142,7 @@ func inspectProfiles() []inspectProfile {
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
 		if renderer == "appkit" {
-			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing")
+			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print")
 		} else {
 			setSupport(caps, "available", "live")
 		}
@@ -153,6 +153,7 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		}
 		if renderer == "win32" {

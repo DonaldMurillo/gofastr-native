@@ -27,6 +27,14 @@ struct MacServiceRequest: Decodable {
     let clipboard: Clipboard?
     let openURL: OpenURL?
     let share: MacShareRequest?
+    let print: MacPrintRequest?
+
+    init(clipboard: Clipboard? = nil, openURL: OpenURL? = nil, share: MacShareRequest? = nil, print: MacPrintRequest? = nil) {
+        self.clipboard = clipboard
+        self.openURL = openURL
+        self.share = share
+        self.print = print
+    }
 }
 
 struct MacServiceOutcome {
@@ -80,17 +88,17 @@ struct MacDesktopServices {
     var openURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
 
     func perform(_ request: MacServiceRequest) -> MacServiceOutcome {
-        switch (request.clipboard, request.openURL, request.share) {
-        case (let clipboard?, nil, nil):
+        switch (request.clipboard, request.openURL, request.share, request.print) {
+        case (let clipboard?, nil, nil, nil):
             return clipboardOutcome(clipboard)
-        case (nil, let request?, nil):
+        case (nil, let request?, nil, nil):
             guard let target = webURL(request.url) else {
                 return MacServiceOutcome(status: .failed, message: "The web URL is invalid.")
             }
             return openURL(target)
                 ? MacServiceOutcome(status: .completed, message: "Link handed to macOS.")
                 : MacServiceOutcome(status: .failed, message: "macOS could not hand off this link.")
-        case (nil, nil, _):
+        case (nil, nil, _, nil), (nil, nil, nil, _):
             return MacServiceOutcome(status: .unsupported, message: "This service is unavailable on AppKit.")
         default:
             return MacServiceOutcome(status: .failed, message: "The device service request is invalid.")
