@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"context"
+
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
@@ -15,7 +17,7 @@ var (
 
 func init() { multiFileSubclass = windows.NewCallback(multiFileOwnerProc) }
 
-func platformFileDialogs() fileDialogs {
+func platformFileDialogs(context.Context) fileDialogs {
 	return buildWindowsFileDialogs(
 		hostfiles.ChooserAvailable(),
 		windowSubclassAvailable(),

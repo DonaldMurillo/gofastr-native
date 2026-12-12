@@ -792,6 +792,12 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			}
 		}
 		if inspectSupportsSharedControls(result.Profile) {
+			if table.Status != "ok" || table.Outline == nil {
+				t.Errorf("%s did not open the Gallery table screen: %+v", result.Profile, table)
+			}
+			if richText.Status != "ok" || richText.Outline == nil || richText.Outline.Content != "rich-text" {
+				t.Errorf("%s did not open the Gallery rich-text screen: %+v", result.Profile, richText)
+			}
 			if number.Status != "ok" || number.Outline == nil || number.Outline.Fields["number"] != 2 {
 				t.Errorf("%s did not open the Gallery number form: %+v", result.Profile, number)
 			}
@@ -820,21 +826,6 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			}
 			if reorder.Status != "refused" || reorder.Capability != "list-reorder/v1" {
 				t.Errorf("%s did not refuse the Gallery reorder list: %+v", result.Profile, reorder)
-			}
-		}
-		if result.Profile == "uikit" {
-			if table.Status != "ok" || table.Outline == nil {
-				t.Errorf("uikit did not open the Gallery table: %+v", table)
-			}
-			if richText.Status != "ok" || richText.Outline == nil || richText.Outline.Content != "rich-text" {
-				t.Errorf("uikit did not open the Gallery rich text screen: %+v", richText)
-			}
-		}
-		if result.Profile == "webview" || result.Profile == "android-webview" {
-			for name, screen := range map[string]inspectScreen{"reorder": reorder, "sections": sections, "table": table} {
-				if screen.Status != "ok" || screen.Outline == nil {
-					t.Errorf("%s did not open the Gallery %s screen: %+v", result.Profile, name, screen)
-				}
 			}
 		}
 	}
@@ -900,8 +891,19 @@ func TestInspectRichTextProfiles(t *testing.T) {
 	}
 }
 
+func TestInspectSectionedListAndReorderProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		want := inspectSupportsSharedControls(profile.Name)
+		for _, capability := range []string{"sectioned-list/v1", "list-reorder/v1"} {
+			if available := profile.Caps[capability] == "available"; available != want {
+				t.Errorf("%s: %s available=%v, want %v", profile.Name, capability, available, want)
+			}
+		}
+	}
+}
+
 func inspectSupportsSharedControls(profile string) bool {
-	return profile == "uikit" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
+	return profile == "uikit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
 }
 
 func TestInspectOCRProfiles(t *testing.T) {
@@ -926,6 +928,19 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 		}
 	}
 	t.Fatal("missing AppKit profile")
+}
+
+func TestInspectGTKClipboardAndOpenURLProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "gtk" {
+			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], []string{"read", "write"}) ||
+				profile.Caps["open-url/v1"] != "available" || !slices.Equal(profile.Operations["open-url/v1"], []string{"open"}) {
+				t.Fatalf("GTK should advertise clipboard read/write and open-url open: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing GTK profile")
 }
 
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {

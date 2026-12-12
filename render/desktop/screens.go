@@ -67,13 +67,23 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err != nil {
 		return err
 	}
-	w := newScreensWithFileDialogs(app, dir, nil, nil, platformFileDialogs(), platformPDFDecoder())
-	w.services = platformServices(w.post)
+	fileContext, cancelFiles := context.WithCancel(ctx)
+	defer cancelFiles()
+	w := newScreensWithFileDialogs(app, dir, nil, nil, platformFileDialogs(fileContext), platformPDFDecoder())
+	w.bindServices = func(serviceCtx context.Context) {
+		w.services = w.platformServices(serviceCtx)
+	}
 	return w.runWindow(ctx, Run)
 }
 
 func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
+	serviceContext, cancelServices := context.WithCancel(ctx)
+	defer cancelServices()
+	if w.bindServices != nil {
+		w.bindServices(serviceContext)
+	}
 	printContext, cancelPrint := context.WithCancel(ctx)
+	defer cancelPrint()
 	w.services.PrintPDF = w.platformPDFPrinter(printContext)
 	speechContext, cancelSpeech := context.WithCancel(ctx)
 	newSpeaker := w.newSpeaker
@@ -82,10 +92,15 @@ func (w *screens) runWindow(ctx context.Context, run func(context.Context, func(
 	}
 	w.services.SpeakText = newSpeaker(speechContext)
 	err := run(ctx, w.view, w.updates)
+	cancelServices()
 	cancelPrint()
 	cancelSpeech()
+	if w.fileDialogs.close != nil {
+		w.fileDialogs.close()
+	}
 	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
+	w.serviceWorkers.Wait()
 	w.fileWorkers.Wait()
 	w.printWorkers.Wait()
 	w.speechWorkers.Wait()
@@ -123,24 +138,26 @@ func ScreensDataDir(id string) (string, error) {
 // methods run on the window thread; work finished elsewhere is posted and
 // runs at the start of the next view.
 type screens struct {
-	app           nativeframe.App
-	dir           string
-	controller    *nativeframe.Controller
-	started       bool
-	updates       chan struct{}
-	after         func(time.Duration, func()) func() bool
-	run           nativeframe.Runner
-	fileDialogs   fileDialogs
-	fileDrops     bool
-	fileTransfer  string
-	fileWorkers   sync.WaitGroup
-	printWorkers  sync.WaitGroup
-	speechWorkers sync.WaitGroup
-	newSpeaker    func(context.Context) func(context.Context, speech.Request, func(nativeui.ServiceResult))
-	services      nativeframe.DesktopServices
-	decodePDF     pdfDecoder
-	pdf           *pdfPreview
-	pdfWorking    bool
+	app            nativeframe.App
+	dir            string
+	controller     *nativeframe.Controller
+	started        bool
+	updates        chan struct{}
+	after          func(time.Duration, func()) func() bool
+	run            nativeframe.Runner
+	fileDialogs    fileDialogs
+	fileDrops      bool
+	fileTransfer   string
+	fileWorkers    sync.WaitGroup
+	printWorkers   sync.WaitGroup
+	serviceWorkers sync.WaitGroup
+	bindServices   func(context.Context)
+	services       nativeframe.DesktopServices
+	decodePDF      pdfDecoder
+	pdf            *pdfPreview
+	pdfWorking     bool
+	speechWorkers  sync.WaitGroup
+	newSpeaker     func(context.Context) func(context.Context, speech.Request, func(nativeui.ServiceResult))
 
 	mu     sync.Mutex
 	posted []func()
@@ -205,12 +222,12 @@ func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.
 	}
 	if dialogs.choose != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
-		renderer.FolderPick = true
+		renderer.FolderPick = dialogs.folderPick
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
+		renderer.MultiFilePick = dialogs.chooseMultiple != nil
 	}
 	if runtime.GOOS == "windows" {
-		renderer.MultiFilePick = dialogs.chooseMultiple != nil
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityRichText] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable

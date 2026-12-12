@@ -462,11 +462,105 @@ The window, following the GNOME HIG:
   `XDG_DATA_HOME` is unset or relative.
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
-announcements, sheets and presentations. Alerts and the leave prompt use
-`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
+announcements, sheets, presentations, live updates, `clipboard/v1`
+(`write`, plus `read` on Wayland), `open-url/v1` (`open`), `files/v1`
+(with `stream` when a GTK file chooser is available),
+`number-field/v1`, `secure-text-field/v1`, `slider/v1`, `progress/v1`,
+`sectioned-list/v1`, `list-reorder/v1`, `table/v1`, `grid/v1`, and
+`rich-text/v1` (with legacy `hello` downgrade in `render/nativeframe` when an
+older Go runtime rejects the newer optional capabilities). Alerts and the leave
+prompt use `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
 their own window (see below).
+
+### Clipboard and external URLs
+
+`render/linux` implements `nativeframe.ServiceSurface` to advertise
+`clipboard/v1` and `open-url/v1` (`open`) on the main window and modal
+sheets. The synthetic `inspect --profile gtk` profile models the Wayland
+operation set. X11 offers clipboard writes and URL handoffs:
+
+- `clipboard/v1` `write` validates text (valid UTF-8, no NUL bytes, at
+  most 64 KiB) before touching `GdkClipboard`, leaving the clipboard
+  untouched on invalid input and clearing it via
+  `gdk_clipboard_set_content(clipboard, NULL)` on an empty write.
+- On Wayland, `clipboard/v1` `read` takes a GDK text stream and reads at most 64 KiB
+  plus one byte, with a five-second deadline and cancellation on window or
+  sheet close and shutdown. Clipboard reads and URL opens require an
+  explicit screen action.
+- `open-url/v1` `open` validates absolute `http://` and `https://` URLs
+  with `device/links.Open.Validate()` before invoking a launcher. It
+  prefers optional GTK 4.10+ `GtkUriLauncher` symbols looked up via
+  `dlsym` with a 10 s deadline, and falls back to bounded `xdg-open <url>` execution (no
+  shell, 10 s timeout, cancelled on owner close and shutdown) when
+  `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
+
+Window and sheet close cancel a pending handoff or settle the outcome the
+launcher has already reported. If the current draft is invalid, the
+continuation uses the admitted values and the leave prompt can still keep
+or discard the current draft.
+
+Portable Go tests in `render/linux` and `render/nativeframe` cover the
+`gtk` `hello` handshake, clipboard write/read bounds and error mapping,
+external URL validation, `GtkUriLauncher` and `xdg-open` selection and
+fallback, and draft preservation across main windows and modal sheets.
+Close tests cover invalid drafts with the launcher still pending or after
+it reports success, failure, or cancellation. Each result settles once.
+Native GIO stream tests cover the byte limit, timeout, and owner cancellation.
+A parser test runs the installed `xdg-open` with a stub browser. `inspect`
+profile tests verify the synthetic `gtk` profile matches `render/linux`.
+`go vet` and `render/linux` test builds passed for `linux/amd64` and
+`linux/arm64` with `CGO_ENABLED=0`.
+
+NOT RUN for Linux GTK 4 clipboard and external URLs:
+
+- Live Linux Wayland and X11 GTK 4 desktop runs (copy/paste clipboard
+  interoperability across applications, `GtkUriLauncher` portal/browser
+  handoff, and `xdg-open` browser launch).
+- Orca screen-reader checks for service status announcements and modal
+  sheet focus restoration.
+
+### Tables, collection grids and read-only rich text (GTK 4)
+
+`render/linux` draws `table/v1`, `grid/v1` and `rich-text/v1` through purego
+GTK 4 widgets (zero cgo) in both main panes and modal sheets:
+
+- Sortable tables use a `GtkGrid` header bar with focusable sortable
+  `GtkButton`s (`↑`/`↓` indicators and accessible sort-direction names) above a
+  scrolled row list with single-row `GtkToggleButton` selection and Open
+  buttons for navigable rows. Disabled rows are insensitive and refused; sort
+  order and selection survive same-route refreshes and Back, and reset on route
+  changes. Selection and sort updates keep keyboard focus on the same row or
+  its Open button. Enter on a selected row opens its detail when declared.
+- Collection grids use a responsive `GtkFlowBox` inside a scrolled viewport
+  with plain-text title, subtitle and badge labels, optional list query
+  controls, multi-select `GtkToggleButton`s bounded by `SelectionMax`, and Open
+  buttons for navigable tiles. Selecting past the limit leaves the existing
+  selection intact and resets the rejected toggle. Selection and refresh keep
+  focus on the same tile or its Open button while the control remains available,
+  including when a refresh changes the column count. Refresh also keeps focus
+  in the search field when it has focus.
+- Read-only rich text renders flat `TextSpan` runs in a selectable `GtkLabel`
+  via `gtk_label_set_markup` after escaping XML/Pango characters so literal
+  markup never injects tags and URLs are never auto-linked; text is cleared
+  when absent or on teardown.
+
+Portable unit tests in `render/linux/collections_test.go` and
+`render/nativeframe/hello_downgrade_test.go` cover table sorting (UTF-8 text,
+prefix ordering, signed `int64` numeric comparison with text fallback, stable
+tie-breaks in both directions), header cycling, disabled/busy/modal gating,
+grid column calculation, `SelectionMax`, stale-index safety, Pango markup
+escaping, real Gallery routes (`/gallery/table`, `/lists/grid`,
+`/gallery/rich-text`) through `nativeframe.Controller`, and legacy `hello`
+downgrade. Synthetic inspect profiles match the renderer declaration, and
+`GOOS=linux CGO_ENABLED=0` `go vet` and test binary compilation passed for both
+`amd64` and `arm64`. The GTK 4.18.6 keyboard regression test under Xvfb on
+Linux `amd64` covers Space selection in a table and a searchable grid, a grid
+selection rejected at the limit, focus after sort or refresh including a grid
+column change, and Enter and keypad Enter opening the selected table row.
+Interactive desktop runs on Wayland and X11, Orca screen-reader checks, and
+GTK runtime on Linux `arm64` are **NOT RUN**.
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
@@ -896,42 +990,194 @@ draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
 
+### Streamed files (`files/v1`)
+
+`render/linux` implements bounded (`Pick`, `Export`) and streamed (`StreamPick`,
+`StreamExport`) file operations through `render/internal/hostfiles` and
+`internal/filebridge`, using `purego` without cgo:
+
+- The renderer requires GTK 4.12 or later. It binds the portal-capable
+  `GtkFileDialog` and falls back to `GtkFileChooserNative` when the
+  `GtkFileDialog` symbols are absent. If neither binding is available,
+  `files/v1` and its `stream` operation are omitted from `hello`.
+- Dialogs and the modal cancellable copy dialog attach to the active owning
+  `GtkWindow` (main window or open modal sheet). `Pick`/`StreamPick` maps
+  lowercase `Extensions` to a `GtkFileFilter`; `Export`/`StreamExport` sets
+  the suggested filename and writes atomically through a sibling temporary
+  file before rename.
+- Open checks `os.Lstat` and `O_NOFOLLOW | O_NONBLOCK` on Unix, refusing
+  symlinks, non-regular files and oversized inputs before streaming; raw OS
+  paths never cross command JSON or errors.
+- A main window close or sheet dismissal cancels the active chooser or copy
+  and settles the file result before checking for unsaved drafts. Both Save
+  paths preserve the destination if cancellation wins before the final rename.
+  Teardown releases the chooser references and joins the file workers. A late
+  chooser callback cannot deliver an answer to a later window.
+- `render/nativeframe` retries `hello` without `operations` only when the app
+  rejects the command during decoding.
+
+Portable tests in `render/linux`, `render/nativeframe`,
+`render/internal/hostfiles` and `nativeui` cover file transfers and controller
+close requests. Handshake tests cover legacy rejection and replies lost or
+malformed after admission. A Linux test replaces the GTK bindings with test
+functions and checks reference release and callbacks delivered after teardown.
+`cmd/gofastr-native` checks the `gtk` synthetic profile against the renderer
+declaration. Linux vet and test builds use `CGO_ENABLED=0`.
+
+NOT RUN for Linux GTK 4 streamed files:
+
+- Live Linux GTK 4 desktop runs (Wayland and X11, including XDG Desktop Portal
+  Open and Save dialogs).
+- Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
+  lacks the `GtkFileDialog` symbols.
+- Orca screen-reader checks on the file dialogs and copy progress dialog.
+
+### Number, secure-text, slider, and progress controls
+
+`render/linux` advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` via purego GTK 4 bindings with zero cgo:
+
+- `number-field/v1` renders as a `GtkEntry` with a decimal-capable input
+  purpose, including for ranges such as `[0, 1]`. Only a range fixed to one
+  non-negative whole number requests a digits-only keyboard. Number fields
+  support disabled and read-only states, inline errors, and live drafts.
+- `secure-text-field/v1` uses `GtkPasswordEntry` with private input hints
+  and a Show/Hide toggle. The entry buffer contains only mask characters.
+  Show draws the plaintext without exposing it through AT-SPI or the
+  clipboard. Returning to edit re-masks the value. Navigation, window
+  hide or deactivation, action submission, and reset also re-mask it.
+  Disabled and read-only fields cannot be revealed. Leaving the screen or
+  closing the window clears the field. `render/nativeframe` keeps secure
+  values out of checkpoints and drafts.
+- `slider/v1` renders as a horizontal `GtkScale` (`gtk_scale_new_with_range`)
+  paired with a formatted value readout label, deterministically clamping and
+  snapping to exact step increments (ties toward Max), respecting disabled,
+  busy, and modal gating, and emitting exact wire value strings.
+- `progress/v1` renders `Screen.Progress` above the pane content as a
+  non-focusable `GtkProgressBar` with a plain-text label and accessible name,
+  clamped to `[0.0, 1.0]` for determinate progress, pulsing on a GTK timer for
+  indeterminate progress, updating in place without rebuilding the pane, and
+  hidden cleanly when absent.
+
+Portable Go unit and controller tests in `render/linux` and
+`render/nativeframe` verify input-purpose selection, slider clamping/snapping/
+formatting/gating, progress clamping/indeterminate/clearing, secure-field
+visibility/re-masking state transitions, Gallery `/gallery/number`,
+`/gallery/secure-text`, `/gallery/slider`, and `/gallery/progress` screens
+(including on-disk verification that secrets never leak into drafts or
+checkpoints), custom read-only screens, and legacy `hello` downgrade.
+Synthetic `inspect` profiles match renderer declarations and open all four
+Gallery control screens under `gtk`. Cross-compiled `GOOS=linux CGO_ENABLED=0`
+`go vet` and `go test -c` pass.
+
+The GTK 4.14 regression test ran under Xvfb with an isolated AT-SPI bus.
+It checked the password role, text queries and events, native copy and cut,
+Unicode editing, focus, and clearing. The AT-SPI test reproduced plaintext
+queries on the previous renderer.
+
+NOT RUN for Linux GTK 4 form and status controls:
+
+- Interactive Linux desktop runs on Wayland and X11.
+- Input-method (IBus/Fcitx) composition and on-screen keyboard input.
+- Orca screen-reader accessibility checks.
+
 ### Sectioned lists
 
-UIKit, Win32, Windows GPU, and WebView advertise `sectioned-list/v1`. UIKit renders
+UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. UIKit renders
 non-empty sections in its inset-grouped table with plain-text Dynamic Type
 headers (`.header` VoiceOver trait, omitting empty section headers), preserves
 flat lists when no sections are declared, and keeps selection, row actions,
 and scroll anchors across sections and refreshes. UIKit `hello` selectively
 downgrades `sectioned-list/v1` when an older Go runtime rejects it. A pending
 cold link opens only when the negotiated capabilities satisfy its requirements.
-Win32 uses native list-view groups. Windows GPU exposes read-only heading nodes and
-scrolls the keyed row controls with their headers. Both desktop renderers keep
-selection and focus on the same row when sections reorder. Win32 offers row
-actions in a context menu. Windows GPU offers them next to the row. See the
+Win32 uses
+native list-view groups. Windows GPU exposes read-only heading nodes and
+scrolls the keyed row controls with their headers. Linux GTK 4 uses
+`GtkListView` section headers with the heading accessible role and keeps
+only rows in the selection model. It omits empty sections and exposes
+per-row action menus (`Actions for <title>`). All three keep selection and
+focus aligned with row identity when sections reorder. Win32 offers row actions in a
+context menu; Windows GPU and Linux GTK 4 offer them next to the row. See the
 [sectioned list contract](component-contracts.md#sectioned-lists),
-[UIKit components](../../render/ios/docs/components.md), and the Gallery's
-**Sectioned list**.
+[UIKit components](../../render/ios/docs/components.md), and the
+Gallery's **Sectioned list**.
 
 The hidden Win32 fixture read the native group names and tested keyboard
 navigation and row menus. Portable GPU tests check heading roles, row actions,
 keyboard boundaries, and selection and focus after a reorder. Windows GPU
 reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
-Controller tests cover pending opens, duplicate destinations, modal guards,
-and an unsaved detail that stays open when a row action moves its row.
 Executable Swift fixtures cover UIKit wire decoding (including `"rows": null`
 for sectioned lists and empty sections), omitted and null section headers,
 empty-section omission, cross-section selection and scroll-anchor lookup, and
 selective legacy `hello` downgrade. A 10,000-section fixture exercises indexed
 row counts, section lookups, and row lookups. The optimized UIKit library
 compiled and linked against the iOS simulator SDK.
-The all-profile inspection opens the Gallery demo under UIKit, Win32, Windows GPU,
-WebView, and Android WebView.
+Portable Linux GTK 4 tests cover section grouping, empty-section omission,
+flat-list fallback, multi-select and Load More index mapping across sections,
+row-action dispatch and modal/busy gating against Gallery `/lists/sections`,
+and `CGO_ENABLED=0` Linux `amd64`
+and `arm64` cross-compilation (`go vet` and `go test -c`). Controller tests
+cover pending opens, duplicate destinations, modal guards, legacy `hello`
+downgrade, and an unsaved detail that stays open when a row action moves its
+row. The all-profile inspection opened the Gallery demo under UIKit, Win32, Windows
+GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
+Xvfb, the native selection model selected only the two rows in a range
+that crossed a section header.
 
-Interactive Gallery runs, interactive iOS Simulator runs, physical iOS device
-checks, Dynamic Type visual checks, end-to-end UI Automation, and screen
-readers (including VoiceOver on hardware) are **NOT RUN** for sectioned lists.
+Interactive Gallery runs, interactive iOS Simulator runs, physical iOS devices,
+Dynamic Type, VoiceOver, end-to-end UI Automation, live Linux GTK 4 desktop
+runs on Wayland or X11, Orca, and other screen readers are **NOT RUN** for
+sectioned lists.
+
+### Application menus and keyboard shortcuts
+
+`render/linux` projects `Screen.AppMenu` into a `GtkPopoverMenuBar` backed by
+GIO `GMenu` / `GMenuItem` and a window `GSimpleAction` (`win.menu`), bound
+through `purego` with no cgo. Each `MenuGroup` becomes a submenu in declared
+order with literal underscores escaped and optional GTK accelerator hints
+derived from declared `Action.Shortcut` chords. The menu bar hides when
+`Screen.AppMenu` is empty and disables entries while a pending command, modal
+sheet, presentation or alert/leave dialog owns the window. Each action target
+carries its menu model's generation. The window rejects retired targets even
+when a replacement screen reuses the action ID. GTK releases the model with
+the menu bar when the window closes.
+
+Focus-scoped `Action.Shortcut` dispatch runs through `GtkEventControllerKey` in
+the bubble phase on both the main window and modal sheet windows. Screen
+shortcuts wait while the focused editor has preedit text or the window has
+a mapped popover. Find focuses the search entry when the screen leaves
+`Ctrl+F` unclaimed. Standard text-editing chords
+(`Ctrl+A`, `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Z`, `Ctrl+Y` and control
+editing keys) are never hijacked in editable text entries or views, and
+shortcuts dispatch only to the active owning pane (content, detail or modal
+sheet) while no busy command, presentation or modal dialog blocks input.
+
+Portable unit tests in `render/linux/menu_test.go` verify wire JSON keys
+(`appMenu`, `actionId`, `shortcut`), `Screen.AppMenu` projection and filtering,
+GTK 4 accelerator conversion and GDK key-event matching, text-editing chord
+preservation, modal/busy/stale-screen guards, and end-to-end
+`nativeframe.Controller` dispatch. Cross-compilation and `go vet` passed with
+`GOOS=linux CGO_ENABLED=0` for both `amd64` and `arm64`.
+
+The opt-in GTK test activates current and retired targets through the window's
+GAction group across navigation between screens that share an action ID. It
+uses `xdotool` to send X11 key events to a searchable main window and sheet,
+checking `Ctrl+F` ownership and suppression during GTK preedit or while a
+popover is mapped. It also closes a window with a populated menu. GTK treats
+critical errors as fatal during the test.
+It passed under Xvfb with GTK 4.18.6 on linux/amd64.
+
+```sh
+GOWORK=off GOFASTR_GTK_MENU_TEST=1 dbus-run-session -- xvfb-run -a \
+    go test ./render/linux -run '^TestGTKMenuShortcuts$'
+```
+
+NOT RUN for Linux GTK 4 application menus and keyboard shortcuts:
+
+- Live Linux GTK 4 desktop menu-bar tracking and popover interaction.
+- Physical keyboard and input-method (IBus/Fcitx) shortcut dispatch on Linux.
+- Orca screen-reader checks of the menu bar and shortcut announcements.
 
 ### Live updates
 
@@ -980,7 +1226,7 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-UIKit, Win32, Windows GPU, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
+UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
@@ -1491,14 +1737,16 @@ fail without the fix:
 
 ### Sortable tables
 
-Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
-Win32 uses a report list view and focusable header buttons. Windows GPU uses
-the virtual table and exposes sort buttons and single-row selection through
-its UI Automation provider. The active header shows an arrow and its
-accessible name spells out the direction. Tab reaches the sortable headers
-and the row list. Enter on a selected row opens its detail when declared.
-See the [table contract](component-contracts.md#sortable-tables) and the
-Gallery's **Sortable table**.
+Win32, Windows GPU and Linux GTK 4 advertise `table/v1` for the shared screen
+contract. Win32 uses a report list view and focusable header buttons. Windows
+GPU uses the virtual table and exposes sort buttons and single-row selection
+through its UI Automation provider. Linux GTK 4 uses purego GTK 4 header
+buttons and a scrolled row list (live Linux desktop and Orca checks are
+**NOT RUN**). The active header shows an arrow and its accessible name spells
+out the direction. Tab reaches the sortable headers and the row list. Enter on
+a selected row opens its detail when declared. See the
+[table contract](component-contracts.md#sortable-tables) and the Gallery's
+**Sortable table**.
 
 Screen readers get a list, not a table, from Windows GPU. Its UI
 Automation provider publishes the table as a list with one list item per
@@ -1537,7 +1785,7 @@ device checks, VoiceOver on hardware, and Dynamic Type visual checks are
 
 ### Numeric form fields
 
-UIKit, Win32, Windows GPU, and WebView advertise `number-field/v1`. All use a single-line
+UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`. All use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. UIKit selects `numbersAndPunctuation`
 when negative bounds are permitted, `numberPad` for non-negative integers, and
@@ -1571,9 +1819,10 @@ under them.
 
 ### Read-only rich text
 
-Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
-optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
-reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+Win32, Windows GPU and Linux GTK 4 advertise `rich-text/v1` and wrap literal
+text with optional bold spans (live Linux GTK 4 desktop and Orca checks are
+**NOT RUN**). In the Gallery, **Controls → Rich text → Switch hours** reloads
+the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,
@@ -1605,7 +1854,7 @@ device checks, VoiceOver on hardware, and Dynamic Type visual checks are
 
 ### Secure text fields
 
-UIKit, Win32, Windows GPU, and WebView advertise `secure-text-field/v1`. Win32 and Windows
+UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`. Win32 and Windows
 GPU mask the input and block copy, cut and reveal. UIKit masks the input by
 default with an optional Show/Hide toggle that re-masks on resign-active,
 background, or screen leave, blocks copy and cut, disables autocorrection and
@@ -1640,7 +1889,7 @@ VoiceOver acceptance are **NOT RUN**.
 
 ### Sliders
 
-UIKit, Win32, Windows GPU, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. UIKit uses a stepped
 `UISlider` with exact integer snapping, a live value readout, VoiceOver
 increment/decrement by `step`, and disabled/busy/modal gating. Win32 uses a
@@ -1656,7 +1905,7 @@ and saved the current value through the Gallery action. Shared tests checked
 validation and refusal of fallback support. UIKit Foundation checks decoded the
 Go-marshaled Gallery slider screen and exercised exact step snapping and
 VoiceOver stepping; UIKit sources compiled and linked against the iOS Simulator
-SDK. The UIKit, Windows, WebView and Android WebView synthetic profiles
+SDK. The UIKit, Windows, Linux GTK 4, WebView and Android WebView synthetic profiles
 open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 screen-reader speech, interactive iOS Simulator UI runs, physical iOS device
@@ -1705,7 +1954,7 @@ are **NOT RUN**.
 
 ### List reordering
 
-UIKit, Win32, Windows GPU, and WebView advertise `list-reorder/v1`. An opted-in ordinary
+UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in ordinary
 list sends adjacent moves (`row` with `moveBefore` or `moveAfter`) through a
 registered Go action. UIKit provides edit-mode drag reordering (`Reorder` /
 `Done` with adjacent-step clamping), VoiceOver `Move up` / `Move down` custom
@@ -1713,29 +1962,41 @@ actions, and labelled non-drag `Move up` / `Move down` entries in the row
 actions menu, while keeping row order authoritative with Go on refresh or
 rollback after failure and selectively downgrading `list-reorder/v1` for older
 Go runtimes. Win32 and Windows GPU keep the moved row selected by ID and
-restore focus to that row, and an open detail keeps its draft. While an action
+restore focus to that row without taking focus from search or filter inputs, and an open detail keeps its draft. While an action
 or presentation runs, a leave question or modal/alert is open, a sheet covers
 the list, or the screen is blocked, the list offers no moves and refuses them.
+Linux GTK 4 renders per-row accessible Move
+up and Move down buttons (`Move <title> up` / `Move <title> down`), disables
+invalid boundary and disabled-row moves, and cleanly downgrades `hello` when
+connecting to an older Go runtime that does not recognize `list-reorder/v1`.
 See the Gallery's **Lists → Reorder a list** and
 [UIKit components](../../render/ios/docs/components.md).
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
 disabled, stale and unavailable moves, moves while other work is pending
-and the move announcement, and verified that the original detail session
-kept its edits. Win32 tests checked button text, disabled state, Enter
-activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
-checked the button and row semantics, and verified stable row identity
-and focus return after a move. Executable Swift fixtures covered UIKit wire
+and the move announcement, legacy `hello` downgrade, and verified that the
+original detail session kept its edits. Win32 tests checked button text,
+disabled state, Enter activation and row focus. Portable GPU window tests
+drove keyboard and accessibility actions, checked the button and row
+semantics, and verified stable row identity and focus return after a move.
+Portable Linux GTK 4 tests verified per-row `moveBefore`/`moveAfter` targets,
+boundary and disabled-row gating, busy/modal gating, dispatch through
+`nativeframe.Controller` against Gallery `/lists/reorder`, focus target
+tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation.
+With GTK 4.18 under Xvfb, a regression test checked that focus restoration
+does not use the borrowed widget after a model splice and that the
+deferred scroll resolves the moved row's position after a second refresh.
+Executable Swift fixtures covered UIKit wire
 decoding, Move up / Move down payload generation, drag clamping, boundary and
 disabled-row guards, busy/loading/modal/unnegotiated gating, selective legacy
 `hello` downgrade, and authoritative rollback/reconcile; the optimized UIKit
 library compiled and linked against the iOS simulator SDK, and all-profile
-inspection opened `/lists/reorder` under UIKit, Win32, Windows GPU, WebView,
-and Android WebView. Manual
-keyboard and pointer checks, external UI Automation clients, interactive iOS
-Simulator runs, physical iOS device checks, Dynamic Type visual checks, and
-screen-reader speech (including VoiceOver drag and Move Up / Move Down on
-hardware) are **NOT RUN**.
+inspection opened `/lists/reorder` under UIKit, Win32, Windows GPU, Linux GTK 4, WebView,
+and Android WebView. Manual keyboard and pointer checks, external UI Automation clients, interactive iOS
+Simulator runs, physical iOS device checks, Dynamic Type visual checks,
+VoiceOver drag and Move Up / Move Down on hardware, live
+Linux GTK 4 desktop runs on Wayland or X11, Orca, and screen-reader speech
+are **NOT RUN**.
 
 ### Live updates
 
@@ -2483,8 +2744,12 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   service protocol as Win32. GPU screen tests with simulated handlers
   checked read, clear, handoff, rejection of an invalid URL and retention
   of the open draft. Live clipboard access, browser handoff, hardware
-  acceptance and screen-reader checks for these actions: NOT RUN. The
-  macOS and Linux GPU hosts leave these typed operations unavailable.
+  acceptance and screen-reader checks for these actions: NOT RUN. On Linux,
+  the GPU window advertises bounded UTF-8 `clipboard/v1` (`read`, `write`)
+  and `open-url/v1` (`open`) when host display tools resolve (see
+  [Linux GPU window](#linux-gpu-window)), while PNG clipboard images and
+  sharing remain unavailable. The macOS GPU host leaves these typed
+  operations unavailable.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
   the same Network List Manager adapter as Win32; portable GPU screen tests
   checked discovery, connected, disconnected, failure, draft preservation, and
@@ -2570,7 +2835,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
   Interactive Windows GPU folder picker dialogs and screen-reader checks were
-  NOT RUN. The macOS and Linux GPU hosts report file requests as unavailable.
+  NOT RUN.
+  The macOS GPU host reports file requests as unavailable. The Linux GPU host
+  uses XDG Desktop Portal (`org.freedesktop.portal.FileChooser`) when available
+  on the session bus (see [Linux GPU window](#linux-gpu-window)).
 - The Windows GPU host advertises `files/v1` operation `drop`.
   `Screen.FileDropAction` names a declared non-commit action that returns
   `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
@@ -3010,7 +3278,79 @@ far longer than a frame; a scripted one may not be.
 NOT RUN: a Linux desktop, Wayland (XWayland included), a GPU driver
 (only Mesa's software OpenGL), linux/amd64 (it builds and vets, but
 only arm64 ran), a real input method (IBus or Fcitx over XIM), Orca,
-`wl-copy` and `xsel`, and a display scale other than 1.
+`wl-copy` and `xsel`, a display scale other than 1, and live XDG Desktop
+Portal interactive file chooser runs under Wayland or X11.
+
+### File chooser over XDG Desktop Portal
+
+The Linux GPU host implements `files/v1` (bounded Open and Save, single-file
+`stream`, and `multi-import`) over `org.freedesktop.portal.FileChooser` in pure
+Go using `github.com/godbus/dbus/v5` with `CGO_ENABLED=0`. Startup discovery
+has a two-second budget and uses an existing local Unix session bus. A running
+or activatable portal frontend must return a `FileChooser` version of at
+least 1 before the renderer advertises `files/v1`. The version lookup does not
+open a dialog. The `linux-gpu-portal` inspect profile models a positive probe.
+Each dialog runs off the UI thread, subscribes to
+`org.freedesktop.portal.Request.Response` before calling `OpenFile` or
+`SaveFile`, sanitizes `SaveFile` `current_name`, maps extension and MIME
+filters to `a(sa(us))`, and decodes local `file://` URIs without exposing host
+paths to Go app code. The decoder rejects UNC-style paths. The host enforces
+at most one unsettled multi-import ticket per window and calls
+`org.freedesktop.portal.Request.Close` when the window tears down or a transfer
+ticket is cancelled. Window teardown also cancels any in-progress D-Bus
+handshake. A legacy runtime that rejects the
+operation map still receives the bounded file capability. Linux imports
+open the selected path in nonblocking mode and check that the opened file
+is regular before reading. A FIFO without a writer cannot stall teardown.
+
+Portable unit tests (`files_portal_test.go`) check prompt-free availability
+discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
+response handling, mismatched portal request paths, strict `file://` URI
+decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
+bounded, streamed, and multi-file transfers through `screens` and `hostfiles`.
+Linux socket tests stall D-Bus authentication and `Hello` to check startup
+and window shutdown. They also verify `Request.Close` on an established
+connection after cancellation. A Linux window shutdown test selects a FIFO
+with no writer and checks that the bounded import fails and teardown returns.
+Linux `amd64` and `arm64` passed `CGO_ENABLED=0` `go vet` and `go test -c`.
+Linux `amd64` ran the portal and file transfer tests. Live XDG Desktop Portal
+dialogs on Wayland and X11, Orca screen-reader checks, and Linux `arm64`
+runtime checks were **NOT RUN**.
+
+The Linux GPU host also implements typed `clipboard/v1` (`read`, `write`)
+and `open-url/v1` (`open`) services through `nativeframe.Controller`.
+Discovery checks `WAYLAND_DISPLAY` (`wl-paste`, `wl-copy`), `DISPLAY`
+(`xclip`, `xsel`), and `gio` without prompting, advertising only
+operations whose backing tools resolve. Helpers run asynchronously with
+a minimal allowlisted environment (`PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`,
+`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`,
+and `XDG_CURRENT_DESKTOP`),
+foreground window checks at start (plus delivery-time foreground and
+cancellation checks on clipboard reads), 64 KiB UTF-8 NUL-free bounds,
+validated HTTP(S) URLs passed as one argument to `gio open`, bounded timeouts,
+cancellation plus worker join on window close (`runWindow`), and cancellation
+on standalone `Controller.Shutdown`.
+URL handoff completes when `gio open` reports success. The five-second
+deadline covers dispatch.
+The shared `nativeui` runtime refuses `clipboard/v1` `read` and
+`open-url/v1` `open` from continuations and file-drop replies.
+
+Portable Go tests cover Wayland, X11, partial-tool, and headless
+discovery and advertisement; start-of-request and delivery-time
+foreground and cancellation gating; 64 KiB + 1 truncation, NUL, invalid
+UTF-8, non-HTTP(S) URL rejection, exact URL argument passing, environment
+sanitization, zero secret or URL leakage in errors, `runWindow` close
+cancellation and worker join, `Controller.Shutdown` cancellation, and
+`nativeui` explicit-action admission. The Linux integration test with
+installed GIO verifies that the configured handler receives the exact URL,
+the service reports completion once, and the handler stays open past the
+five-second dispatch deadline.
+`GOOS=linux CGO_ENABLED=0` vet and
+test-binary compilation passed. Interactive Linux GPU window runs, live
+Wayland/X11 clipboard round-trips (`wl-copy`/`wl-paste`/`xclip`/`xsel`),
+live browser handoff, and Orca screen-reader checks are
+**NOT RUN**.
 
 Known gaps on Linux: no dark title bar; copy and paste need one of the
 command-line clipboard tools; no packaging beyond the binary.
