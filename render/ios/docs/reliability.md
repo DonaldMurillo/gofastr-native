@@ -83,6 +83,10 @@ Transient `pending`/`cancelled` watches retry at most three times, 150ms apart,
 without reopening the screen; repeated failure becomes visible. Success or
 explicit reactivation resets this separate read-only budget.
 
+A checkpoint completed while inactive disables Leave. On resume, recompute Back
+from the current editor state so a dirty draft can show its confirmation prompt
+again. A pending or unknown save must still block navigation.
+
 ## Verification and limits
 
 ```sh
