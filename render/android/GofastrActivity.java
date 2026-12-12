@@ -100,6 +100,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean privacyLockPending;
     private String lockedDestination="";
     private AlertDialog presentation;
+    private Frame presentationOwner;
     private Services services;
     private StatusBar statusBar;
     private final ScreenOrientation orientation = new ScreenOrientation(this);
@@ -497,6 +498,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(protection==null)continue;
                 found=true;
                 if(frame==current)lockedDestination=protection.optString("lockRoute");
+                if(frame==presentationOwner) dismissPresentation(presentation);
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
                 frame.richText.clear(frame.richTextView);frame.richTextView=null;
@@ -521,6 +523,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         JSONObject request=JSON.object("kind","lock","connection",connection);
         shortCall(request,reply->{privacyLockPending=false;if(error(reply,current))return;reopenLocked();});
+    }
+
+    private void dismissPresentation(AlertDialog dialog) {
+        if(dialog==null || presentation!=dialog)return;
+        presentation=null;
+        presentationOwner=null;
+        dialog.setOnCancelListener(null);
+        dialog.dismiss();
     }
 
     private void reopenLocked() {
@@ -581,7 +591,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         releaseOrientation();
         if (mediaControlsEvents != null) mediaControlsEvents.close();
         if (events != null) events.close();
-        if(presentation!=null) presentation.dismiss(); services.dispose();
+        dismissPresentation(presentation); services.dispose();
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
@@ -1339,15 +1349,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(model.optString("title")).setView(scroller).create();
         dialog.setCancelable(model.optBoolean("dismissible")); dialog.setCanceledOnTouchOutside(model.optBoolean("dismissible"));
         Consumer<String> respond=choice->{
-            if(f.busy)return;
+            if(f.busy || f.retired || presentation!=dialog)return;
             JSONObject extra=JSON.object("presentationId",id,"choice",choice,"selected",new JSONArray(selected));
-            mutate(f,"respond",extra,null,()->{ dialog.dismiss(); if(presentation==dialog)presentation=null; f.syncSliderInteractivity();f.listRenderer.setInteractive(canAct(f)); },()->{ JSONObject err=f.lastError; message.setText(err==null?"The choice could not be confirmed.":err.optString("message")); });
+            mutate(f,"respond",extra,null,()->{ dismissPresentation(dialog); f.syncSliderInteractivity();f.listRenderer.setInteractive(canAct(f)); },()->{ JSONObject err=f.lastError; message.setText(err==null?"The choice could not be confirmed.":err.optString("message")); });
         };
         JSONArray choices=JSON.array(model,"choices");
         for(int i=0;i<choices.length();i++) { JSONObject choice=choices.optJSONObject(i); Button b=button(choice.optString("label"),"native.presentation.choice."+choice.optString("id"),v->respond.accept(choice.optString("id"))); b.setEnabled(!choice.optBoolean("disabled")); body.addView(b); }
-        dialog.setOnCancelListener(d->{ if(presentation==dialog)presentation=null; f.syncSliderInteractivity();f.listRenderer.setInteractive(canAct(f)); respond.accept(""); });
+        dialog.setOnCancelListener(d->{
+            if(presentation!=dialog)return;
+            respond.accept("");
+            dismissPresentation(dialog);
+            f.syncSliderInteractivity();f.listRenderer.setInteractive(canAct(f));
+        });
         clipboardGeneration++;
-        presentation=dialog; f.syncSliderInteractivity(); f.listRenderer.setInteractive(false); dialog.show();if(model.optString("kind").equals("sheet") && dialog.getWindow()!=null){dialog.getWindow().setGravity(Gravity.BOTTOM);dialog.getWindow().setLayout(-1,-2);}identify(scroller,"native.presentation");
+        presentation=dialog; presentationOwner=f;
+        f.syncSliderInteractivity(); f.listRenderer.setInteractive(false); dialog.show();if(model.optString("kind").equals("sheet") && dialog.getWindow()!=null){dialog.getWindow().setGravity(Gravity.BOTTOM);dialog.getWindow().setLayout(-1,-2);}identify(scroller,"native.presentation");
     }
     private void stopWatch() { watchGeneration++; }
     private void watch(Frame f) {

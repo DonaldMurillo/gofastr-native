@@ -23,6 +23,11 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
+const (
+	maxActionReceipts     = 64
+	maxForegroundReceipts = maxActionReceipts + 1
+)
+
 // RuntimeOptions supplies installation-owned storage and deterministic time.
 // Nil Drafts means memory-only editor sessions, not durable recovery.
 type RuntimeOptions struct {
@@ -709,7 +714,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		reply.Error = commandFailure("unsupported", "List reordering is unavailable in this renderer.")
 		return reply
 	}
-	if session.active || len(session.actions) >= 64 {
+	if session.active || len(session.actions) >= maxActionReceipts {
 		reply.Error = commandFailure("pending", "An action is pending, or this screen must be reopened before another action.")
 		return reply
 	}

@@ -293,7 +293,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
-	if session.active || session.uncertain || len(session.actions) >= 64 || !runtime.ownsDraft(session) {
+	if session.active || session.uncertain || len(session.actions) >= maxActionReceipts || !runtime.ownsDraft(session) {
 		if definition.Passkey != nil {
 			record.response.Service = nil
 		}
@@ -321,6 +321,9 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	_, _, err = runtime.app.actionRequest(ctx, screen.Route, record.sourceAction, values, &screen, false)
 	session.mu.Lock()
 	session.active = false
+	if runtime.finishRevoked(session, reply) {
+		return
+	}
 	if err != nil {
 		if definition.Passkey != nil {
 			record.response.Service = nil
@@ -433,7 +436,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		return reply
 	}
 	pending := session.service
-	if pending == nil || pending.id != command.ServiceID || pending.resolved || session.active || session.uncertain || len(session.actions) >= 64 {
+	if pending == nil || pending.id != command.ServiceID || pending.resolved || session.active || session.uncertain {
 		reply.Error = commandFailure("invalid_request", "This service task is no longer available.")
 		return reply
 	}

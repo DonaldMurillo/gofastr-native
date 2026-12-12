@@ -34,7 +34,7 @@ func TestFileStreamsSourceContracts(t *testing.T) {
 			`fields.removeValue(forKey: "values")`, `if !statusOnly && host.supportsDraftNumbers && !numbers.isEmpty`,
 			"guard settlementInstance != nil || self?.privacyRevoked == false else { return }",
 			"host.command(fields, afterPrivacyLock: privacyRevoked)",
-			"fileRejection: rejection, exportInstance: exportInstance",
+			"fileGeneration: fileGeneration, exportInstance: exportInstance",
 			"self.finishForeground(foregroundID, restoreFocus: false) {}",
 			"if self.ownerClosed {",
 			"self.finishClosedForeground(foregroundID)",

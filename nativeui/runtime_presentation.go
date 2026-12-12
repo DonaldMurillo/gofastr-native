@@ -31,6 +31,11 @@ func (runtime *Runtime) present(session *runtimeSession, record *runtimeAction, 
 		}
 		return
 	}
+	if len(session.actions) >= maxForegroundReceipts {
+		reply.Response.Presentation = nil
+		reply.Error = commandFailure("pending", "Reopen this screen before starting another presentation.")
+		return
+	}
 	if session.contract.Capabilities[CapabilityPresentation] != SupportAvailable {
 		reply.Response.Presentation = nil
 		reply.Error = commandFailure("unsupported", "This renderer does not support this presentation.")
@@ -92,7 +97,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 		return reply
 	}
 	pending := session.presentation
-	if pending == nil || pending.id != command.PresentationID || session.active || len(session.actions) >= 64 {
+	if pending == nil || pending.id != command.PresentationID || pending.resolved || session.active {
 		reply.Error = commandFailure("invalid_request", "This presentation is no longer available.")
 		return reply
 	}
