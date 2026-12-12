@@ -197,6 +197,26 @@ func TestExtensionCheckCommandBoundary(t *testing.T) {
 	}
 }
 
+func TestTransfersExtensionCheckJava(t *testing.T) {
+	const name = "gofastr.transfers/v1"
+	var stdout, stderr bytes.Buffer
+	args := []string{"extension", "check", "--pkg", "../../extension/transfers", "--java"}
+	if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
+		t.Fatalf("extension check exited %d\n%s\n%s", code, &stdout, &stderr)
+	}
+	if !strings.Contains(stdout.String(), name+" kind=service") {
+		t.Fatalf("transfer service absent from extension check\n%s", &stdout)
+	}
+	t.Run("SDKCompilation", func(t *testing.T) {
+		if _, err := findAndroidSDK(false); err != nil {
+			t.Skipf("Android SDK unavailable: %v", err)
+		}
+		if !strings.Contains(stdout.String(), name+": Java compiles against the Android SDK") {
+			t.Fatalf("transfer Java compilation was not verified\n%s", &stdout)
+		}
+	})
+}
+
 func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 	module := t.TempDir()
 	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n"), 0600); err != nil {

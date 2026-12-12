@@ -80,6 +80,20 @@ This repository holds two Go modules, tagged separately:
   settle wallet requests as `unsupported`. Completing a wallet sheet returns
   a token for backend authorization and capture. See
   [wallet payments](docs/wallet-payments.md).
+- Opt-in compiled service extension `extension/transfers` (`gofastr.transfers/v1`,
+  adapter API 2) adds bounded, resumable in-process file downloads and uploads
+  (`enqueue`, `status`, `pause`, `resume`, `cancel`, and `cleanup`) with a
+  process-wide native Android adapter running on bounded worker threads while
+  the app process is alive (not a foreground service or system background job).
+  Downloads send `If-Range` only to the URL that supplied the strong validator.
+  A partial response must fill its declared range and reach a known total before
+  atomic promotion. Downloads verify optional SHA-256 checksums and strip all
+  caller-supplied headers on cross-origin redirects. Upload retries start at
+  byte 0 because plain `PUT` has no server offset-query protocol. Enforces
+  at most 8 tracked transfers, 64 MiB per transfer, `https://`-only
+  credential-free URLs, a 13-header forbidden-header denylist, and start-time
+  metered-network checks via `ConnectivityManager`. See
+  [resumable transfers](docs/resumable-transfers.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
