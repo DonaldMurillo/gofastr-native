@@ -172,6 +172,7 @@ class NotificationActionActivityChecks {
         Intent setFlags(int value) { return this; }
         Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
         String getAction() { return action; }
+        boolean hasExtra(String key) { return extras.containsKey(key); }
         android.net.Uri getData() { return (android.net.Uri) data; }
         boolean getBooleanExtra(String key, boolean fallback) { return (boolean) extras.getOrDefault(key, fallback); }
         String getStringExtra(String key) { return (String) extras.get(key); }
@@ -308,6 +309,11 @@ class NotificationActionActivityChecks {
     static class WebLinks {
         static String route(String url, List<String> hosts) { return ""; }
     }
+    static class HomeWidget {
+        static final String ACTION_ID_EXTRA = "gofastr.widget.actionId";
+        static final String OPEN_ACTION = "dev.gofastr.nativeui.OPEN_WIDGET_ACTION";
+        static String actionRoute(Activity host, Intent intent) { throw new AssertionError("unexpected widget action"); }
+    }
 
     static final class ReminderReceiver` + receiverBody + `
 
@@ -318,6 +324,7 @@ class NotificationActionActivityChecks {
         String pendingRoute = "";
         final List<String> navigated = new ArrayList<>();
         boolean incomingSharesEnabled() { return false; }
+        boolean widgetsEnabled() { return false; }
         void captureIncomingShare(Intent intent, Bundle state) {}
         String urlScheme() { return ""; }
         List<String> appLinkHosts() { return Collections.emptyList(); }
@@ -439,12 +446,7 @@ func TestAndroidNotificationActionsHelloFallback(t *testing.T) {
 import java.util.*;
 
 class NotificationActionsHelloChecks {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }

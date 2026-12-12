@@ -100,18 +100,7 @@ func TestAndroidBluetoothLELegacyHelloDowngrade(t *testing.T) {
 import java.util.*;
 
 public class BluetoothLEHelloDowngrade {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
-    static class BluetoothLE {
-        static final String CAPABILITY = "bluetooth-le/v1";
-        static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
-        static final String SCAN = "scan";
-        static final String CONNECT = "connect";
-    }
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -232,17 +221,20 @@ func TestAndroidBluetoothLEProvider(t *testing.T) {
 	apply := androidJavaSection(t, activity, "    private void apply(Frame f,", "    private void settleService(")
 	lifecycle := androidJavaSection(t, activity, "    private void endForegroundScreen()", "    private boolean orientationForeground(") +
 		androidJavaSection(t, activity, "    @Override protected void onPause()", "    @Override protected void onSaveInstanceState(") +
-		androidJavaSection(t, activity, "    @Override protected void onResume()", "    @Override public void onConfigurationChanged(") +
+		androidJavaSection(t, activity, "    @Override protected void onResume()", "    private void maintainGeofences()") +
 		"    long actionGeneration(String kind) {\n" +
 		strings.ReplaceAll(androidJavaSection(t, mutate, "        boolean activeWindow", "        KeepAwake.Scope scope"), "android.os.Build", "Build") +
 		"        return actionGeneration;\n    }\n" +
 		"    boolean admitted(Frame f, long actionGeneration) {\n" +
 		androidJavaSection(t, apply, "        boolean admittedAction", "        if(response.has(\"files\"))") +
 		"        return admittedAction;\n    }\n"
-	admission := androidJavaSection(t, services,
-		"long orientationLease,Consumer<JSONObject> callback) {\n", "        try {\n            if(request.has(\"calendar\"))")
-	admission = strings.TrimPrefix(admission, "long orientationLease,Consumer<JSONObject> callback) {\n")
-	dispatch := androidJavaSection(t, services, "            else if(request.has(\"bluetoothLE\"))", "            else if(request.has(\"secureStorage\"))")
+	const callback = "Consumer<JSONObject> callback) {\n"
+	run := androidJavaSection(t, services, "    void run(JSONObject request,boolean admittedAction,", "        try {\n            if(request.has(\"calendar\"))")
+	_, admission, ok := strings.Cut(run, callback)
+	if !ok {
+		t.Fatal("missing service admission")
+	}
+	dispatch := androidJavaSection(t, services, "            else if(request.has(\"bluetoothLE\"))", "\n")
 	body := strings.NewReplacer(
 		"    // Production activity lifecycle and action lease\n", lifecycle,
 		"        // Production service admission\n", admission,

@@ -116,13 +116,7 @@ func TestAndroidNFCLegacyHello(t *testing.T) {
 import java.util.*;
 
 class NfcLegacyHelloChecks {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-    static class NfcReader { static final String CAPABILITY = "nfc/v1"; }
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -207,6 +201,7 @@ func TestAndroidNFCHelloOperationAdvertisement(t *testing.T) {
 		t.Fatal(err)
 	}
 	helloBuild := androidJavaSection(t, string(activity), "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
+	passkeySupport := androidJavaSection(t, string(activity), "    private void applyPasskeySupport(", "    private JSONObject connect(")
 	source := `import java.util.*;
 
 class NfcHelloAdvertisementChecks {
@@ -241,7 +236,22 @@ class NfcHelloAdvertisementChecks {
         static List<String> operations() { return List.of("portrait", "landscape", "reset"); }
     }
     static class Push { static boolean available() { return false; } }
-    static class Contacts { static List<String> modes(Object host) { return Collections.emptyList(); } }
+    static class Contacts { static List<String> modes(Object host, boolean provider) { return Collections.emptyList(); } }
+    static class AudioObserver {
+        static List<String> operations(Object host, boolean record) { return List.of("observe-route"); }
+    }
+    static class MediaControls {
+        static List<String> operations() { throw new AssertionError("background audio disabled"); }
+    }
+    static class Geofences {
+        static final String REGISTER = "register-geofence", REMOVE = "remove-geofence";
+        static final String LIST = "list-geofences", OBSERVE = "observe-geofences";
+        static boolean available(Object host) { throw new AssertionError("geofences disabled"); }
+    }
+    static class Passkeys {
+        static final String CAPABILITY = "passkeys/v1";
+        static List<String> operations() { throw new AssertionError("passkeys disabled"); }
+    }
     static class MotionSensors {
         static final String CAPABILITY = "motion/v1";
         static List<String> available(Object host) { return Collections.emptyList(); }
@@ -263,6 +273,7 @@ class NfcHelloAdvertisementChecks {
         static final String CAPABILITY = "bluetooth-le/v1";
         static final String SCAN = "scan";
         static boolean available(Object host) { return false; }
+        static List<String> operations() { throw new AssertionError("Bluetooth disabled"); }
     }
     static class NfcReader {
         static final String CAPABILITY = "nfc/v1";
@@ -277,6 +288,7 @@ class NfcHelloAdvertisementChecks {
     }
     static class ServicesStub {
         boolean supportsOAuth() { return false; }
+        boolean supportsPasskeys() { return false; }
         List<String> iapOperations() { return Collections.emptyList(); }
         List<String> clipboardOperations() { return List.of("read", "write"); }
         boolean supportsFileStreams() { return false; }
@@ -285,6 +297,9 @@ class NfcHelloAdvertisementChecks {
 
     final ServicesStub services = new ServicesStub();
     boolean microphoneEnabled() { return false; }
+    boolean backgroundAudioEnabled() { return false; }
+    boolean contactsProviderEnabled() { return false; }
+    boolean geofencesEnabled() { return false; }
     boolean incomingSharesEnabled() { return false; }
     boolean locationEnabled() { return false; }
     boolean secureStorageEnabled() { return false; }
@@ -293,6 +308,7 @@ class NfcHelloAdvertisementChecks {
     boolean backgroundRefreshEnabled() { return false; }
     Map<String,Integer> backgroundJobIDs() { return Collections.emptyMap(); }
     boolean calendarProviderEnabled() { return false; }
+` + passkeySupport + `
 
     String buildHelloJson(boolean nfcAvailable, boolean seedStaleNfcOp) {
         NfcReader.hardwareAvailable = nfcAvailable;
