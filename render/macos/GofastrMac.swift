@@ -162,6 +162,7 @@ struct MacScreen: Decodable {
     let prompt: String?
     let text: String?
     let actions: [MacAction]?
+    let appMenu: [MacMenuGroup]?
     let list: MacList?
     let form: MacForm?
     let tabs: [MacTab]?
@@ -194,6 +195,7 @@ struct MacAction: Decodable {
     let label: String
     let icon: String?
     let primary: Bool?
+    let shortcut: String?
 }
 
 struct MacList: Decodable {
@@ -539,12 +541,12 @@ private struct MacPreviewOrigin {
 
 private final class MacSheetLayer {
     let controller: MacSheetController
-    let window: NSWindow
+    let window: MacHostWindow
     let origin: MacPreviewOrigin?
     var stack: [MacSession]
     var refreshOrigin = false
 
-    init(controller: MacSheetController, window: NSWindow, session: MacSession, origin: MacPreviewOrigin?) {
+    init(controller: MacSheetController, window: MacHostWindow, session: MacSession, origin: MacPreviewOrigin?) {
         self.controller = controller
         self.window = window
         self.origin = origin
@@ -564,8 +566,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let services: MacDesktopServices
     private let share: MacShare
     private let isForeground: (NSWindow) -> Bool
+    private let menuBar: NSMenu?
+    private let terminateApp: () -> Void
     private let queue = DispatchQueue(label: "dev.gofastr.macos.backend")
-    private var window: NSWindow!
+    private var window: MacHostWindow!
     private let split = NSSplitViewController()
     private let sidebar = MacSidebarController()
     private let content = MacPaneController(column: .content)
@@ -582,8 +586,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         set { sheets.last?.stack = newValue }
     }
     private var sheet: MacSheetController? { sheets.last?.controller }
-    private var sheetWindow: NSWindow? { sheets.last?.window }
-    private var mediaOpening = false
+    private var sheetWindow: MacHostWindow? { sheets.last?.window }
+    private var mediaOpening = false {
+        didSet {
+            if oldValue != mediaOpening { syncAppMenu() }
+        }
+    }
     private var previewActive: Bool { mediaOpening || sheets.last?.origin != nil }
     /// The count shown in the detail column while several rows are selected.
     private var selectionShown = 0
@@ -593,28 +601,62 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// runs, after the finished one's own follow-up has started.
     private var busy = false {
         didSet {
+            if oldValue != busy { syncAppMenu() }
             if oldValue && !busy { DispatchQueue.main.async { self.runWaiting() } }
         }
     }
+    private var promptDepth = 0 {
+        didSet {
+            if oldValue != promptDepth { syncAppMenu() }
+        }
+    }
     private var waiting: (() -> Void)?
-    private var closing = false
+    private var closing = false {
+        didSet {
+            if oldValue != closing { syncAppMenu() }
+        }
+    }
     private var windowClosed = false
     private var dataDirectory = ""
     private var retiredSheets: [MacSession] = []
     private var serviceRetry: (session: MacSession, settle: () -> Void)?
+    private var installedGoItem: NSMenuItem?
+    private var appObservers: [NSObjectProtocol] = []
+    private lazy var appMenu = MacAppMenuController(
+        menuBar: { [weak self] in self?.activeMainMenu },
+        isAvailable: { [weak self] in self?.isAppMenuAvailable == true },
+        canDispatch: { [weak self] in self?.canDispatchAppMenu == true },
+        onKeyEquivalent: { [weak self] event in
+            guard let self, let window = self.window,
+                  event.window == nil || event.window === window else { return false }
+            return self.handleKeyEquivalent(in: window, event: event)
+        },
+        onAction: { [weak self] column, actionId, instance, route in
+            self?.runMenuBarAction(column: column, actionId: actionId, instance: instance, route: route)
+        }
+    )
 
     public convenience init(backend: GofastrMacBackend) {
         self.init(backend: backend, filePanel: MacFilePanel())
     }
 
     init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices(),
-         share: MacShare = MacShare(), isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
+         share: MacShare = MacShare(),
+         isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow },
+         menuBar: NSMenu? = nil,
+         terminateApp: @escaping () -> Void = { NSApp.terminate(nil) }) {
         self.backend = backend
         self.filePanel = filePanel
         self.services = services
         self.share = share
         self.isForeground = isForeground
+        self.menuBar = menuBar
+        self.terminateApp = terminateApp
         super.init()
+    }
+
+    deinit {
+        for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
     }
 
     /// Opens the window and starts the backend with its data in directory.
@@ -633,9 +675,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         sidebarItem.isCollapsed = true
         split.splitView.autosaveName = "GofastrColumns"
 
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        window = MacHostWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 660),
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
+        window.onKeyEquivalent = { [weak self] sender, event in
+            self?.handleKeyEquivalent(in: sender, event: event) ?? false
+        }
         window.title = title
         window.minSize = NSSize(width: 640, height: 420)
         window.delegate = self
@@ -667,7 +712,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         content.placeholder("Starting…")
         detail.placeholder("No Selection")
         installGoMenu()
+        observeApplicationActivity()
         window.makeKeyAndOrderFront(nil)
+        syncAppMenu()
 
         busy = true
         queue.async { [backend] in
@@ -688,7 +735,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Stops the backend. The host calls it when the app terminates.
     public func stop() {
-        if Thread.isMainThread { cancelWindowShare() }
+        if Thread.isMainThread {
+            cancelWindowShare()
+            teardownMenus()
+        } else {
+            DispatchQueue.main.sync { self.teardownMenus() }
+        }
         queue.sync { try? backend.stop() }
     }
 
@@ -727,15 +779,150 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
     }
 
+    private var activeMainMenu: NSMenu? { menuBar ?? NSApp.mainMenu }
+
     /// Adds a Go menu with Back (⌘[) to the host's main menu.
     private func installGoMenu() {
-        guard let main = NSApp.mainMenu, main.item(withTitle: "Go") == nil else { return }
+        guard let main = activeMainMenu, main.item(withTitle: "Go") == nil else { return }
         let menu = NSMenu(title: "Go")
         let back = menu.addItem(withTitle: "Back", action: #selector(goBack(_:)), keyEquivalent: "[")
         back.target = self
         let item = NSMenuItem(title: "Go", action: nil, keyEquivalent: "")
         item.submenu = menu
         main.insertItem(item, at: min(2, main.items.count))
+        installedGoItem = item
+    }
+
+    private func observeApplicationActivity() {
+        guard appObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+        ]
+        appObservers = names.map { name in
+            center.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
+                self?.syncAppMenu()
+            }
+        }
+    }
+
+    private func teardownMenus() {
+        for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
+        appObservers.removeAll()
+        appMenu.clear()
+        window?.onKeyEquivalent = nil
+        for layer in sheets { layer.window.onKeyEquivalent = nil }
+        if let goItem = installedGoItem {
+            if let submenu = goItem.submenu {
+                for entry in submenu.items {
+                    entry.target = nil
+                    entry.action = nil
+                }
+                submenu.removeAllItems()
+            }
+            goItem.submenu = nil
+            goItem.menu?.removeItem(goItem)
+            installedGoItem = nil
+        }
+    }
+
+    /// The top screen in the main window under any sheet: detail when open,
+    /// otherwise content.
+    private var topMainScreen: (column: MacColumn, session: MacSession)? {
+        if let top = detailStack.last { return (.detail, top) }
+        if let list = contentSession { return (.content, list) }
+        return nil
+    }
+
+    private var isAppMenuAvailable: Bool {
+        guard let window, !windowClosed, !closing, !busy, !mediaOpening,
+              promptDepth == 0, sheets.isEmpty, window.attachedSheet == nil,
+              !window.isMiniaturized, window.isVisible, isForeground(window) else { return false }
+        return topMainScreen != nil
+    }
+
+    private var canDispatchAppMenu: Bool {
+        isAppMenuAvailable && !macIsComposingText(in: window)
+    }
+
+    private func syncAppMenu() {
+        guard !windowClosed, !closing else {
+            appMenu.clear()
+            return
+        }
+        guard let top = topMainScreen else {
+            appMenu.sync(binding: nil, available: false, enabled: false)
+            return
+        }
+        let groups = macValidatedAppMenu(top.session.screen.appMenu, actions: top.session.screen.actions)
+        if groups.isEmpty {
+            appMenu.sync(binding: nil, available: false, enabled: false)
+            return
+        }
+        let shortcuts = macActionShortcutsByID(top.session.screen.actions, blocked: appMenu.standardChords)
+        let binding = MacAppMenuBinding(
+            instance: top.session.instance,
+            route: top.session.screen.route,
+            column: top.column,
+            groups: groups,
+            shortcuts: shortcuts
+        )
+        let available = isAppMenuAvailable
+        appMenu.sync(binding: binding, available: available, enabled: available && !macIsComposingText(in: window))
+    }
+
+    private func runMenuBarAction(column: MacColumn, actionId: String, instance: String, route: String) {
+        guard canDispatchAppMenu, let top = topMainScreen,
+              top.column == column, top.session.instance == instance, top.session.screen.route == route,
+              top.session.screen.actions?.contains(where: { $0.id == actionId }) == true else { return }
+        perform(actionId, extra: [:], from: column)
+    }
+
+    private func focusedShortcutColumn() -> MacColumn? {
+        guard let window else { return nil }
+        let responder = window.firstResponder
+        if !detailItem.isCollapsed, !detailStack.isEmpty {
+            if responder === detail || macResponder(responder, isInside: detail.view) { return .detail }
+            if responder === content || macResponder(responder, isInside: content.view) { return .content }
+            if let searchField = searchItem?.searchField, macResponder(responder, isInside: searchField) { return .content }
+            return nil
+        }
+        if !sidebarItem.isCollapsed, responder === sidebar || macResponder(responder, isInside: sidebar.view) {
+            return nil
+        }
+        return contentSession != nil ? .content : nil
+    }
+
+    private func handleKeyEquivalent(in senderWindow: MacHostWindow, event: NSEvent) -> Bool {
+        guard !macIsStandardTextEditingEvent(event),
+              let shortcut = MacShortcut.from(event: event),
+              !appMenu.standardChords.contains(shortcut) else { return false }
+        guard !macIsComposingText(in: senderWindow) else { return false }
+        guard !windowClosed, !closing, !busy, !mediaOpening, promptDepth == 0,
+              senderWindow.attachedSheet == nil, !senderWindow.isMiniaturized,
+              senderWindow.isVisible, isForeground(senderWindow) else { return false }
+
+        let target: (column: MacColumn, session: MacSession)?
+        if !sheets.isEmpty {
+            guard senderWindow === sheetWindow, let session = sheetStack.last else { return false }
+            target = (.sheet, session)
+        } else {
+            guard senderWindow === window else { return false }
+            if let column = focusedShortcutColumn(), let session = session(column) {
+                target = (column, session)
+            } else {
+                target = nil
+            }
+        }
+
+        if let target,
+           let actionId = macScreenShortcutActions(target.session.screen.actions, blocked: appMenu.standardChords)[shortcut] {
+            if event.isARepeat { return true }
+            perform(actionId, extra: [:], from: target.column)
+            return true
+        }
+        return false
     }
 
     // MARK: Commands
@@ -804,7 +991,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Runs the request kept while busy, once nothing else is running.
     private func runWaiting() {
         guard !busy else { return }
-        if windowClosed { NSApp.terminate(nil); return }
+        if windowClosed { terminateApp(); return }
         for session in retiredSheets { close(session) }
         retiredSheets.removeAll()
         guard let next = waiting else { return }
@@ -851,6 +1038,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             showSelectionCount()
         }
         refreshToolbar()
+        syncAppMenu()
     }
 
     /// While several rows are selected the detail column counts them.
@@ -883,6 +1071,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             content.select(route: first.screen.route)
         }
         refreshToolbar()
+        syncAppMenu()
     }
 
     private func openTab(_ tab: MacTab) {
@@ -937,7 +1126,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     @objc func goBack(_ sender: Any?) {
-        guard !busy, !mediaOpening, alertWindow.attachedSheet == nil else { return }
+        guard !busy, !windowClosed, !closing, !mediaOpening, promptDepth == 0,
+              alertWindow.attachedSheet == nil, !macIsComposingText(in: alertWindow) else { return }
         if sheetWindow != nil {
             guard sheetStack.count > 1 else { return }
             return leave(sheetStack.last, {
@@ -1036,9 +1226,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         controller.pane.onFieldChange = { key, value in active()?.edit(key, value, in: .sheet) }
         connectMedia(controller.pane)
-        let sheetWindow = NSWindow(contentViewController: controller)
+        let sheetWindow = MacHostWindow(contentViewController: controller)
         sheetWindow.styleMask = [.titled, .resizable]
         sheetWindow.contentMinSize = NSSize(width: 420, height: 260)
+        sheetWindow.onKeyEquivalent = { [weak self] sender, event in
+            self?.handleKeyEquivalent(in: sender, event: event) ?? false
+        }
         sheets.append(MacSheetLayer(controller: controller, window: sheetWindow, session: session, origin: origin))
         showSheet()
         owner.beginSheet(sheetWindow) { [weak self, weak owner, weak sheetWindow] _ in
@@ -1046,6 +1239,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             guard let owner, self?.alertWindow === owner, owner.attachedSheet == nil else { return }
             origin?.focus.restore(in: owner)
         }
+        syncAppMenu()
     }
 
     private func showSheet() {
@@ -1053,6 +1247,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         sheet.pane.show(top)
         sheet.configure(top, canGoBack: sheetStack.count > 1, isPreview: sheets.last?.origin != nil)
         sheetWindow?.title = top.screen.title
+        syncAppMenu()
     }
 
     private func pushSheet(_ row: MacRow) {
@@ -1088,25 +1283,34 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Takes the top sheet down without remounting the pane beneath it.
     private func endSheet() {
         guard let layer = sheets.popLast() else { return }
+        layer.window.onKeyEquivalent = nil
         for session in layer.stack { close(session) }
         layer.window.sheetParent?.endSheet(layer.window)
         if layer.refreshOrigin, let origin = layer.origin { refreshMedia(origin.session) }
+        syncAppMenu()
     }
 
     private func sheetEnded(_ window: NSWindow) {
         filePanel.ownerLost(window)
-        guard let index = sheets.firstIndex(where: { $0.window === window }) else { return }
+        guard let index = sheets.firstIndex(where: { $0.window === window }) else {
+            syncAppMenu()
+            return
+        }
         let removed = Array(sheets[index...])
         sheets.removeSubrange(index...)
         // A platform dismissal can take the owner away during a file copy
         // or share. Settle the task before closing its instance in Go.
         retiredSheets += removed.flatMap(\.stack)
-        for layer in removed { share.ownerLost(layer.window) }
+        for layer in removed {
+            layer.window.onKeyEquivalent = nil
+            share.ownerLost(layer.window)
+        }
         for layer in removed.reversed() { layer.window.sheetParent?.endSheet(layer.window) }
         if let pending = serviceRetry, retiredSheets.contains(where: { $0 === pending.session }) {
             serviceRetry = nil
             busy = false
         }
+        syncAppMenu()
         runWaiting()
     }
 
@@ -1304,7 +1508,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         choices.append("")
         alert.addButton(withTitle: words.discard).hasDestructiveAction = true
         choices.append("discard")
+        promptDepth += 1
         alert.beginSheetModal(for: alertWindow) { answer in
+            self.promptDepth = max(0, self.promptDepth - 1)
+            DispatchQueue.main.async { self.syncAppMenu() }
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = choices.indices.contains(index) ? choices[index] : ""
             if choice.isEmpty { return cancelled() }
@@ -1700,7 +1907,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             stack.frame.size = stack.fittingSize
             alert.accessoryView = stack
         }
+        promptDepth += 1
         alert.beginSheetModal(for: alertWindow) { answer in
+            self.promptDepth = max(0, self.promptDepth - 1)
+            DispatchQueue.main.async { self.syncAppMenu() }
             let index = answer.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             let choice = choices.indices.contains(index) ? choices[index].id : ""
             let selected = boxes.filter { $0.button.state == .on }.map(\.id)
@@ -1826,7 +2036,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 refreshMedia(session)
             } else if let screen = response.screen {
                 session.screen = screen
-                if target == .content { showContent(session) } else if detailStack.last === session { detail.show(session) }
+                if target == .content {
+                    showContent(session)
+                } else if detailStack.last === session {
+                    detail.show(session)
+                    refreshToolbar()
+                    syncAppMenu()
+                }
             }
             if target == .detail { reloadContent() }
         }
@@ -1858,7 +2074,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         alert.alertStyle = .warning
         alert.messageText = "Couldn’t Finish"
         alert.informativeText = error.localizedDescription
-        if window != nil, alertWindow.attachedSheet == nil { alert.beginSheetModal(for: alertWindow) } else { alert.runModal() }
+        promptDepth += 1
+        if window != nil, alertWindow.attachedSheet == nil {
+            alert.beginSheetModal(for: alertWindow) { _ in
+                self.promptDepth = max(0, self.promptDepth - 1)
+                DispatchQueue.main.async { self.syncAppMenu() }
+            }
+        } else {
+            alert.runModal()
+            promptDepth = max(0, promptDepth - 1)
+        }
     }
 
     // MARK: Toolbar
@@ -2084,18 +2309,29 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     public func windowWillClose(_ notification: Notification) {
         windowClosed = true
         waiting = nil
+        teardownMenus()
         filePanel.ownerLost(window)
         cancelWindowShare()
         if serviceRetry != nil {
             serviceRetry = nil
             busy = false
         }
-        if !busy { NSApp.terminate(nil) }
+        if !busy { terminateApp() }
     }
+
+    public func windowDidBecomeKey(_ notification: Notification) { syncAppMenu() }
+    public func windowDidResignKey(_ notification: Notification) { syncAppMenu() }
+    public func windowDidBecomeMain(_ notification: Notification) { syncAppMenu() }
+    public func windowDidResignMain(_ notification: Notification) { syncAppMenu() }
+    public func windowWillBeginSheet(_ notification: Notification) { syncAppMenu() }
+    public func windowDidEndSheet(_ notification: Notification) { syncAppMenu() }
 
     public func windowDidMiniaturize(_ notification: Notification) {
         cancelWindowShare()
+        syncAppMenu()
     }
+
+    public func windowDidDeminiaturize(_ notification: Notification) { syncAppMenu() }
 
     private func cancelWindowShare() {
         if let window { share.ownerLost(window) }

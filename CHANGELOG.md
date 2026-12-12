@@ -244,6 +244,14 @@ This repository holds two Go modules, tagged separately:
   failure, timeout or owner loss. Shares from continuations are refused. See
   [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing) and
   [AppKit file sharing](docs/design/device-services.md#appkit-file-sharing).
+- AppKit synchronizes `Screen.AppMenu` groups into `NSApp.mainMenu` alongside
+  the standard App, Edit, Go and Window menus and binds
+  `nativeui.Action.Shortcut` to macOS Command / Command+Shift key equivalents
+  on the focused pane or active sheet, preserving standard text-editing
+  shortcuts. Main-menu key equivalents follow pane focus, and an explicit
+  menu selection acts on the top screen. Busy commands, modal prompts, IME
+  composition, navigation, and window close guard action dispatch. See
+  [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
@@ -303,7 +311,8 @@ This repository holds two Go modules, tagged separately:
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
-  a named action in the focused pane or sheet on Windows Win32 and GPU.
+  a named action in the focused pane or sheet on Windows Win32 and GPU, and
+  maps to Command+letter or Command+Shift+letter on macOS AppKit.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
   actions](docs/design/desktop-renderers.md#keyboard-shortcuts-for-screen-actions).
 - `render/linux` draws `nativeui` screens with GTK 4, reached through
