@@ -146,11 +146,6 @@ func (w *window) requestClose() {
 	if w.closing || w.checkingClose || len(w.dialogs) != 0 || w.present != nil {
 		return
 	}
-	// Let the controller settle cancellable transfers and services. Other
-	// busy commands (including saves) must finish before a leave decision.
-	if w.controller.Busy() && (w.files == nil || w.files.active == nil) && (w.services == nil || !w.services.hasPending()) {
-		return
-	}
 	w.checkingClose = true
 	w.controller.CloseWithCancel(func() {
 		w.closing = true

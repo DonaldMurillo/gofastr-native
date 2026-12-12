@@ -12,6 +12,8 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+
+	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 )
 
 func TestGTKBoundedClipboardDisplayType(t *testing.T) {
@@ -218,5 +220,28 @@ func TestClipboardReadBoundsWithGIOStream(t *testing.T) {
 				t.Fatal("late native clipboard completion settled twice")
 			}
 		})
+	}
+}
+
+func TestGTKWindowCloseSettlesRetainedURLResult(t *testing.T) {
+	var calls []framefixture.ServiceCall
+	c, surface, backend := startGTKServiceEditors(t, func(work func() func()) { work()() }, &calls)
+	w := &window{controller: c, services: surface.manager}
+	c.Action(0, "open")
+	c.Edit(0, "url", "")
+	backend.launchDone(uriLaunchInput{ok: true})
+	if !c.Busy() || len(calls) != 0 {
+		t.Fatalf("URL result was not retained: busy=%v, calls=%d", c.Busy(), len(calls))
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		w.requestClose()
+		if c.Busy() || w.closing || w.checkingClose || surface.asked != attempt || len(calls) != 1 {
+			t.Fatalf("close %d: busy=%v, closing=%v, checking=%v, prompts=%d, calls=%d",
+				attempt, c.Busy(), w.closing, w.checkingClose, surface.asked, len(calls))
+		}
+	}
+	if backend.launchStarts != 1 || backend.launchCancelCnt != 0 {
+		t.Fatalf("close re-ran the URL handoff: launches=%d, cancelled=%d", backend.launchStarts, backend.launchCancelCnt)
 	}
 }

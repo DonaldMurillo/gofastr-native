@@ -337,6 +337,7 @@ var legacyDowngradableCapabilities = []nativeui.Capability{
 	nativeui.CapabilityRichText,
 	nativeui.CapabilitySectionedList,
 	nativeui.CapabilityListReorder,
+	nativeui.CapabilitySecondaryWindows,
 }
 
 func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
@@ -815,7 +816,7 @@ func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 		surface.CancelFile()
 		return
 	}
-	if c.filePending || c.servicePending || c.asking {
+	if c.busy || c.filePending || c.servicePending || c.asking {
 		cancelled()
 		return
 	}
