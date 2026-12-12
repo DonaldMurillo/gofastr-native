@@ -29,7 +29,9 @@
 {{if .Location}}    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />{{end}}
 {{if and .SecureStorage .BiometricUsage}}    <uses-permission android:name="android.permission.USE_BIOMETRIC" />{{end}}
-{{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
+{{with .AndroidUSBReceiverPermission}}    <permission android:name="{{xml .}}" android:protectionLevel="signature" />
+    <uses-permission android:name="{{xml .}}" />
+{{end}}{{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
 {{end}}{{.LibraryPermissions}}{{end}}
 
     <queries>
@@ -172,6 +174,14 @@
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
 {{end}}{{.LibraryComponents}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
+{{end}}{{with .AndroidHealthRationaleClass}}        <activity android:name="{{xml .}}" android:exported="false" />
+        <activity-alias android:name=".ViewHealthPermissionUsage" android:targetActivity="{{xml .}}"
+            android:exported="true" android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
 {{end}}{{if .ARCoreAAR}}        <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity android:name="dev.gofastr.nativeui.arcore.ARSessionActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
 {{.ARCoreComponents}}{{end}}{{end}}

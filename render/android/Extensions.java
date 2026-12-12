@@ -2,11 +2,14 @@ package dev.gofastr.nativeui;
 
 import android.view.View;
 import org.json.JSONObject;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Compiled libraries implement these seams (adapter API 2); the generated
@@ -58,7 +61,118 @@ public final class Extensions {
     public interface ServiceFactory extends Factory {
         /** Optional operation names for capabilities this factory provides. Never checks or requests a grant. */
         default Map<String,List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
+        /** Override when support and operation names depend on the same changing state. */
+        default Discovery discover(ExtensionHost host) {
+            return new Discovery(capabilities(host), supportedOperations(host));
+        }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+
+        /**
+         * Runs a compiled service request. admittedAction is true only for a current
+         * foreground user action. Check it before synchronously starting a prompt.
+         */
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, result);
+        }
+
+        /** The initiating screen is the owner. Compare it by identity in ownerLost. */
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Object owner,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, admittedAction, result);
+        }
+
+        /** Called when the host Activity pauses while this service has work in flight. */
+        default void onPause() {}
+        /** Called when the host Activity stops while this service has work in flight. */
+        default void onStop() {}
+        /** Called when an initiating screen frame is retired or replaced. */
+        default void ownerLost(Object owner) {}
+        /** Called when the host Activity is disposed. */
+        default void dispose() {}
+    }
+
+    /** A named service that can keep work running for the lifetime of the current screen. */
+    public interface ScopedServiceFactory extends ServiceFactory {
+        void perform(ExtensionHost host, JSONObject request, ForegroundScope scope,
+                     Consumer<JSONObject> result) throws Exception;
+    }
+
+    /** Foreground ownership of one screen. All methods run on main. */
+    public static final class ForegroundScope {
+        private final List<Runnable> listeners = new ArrayList<>();
+        private boolean active = true;
+
+        ForegroundScope() {}
+
+        public boolean isActive() { return active; }
+
+        /** Runs on screen departure or backgrounding. Returns a function that removes the listener. */
+        public Runnable onLost(Runnable listener) {
+            if (!active) {
+                listener.run();
+                return () -> {};
+            }
+            listeners.add(listener);
+            return () -> listeners.remove(listener);
+        }
+
+        void end() {
+            active = false;
+            List<Runnable> pending = new ArrayList<>(listeners);
+            listeners.clear();
+            for (Runnable listener : pending) {
+                try { listener.run(); }
+                catch (RuntimeException error) {
+                    Logger.getLogger("gofastr-native").log(Level.WARNING, "Extension foreground cleanup failed", error);
+                }
+            }
+        }
+    }
+
+    /** A named service that can cancel its request when the initiating action loses authority. */
+    public interface ActionServiceFactory extends ServiceFactory {
+        void perform(ExtensionHost host, JSONObject request, ForegroundAction action,
+                     Consumer<JSONObject> result) throws Exception;
+    }
+
+    /** Main-thread authority for one service request from a foreground screen action. */
+    public static final class ForegroundAction {
+        final Object owner;
+        private boolean current = true;
+        private Runnable onLost;
+
+        ForegroundAction(Object owner) { this.owner = owner; }
+
+        public boolean isCurrent() { return current; }
+
+        /** Registers the task's cancellation callback. Called once, or immediately if authority has ended. */
+        public void onLost(Runnable callback) {
+            if (onLost != null) throw new IllegalStateException("A foreground loss callback is already registered");
+            if (current) onLost = callback;
+            else callback.run();
+        }
+
+        void lose() {
+            Runnable callback = onLost;
+            close();
+            if (callback != null) callback.run();
+        }
+
+        void close() {
+            current = false;
+            onLost = null;
+        }
+    }
+    /** Capability states and operation names reported together during startup. */
+    public static final class Discovery {
+        public final Map<String,String> capabilities;
+        public final Map<String,List<String>> operations;
+
+        public Discovery(Map<String,String> capabilities, Map<String,List<String>> operations) {
+            this.capabilities = capabilities;
+            this.operations = operations;
+        }
     }
     private static final Map<String,Factory> factories = new LinkedHashMap<>();
     public static synchronized void install(String name, Factory factory) { factories.put(name, factory); }
@@ -76,20 +190,36 @@ public final class Extensions {
         return result;
     }
     public static synchronized Map<String,List<String>> supportedOperations(ExtensionHost host) {
-        Map<String,List<String>> result = new LinkedHashMap<>();
+        return discover(host).operations;
+    }
+    public static synchronized Discovery discover(ExtensionHost host) {
+        Map<String,String> capabilities = new LinkedHashMap<>();
+        Map<String,List<String>> operations = new LinkedHashMap<>();
+        Map<String,Factory> services = new LinkedHashMap<>();
         for (Map.Entry<String,Factory> installed: factories.entrySet()) {
             String name = installed.getKey();
             Factory factory = installed.getValue();
-            if (factory instanceof ComponentFactory && "available".equals(factory.capabilities(host).get(name))) {
-                List<String> operations = ((ComponentFactory)factory).operations(host);
-                if (!operations.isEmpty()) result.put(name, operations);
+            Discovery service = factory instanceof ServiceFactory ? ((ServiceFactory)factory).discover(host) : null;
+            Map<String,String> support = service == null ? factory.capabilities(host) : service.capabilities;
+            capabilities.putAll(support);
+            if (factory instanceof ComponentFactory && "available".equals(support.get(name))) {
+                List<String> componentOperations = ((ComponentFactory)factory).operations(host);
+                if (!componentOperations.isEmpty()) operations.put(name, componentOperations);
             }
-            if (factory instanceof ServiceFactory) {
-                for (Map.Entry<String,List<String>> entry: ((ServiceFactory)factory).supportedOperations(host).entrySet()) {
-                    if (service(host, entry.getKey()) == factory) result.put(entry.getKey(), entry.getValue());
+            if (service != null) {
+                // Use the same first-available order as service(), without reading live state again.
+                support.forEach((capability, state) -> {
+                    if ("available".equals(state)) services.putIfAbsent(capability, factory);
+                });
+                for (Map.Entry<String,List<String>> entry: service.operations.entrySet()) {
+                    String capability = entry.getKey();
+                    if ("available".equals(support.get(capability)) && services.get(capability) == factory) {
+                        operations.put(capability, entry.getValue());
+                    }
                 }
             }
         }
-        return result;
+        operations.keySet().removeIf(capability -> !"available".equals(capabilities.get(capability)));
+        return new Discovery(capabilities, operations);
     }
 }

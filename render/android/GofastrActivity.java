@@ -82,6 +82,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean destroyed, started, foreground, topResumed, navigationPending;
     private volatile long clipboardGeneration;
     private long foregroundGeneration;
+    private Extensions.ForegroundScope extensionScope;
     private int watchGeneration;
     private int privacyGeneration;
     private boolean privacyLockPending;
@@ -206,10 +207,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("ar/v1", "unavailable");
                 caps.put("background-refresh/v1", backgroundRefreshEnabled() ? "available" : "unavailable");
                 caps.put("background-jobs/v1", backgroundJobIDs().isEmpty() ? "unavailable" : "available");
-                Map<String,String> extensionCaps = Extensions.capabilities(this);
-                caps.putAll(extensionCaps);
-                boolean pickPhotos = "available".equals(extensionCaps.get(PhotoLibrary.CAPABILITY))
-                        || "fallback".equals(extensionCaps.get(PhotoLibrary.CAPABILITY));
+                Extensions.Discovery extensions = Extensions.discover(this);
+                caps.putAll(extensions.capabilities);
+                boolean pickPhotos = "available".equals(extensions.capabilities.get(PhotoLibrary.CAPABILITY))
+                        || "fallback".equals(extensions.capabilities.get(PhotoLibrary.CAPABILITY));
                 boolean savePhotos = PhotoLibrary.saveAvailable();
                 if (savePhotos) caps.put(PhotoLibrary.CAPABILITY, "available");
                 else if (!caps.containsKey(PhotoLibrary.CAPABILITY)) caps.put(PhotoLibrary.CAPABILITY, "unavailable");
@@ -218,7 +219,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("print/v1", printAvailable ? "available" : "unavailable");
                 boolean bluetoothLE = BluetoothLE.available(this);
                 caps.put(BluetoothLE.CAPABILITY, bluetoothLE ? "available" : "unavailable");
-                Map<String,List<String>> operations = Extensions.supportedOperations(this);
+                Map<String,List<String>> operations = extensions.operations;
                 List<String> photoOperations = PhotoLibrary.mergeOperations(
                         operations.get(PhotoLibrary.CAPABILITY), pickPhotos, savePhotos);
                 if (!photoOperations.isEmpty()) operations.put(PhotoLibrary.CAPABILITY, photoOperations);
@@ -364,6 +365,20 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void endForegroundScreen() {
         foregroundGeneration++;
         statusBar.clearOverride();
+        endExtensionScope();
+        if (services != null) services.foregroundScreenLost();
+    }
+
+    private void endExtensionScope() {
+        Extensions.ForegroundScope previous = extensionScope;
+        extensionScope = null;
+        if (previous != null) previous.end();
+    }
+
+    Extensions.ForegroundScope foregroundExtensionScope(Object owner) {
+        if (destroyed || current == null || owner != current || current.retired || !orientationForeground(current)) return null;
+        if (extensionScope == null) extensionScope = new Extensions.ForegroundScope();
+        return extensionScope;
     }
 
     private boolean orientationForeground(Frame frame) {
@@ -482,6 +497,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         pdfPreviews.closeActive();
         destroyed=true; stopWatch();
         statusBar.clearOverride();
+        endExtensionScope();
         releaseOrientation();
         if (events != null) events.close();
         if(presentation!=null) presentation.dismiss(); services.dispose();

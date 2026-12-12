@@ -362,12 +362,29 @@ func TestRendererAdvertises(t *testing.T) {
 	if _, err := nativeui.Negotiate(nativeui.Hello{Minimum: nativeui.ProtocolVersion, Maximum: nativeui.ProtocolVersion, Renderer: renderer.Name, Capabilities: renderer.Capabilities}); err != nil {
 		t.Errorf("the runtime refuses the hello: %v", err)
 	}
-	// Forms are editable and their drafts kept, the window draws sheets
-	// and presentations, and the controller watches live lists, so it
-	// offers all five.
-	for _, capability := range []nativeui.Capability{nativeui.CapabilityEditor, nativeui.CapabilityDrafts, nativeui.CapabilitySheets, nativeui.CapabilityPresentation, nativeui.CapabilityLive} {
+	for _, capability := range []nativeui.Capability{
+		nativeui.CapabilityEditor,
+		nativeui.CapabilityDrafts,
+		nativeui.CapabilityNumberField,
+		nativeui.CapabilitySecureTextField,
+		nativeui.CapabilitySlider,
+		nativeui.CapabilityProgress,
+		nativeui.CapabilitySheets,
+		nativeui.CapabilityPresentation,
+		nativeui.CapabilityLive,
+		nativeui.CapabilityTable,
+		nativeui.CapabilityGrid,
+		nativeui.CapabilityRichText,
+		nativeui.CapabilitySectionedList,
+		nativeui.CapabilityListReorder,
+	} {
 		if renderer.Capabilities[capability] != nativeui.SupportAvailable {
 			t.Errorf("%s is not advertised", capability)
+		}
+	}
+	for _, icon := range []string{IconBack, IconMore, IconMoveUp, IconMoveDown} {
+		if !strings.HasSuffix(icon, "-symbolic") {
+			t.Errorf("window icon %q is not a symbolic icon", icon)
 		}
 	}
 }
