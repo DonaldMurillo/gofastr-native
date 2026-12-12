@@ -5268,9 +5268,12 @@ and recovers retired live reads without replaying writes or replacing inputs.
   attached phone (never booting an emulator, telling TCP-attached emulators
   apart with `getprop`), `doctor` without an emulator or AVD, and advice for
   missing, unauthorized, offline and multiple phones are covered by tests
-  with recorded `adb` output. A simulated signing conflict checks that
-  `run` leaves the installed app in place. Phone builds default to
-  `dist/mobile/android-device` or `dist/mobile/android-device-release`.
+  with recorded `adb` output. A failed `getprop` probe blocks installation
+  for both host:port and mDNS wireless serials. A simulated signing conflict
+  checks that `run` leaves the installed app in place. Phone builds default
+  to `dist/mobile/android-device` or `dist/mobile/android-device-release`.
+  Debug builds reuse the previous `android-emu/work/debug.keystore` in
+  place when neither the user nor the new output directory has a key.
 - `share` download and install on a phone: NOT RUN, on Android and over the
   air on an iPhone. Unit tests cover the server on loopback over HTTP and
   HTTPS, the token and path checks, a `--base-url` path, letting a download
