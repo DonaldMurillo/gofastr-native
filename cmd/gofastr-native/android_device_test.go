@@ -31,8 +31,8 @@ func TestParseADBDeviceStates(t *testing.T) {
 		{serial: "R58M123", state: "unauthorized"},
 		{serial: "ZY22", state: "offline"},
 		{serial: "0123abcd", state: "no permissions (missing udev rules? user is in the plugdev group); see [http://developer.android.com/tools/device.html]"},
-		{serial: "192.168.1.20:37099", state: "device"},
-		{serial: "adb-R58M456-AbCd._adb-tls-connect._tcp", state: "device"},
+		{serial: "192.168.1.20:37099", state: "device", network: true},
+		{serial: "adb-R58M456-AbCd._adb-tls-connect._tcp", state: "device", network: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d devices, want %d: %v", len(got), len(want), got)
@@ -181,6 +181,7 @@ func TestAndroidPhoneDiagnostics(t *testing.T) {
 		{"multiple", "List of devices attached\nR58M123\tdevice\nZY22\tdevice\n", "", "--device <serial>", 2},
 		{"unknown serial", "List of devices attached\nR58M123\tdevice\n", "ZY22", "--device <serial>", 1},
 		{"unverified TCP device", "List of devices attached\nlocalhost:5555\tdevice\n", "", "adb connect localhost:5555", 0},
+		{"unverified mDNS device", "List of devices attached\nadb-R58M456-AbCd._adb-tls-connect._tcp\tdevice\n", "", "Toggle Wireless debugging", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &doctorProbe{javac: "javac 17.0.9", adb: tc.listing}
@@ -220,6 +221,42 @@ func TestDoctorDevicesWarnsAboutUnusableDevices(t *testing.T) {
 	}
 }
 
+func TestAndroidDeviceReusesPreviousDebugKey(t *testing.T) {
+	module, _, _ := fixtureModule(t, "module example.com/phone\n\ngo 1.27.4\n", `package fixture
+func Start() {}
+func Stop() {}
+func Handle() {}
+func Open() {}
+func Bridge() {}
+`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	key := filepath.Join(module, "dist", "mobile", "android-emu", "work", "debug.keystore")
+	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"build", "run", "dev"} {
+		t.Run(sub, func(t *testing.T) {
+			code, out, stderr := runCLI(t, sub, "--platform", "android-device", "--pkg", "./fixture", "--dry-run")
+			if code != 0 {
+				t.Fatalf("exit %d: %s\n%s", code, stderr, out)
+			}
+			plan := planText(out)
+			if !strings.Contains(plan, "--ks "+key+" ") || strings.Contains(plan, "-genkeypair") ||
+				!strings.Contains(plan, filepath.Join("dist", "mobile", "android-device", "Fixture.apk")) {
+				t.Errorf("expected the phone APK signed with the original key:\n%s", plan)
+			}
+			if data, err := os.ReadFile(key); err != nil || string(data) != "original" {
+				t.Fatalf("original key changed: %v", err)
+			}
+		})
+	}
+}
+
 func TestAndroidDevicePlatform(t *testing.T) {
 	t.Run("release output and report", func(t *testing.T) {
 		a := notesApp(t)
@@ -246,7 +283,7 @@ func TestAndroidDevicePlatform(t *testing.T) {
 				t.Errorf("plan lacks %q:\n%s", w, plan)
 			}
 		}
-		for _, w := range []string{filepath.Join("dist", "mobile", "android-emu"), "-list-avds", "boot the emulator", "emulator-5554", "uninstall"} {
+		for _, w := range []string{filepath.Join("dist", "mobile", "android-emu", "Notesmobile.apk"), "-list-avds", "boot the emulator", "emulator-5554", "uninstall"} {
 			if strings.Contains(plan, w) {
 				t.Errorf("plan contains %q:\n%s", w, plan)
 			}
@@ -401,6 +438,40 @@ func readLog(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestAndroidDeviceFailedWirelessProbe(t *testing.T) {
+	for _, serial := range []string{"localhost:5555", "adb-R58M456-AbCd._adb-tls-connect._tcp"} {
+		listing := serial + "\tdevice\n"
+		checkCalls := func(t *testing.T, calls string) {
+			t.Helper()
+			if !strings.Contains(calls, "-s "+serial+" shell "+devicekit.EmulatorProbe) ||
+				strings.Contains(calls, " install ") || strings.Contains(calls, "am start") {
+				t.Errorf("expected a probe without install or launch:\n%s", calls)
+			}
+		}
+		t.Run(serial+"/doctor", func(t *testing.T) {
+			fakeAndroidSDK(t)
+			probe := &doctorProbe{javac: "javac 17.0.9", adb: "List of devices attached\n" + listing}
+			code, out := runDoctorProbe(t, probe, doctorOptions{platform: "android-emu", phone: true})
+			checkCalls(t, strings.Join(probe.calls, "\n"))
+			if code != 1 || !strings.Contains(out, serial+": unverified") || !strings.Contains(out, "0 ready") {
+				t.Errorf("doctor exit %d\n%s", code, out)
+			}
+		})
+		t.Run(serial+"/run", func(t *testing.T) {
+			sdk, _ := fakeAndroidSDK(t)
+			log := fakeADB(t, sdk, listing, nil, "Success\n", 0)
+			var out bytes.Buffer
+			r := &runner{ctx: context.Background(), out: &out}
+			err := runAndroid(r, app{ID: "dev.example.notes"}, "Notes.apk", runOpts{phone: true, device: serial})
+			checkCalls(t, readLog(t, log))
+			var lookup *deviceLookupError
+			if !errors.As(err, &lookup) || !strings.Contains(err.Error(), serial+" is unverified") {
+				t.Errorf("expected an unverified phone, got %v\n%s", err, &out)
+			}
+		})
+	}
 }
 
 // runAndroid and androidDevice against a fake adb: the paths run and dev
