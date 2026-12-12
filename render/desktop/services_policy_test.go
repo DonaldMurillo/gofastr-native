@@ -558,7 +558,6 @@ func TestMacServiceScreensIntegrationAndNegotiation(t *testing.T) {
 	fg.Store(true)
 	winCtx, cancelWin := context.WithCancel(context.Background())
 	defer cancelWin()
-	h.w.cancelServices = cancelWin
 	h.w.services = (macServiceHost{
 		windowCtx:    winCtx,
 		post:         h.w.post,
@@ -673,25 +672,25 @@ func TestRunWindowCancelsAndWaitsForMacServices(t *testing.T) {
 		Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command,
 	}
 	w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)
-	winCtx, cancelServices := context.WithCancel(context.Background())
-	w.cancelServices = cancelServices
 
 	started := make(chan struct{})
 	cancelled := make(chan struct{})
 	releaseWorker := make(chan struct{})
-	w.services = (macServiceHost{
-		windowCtx:    winCtx,
-		post:         w.post,
-		workers:      &w.serviceWorkers,
-		isForeground: func() bool { return true },
-		readText: func(ctx context.Context) ([]byte, error) {
-			close(started)
-			<-ctx.Done()
-			close(cancelled)
-			<-releaseWorker
-			return nil, ctx.Err()
-		},
-	}).services()
+	w.bindServices = func(winCtx context.Context) {
+		w.services = (macServiceHost{
+			windowCtx:    winCtx,
+			post:         w.post,
+			workers:      &w.serviceWorkers,
+			isForeground: func() bool { return true },
+			readText: func(ctx context.Context) ([]byte, error) {
+				close(started)
+				<-ctx.Done()
+				close(cancelled)
+				<-releaseWorker
+				return nil, ctx.Err()
+			},
+		}).services()
+	}
 
 	done := make(chan error, 1)
 	go func() {
@@ -736,22 +735,23 @@ func TestMacServiceWindowCloseCancelsActiveHandoffAndChecksDraft(t *testing.T) {
 		Start: f.Start, Stop: f.Stop, Root: f.Root, Command: f.Command,
 	}
 	w := newScreens(app, t.TempDir(), func(work func() func()) { work()() }, nil, nil, nil)
-	winCtx, cancelWindow := context.WithCancel(context.Background())
-	defer cancelWindow()
-	w.cancelServices = cancelWindow
+	var winCtx context.Context
 	started := make(chan struct{})
 	workerDone := make(chan error, 1)
-	w.services = (macServiceHost{
-		windowCtx: winCtx, post: w.post, workers: &w.serviceWorkers,
-		isForeground:   func() bool { return true },
-		openURLTimeout: 5 * time.Second,
-		runOpen: func(ctx context.Context, _ ...string) error {
-			close(started)
-			<-ctx.Done()
-			workerDone <- ctx.Err()
-			return ctx.Err()
-		},
-	}).services()
+	w.bindServices = func(ctx context.Context) {
+		winCtx = ctx
+		w.services = (macServiceHost{
+			windowCtx: winCtx, post: w.post, workers: &w.serviceWorkers,
+			isForeground:   func() bool { return true },
+			openURLTimeout: 5 * time.Second,
+			runOpen: func(ctx context.Context, _ ...string) error {
+				close(started)
+				<-ctx.Done()
+				workerDone <- ctx.Err()
+				return ctx.Err()
+			},
+		}).services()
+	}
 
 	err := w.runWindow(context.Background(), func(_ context.Context, view func() View, updates <-chan struct{}) error {
 		view()

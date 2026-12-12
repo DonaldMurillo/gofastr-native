@@ -931,7 +931,7 @@ func TestInspectAppKitListCapabilities(t *testing.T) {
 }
 
 func inspectSupportsSharedControls(profile string) bool {
-	return profile == "appkit" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
+	return profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
 }
 
 func TestInspectOCRProfiles(t *testing.T) {
@@ -1022,6 +1022,30 @@ func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, capability := range []string{"deviceinfo/v1", "network/v1", "text-to-speech/v1", "speech-recognition/v1"} {
 		if !slices.Contains(inspectCapabilities, capability) {
 			t.Errorf("%s missing from report capabilities", capability)
+		}
+	}
+}
+
+func TestInspectGTKClipboardAndOpenURLProfile(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		if profile.Name == "gtk" {
+			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], []string{"read", "write"}) ||
+				profile.Caps["open-url/v1"] != "available" || !slices.Equal(profile.Operations["open-url/v1"], []string{"open"}) {
+				t.Fatalf("GTK should advertise clipboard read/write and open-url open: %+v", profile)
+			}
+			return
+		}
+	}
+	t.Fatal("missing GTK profile")
+}
+
+func TestInspectSectionedListAndReorderProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		want := inspectSupportsSharedControls(profile.Name)
+		for _, capability := range []string{"sectioned-list/v1", "list-reorder/v1"} {
+			if available := profile.Caps[capability] == "available"; available != want {
+				t.Errorf("%s: %s available=%v, want %v", profile.Name, capability, available, want)
+			}
 		}
 	}
 }

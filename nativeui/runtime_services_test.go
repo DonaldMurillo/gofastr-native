@@ -459,6 +459,59 @@ func TestSystemHandoffRequiresAnAndroidScreenAction(t *testing.T) {
 	})
 }
 
+func TestClipboardReadAndOpenURLRequireExplicitScreenAction(t *testing.T) {
+	for name, definition := range map[string]*ServiceRequest{
+		"clipboard read": {ID: "device", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
+		"external link":  {ID: "device", OpenURL: &links.Open{URL: "https://example.org/"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			respond := func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{}, nil
+			}
+			t.Run("direct", func(t *testing.T) {
+				runtime, command := serviceFixtureForRenderer(t, definition, respond, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+				admitService(t, runtime, command)
+			})
+
+			t.Run("continuation", func(t *testing.T) {
+				initial := &ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Text: "Copy"}}
+				runtime, command := serviceFixtureForRenderer(t, initial, func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{Service: definition}, nil
+				}, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+				shown := admitService(t, runtime, command)
+				command.Kind, command.RequestID, command.ServiceID = "service-result", "reply", shown.ServiceID
+				command.ServiceResult = &ServiceResult{Status: EffectCompleted}
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				command.Kind = "complete"
+				reply := serviceCommand(t, ctx, runtime, command)
+				if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response == nil || reply.Response.Service != nil {
+					t.Fatalf("service admission from a continuation returned %+v", reply)
+				}
+			})
+
+			t.Run("file drop", func(t *testing.T) {
+				runtime, command := serviceFixtureForRenderer(t, definition, respond, nil, "gtk", sharing.ClipboardRead, sharing.ClipboardWrite)
+				command.Kind, command.RequestID, command.Action = "action", "start", "start"
+				if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
+					t.Fatal(reply.Error)
+				}
+				// File-drop submission already requires a stream pick. Exercise service
+				// admission with the same record marker and otherwise valid inputs.
+				record := runtime.sessions[command.Instance].actions[command.RequestID]
+				record.dropRevision = &command.Revision
+				command.Kind = "complete"
+				reply := serviceCommand(t, ctx, runtime, command)
+				if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response == nil || reply.Response.Service != nil {
+					t.Fatalf("service admission from a file-drop record returned %+v", reply)
+				}
+			})
+		})
+	}
+}
+
 func TestServiceResultRejectsContentIdentityAndTargetDrift(t *testing.T) {
 	var calls atomic.Int32
 	definition := &ServiceRequest{ID: "device", Audio: &audio.Request{Title: "Record", MaxSeconds: 1}, Commit: true}

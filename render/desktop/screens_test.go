@@ -16,7 +16,7 @@ import (
 )
 
 func newScreens(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, choose func(nativeui.FileRequest) (string, nativeui.EffectStatus), decodePDF pdfDecoder) *screens {
-	return newScreensWithFileDialogs(app, dir, run, after, fileDialogs{choose: choose}, decodePDF)
+	return newScreensWithFileDialogs(app, dir, run, after, fileDialogs{choose: choose, folderPick: choose != nil}, decodePDF)
 }
 
 // screensHarness drives a screens window over the fixture app without a

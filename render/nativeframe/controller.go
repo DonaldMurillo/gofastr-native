@@ -51,6 +51,12 @@ type StreamFileSurface interface {
 	StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult))
 }
 
+// FileCancelSurface lets a close request cancel the active file operation.
+// The file adapter still answers through its original completion callback.
+type FileCancelSurface interface {
+	CancelFile()
+}
+
 // WindowSurface opens a declared route in a secondary top-level window.
 type WindowSurface interface {
 	OpenWindow(route string)
@@ -108,7 +114,7 @@ type session struct {
 	cancelCheckpoint func()
 	closed           bool
 	services         map[string]bool // opaque service IDs already dispatched
-	retryService     func()          // settles an observed outcome after a corrected edit
+	retryService     func()          // settles an observed outcome after an edit or on close
 	// pending is a list's query (search, filters and page) waiting to be
 	// opened; nil when the shown rows match the query. It stays out of
 	// values, which the runtime checks against the opened instance.
@@ -179,26 +185,28 @@ func initialValues(screen nativeui.Screen, editor *nativeui.EditorState) map[str
 // Controller keeps the navigation stack, talks to the runtime and turns
 // screens into frames. Call its methods only on the window's thread.
 type Controller struct {
-	renderer       Renderer
-	app            App
-	surface        Surface
-	run            Runner
-	connection     string
-	stack          []*session
-	serial         int
-	busy           bool
-	filePending    bool
-	fileDrop       bool
-	servicePending bool
-	serviceOwner   *session
-	cancelService  context.CancelFunc
-	ocr            *textRecognition
-	speech         *speechPlayback
-	services       DesktopServices
-	status         string
-	started        bool
-	failed         string
-	wide           bool
+	renderer          Renderer
+	app               App
+	surface           Surface
+	run               Runner
+	connection        string
+	stack             []*session
+	serial            int
+	busy              bool
+	filePending       bool
+	fileDrop          bool
+	servicePending    bool
+	closeAfterService func()
+	ocr               *textRecognition
+	services          DesktopServices
+	status            string
+	started           bool
+	failed            string
+	wide              bool
+	serviceCancel     context.CancelFunc
+	serviceAsync      bool
+	serviceOwner      *session
+	speech            *speechPlayback
 
 	keepAwakeOwner       *session
 	cancelKeepAwakeRetry func() // a screen left while the host request was still active
@@ -206,8 +214,8 @@ type Controller struct {
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
-	// A close request takes priority over navigation queued during a service.
-	closeAfterService func()
+	// fileClose resumes a close after the pending file outcome settles.
+	fileClose func()
 	// sheetAt is the stack index of the first screen in the sheet, or -1
 	// when no sheet is open. Screens from sheetAt up are in the sheet.
 	sheetAt int
@@ -307,13 +315,69 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
 		c.services.advertise(hello)
-		c.renderer.Capabilities = hello.Capabilities
+		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 	}
-	c.command(nativeui.Command{Kind: "hello", Hello: hello}, func(reply nativeui.Reply, err error) {
+	c.sendHello(hello, root, failed, ready)
+}
+
+// legacyDowngradableCapabilities are additive capabilities that an
+// older Go runtime may reject during hello negotiation.
+var legacyDowngradableCapabilities = []nativeui.Capability{
+	nativeui.CapabilityNumberField,
+	nativeui.CapabilitySecureTextField,
+	nativeui.CapabilitySlider,
+	nativeui.CapabilityProgress,
+	nativeui.CapabilityTable,
+	nativeui.CapabilityGrid,
+	nativeui.CapabilityRichText,
+	nativeui.CapabilitySectionedList,
+	nativeui.CapabilityListReorder,
+}
+
+func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
+	if reply.Error == nil || reply.Error.Code != "protocol" {
+		return false
+	}
+	for _, capability := range legacyDowngradableCapabilities {
+		if _, advertised := hello.Capabilities[capability]; !advertised {
+			continue
+		}
+		if reply.Error.Message == fmt.Sprintf("nativeui: invalid capability %q", capability) {
+			delete(hello.Capabilities, capability)
+			delete(hello.Operations, capability)
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(string), ready func()) {
+	attempt := *hello
+	attempt.Capabilities = maps.Clone(hello.Capabilities)
+	if len(hello.Operations) > 0 {
+		attempt.Operations = maps.Clone(hello.Operations)
+		for capability, operations := range hello.Operations {
+			attempt.Operations[capability] = slices.Clone(operations)
+		}
+	}
+	c.command(nativeui.Command{Kind: "hello", Hello: &attempt}, func(reply nativeui.Reply, err error) {
+		// Retry only a decoding rejection. A lost or malformed reply can
+		// follow a successful hello.
+		if len(hello.Operations) > 0 && err != nil && err.Error() == "nativeui: invalid command" {
+			hello.Operations = nil
+			c.sendHello(hello, root, failed, ready)
+			return
+		}
+		if err == nil && omitLegacyCapability(hello, reply) {
+			c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+			c.sendHello(hello, root, failed, ready)
+			return
+		}
 		if message := replyFailure(reply, err, "The app did not accept this window."); message != "" {
 			failed(message)
 			return
 		}
+		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 		c.connection = reply.Connection
 		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
 			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
@@ -345,12 +409,9 @@ func (c *Controller) Shutdown() error {
 		return nil
 	}
 	c.shutdown = true
+	c.cancelService()
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
-	}
-	if c.cancelService != nil {
-		c.cancelService()
-		c.serviceOwner, c.cancelService = nil, nil
 	}
 	if c.speech != nil {
 		c.closeSession(c.speech.owner)
@@ -373,7 +434,7 @@ func (c *Controller) Shutdown() error {
 			err = errors.New(message)
 		}
 	}
-	c.stack, c.waiting, c.closeAfterService = nil, nil, nil
+	c.stack, c.waiting, c.closeAfterService, c.fileClose = nil, nil, nil, nil
 	if c.appStarted {
 		err = errors.Join(err, c.app.Stop())
 	}
@@ -500,6 +561,16 @@ func (c *Controller) pane(level, selected int) PaneView {
 			if c.reorderList(level) == s {
 				list.MoveUp = s.moveTarget(level, -1)
 				list.MoveDown = s.moveTarget(level, 1)
+				for _, row := range s.screen.List.Rows {
+					up := s.moveTargetFor(level, row.ID, -1)
+					down := s.moveTargetFor(level, row.ID, 1)
+					if up != nil || down != nil {
+						if list.RowMoves == nil {
+							list.RowMoves = make(map[string]RowMoveTargets)
+						}
+						list.RowMoves[row.ID] = RowMoveTargets{Up: up, Down: down}
+					}
+				}
 			}
 		}
 		// The query being typed shows instead of the opened one.
@@ -719,26 +790,24 @@ func (c *Controller) Close(proceed func()) {
 }
 
 // CloseWithCancel also reports when the close was blocked or declined.
-// Text recognition and active async clipboard or URL work are cancelled
-// first. The close resumes once the service settles.
+// Cancellable file operations and text recognition settle before closing.
 func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
 		return
 	}
-	if c.closeAfterService != nil {
-		return
-	}
-	if c.cancelService != nil {
-		c.closeAfterService = func() { c.CloseWithCancel(proceed, cancelled) }
-		c.waiting = nil
-		c.cancelService()
-		return
-	}
 	if c.speech != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelSpeech()
+		return
+	}
+	if c.settleServiceForClose(func() { c.CloseWithCancel(proceed, cancelled) }) {
+		return
+	}
+	if surface, ok := c.surface.(FileCancelSurface); ok && c.filePending {
+		c.fileClose = func() { c.CloseWithCancel(proceed, cancelled) }
+		surface.CancelFile()
 		return
 	}
 	if c.filePending || c.servicePending || c.asking {
@@ -1396,7 +1465,8 @@ func (c *Controller) endSheet(then func()) {
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
 func (c *Controller) CloseSheet() {
-	if c.sheetAt < 0 {
+	at := c.sheetAt
+	if at < 0 || c.asking {
 		return
 	}
 	if c.ocr != nil {
@@ -1409,10 +1479,48 @@ func (c *Controller) CloseSheet() {
 		c.CancelSpeech()
 		return
 	}
+	if c.settleServiceForClose(c.CloseSheet) {
+		return
+	}
+	if surface, ok := c.surface.(FileCancelSurface); ok && c.filePending {
+		if c.fileClose == nil {
+			c.fileClose = func() {
+				if c.sheetAt == at {
+					c.CloseSheet()
+				}
+			}
+			surface.CancelFile()
+		}
+		return
+	}
 	if c.busy {
 		return
 	}
 	c.endSheet(c.changed)
+}
+
+func (c *Controller) settleServiceForClose(close func()) bool {
+	if !c.servicePending || (c.services.CancelPending == nil && !c.serviceAsync) {
+		return false
+	}
+	if c.closeAfterService != nil {
+		return true
+	}
+	c.closeAfterService = close
+	c.waiting = nil
+	for _, s := range c.stack {
+		if retry := s.retryService; retry != nil {
+			s.retryService = nil
+			retry()
+			return true
+		}
+	}
+	if c.services.CancelPending != nil {
+		c.services.CancelPending()
+	} else {
+		c.serviceCancel()
+	}
+	return true
 }
 
 // Search asks for a list's results once typing in its search box pauses.
@@ -1841,9 +1949,9 @@ func (c *Controller) closeSession(s *session) {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()
 	}
-	if c.serviceOwner == s && c.cancelService != nil {
+	if c.serviceOwner == s {
 		c.cancelService()
-		c.serviceOwner, c.cancelService = nil, nil
+		c.busy, c.servicePending = false, false
 	}
 	if c.speech != nil && c.speech.owner == s {
 		c.busy, c.servicePending = false, false
@@ -1955,10 +2063,18 @@ func (c *Controller) begin(status string) {
 func (c *Controller) finish(status string) {
 	c.busy, c.status = false, status
 	c.changed()
-	if closeWindow := c.closeAfterService; closeWindow != nil {
-		c.closeAfterService, c.waiting = nil, nil
-		closeWindow()
-	} else if next := c.waiting; next != nil {
+	if close := c.closeAfterService; close != nil && !c.servicePending {
+		c.closeAfterService = nil
+		c.waiting = nil
+		close()
+		return
+	}
+	if close := c.fileClose; close != nil && !c.filePending {
+		c.fileClose, c.waiting = nil, nil
+		close()
+		return
+	}
+	if next := c.waiting; next != nil {
 		c.waiting = nil
 		next()
 	}

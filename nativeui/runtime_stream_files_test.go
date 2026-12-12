@@ -138,3 +138,130 @@ func TestStreamImportUsesOneOwnedHandle(t *testing.T) {
 		t.Fatalf("handle survived revocation: %v", err)
 	}
 }
+
+func TestGTKRendererAdmittedForStreamFiles(t *testing.T) {
+	var imported *files.Handle
+	app, err := New("/files", Route{
+		Path: "/files",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title: "Files",
+				Text:  "GTK stream",
+				Actions: []Action{
+					{ID: "pick", Label: "Open"},
+					{ID: "save", Label: "Save"},
+				},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"pick": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{
+					ID:         "pick",
+					StreamPick: &files.StreamPick{Title: "Open", Extensions: []string{".txt"}, MaxBytes: 64},
+				}}, nil
+			},
+			"save": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{
+					ID: "save",
+					StreamExport: &files.StreamExport{
+						Name:      "out.txt",
+						MediaType: "text/plain",
+						Open: func(context.Context) (io.ReadCloser, error) {
+							return io.NopCloser(bytes.NewReader([]byte("gtk-save"))), nil
+						},
+					},
+				}}, nil
+			},
+		},
+		Files: map[string]FileRespond{
+			"pick": func(_ context.Context, _ Request, result FileResult) (Result, error) {
+				imported = result.Handle
+				return Result{Announcement: "Opened"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(command Command) Reply { return presentationCommand(t, rt, command) }
+
+	// Without stream operation, gtk is refused.
+	noStream := send(Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "gtk",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable,
+		},
+	}})
+	screen := send(Command{Kind: "open", Connection: noStream.Connection, Route: "/files"})
+	send(Command{Kind: "action", Connection: noStream.Connection, Instance: screen.Instance, RequestID: "pick-no-stream", Action: "pick"})
+	if reply := send(Command{Kind: "complete", Connection: noStream.Connection, Instance: screen.Instance, RequestID: "pick-no-stream"}); reply.Error == nil || reply.Error.Code != "unsupported" {
+		t.Fatalf("gtk without stream operation: %+v", reply)
+	}
+
+	// With files/v1 stream operation, gtk is admitted for both StreamPick and StreamExport.
+	withStream := send(Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "gtk",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable,
+		},
+		Operations: map[Capability][]string{CapabilityFiles: {FileStreamOperation}},
+	}})
+	if withStream.Error != nil || withStream.Contract == nil || withStream.Contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		t.Fatalf("gtk hello with stream failed: %+v", withStream)
+	}
+	screen = send(Command{Kind: "open", Connection: withStream.Connection, Route: "/files"})
+
+	// StreamPick
+	send(Command{Kind: "action", Connection: withStream.Connection, Instance: screen.Instance, RequestID: "pick-1", Action: "pick"})
+	issued := send(Command{Kind: "complete", Connection: withStream.Connection, Instance: screen.Instance, RequestID: "pick-1"})
+	if issued.FileID == "" || issued.Error != nil {
+		t.Fatalf("gtk stream pick not issued: %+v", issued)
+	}
+	t.Cleanup(func() { filebridge.Release(issued.FileID) })
+	if err := filebridge.BeginImport(issued.FileID, t.TempDir(), "doc.txt", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := filebridge.WriteImport(issued.FileID, []byte("gtk-open")); err != nil {
+		t.Fatal(err)
+	}
+	if err := filebridge.FinishImport(issued.FileID); err != nil {
+		t.Fatal(err)
+	}
+	res := send(Command{Kind: "file-result", Connection: withStream.Connection, Instance: screen.Instance, RequestID: "pick-res", FileID: issued.FileID, FileResult: &FileResult{Status: EffectCompleted}})
+	if res.Error != nil || imported == nil {
+		t.Fatalf("gtk stream pick settlement failed: %+v handle=%v", res, imported)
+	}
+	t.Cleanup(func() { imported.Close() })
+	send(Command{Kind: "complete", Connection: withStream.Connection, Instance: screen.Instance, RequestID: "pick-res"})
+
+	// StreamExport
+	send(Command{Kind: "action", Connection: withStream.Connection, Instance: screen.Instance, RequestID: "save-1", Action: "save"})
+	exportIssued := send(Command{Kind: "complete", Connection: withStream.Connection, Instance: screen.Instance, RequestID: "save-1"})
+	if exportIssued.FileID == "" || exportIssued.Error != nil {
+		t.Fatalf("gtk stream export not issued: %+v", exportIssued)
+	}
+	t.Cleanup(func() { filebridge.Release(exportIssued.FileID) })
+	buf := make([]byte, 32)
+	var exported []byte
+	for {
+		n, err := filebridge.ReadExport(exportIssued.FileID, buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+		exported = append(exported, buf[:n]...)
+	}
+	if string(exported) != "gtk-save" {
+		t.Fatalf("gtk export bytes = %q, want gtk-save", exported)
+	}
+	saveRes := send(Command{Kind: "file-result", Connection: withStream.Connection, Instance: screen.Instance, RequestID: "save-res", FileID: exportIssued.FileID, FileResult: &FileResult{Status: EffectCompleted}})
+	if saveRes.Error != nil {
+		t.Fatalf("gtk stream export settlement failed: %+v", saveRes)
+	}
+}

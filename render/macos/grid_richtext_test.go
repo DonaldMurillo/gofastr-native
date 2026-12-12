@@ -739,8 +739,10 @@ func checkGridAndRichText(fixturesPath: String, in dir: URL) throws {
     expect(helloCaps["rich-text/v1"] == "available", "AppKit hello advertises rich-text/v1")
 
     // Open /lists/grid in detail column, select two tiles, and run Reverse order toolbar action.
-    awaitUI("root list opens") { !mediaViews(MacTableView.self, in: host.contentView!).isEmpty && !log.matching("open").isEmpty }
-    let rootTable = mediaViews(MacTableView.self, in: host.contentView!).first!
+    awaitUI("root list opens") {
+        !log.matching("open").isEmpty && mediaViews(MacTableView.self, in: host.contentView!).contains { $0.numberOfRows == 1 }
+    }
+    let rootTable = mediaViews(MacTableView.self, in: host.contentView!).first { $0.numberOfRows == 1 }!
     rootTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     awaitUI("detail grid mounts") {
         mediaViews(MacGridView.self, in: host.contentView!).contains { !$0.isHidden && $0.tiles.count == 6 }

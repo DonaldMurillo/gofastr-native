@@ -1,10 +1,9 @@
-//go:build !windows && !darwin
+//go:build !windows && !linux && !darwin
 
 package desktop
 
 import (
 	"context"
-	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -13,8 +12,8 @@ import (
 
 func platformServices(func(func())) nativeframe.DesktopServices { return nativeframe.DesktopServices{} }
 
-func platformServicesContext(_ context.Context, post func(func()), _ *sync.WaitGroup) nativeframe.DesktopServices {
-	return platformServices(post)
+func (*screens) platformServices(context.Context) nativeframe.DesktopServices {
+	return nativeframe.DesktopServices{}
 }
 
 func (*screens) platformPDFPrinter(context.Context) func(nativeui.PrintRequest, func(nativeui.EffectStatus)) {
