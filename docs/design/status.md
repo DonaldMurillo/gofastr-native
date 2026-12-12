@@ -470,6 +470,25 @@ Android SDK and generated Go bindings. The Android services smoke test was
 Physical-device restart, SAF grant revocation on hardware, and TalkBack checks
 are **NOT RUN**.
 
+## Android folder import
+
+Native Android offers [folder import](../files-services.md#import-a-folder-on-windows-or-android)
+when the stream bridge is present and `ACTION_OPEN_DOCUMENT_TREE` resolves.
+The worker queries at most four subdirectory levels and rejects trees over
+8,192 entries. It checks each listing against the provider's row count
+before copying, validates relative names and document IDs, and matches
+extensions using Go's Unicode simple folding. It streams up to 32 matches
+in relative name order. The private snapshot bridge enforces the requested
+byte limits and discards interrupted batches. Tree URIs stay in Android.
+
+Go tests cover Android protocol admission, receipt handling and snapshot
+cleanup. JVM fixtures cover interrupted listings, Unicode extension filters,
+unsafe and duplicate names, cycles, virtual documents, count and byte limits,
+cancellation and late results.
+The renderer compiles against the Android SDK with generated Go bindings.
+Interactive emulator picker, physical Android device and TalkBack verification
+are **NOT RUN**.
+
 ## Android multi-file streamed import
 
 Native Android advertises `multi-import` alongside `stream` under `files/v1`
@@ -1793,7 +1812,7 @@ master-detail in a wide window.
 - The renderer requires GTK 4.12 or later. It binds the portal-capable
   `GtkFileDialog` and falls back to `GtkFileChooserNative` when the
   `GtkFileDialog` symbols are absent. If neither binding is available,
-  `files/v1` and its `stream` operation are omitted from `hello`.
+  `files/v1` and its `stream` and `drop` operations are omitted from `hello`.
 - Dialogs and the modal cancellable copy dialog attach to the active owning
   `GtkWindow` (main window or open modal sheet). `Pick`/`StreamPick` maps
   lowercase `Extensions` to a `GtkFileFilter`; `Export`/`StreamExport` sets
@@ -1825,6 +1844,31 @@ NOT RUN for Linux GTK 4 streamed files:
 - Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
   lacks the `GtkFileDialog` symbols.
 - Orca screen-reader checks on the file dialogs and copy progress dialog.
+
+### GTK file drops
+
+A screen with `FileDropAction` can receive one local file on the active
+pane or sheet. A copy-only `GtkDropTarget` accepts native `GdkFileList`
+offers. A `GtkDropTargetAsync` reads at most 16 KiB plus one overflow byte
+for `text/uri-list` and cancels the read after five seconds.
+For raw `text/uri-list` offers, the renderer checks the original URI for
+traversal and accepts only an empty authority or ASCII `localhost` in any
+letter case. GTK delivers native `GFile` offers already normalized, so the
+renderer can check only the resulting URI.
+Busy windows, covered panes, unresolved saves and stale editor revisions
+cannot start an import.
+After the runtime admits the action and issues a `StreamPick` ticket, the
+Open worker checks the regular file, extension and byte limit and copies
+the input into a private snapshot. The app receives a handle.
+
+On linux/amd64 under Xvfb, a GTK drag source delivered both formats on
+Ubuntu 24.04 (GTK 4.14.5) and Debian trixie (GTK 4.18.6). The test rejected
+multi-file and invalid offers, exercised the byte limit, and checked with
+weak references that both controllers were released. The renderer suite
+ran with Cairo, AT-SPI and fatal criticals.
+
+External file-manager drops on Wayland and X11 desktops and Orca checks
+are **NOT RUN**.
 
 ### GTK attachment cards and previews
 

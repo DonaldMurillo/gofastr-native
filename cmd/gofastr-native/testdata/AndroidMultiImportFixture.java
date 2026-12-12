@@ -28,6 +28,7 @@ import java.util.function.Predicate;
 public final class AndroidMultiImportFixture {
     public static void main(String[] args) throws Exception {
         switch (args[0]) {
+            case "folder": AndroidFolderImportFixture.run(); break;
             case "existing": testExisting(); break;
             case "picker-resume": testPickerResultBeforeResume(); break;
             case "truncated-file": testTruncatedLaterFile(); break;
@@ -752,7 +753,7 @@ public final class AndroidMultiImportFixture {
     }
 
     static final class ServiceLifecycle {
-        static final int MULTI_PICK = 409;
+        static final int FIRST_BATCH = 0x400, LAST_BATCH = 0x7ff, MULTI_PICK = FIRST_BATCH;
         final MultiImport multiImport;
         OtherServices geofenceRelay;
         final OtherServices nfc = new OtherServices(), passkeys = new OtherServices(), mediaControls = new OtherServices();
@@ -831,7 +832,7 @@ public final class AndroidMultiImportFixture {
         }
     }
 
-    static final class FakeResolver extends ContentResolver {
+    static class FakeResolver extends ContentResolver {
         private final Map<Uri, ProviderFile> files = new HashMap<>();
 
         void put(Uri uri, ProviderFile file) { files.put(uri, file); }

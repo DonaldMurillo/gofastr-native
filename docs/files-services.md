@@ -54,8 +54,9 @@ Attachment storage is separate from the Notes repository.
 
 UIKit, AppKit, Win32, Windows GPU, Linux GTK 4 and native Android support
 `stream` under `files/v1`. Linux GPU also offers it after a successful
-[portal probe](#import-multiple-files). AppKit, Win32 and Windows GPU advertise the `drop` operation
-alongside `stream` for single-file pane drops (`Screen.FileDropAction`). Check
+[portal probe](#import-multiple-files). AppKit, Win32, Windows GPU and Linux
+GTK 4 advertise the `drop` operation alongside `stream` for single-file pane
+drops (`Screen.FileDropAction`). Check
 `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
 (or `nativeui.FileDropOperation`) for `nativeui.SupportAvailable` before offering
@@ -266,12 +267,13 @@ or as cancelled if revocation wins. Selected paths stay in UIKit.
 See [UIKit typed files adapter](../render/ios/docs/files.md).
 
 <a id="import-a-folder-on-windows"></a>
+<a id="import-a-folder-on-windows-or-android"></a>
 
 ## Import a folder
 
-Win32 and Windows GPU advertise `FileFolderImportOperation` (`folder-import`)
-alongside `stream` under `files/v1`. Linux GPU advertises it when the XDG
-Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
+Win32, Windows GPU and native Android support `FileFolderImportOperation`
+(`folder-import`) alongside `stream` under `files/v1`. Linux GPU advertises it
+when the XDG Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
 Versions 1 and 2 still support Open, Save, streams and multi-file import.
 Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation)`
@@ -299,6 +301,21 @@ through `files.MaxFolderFiles` (32), `MaxBytes` must be 1 through
 direct regular files in the selected folder are imported; when `Recursive` is
 true, subdirectories up to `files.MaxFolderDepth` (4) levels deep are walked
 and imported handle names are sanitized relative POSIX paths (`sub/notes.txt`).
+The scan limit is 8,192 entries, including directories and filtered files.
+Dot-prefixed names follow the same extension rules as other names.
+
+Native Android advertises the operation when the system can open
+`ACTION_OPEN_DOCUMENT_TREE`. After the activity resumes, a worker queries
+the selected tree through `DocumentsContract`. Only the relative display
+names, media types and streamed bytes cross the file bridge. The app gets
+private snapshots without a persistent tree grant. SAF exposes documents
+and directories, so the importer cannot inspect underlying filesystem links.
+It rejects repeated document IDs, duplicate sibling names, unsafe paths,
+virtual or partial documents, incomplete listings and empty selections.
+Unknown sizes are allowed. The importer counts bytes during copying and
+rejects size mismatches. Cancelling the picker or progress dialog, pausing
+during the scan or copy, losing the screen, or encountering a provider
+error discards the whole batch.
 
 Linux GPU requests one directory with `OpenFile` and `directory=true`.
 It accepts a local `file://` URI with an empty authority or ASCII
@@ -313,7 +330,7 @@ Windows opens the native folder chooser via `IFileOpenDialog`
 (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
 parented to the owning window or modal sheet.
 
-Both hosts scan and copy matching files off the UI thread behind a
+Linux GPU and Windows scan and copy matching files off the UI thread behind a
 cancellable progress dialog. OS folder paths stay in the host. Symlinks,
 Windows reparse points, directory cycles, non-regular files, empty selections,
 over-count batches, oversized files, combined-byte overflow, changed file

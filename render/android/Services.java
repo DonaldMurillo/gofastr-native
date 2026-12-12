@@ -63,9 +63,19 @@ public final class Services {
     final WindowBrightness brightness = new WindowBrightness();
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
-    private static final int AR_ACTIVITY=408, MULTI_PICK=409;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.multiImport=new MultiImport(fileBridge,new MultiImport.Host(){
-        @Override public void launchPicker(Intent intent){activityCode=MULTI_PICK;host.startActivityForResult(intent,MULTI_PICK);}
+    private static final int AR_ACTIVITY=408;
+    // Keep late picker results separate from a replacement task and from scan codes (0x800+).
+    private static final int FIRST_BATCH = 0x400, LAST_BATCH = 0x7ff;
+    private static final String NEXT_BATCH = "gofastr.files.nextBatch";
+    private int nextBatch;
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;
+        nextBatch = state == null ? FIRST_BATCH : state.getInt(NEXT_BATCH, FIRST_BATCH);
+        this.multiImport=new MultiImport(fileBridge,new MultiImport.Host(){
+        @Override public void launchPicker(Intent intent){
+            activityCode = nextBatch;
+            nextBatch = nextBatch == LAST_BATCH ? FIRST_BATCH : nextBatch + 1;
+            host.startActivityForResult(intent, activityCode);
+        }
         @Override public boolean canCopyFor(Object owner){return host.ownsForegroundFileTask(owner);}
         @Override public Runnable showProgress(String title,Runnable onCancel){ProgressBar progress=new ProgressBar(host);progress.setIndeterminate(true);AlertDialog dialog=new AlertDialog.Builder(host).setTitle(title).setView(progress).setCancelable(true).setNegativeButton("Cancel",(d,which)->onCancel.run()).setOnCancelListener(d->onCancel.run()).show();return dialog::dismiss;}
         @Override public ContentResolver contentResolver(){return host.getContentResolver();}
@@ -76,6 +86,7 @@ public final class Services {
     void setGeofenceRelay(AppEventRelay.GeofenceRelay relay) { this.geofenceRelay = relay; }
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }
+    boolean supportsFolderImport() { return fileBridge != null && FolderImport.available(host); }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
     void cancelContacts() { contacts.cancel(); }
@@ -150,6 +161,10 @@ public final class Services {
         try {
             if (DocumentBookmarks.handles(request)) {
                 bookmarks.perform(id, request, admittedAction && foreground, owner, taskCallback(this::finish));
+                return;
+            }
+            if (request.has("folderPick")) {
+                multiImport.startFolder(id, request.optJSONObject("folderPick"), admittedAction && foreground, owner, taskCallback(this::finish));
                 return;
             }
             if (request.has("multiPick")) {
@@ -539,14 +554,20 @@ public final class Services {
         contacts.ownerLost(owner);
         Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.ownerLost(owner);
     }
-    void save(Bundle state){browser.save(state);documentScan.save(state);}
+    void save(Bundle state){state.putInt(NEXT_BATCH,nextBatch);browser.save(state);documentScan.save(state);}
     void dispose(){disposed=true;foregroundScreenLost();clipboard.dispose();if(geofenceRelay!=null){geofenceRelay.stop();geofenceRelay=null;}brightness.invalidate();documentScan.dispose();pdfPrint.dispose();bluetoothLE.dispose();bookmarks.dispose();nfc.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();passkeys.dispose();browser.dispose();mediaControls.dispose();Extensions.ServiceFactory ext=activeExtension;activeExtension=null;if(ext!=null)ext.dispose();if(iap!=null)iap.close();multiImport.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(browser.activityResult(code))return;
         if(contacts.activityResult(code,status,data))return;
         if(bookmarks.activityResult(code,status,data))return;
-        if(code==MULTI_PICK){if(code==activityCode)activityCode=0;if(multiImport.onActivityResult(status,data))return;}
+        if (code >= FIRST_BATCH && code <= LAST_BATCH) {
+            if (code == activityCode) {
+                activityCode = 0;
+                multiImport.onActivityResult(status, data);
+            }
+            return;
+        }
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(CalendarEvents.editorClosed());return;}
         if(code==SHARE){finish(outcome(status==Activity.RESULT_OK?"completed":"cancelled","Share sheet closed. Android does not confirm delivery."));return;}

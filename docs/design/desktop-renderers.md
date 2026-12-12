@@ -547,7 +547,7 @@ on both the main window and modal sheets:
 `build` makes the executable from a generated main package placed
 through `-overlay`, with `GOOS=linux CGO_ENABLED=0`, so it builds on any
 operating system; GOARCH comes from the environment. `hello` names the
-renderer `gtk` and advertises `files/v1` with the `stream` operation when
+renderer `gtk` and advertises `files/v1` with `stream` and `drop` when
 a GTK file chooser binding is available (downgrading cleanly without
 `operations` if an older Go runtime rejects them). Open (`Pick`,
 `StreamPick`) and Save (`Export`, `StreamExport`) dialogs attach to the
@@ -555,6 +555,14 @@ active window or modal sheet, keep OS paths out of command JSON and
 errors, refuse symlinks and non-regular files, write exports atomically
 through a sibling temporary file, and cancel in-flight transfers when the
 owner closes, the sheet dismisses, or the person cancels the copy dialog.
+A screen opts in with `FileDropAction`. The active pane or sheet accepts
+one local file through `GtkDropTarget` for native lists or
+`GtkDropTargetAsync` for URI lists. Both allow only copy. The renderer checks
+the screen and draft revision again at release. The action must return a
+`StreamPick` before the file worker opens the input. The same byte limit,
+extension filter and cancellable copy apply as for Open.
+External file-manager drops on Wayland and X11 desktops and Orca checks
+for file drops are **NOT RUN**.
 See [typed file services](../files-services.md#stream-a-file). Packaging
 (a `.desktop` file, AppImage, Flatpak) comes later.
 
