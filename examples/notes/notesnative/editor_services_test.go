@@ -100,21 +100,40 @@ func TestContactCompletionRetryAndDeletion(t *testing.T) {
 	}
 	command.Kind, command.Revision, command.UnappliedRevision = "complete", 3, &first.Revision
 	command.Values["body"] = "Newer edit\n"
+	var retry nativeui.Reply
 	for range 2 {
-		retry := showcaseCommand(t, command)
+		retry = showcaseCommand(t, command)
 		if retry.Error != nil || !retry.DraftAppended || !retry.Editor.DraftStored || retry.Editor.Values["body"] != "Newer edit\nAda" {
 			t.Fatalf("retry: %+v, editor %+v", retry, retry.Editor)
 		}
 	}
+	// The retry also raced input. Both checkpoints precede Check completion.
+	command.Kind, command.Revision, command.UnappliedRevision = "checkpoint", 4, &retry.Revision
+	command.Values["body"] = "Newer edit 2"
+	for range 2 {
+		kept := showcaseCommand(t, command)
+		if kept.Error != nil || !kept.Editor.DraftStored || kept.Editor.Values["body"] != "Newer edit 2\nAda" {
+			t.Fatalf("checkpoint: %+v, editor %+v", kept, kept.Editor)
+		}
+	}
+	late := command
+	command.Kind = "complete"
+	recovered := showcaseCommand(t, command)
+	if recovered.Error != nil || !recovered.DraftAppended || recovered.Editor.Values["body"] != "Newer edit 2\nAda" {
+		t.Fatalf("recovery: %+v, editor %+v", recovered, recovered.Editor)
+	}
+	if delayed := showcaseCommand(t, late); delayed.Error == nil || delayed.Error.Code != "stale" {
+		t.Fatalf("accepted an outdated checkpoint after recovery: %+v", delayed)
+	}
 	// The same text is now deliberate. A normal completion read must respect it.
-	command.Revision, command.UnappliedRevision = 4, nil
+	command.Revision, command.UnappliedRevision = 5, nil
 	for range 2 {
 		deleted := showcaseCommand(t, command)
-		if deleted.Error != nil || deleted.DraftAppended || deleted.Editor.Values["body"] != "Newer edit\n" {
+		if deleted.Error != nil || deleted.DraftAppended || deleted.Editor.Values["body"] != "Newer edit 2" {
 			t.Fatalf("deletion: %+v, editor %+v", deleted, deleted.Editor)
 		}
 	}
-	if restored := showcaseCommand(t, open); !restored.Editor.Restored || restored.Editor.Values["body"] != "Newer edit\n" {
+	if restored := showcaseCommand(t, open); !restored.Editor.Restored || restored.Editor.Values["body"] != "Newer edit 2" {
 		t.Fatalf("reopened draft: %+v", restored.Editor)
 	}
 }

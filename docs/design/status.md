@@ -5452,7 +5452,9 @@ for the system picker. iOS native picker GUI acceptance: NOT RUN.
 The Notes runtime appends selected names and phone numbers to the unsaved
 body. Go tests cover completion retries, intentional deletion and draft
 recovery. Injected WebView picker tests checked single and multiple selections,
-cancellation and input during completion. With a saved 550,000-byte body,
+cancellation and input during both completion attempts. After a checkpoint,
+**Check completion** displayed the newest text and one copy of the contact.
+Deleting it survived replay and reopening. With a saved 550,000-byte body,
 WebView closed the picker, reported the draft storage failure and kept the
 appended text editable. Physical device checks for draft insertion are **NOT RUN**.
 

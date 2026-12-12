@@ -308,7 +308,7 @@
     if (state.checkpointHolds) { state.checkpointDeferred = true; return; }
     const epoch = state.checkpointEpoch || 0;
     const sequence = state.checkpointSequence = (state.checkpointSequence || 0) + 1;
-    const reply = await command(root, state, 'checkpoint');
+    const reply = await command(root, state, 'checkpoint', state.unappliedAppend);
     if (!root.isConnected || !current(state) || reply.revision !== state.revision ||
         epoch !== (state.checkpointEpoch || 0) || sequence !== state.checkpointSequence) return;
     observe(root, state, reply);
@@ -1731,16 +1731,18 @@
 
   const readCompletion = async (root, state, requestId) => {
     state.completionCheckpoint ||= holdCheckpoints(state);
-    let unappliedRevision;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const reply = await command(root, state, 'complete', { requestId, unappliedRevision });
+        const pending = state.unappliedAppend;
+        const reply = await command(root, state, 'complete', pending?.requestId === requestId ? pending : { requestId });
         if (!root.isConnected || !current(state)) return reply;
         if (reply.error?.code === 'stale') continue;
-        if (reply.revision !== state.revision && (!reply.error || reply.draftAppended)) {
-          if (reply.draftAppended) unappliedRevision = reply.revision;
+        if (reply.draftAppended && (reply.revision !== state.revision || state.composing.size)) {
+          // Check completion and intervening checkpoints still use the pre-append buffer.
+          state.unappliedAppend = { requestId, unappliedRevision: reply.revision };
           continue;
         }
+        if (reply.revision !== state.revision && !reply.error) continue;
         if (!reply.response) markUncertain(root, state);
         return reply;
       }
@@ -1820,6 +1822,7 @@
         if (current(state)) status(root, error.message || plan.uncertainMessage, true);
         throw error;
       } finally {
+        if (observed && state.unappliedAppend?.requestId === requestId) state.unappliedAppend = undefined;
         finish();
         refocusOpener(root, state, opener);
       }
