@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -30,10 +31,11 @@ type stamp struct {
 // package directory on every poll, so a new file a pattern would embed,
 // even one in a new subdirectory, is seen the same way.
 type watchSet struct {
-	dirs    []string    // package directories, sorted
-	files   []string    // embedded files, go.mod and go.sum, sorted
-	embeds  []embedTree // //go:embed patterns, sorted
-	exclude []string    // the build output directory; never walked
+	dirs       []string    // package directories, sorted
+	files      []string    // embedded files, go.mod and go.sum, sorted
+	embeds     []embedTree // //go:embed patterns, sorted
+	exclude    []string    // build output directories
+	screenshot string      // absolute capture destination, if configured
 }
 
 // embedTree is one //go:embed pattern of one package. A poll reads only
@@ -52,6 +54,9 @@ func (w watchSet) equal(other watchSet) bool {
 
 // covers reports whether a poll of w would see path.
 func (w watchSet) covers(path string) bool {
+	if w.isScreenshot(path) {
+		return false
+	}
 	if _, found := slices.BinarySearch(w.files, path); found {
 		return true
 	}
@@ -90,7 +95,42 @@ func (w watchSet) fingerprint() map[string]stamp {
 	for _, tree := range w.embeds {
 		tree.walk(tree.dir, 0, false, w.exclude, stamps)
 	}
+	// Apply exclusions after collecting both package and embedded files.
+	if len(w.exclude) != 0 || w.screenshot != "" {
+		maps.DeleteFunc(stamps, func(path string, _ stamp) bool {
+			return watchExcludedPath(path, w.exclude) || w.isScreenshot(path)
+		})
+	}
 	return stamps
+}
+
+// A capture replaces the PNG by rename. Compare the name and parent
+// directory on each poll, since either path may use a directory alias.
+func (w watchSet) isScreenshot(path string) bool {
+	if w.screenshot == "" {
+		return false
+	}
+	base, name := filepath.Base(path), filepath.Base(w.screenshot)
+	if base != name && (runtime.GOOS != "windows" || !strings.EqualFold(base, name)) {
+		return false
+	}
+	dir, parent := filepath.Dir(path), filepath.Dir(w.screenshot)
+	if dir == parent {
+		return true
+	}
+	a, errA := os.Stat(dir)
+	b, errB := os.Stat(parent)
+	if errA == nil && errB == nil {
+		return os.SameFile(a, b)
+	}
+	// A refresh can check coverage before the output directory exists.
+	// Resolve the existing ancestors and preserve the missing suffix.
+	if !errors.Is(errA, os.ErrNotExist) || !errors.Is(errB, os.ErrNotExist) {
+		return false
+	}
+	dir, errA = resolveExistingPath(dir)
+	parent, errB = resolveExistingPath(parent)
+	return errA == nil && errB == nil && (dir == parent || runtime.GOOS == "windows" && strings.EqualFold(dir, parent))
 }
 
 func (t embedTree) elements() []string { return strings.Split(t.pattern, "/") }
@@ -273,7 +313,7 @@ type watchQuery struct {
 // computeWatchSet asks the go tool for every package the app depends on and
 // keeps those in the main module or a local replace, outside the module
 // cache and outside exclude (the build output directory).
-func computeWatchSet(r *runner, queries []watchQuery, exclude []string) (watchSet, error) {
+func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screenshot string) (watchSet, error) {
 	query := *r
 	query.dryRun = false
 	modCache, _ := query.quietOutput("go", "env", "GOMODCACHE")
@@ -321,7 +361,7 @@ func computeWatchSet(r *runner, queries []watchQuery, exclude []string) (watchSe
 			}
 		}
 	}
-	set := watchSet{exclude: exclude}
+	set := watchSet{exclude: exclude, screenshot: screenshot}
 	for tree := range embeds {
 		set.embeds = append(set.embeds, tree)
 	}
