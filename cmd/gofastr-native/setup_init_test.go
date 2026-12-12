@@ -215,7 +215,7 @@ func TestInitScaffoldBuildsAndTests(t *testing.T) {
 	// The watch set of the new module: its packages and go.mod, the local
 	// replace checkout, nothing from the module cache or dist.
 	r := &runner{ctx: context.Background(), out: &bytes.Buffer{}, dir: out}
-	set, err := computeWatchSet(r, []watchQuery{{dir: out, pattern: "./gfnhello"}}, []string{filepath.Join(out, "dist")})
+	set, err := computeWatchSet(r, []watchQuery{{dir: out, pattern: "./gfnhello"}}, []string{filepath.Join(out, "dist")}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -514,7 +514,7 @@ downgrade against stubbed Android APIs. The native Android renderer compiles
 against the Android SDK and generated Go bindings. Android emulator runtime,
 physical-device multi-file picker, and TalkBack checks are **NOT RUN**.
 
-## Reusable camera controls component (Android)
+## Reusable camera controls component (Android and UIKit)
 
 `extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
 `zoom`, `torch`, `focus`, and `exposure` controls, optional keyed navigation
@@ -545,6 +545,17 @@ Android SDK and adapter API 2 via both `go test` and
 Android emulator runtime execution, physical-device Camera2 preview and
 zoom/torch/focus/exposure hardware verification, and TalkBack checks are
 **NOT RUN**.
+
+The UIKit adapter uses AVFoundation with the same four operations and keyed
+actions. It checks the camera purpose and lens availability before requesting
+permission, maps focus through the preview layer, and limits zoom, torch, and
+exposure to device support. Still capture requests speed priority when the
+device locks exposure. The bounded JPEG stays in memory for local review
+until discard or teardown. Lens changes, scene deactivation, and
+disposal retire the session and clear the preview. The macOS CI job includes
+a Swift state test and an iOS SDK build with the UIKit renderer.
+The iOS SDK build on Windows, iOS Simulator execution, physical iPhone camera
+and lock behavior, locked low-light capture, and VoiceOver are **NOT RUN**.
 
 ## Health data service extension (`extension/health`)
 
@@ -1869,6 +1880,37 @@ ran with Cairo, AT-SPI and fatal criticals.
 
 External file-manager drops on Wayland and X11 desktops and Orca checks
 are **NOT RUN**.
+
+### GTK secondary windows
+
+GTK negotiates `secondary-windows/v1`. If an older runtime rejects that
+capability as invalid, GTK retries without it and opens the primary
+window in single-window mode. A declared `Action.WindowRoute`
+opens a separate window or brings its existing window forward. The limit
+is eight secondary windows, including opens in progress. Each controller
+has its own runtime connection and navigation stack. Open connections
+retain their sessions across idle timeouts. Closing any window leaves the
+others running, including when the primary closes first.
+
+Portable tests cover the limit, route reuse, the negotiated capability,
+draft ownership and recovery, and repeated close requests with a pending
+or unconfirmed save. The full `render/linux` suite passed on linux/amd64
+under Xvfb and D-Bus with Cairo, AT-SPI and `G_DEBUG=fatal-criticals` on
+Ubuntu 24.04 (GTK 4.14.5) and Debian trixie (GTK 4.18.6). Neither run
+emitted GTK warnings or criticals. The multi-window test edited two forms,
+opened a third window and a sheet from a secondary window, and checked
+Keep Editing and Discard Changes on the owning window. Weak references
+confirmed release of the window, content box, four actions and both drop
+controllers across repeated closes. The last close left no runtime
+connections or sessions and stopped the app once.
+
+The GTK close test clears a required URL while a simulated launcher is
+running. After a successful handoff, closing settles the result once.
+Keep Editing preserves the empty field and Discard Changes closes the
+window on the next attempt.
+
+Multi-window interaction with a desktop window manager on Wayland or X11
+and Orca checks are **NOT RUN**.
 
 ### GTK attachment cards and previews
 
@@ -5402,12 +5444,23 @@ and recovers retired live reads without replaying writes or replacing inputs.
   attached phone (never booting an emulator, telling TCP-attached emulators
   apart with `getprop`), `doctor` without an emulator or AVD, and advice for
   missing, unauthorized, offline and multiple phones are covered by tests
-  with recorded `adb` output. A failed `getprop` probe blocks installation
-  for both host:port and mDNS wireless serials. A simulated signing conflict
-  checks that `run` leaves the installed app in place. Phone builds default
+  with recorded `adb` output. Failed, incomplete or timed-out `getprop`
+  probes block installation over USB, host:port and mDNS. A simulated
+  signing conflict checks that `run` leaves the installed app in place.
+  Phone builds default
   to `dist/mobile/android-device` or `dist/mobile/android-device-release`.
   Debug builds reuse the previous `android-emu/work/debug.keystore` in
   place when neither the user nor the new output directory has a key.
+- [Android phone development loop](../developer-workflow.md#develop-on-an-android-phone).
+  Tests simulate USB, IP and mDNS serials, including loss of the pinned
+  target, rechecking it before and after the checkpoint wait, reinstall,
+  relaunch, logcat and screen capture. Tests also check that a pinned
+  serial skips unrelated devices and a corrupt capture leaves the previous
+  PNG intact. Watch tests cover a symlinked package directory and a
+  screenshot directory created after startup inside an embedded tree.
+  Captures leave the loop idle and source or asset edits trigger a rebuild.
+  Physical USB and wireless runs, checkpoint recovery and
+  measured iteration times are **NOT RUN**.
 - `share` download and install on a phone: NOT RUN, on Android and over the
   air on an iPhone. Unit tests cover the server on loopback over HTTP and
   HTTPS, selection from `--out`, APK metadata matched by SHA-256, iOS

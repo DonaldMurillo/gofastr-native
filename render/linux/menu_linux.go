@@ -229,14 +229,7 @@ func (w *window) handleDestroy(widget, kind uintptr) {
 		// model and window key controller and releases both during disposal.
 		w.win, w.menuBar = 0, 0
 		w.main.retireMedia()
-		if w.menuAction != 0 && w.menuActionHandler != 0 {
-			gSignalHandlerDisconnect(w.menuAction, w.menuActionHandler)
-			w.menuActionHandler = 0
-		}
-		if w.menuAction != 0 {
-			gObjectUnref(w.menuAction)
-			w.menuAction = 0
-		}
+		w.menuAction, w.backAction = 0, 0
 		w.appMenu = appMenu{}
 		w.disconnectPaint()
 		w.painted = nil

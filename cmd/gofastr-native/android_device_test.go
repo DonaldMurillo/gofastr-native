@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -145,7 +147,7 @@ func TestDoctorPhoneNeedsNoEmulator(t *testing.T) {
 		t.Fatalf("android-emu without an emulator: code %d\n%s", code, out)
 	}
 
-	probe := &doctorProbe{javac: "javac 17.0.9", adb: "List of devices attached\nemulator-5556\tdevice\nR58M999\tdevice\nZY22\tunauthorized\n"}
+	probe := &doctorProbe{javac: "javac 17.0.9", adb: "List of devices attached\nemulator-5556\tdevice\nR58M999\tdevice\nZY22\tunauthorized\n", getprop: map[string]string{devUSB: "\n\nqcom\n"}}
 	code, out := runDoctorProbe(t, probe, doctorOptions{platform: "android-emu", phone: true, goos: "linux"})
 	for _, w := range []string{
 		"[info] emulator: not installed (not needed for --platform android-device)",
@@ -184,9 +186,9 @@ func TestAndroidPhoneDiagnostics(t *testing.T) {
 		{"unverified mDNS device", "List of devices attached\nadb-R58M456-AbCd._adb-tls-connect._tcp\tdevice\n", "", "Toggle Wireless debugging", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			probe := &doctorProbe{javac: "javac 17.0.9", adb: tc.listing}
+			probe := &doctorProbe{javac: "javac 17.0.9", adb: tc.listing, getprop: map[string]string{"R58M123": "\n\nqcom\n", "ZY22": "\n\nqcom\n"}}
 			devices := parseADBDeviceStates(tc.listing)
-			markVirtualDevices(devices, "adb", probe.run)
+			markVirtualDevices(devices, tc.serial, "adb", probe.run)
 			if serial, err := pickAndroidPhone(devices, tc.serial); serial != "" || err == nil || !strings.Contains(err.Error(), tc.fix) {
 				t.Fatalf("got %q, %v, want advice containing %q", serial, err, tc.fix)
 			}
@@ -214,7 +216,7 @@ func TestDoctorPhoneSDKAdvice(t *testing.T) {
 
 func TestDoctorDevicesWarnsAboutUnusableDevices(t *testing.T) {
 	fakeAndroidSDK(t)
-	probe := &doctorProbe{javac: "javac 17.0.9", adb: "List of devices attached\nR58M999\tdevice\nZY22\toffline\n"}
+	probe := &doctorProbe{javac: "javac 17.0.9", adb: "List of devices attached\nR58M999\tdevice\nZY22\toffline\n", getprop: map[string]string{devUSB: "\n\nqcom\n"}}
 	code, out := runDoctorProbe(t, probe, doctorOptions{platform: "android-emu", devices: true, goos: "linux"})
 	if code != 0 || !strings.Contains(out, "[info] device R58M999: attached") || !strings.Contains(out, "[warn] device ZY22: offline") {
 		t.Fatalf("code %d\n%s", code, out)
@@ -232,28 +234,32 @@ func Bridge() {}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	key := filepath.Join(module, "dist", "mobile", "android-emu", "work", "debug.keystore")
-	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(key, []byte("original"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, sub := range []string{"build", "run", "dev"} {
-		t.Run(sub, func(t *testing.T) {
-			code, out, stderr := runCLI(t, sub, "--platform", "android-device", "--pkg", "./fixture", "--dry-run")
-			if code != 0 {
-				t.Fatalf("exit %d: %s\n%s", code, stderr, out)
-			}
-			plan := planText(out)
-			if !strings.Contains(plan, "--ks "+key+" ") || strings.Contains(plan, "-genkeypair") ||
-				!strings.Contains(plan, filepath.Join("dist", "mobile", "android-device", "Fixture.apk")) {
-				t.Errorf("expected the phone APK signed with the original key:\n%s", plan)
-			}
-			if data, err := os.ReadFile(key); err != nil || string(data) != "original" {
-				t.Fatalf("original key changed: %v", err)
-			}
-		})
+	// First exercise the legacy fallback. Once the phone directory has
+	// its own key, run and dev must both prefer it over the older key.
+	for _, platform := range []string{"android-emu", "android-device"} {
+		key := filepath.Join(module, "dist", "mobile", platform, "work", "debug.keystore")
+		if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(key, []byte("original"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, sub := range []string{"build", "run", "dev"} {
+			t.Run(platform+"/"+sub, func(t *testing.T) {
+				code, out, stderr := runCLI(t, sub, "--platform", "android-device", "--pkg", "./fixture", "--dry-run")
+				if code != 0 {
+					t.Fatalf("exit %d: %s\n%s", code, stderr, out)
+				}
+				plan := planText(out)
+				if !strings.Contains(plan, "--ks "+key+" ") || strings.Contains(plan, "-genkeypair") ||
+					!strings.Contains(plan, filepath.Join("dist", "mobile", "android-device", "Fixture.apk")) {
+					t.Errorf("expected the phone APK signed with the original key:\n%s", plan)
+				}
+				if data, err := os.ReadFile(key); err != nil || string(data) != "original" {
+					t.Fatalf("original key changed: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -342,7 +348,7 @@ func TestLooksLikeEmulator(t *testing.T) {
 func TestTCPEmulatorIsNotAPhone(t *testing.T) {
 	devices := parseADBDeviceStates("List of devices attached\nlocalhost:5555\tdevice\nR58M999\tdevice\nZY22\toffline\n")
 	var asked []string
-	markVirtualDevices(devices, "adb", func(name string, args ...string) (string, error) {
+	markVirtualDevices(devices, "", "adb", func(name string, args ...string) (string, error) {
 		asked = append(asked, args[1])
 		if args[1] == "localhost:5555" {
 			return "1\n\nranchu\n", nil
@@ -395,6 +401,15 @@ func TestOfflineTCPDeviceAdviceQuotesTheSerial(t *testing.T) {
 	}
 }
 
+func fakeScreenshot(t *testing.T) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
 // fakeADB replaces the fake SDK's adb with a script: `devices` prints
 // devices, the emulator probe prints getprop[serial], install prints
 // install and exits with installExit, and anything else succeeds. It
@@ -415,13 +430,18 @@ func fakeADB(t *testing.T, sdk, devices string, getprop map[string]string, insta
 	log := filepath.Join(dir, "calls.log")
 	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" +
 		"if [ \"$1\" = devices ]; then cat '" + write("devices", "List of devices attached\n"+devices) + "'; exit 0; fi\n" +
-		"if [ \"$3\" = shell ] && [ \"$4\" = '" + devicekit.EmulatorProbe + "' ]; then\n  case \"$2\" in\n"
+		"if [ \"$3\" = emu ]; then printf 'emulator-local\\r\\nOK\\r\\n'; exit 0; fi\n" +
+		"if [ \"$3\" = shell ] && [ \"$4\" = '" + devicekit.EmulatorProbe + "' ]; then\n" +
+		"  if [ \"$2\" = \"$FAKE_ADB_STALL_SERIAL\" ]; then exec sleep 30; fi\n  case \"$2\" in\n"
 	i := 0
 	for serial, out := range getprop {
 		i++
 		script += "  '" + serial + "') cat '" + write("getprop"+string(rune('0'+i)), out) + "'; exit 0;;\n"
 	}
 	script += "  esac\n  exit 1\nfi\n" +
+		"if [ \"$4\" = getprop ] && [ \"$5\" = ro.product.model ]; then echo 'Example Phone'; exit 0; fi\n" +
+		"if [ \"$3\" = exec-out ]; then cat '" + write("capture", fakeScreenshot(t)) + "'; exit 0; fi\n" +
+		"if [ \"$3\" = logcat ]; then echo 'GoLog: started'; exit 0; fi\n" +
 		"if [ \"$3\" = install ]; then cat '" + write("install", install) + "'; exit " + string(rune('0'+installExit)) + "; fi\n" +
 		"exit 0\n"
 	adb := filepath.Join(sdk, "platform-tools", "adb")
@@ -440,8 +460,37 @@ func readLog(t *testing.T, name string) string {
 	return string(b)
 }
 
-func TestAndroidDeviceFailedWirelessProbe(t *testing.T) {
-	for _, serial := range []string{"localhost:5555", "adb-R58M456-AbCd._adb-tls-connect._tcp"} {
+func TestAndroidDeviceCorruptScreenshot(t *testing.T) {
+	root, _ := fakeAndroidSDK(t)
+	log := fakeADB(t, root, "", nil, "", 0)
+	sdk := androidSDK{adb: filepath.Join(root, "platform-tools", "adb")}
+	var out bytes.Buffer
+	r := &runner{ctx: t.Context(), out: &out}
+	shot := filepath.Join(t.TempDir(), "screen.png")
+	previous := fakeScreenshot(t)
+	if err := os.WriteFile(shot, []byte(previous), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"closed":    "error: closed",
+		"truncated": previous[:len(previous)-1],
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "capture"), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := screenshotAndroid(r, sdk, devUSB, shot, 0); err == nil || !strings.Contains(err.Error(), "PNG") {
+				t.Errorf("expected PNG error, got %v", err)
+			}
+			if readLog(t, shot) != previous {
+				t.Error("corrupt capture replaced the previous screenshot")
+			}
+		})
+	}
+}
+
+func TestAndroidDeviceFailedProbe(t *testing.T) {
+	for _, serial := range []string{devUSB, devIP, devMDNS} {
 		listing := serial + "\tdevice\n"
 		checkCalls := func(t *testing.T, calls string) {
 			t.Helper()
@@ -540,6 +589,16 @@ func TestRunAndroidWithAFakeADB(t *testing.T) {
 		}
 	})
 
+	t.Run("a running AVD name beginning with emulator-", func(t *testing.T) {
+		sdk, _ := fakeAndroidSDK(t)
+		log := fakeADB(t, sdk, "emulator-5554\tdevice\n", nil, "", 0)
+		r, _ := newRunner()
+		serial, err := androidDevice(r, androidSDK{adb: filepath.Join(sdk, "platform-tools", "adb")}, "emulator-local", false)
+		if err != nil || serial != "emulator-5554" || !strings.Contains(readLog(t, log), "-s emulator-5554 emu avd name") {
+			t.Fatalf("serial %q, err %v\n%s", serial, err, readLog(t, log))
+		}
+	})
+
 	t.Run("a named emulator that is not ready", func(t *testing.T) {
 		sdk, _ := fakeAndroidSDK(t)
 		fakeADB(t, sdk, "emulator-5554\toffline\n", nil, "", 0)
@@ -575,7 +634,11 @@ func TestRunAndroidWithAFakeADB(t *testing.T) {
 // dev reports what happened to the installed app after a failed install.
 func TestDevInstallAndroidFailures(t *testing.T) {
 	session := func(out *bytes.Buffer) *devSession {
-		return &devSession{ctx: context.Background(), out: out, a: app{ID: "dev.example.notes", Renderer: "native"}, platform: "android-emu", phone: true, serial: "R58M", sdk: androidSDK{adb: "/opt/android sdk/adb"}}
+		sdk, err := findAndroidSDK(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &devSession{ctx: context.Background(), out: out, a: app{ID: "dev.example.notes", Renderer: "native"}, platform: "android-emu", phone: true, serial: "R58M", sdk: sdk}
 	}
 	apk := filepath.Join(t.TempDir(), "Notes.apk")
 
@@ -591,11 +654,21 @@ func TestDevInstallAndroidFailures(t *testing.T) {
 
 	t.Run("signing mismatch", func(t *testing.T) {
 		sdk, _ := fakeAndroidSDK(t)
-		fakeADB(t, sdk, "R58M\tdevice\n", map[string]string{"R58M": "\n\nqcom\n"}, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n", 1)
+		log := fakeADB(t, sdk, "R58M\tdevice\n", map[string]string{"R58M": "\n\nqcom\n"}, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n", 1)
 		var out bytes.Buffer
-		err := session(&out).installAndroid(context.Background(), &runner{ctx: context.Background(), out: &out}, apk)
-		if !errors.Is(err, errStopDev) || !strings.Contains(err.Error(), "'/opt/android sdk/adb' -s R58M uninstall dev.example.notes") {
+		s := session(&out)
+		s.launched = true
+		err := s.installAndroid(context.Background(), &runner{ctx: context.Background(), out: &out}, apk)
+		if !errors.Is(err, errStopDev) {
 			t.Fatalf("err %v\n%s", err, out.String())
+		}
+		for _, want := range []string{signingMismatch, "original signing key", "different --id", "deletes its data", "-s R58M uninstall dev.example.notes"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("missing %q in %v", want, err)
+			}
+		}
+		if calls := readLog(t, log); strings.Contains(calls, "uninstall") || strings.Contains(calls, "am start") || strings.Count(calls, " install ") != 1 {
+			t.Errorf("unexpected calls:\n%s", calls)
 		}
 	})
 }

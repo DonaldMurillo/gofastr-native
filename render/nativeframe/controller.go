@@ -155,6 +155,11 @@ func (s *session) dirty() bool {
 	return s.isForm() && (s.changed || (s.editor != nil && s.editor.Dirty))
 }
 
+// A save can still be unresolved after the form returns to its baseline.
+func (s *session) unresolvedSave() bool {
+	return s.editor != nil && (s.editor.Pending || s.editor.Unknown)
+}
+
 func (s *session) stopCheckpoint() {
 	if s.cancelCheckpoint != nil {
 		s.cancelCheckpoint()
@@ -335,6 +340,7 @@ var legacyDowngradableCapabilities = []nativeui.Capability{
 	nativeui.CapabilityRichText,
 	nativeui.CapabilitySectionedList,
 	nativeui.CapabilityListReorder,
+	nativeui.CapabilitySecondaryWindows,
 }
 
 func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
@@ -546,11 +552,10 @@ func (c *Controller) pane(level, selected int) PaneView {
 	pane.Level = level
 	pane.Key = s.key()
 	pane.CanGoBack = level > 0
-	unresolvedSave := s.editor != nil && (s.editor.Pending || s.editor.Unknown)
 	if s.retryFile != nil {
 		pane.Commands, pane.More = nil, nil
 		pane.Primary = &ActionView{ID: checkFileResult, Label: "Check result", Primary: true}
-	} else if c.fileDrop && !c.busy && !c.asking && !unresolvedSave && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
+	} else if c.fileDrop && !c.busy && !c.asking && !s.unresolvedSave() && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
 	}
 	if list := pane.List; list != nil {
@@ -817,7 +822,7 @@ func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 		surface.CancelFile()
 		return
 	}
-	if c.filePending || c.servicePending || c.asking {
+	if c.busy || c.filePending || c.servicePending || c.asking {
 		cancelled()
 		return
 	}
@@ -1845,7 +1850,7 @@ func (c *Controller) leaveFrom(level int, proceed, cancelled func()) {
 // at once without unsaved changes, or after the person keeps or discards
 // them. cancelled runs when they keep editing or leaving is refused.
 func (c *Controller) leave(s *session, proceed, cancelled func()) {
-	if s == nil || !s.dirty() {
+	if s == nil || (!s.dirty() && !s.unresolvedSave()) {
 		proceed()
 		return
 	}
