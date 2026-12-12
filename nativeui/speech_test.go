@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -411,6 +412,84 @@ func TestDesktopSpeechRefusesRecognizeAndUnadvertisedRenderers(t *testing.T) {
 			reply := serviceCommand(t, context.Background(), runtime, command)
 			if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
 				t.Fatalf("expected unsupported refusal, got %+v", reply)
+			}
+		})
+	}
+}
+
+func TestDispatchJSONRefusesRequiredOnDeviceSpeech(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		speech *speech.Request
+	}{
+		{
+			name:   "speak",
+			speech: &speech.Request{Operation: speech.Speak, Text: "private", Policy: speech.RequireOnDevice},
+		},
+		{
+			name:   "recognize",
+			speech: &speech.Request{Operation: speech.Recognize, Language: "en-US", Policy: speech.RequireOnDevice},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			definition := &ServiceRequest{ID: "device", Speech: tc.speech}
+			app, err := New("/editor", Route{
+				Path: "/editor",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Editor", Text: "Speech", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
+				},
+				Actions: map[string]Handle{
+					"start": func(context.Context, Request) (Result, error) {
+						return Result{Service: definition}, nil
+					},
+				},
+				Services: map[string]ServiceRespond{
+					"device": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			payload, err := app.DispatchJSON(context.Background(), "/editor", "start", "{}")
+			var actionErr *ActionError
+			if !errors.As(err, &actionErr) || actionErr.Code != "unsupported" {
+				t.Fatalf("expected typed unsupported error, got payload=%q err=%v", payload, err)
+			}
+			if payload != "" {
+				t.Fatalf("expected empty payload on refusal, got %q", payload)
+			}
+
+			// Negotiated Runtime admission on mobile still delivers the speech request on complete.
+			for _, renderer := range []string{"android", "uikit"} {
+				runtime, err := NewRuntime(app, RuntimeOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				hello := speechHello(renderer)
+				session := serviceCommand(t, context.Background(), runtime, Command{Kind: "hello", Hello: &hello})
+				if session.Error != nil {
+					t.Fatal(session.Error)
+				}
+				opened := serviceCommand(t, context.Background(), runtime, Command{Kind: "open", Connection: session.Connection, Route: "/editor"})
+				if opened.Error != nil {
+					t.Fatal(opened.Error)
+				}
+				cmd := Command{Kind: "action", Connection: session.Connection, Instance: opened.Instance, RequestID: "start", Action: "start"}
+				actionReply := serviceCommand(t, context.Background(), runtime, cmd)
+				if actionReply.Error != nil || actionReply.Response == nil || actionReply.Response.Service != nil {
+					t.Fatalf("%s: expected service withheld on initial action, got %+v", renderer, actionReply)
+				}
+				cmd.Kind = "complete"
+				admitted := serviceCommand(t, context.Background(), runtime, cmd)
+				if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil || admitted.Response.Service.Speech == nil {
+					t.Fatalf("%s: expected admitted speech on complete, got %+v", renderer, admitted)
+				}
+				if admitted.Response.Service.Speech.Policy != speech.RequireOnDevice || admitted.Response.Service.Speech.Operation != tc.speech.Operation {
+					t.Fatalf("%s: unexpected admitted speech %+v", renderer, admitted.Response.Service.Speech)
+				}
 			}
 		})
 	}
