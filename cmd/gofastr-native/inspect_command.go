@@ -111,7 +111,7 @@ func inspectProfiles() []inspectProfile {
 	setSupport(android, "available", "screen-orientation")
 	android[string(nativeui.CapabilityStatusBar)] = "available"
 	setSupport(android, "unavailable", "ar", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "nfc", "oauth-web-login", "passkeys", "push",
-		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets")
+		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets", "widget-actions")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
 	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live")
 	setSupport(webview, "fallback", "files", "share", "sheets")

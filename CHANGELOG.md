@@ -43,6 +43,15 @@ This repository holds two Go modules, tagged separately:
   `MY_PACKAGE_REPLACED` when fine location is granted. Queued transitions
   expire after 24 hours and are pruned when the app next runs cleanup. See
   [geofences](docs/location.md#geofences).
+- Native Android builds with `--widgets --url-scheme` advertise
+  `widget-actions/v1` alongside `widgets/v1` so a `widgets.Snapshot` can include
+  up to three interactive `widgets.Action` buttons (`MaxActions = 3`), each
+  bound to an immutable `PendingIntent`. On cold and warm launch, Android
+  resolves the token against the current snapshot before handing the registered
+  local route to Go. Clearing or replacing the snapshot invalidates its tokens.
+  Plain snapshots without actions continue to require only `widgets/v1`.
+  Interactive widget actions are not yet implemented on iOS, desktop, or
+  WebView. See [home-screen widgets](docs/widgets.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

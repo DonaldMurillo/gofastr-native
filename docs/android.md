@@ -708,6 +708,28 @@ dialer** lists the available actions with sample details. Open each installed
 handler, review the fields, then return to the demo without sending a
 message or placing a call.
 
+## Home-screen widget actions
+
+Native Android builds built with `--widgets --url-scheme <scheme>` advertise
+`widget-actions/v1` alongside `widgets/v1`. Check both
+`nativeui.CapabilityWidgets` and `nativeui.CapabilityWidgetActions` in the
+negotiated contract before publishing a `widgets.Snapshot` with `Actions`.
+Plain snapshots without `Actions` continue to require only `widgets/v1`.
+
+Up to three actions (`widgets.MaxActions = 3`) render as bounded `Button`
+controls at the bottom of `@layout/gofastr_widget`. Unused slots stay `GONE`,
+and `widgets.Clear` hides all buttons and clears their labels and click
+intents. Each button binds an explicit-component `PendingIntent`
+(`FLAG_UPDATE_CURRENT | FLAG_IMMUTABLE`, request codes `1`–`3`) targeting the
+app's launcher Activity with `scheme:/local/route` and
+`gofastr.widget.actionId`. Both cold launches (`onCreate`) and warm launches
+(`onNewIntent`) re-validate the scheme, action ID, and local route before
+entering the guarded Go route flow, preserving registered-route checks,
+departure guards, and protected-screen locking. See
+[home-screen widgets](widgets.md) for limits, validation, and platform status.
+Android emulator runs, physical-device home-screen widget pinning/cold-launch
+taps, and TalkBack checks for widget actions are **NOT RUN**.
+
 ## Opening web URLs and receiving Android App Links
 
 A Go action can return a `nativeui.Result` with a `ServiceRequest` whose

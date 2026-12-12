@@ -146,6 +146,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("secure-storage/v1", secureStorageEnabled() ? "available" : "unavailable");
                 if(networkStatusEnabled())caps.put("network/v1", "available");
                 caps.put("widgets/v1", widgetsEnabled() ? "available" : "unavailable");
+                caps.put("widget-actions/v1", widgetsEnabled() ? "available" : "unavailable");
                 caps.put("sign-in-with-apple/v1", "unavailable");
                 boolean oauth = services.supportsOAuth();
                 caps.put(OAuthLogin.CAPABILITY, oauth ? "available" : "unavailable");
@@ -435,6 +436,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private String routeFrom(Intent intent) {
         if(intent==null) return "";
+        if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return "";
+        if(HomeWidget.OPEN_ACTION.equals(intent.getAction())) return widgetsEnabled() ? HomeWidget.actionRoute(this, intent) : "";
         if(intent.getBooleanExtra("gofastr.reminder", false)) {
             String route = ReminderReceiver.tapRoute(this, intent);
             if (route == null) return "";
@@ -527,6 +530,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, SystemHandoff.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "app-settings/v1", message)) continue;
+                if (omitUnknownCapability(hello, "widget-actions/v1", message)) continue;
                 if ("nativeui: invalid capability \"background-jobs/v1\"".equals(message) && advertised.has("background-jobs/v1")) {
                     advertised.remove("background-jobs/v1");
                 } else if ("nativeui: invalid capability \"lifecycle/v1\"".equals(message) && advertised.has("lifecycle/v1")) {
@@ -538,6 +542,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("notification-actions/v1");
                     omitPasskeys(hello);
                     omitStoreReview(hello);
+                    advertised.remove("widget-actions/v1");
                     advertised.remove("lifecycle/v1");
                     downgradeAudio(hello, operations);
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
@@ -551,6 +556,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("lifecycle/v1");
             advertised.remove(SystemHandoff.CAPABILITY);
             advertised.remove("app-settings/v1");
+            advertised.remove("widget-actions/v1");
             advertised.remove("background-jobs/v1");
             advertised.remove("notification-actions/v1");
             downgradeAudio(hello, operations);
