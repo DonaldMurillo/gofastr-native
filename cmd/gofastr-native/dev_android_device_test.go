@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -277,7 +278,7 @@ func TestDevAndroidDeviceScreenshotDoesNotTriggerReload(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		output = filepath.Join(dir, "shot.png")
 	}
-	set := watchSet{dirs: []string{dir}, files: []string{shot}, exclude: []string{output}}
+	set := watchSet{dirs: []string{dir}, files: []string{shot}, screenshot: output}
 	before := set.fingerprint()
 	if err := os.WriteFile(shot, []byte("png"), 0o600); err != nil {
 		t.Fatal(err)
@@ -294,43 +295,75 @@ func TestDevAndroidDeviceScreenshotDoesNotTriggerReload(t *testing.T) {
 }
 
 func TestDevAndroidDeviceScreenshotThroughDirectoryAlias(t *testing.T) {
-	fixture := newEmbedFixture(t)
-	deviceRoot, _ := fakeAndroidSDK(t)
-	fakeADB(t, deviceRoot, "", nil, "", 0)
-	sdk := androidSDK{adb: filepath.Join(deviceRoot, "platform-tools", "adb")}
-	alias := filepath.Join(t.TempDir(), "shots")
-	if err := os.Symlink(fixture.dir, alias); err != nil {
-		t.Fatal(err)
-	}
-	name := filepath.Join(alias, "phone.png")
-	var err error
-	fixture.exclude, err = appendScreenshotExclusions(fixture.exclude, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	set := fixture.set()
-	var output bytes.Buffer
-	iterations := 0
-	stop := errors.New("watch test finished")
-	loop := &devLoop{
-		now: time.Now, scan: set.fingerprint, out: &output,
-		sleep: func(context.Context, time.Duration) error { return stop },
-		build: func(ctx context.Context) error {
-			iterations++
-			if iterations > 1 {
-				t.Fatal("screenshot through directory alias triggered a rebuild")
+	for _, tc := range []struct {
+		name       string
+		watchAlias bool
+		lateParent bool
+	}{
+		{name: "screenshot directory alias"},
+		{name: "watched package alias", watchAlias: true},
+		{name: "parent created after startup", lateParent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newEmbedFixture(t)
+			deviceRoot, _ := fakeAndroidSDK(t)
+			fakeADB(t, deviceRoot, "", nil, "", 0)
+			sdk := androidSDK{adb: filepath.Join(deviceRoot, "platform-tools", "adb")}
+			alias := filepath.Join(t.TempDir(), "alias")
+			app := fixture.dir
+			aliasTarget := app
+			if tc.lateParent {
+				aliasTarget = filepath.Join(app, "static")
 			}
-			r := &runner{ctx: ctx, out: &output}
-			if err := screenshotAndroid(r, sdk, devUSB, name, 0); err != nil {
+			if err := os.Symlink(aliasTarget, alias); err != nil {
 				t.Fatal(err)
 			}
-			return nil
-		},
-	}
-	if err := loop.Run(t.Context()); !errors.Is(err, stop) {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(fixture.dir, "phone.png")); err != nil {
-		t.Fatal(err)
+			name := filepath.Join(alias, "phone.png")
+			if tc.lateParent {
+				name = filepath.Join(alias, "nested", "phone.png")
+			}
+			if tc.watchAlias {
+				name = filepath.Join(app, "phone.png")
+				fixture.dir = alias
+				t.Setenv("PWD", alias)
+			}
+			fixture.screenshot = name
+			set := fixture.set()
+			if tc.watchAlias && !slices.Contains(set.dirs, alias) {
+				t.Fatalf("go list did not keep the watched alias: %v", set.dirs)
+			}
+			var output bytes.Buffer
+			iterations := 0
+			stop := errors.New("watch test finished")
+			loop := &devLoop{
+				now: time.Now, scan: set.fingerprint, out: &output,
+				sleep: func(context.Context, time.Duration) error { return stop },
+				build: func(ctx context.Context) error {
+					iterations++
+					if iterations > 1 {
+						t.Fatal("screenshot through directory alias triggered a rebuild")
+					}
+					if tc.lateParent {
+						if err := os.Mkdir(filepath.Dir(name), 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					r := &runner{ctx: ctx, out: &output}
+					if err := screenshotAndroid(r, sdk, devUSB, name, 0); err != nil {
+						t.Fatal(err)
+					}
+					return nil
+				},
+			}
+			if err := loop.Run(t.Context()); !errors.Is(err, stop) {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(name); err != nil {
+				t.Fatal(err)
+			}
+			if got := fixture.changes(set, func() { fixture.write("static/phone.png", "unrelated embed") }); got == "" {
+				t.Fatal("editing a different file with the screenshot name did not trigger a rebuild")
+			}
+		})
 	}
 }

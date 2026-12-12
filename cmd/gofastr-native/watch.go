@@ -31,10 +31,11 @@ type stamp struct {
 // package directory on every poll, so a new file a pattern would embed,
 // even one in a new subdirectory, is seen the same way.
 type watchSet struct {
-	dirs    []string    // package directories, sorted
-	files   []string    // embedded files, go.mod and go.sum, sorted
-	embeds  []embedTree // //go:embed patterns, sorted
-	exclude []string    // build output directory and optional screenshot
+	dirs       []string    // package directories, sorted
+	files      []string    // embedded files, go.mod and go.sum, sorted
+	embeds     []embedTree // //go:embed patterns, sorted
+	exclude    []string    // build output directories
+	screenshot string      // absolute capture destination, if configured
 }
 
 // embedTree is one //go:embed pattern of one package. A poll reads only
@@ -91,11 +92,31 @@ func (w watchSet) fingerprint() map[string]stamp {
 	for _, tree := range w.embeds {
 		tree.walk(tree.dir, 0, false, w.exclude, stamps)
 	}
-	// A screenshot can be written directly into a watched package or
-	// matched by an embed pattern. It must not trigger another build.
 	if len(w.exclude) != 0 {
 		maps.DeleteFunc(stamps, func(path string, _ stamp) bool {
 			return watchExcludedPath(path, w.exclude)
+		})
+	}
+	if w.screenshot != "" {
+		// A capture replaces the destination entry by rename. Compare its
+		// filename and parent rather than the identity of the old PNG.
+		// Recheck the directory on each scan because it may be created later.
+		name, parent := filepath.Base(w.screenshot), filepath.Dir(w.screenshot)
+		outputDir, _ := os.Stat(parent)
+		maps.DeleteFunc(stamps, func(path string, _ stamp) bool {
+			base := filepath.Base(path)
+			if base != name && (runtime.GOOS != "windows" || !strings.EqualFold(base, name)) {
+				return false
+			}
+			dir := filepath.Dir(path)
+			if dir == parent {
+				return true
+			}
+			if outputDir == nil {
+				return false
+			}
+			info, err := os.Stat(dir)
+			return err == nil && os.SameFile(outputDir, info)
 		})
 	}
 	return stamps
@@ -281,7 +302,7 @@ type watchQuery struct {
 // computeWatchSet asks the go tool for every package the app depends on and
 // keeps those in the main module or a local replace, outside the module
 // cache and outside exclude (the build output directory).
-func computeWatchSet(r *runner, queries []watchQuery, exclude []string) (watchSet, error) {
+func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screenshot string) (watchSet, error) {
 	query := *r
 	query.dryRun = false
 	modCache, _ := query.quietOutput("go", "env", "GOMODCACHE")
@@ -329,7 +350,7 @@ func computeWatchSet(r *runner, queries []watchQuery, exclude []string) (watchSe
 			}
 		}
 	}
-	set := watchSet{exclude: exclude}
+	set := watchSet{exclude: exclude, screenshot: screenshot}
 	for tree := range embeds {
 		set.embeds = append(set.embeds, tree)
 	}
