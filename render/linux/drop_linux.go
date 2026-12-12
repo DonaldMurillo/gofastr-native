@@ -53,8 +53,8 @@ func (w *window) syncFileDrops() {
 			continue
 		}
 		attach := func(controller, handler uintptr) {
-			connect(controller, "accept", onDropAccept, uintptr(p.index))
-			connect(controller, "drop", handler, uintptr(p.index))
+			w.connect(controller, "accept", onDropAccept, uintptr(p.index))
+			w.connect(controller, "drop", handler, uintptr(p.index))
 			gtkWidgetAddController(p.box, controller)
 		}
 		p.drop = gtkDropTargetNew(gdkFileListGetType(), gdkActionCopy)
@@ -91,7 +91,7 @@ func nativeFileList(drop uintptr) bool {
 }
 
 func acceptFileDrop(controller, drop, index uintptr) uintptr {
-	p, target := current.dropPane(controller, index)
+	p, target := signalWindow(controller).dropPane(controller, index)
 	if target == nil || gdkDropGetActions(drop)&gdkActionCopy == 0 {
 		return 0
 	}
@@ -122,7 +122,7 @@ func (w *window) deliverDrop(index uintptr, target nativeframe.FileDropTarget, p
 }
 
 func receiveFileDrop(controller uintptr, value *gValue, x, y float64, index uintptr) uintptr {
-	w := current
+	w := signalWindow(controller)
 	target := w.takeOffer(controller, index)
 	if target != nil && w.deliverDrop(index, *target, droppedPath(value)) {
 		return 1
@@ -170,7 +170,7 @@ type uriDrop struct {
 }
 
 func receiveURIDrop(controller, drop uintptr, x, y float64, index uintptr) uintptr {
-	w := current
+	w := signalWindow(controller)
 	target := w.takeOffer(controller, index)
 	if target == nil {
 		// This controller already accepted the drag. Finish it as rejected
@@ -196,8 +196,8 @@ func openDropStream(drop, result, id uintptr) {
 	if stream != 0 {
 		defer gObjectUnref(stream)
 	}
-	w := current
-	if w == nil || w.pendingDrop == nil || w.pendingDrop.id != id {
+	w := findWindow(func(w *window) bool { return w.pendingDrop != nil && w.pendingDrop.id == id })
+	if w == nil {
 		return
 	}
 	if stream == 0 {
@@ -217,8 +217,8 @@ func readDropBytes(stream, result, id uintptr) {
 	if b != 0 {
 		defer gBytesUnref(b)
 	}
-	w := current
-	if w == nil || w.pendingDrop == nil || w.pendingDrop.id != id {
+	w := findWindow(func(w *window) bool { return w.pendingDrop != nil && w.pendingDrop.id == id })
+	if w == nil {
 		return
 	}
 	if b == 0 {
