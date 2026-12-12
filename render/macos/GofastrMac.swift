@@ -565,6 +565,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private let filePanel: MacFilePanel
     private let services: MacDesktopServices
     private let share: MacShare
+    private let pdfWorker: MacPDFWorker
+    private let pdfCoordinator = MacPDFCoordinator()
     private let isForeground: (NSWindow) -> Bool
     private let menuBar: NSMenu?
     private let terminateApp: () -> Void
@@ -641,7 +643,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     }
 
     init(backend: GofastrMacBackend, filePanel: MacFilePanel, services: MacDesktopServices = MacDesktopServices(),
-         share: MacShare = MacShare(),
+         share: MacShare = MacShare(), pdfWorker: MacPDFWorker = MacPDFWorker(),
          isForeground: @escaping (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow },
          menuBar: NSMenu? = nil,
          terminateApp: @escaping () -> Void = { NSApp.terminate(nil) }) {
@@ -649,6 +651,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         self.filePanel = filePanel
         self.services = services
         self.share = share
+        self.pdfWorker = pdfWorker
         self.isForeground = isForeground
         self.menuBar = menuBar
         self.terminateApp = terminateApp
@@ -737,6 +740,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     public func stop() {
         if Thread.isMainThread {
             cancelWindowShare()
+            clearMedia()
             teardownMenus()
         } else {
             DispatchQueue.main.sync { self.teardownMenus() }
@@ -759,8 +763,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func connect(root: String) {
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
-                            "files/v1": "available", "clipboard/v1": "available", "open-url/v1": "available",
-                            "sharing/v1": "available"]
+                            "files/v1": "available", "pdf-preview/v1": "available", "clipboard/v1": "available",
+                            "open-url/v1": "available", "sharing/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]]
         if let streams = backend.fileStreams {
             operations["files/v1"] = ["stream"]
@@ -1289,6 +1293,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func endSheet() {
         guard let layer = sheets.popLast() else { return }
         layer.window.onKeyEquivalent = nil
+        layer.controller.pane.media.clear()
         for session in layer.stack { close(session) }
         layer.window.sheetParent?.endSheet(layer.window)
         if layer.refreshOrigin, let origin = layer.origin { refreshMedia(origin.session) }
@@ -1308,6 +1313,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         retiredSheets += removed.flatMap(\.stack)
         for layer in removed {
             layer.window.onKeyEquivalent = nil
+            layer.controller.pane.media.clear()
             share.ownerLost(layer.window)
         }
         for layer in removed.reversed() { layer.window.sheetParent?.endSheet(layer.window) }
@@ -1329,6 +1335,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     private func connectMedia(_ pane: MacPaneController) {
         let column = pane.column
+        pane.media.pdfWorker = pdfWorker
+        pane.media.pdfCoordinator = pdfCoordinator
         pane.canSelectRows = { [weak self] in self?.allowsInteraction(in: column) == true }
         pane.media.onOpen = { [weak self] button, route in self?.openMedia(route, card: button, in: column) }
     }
@@ -2331,6 +2339,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         teardownMenus()
         filePanel.ownerLost(window)
         cancelWindowShare()
+        clearMedia()
         if serviceRetry != nil {
             serviceRetry = nil
             busy = false
@@ -2355,5 +2364,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func cancelWindowShare() {
         if let window { share.ownerLost(window) }
         for layer in sheets { share.ownerLost(layer.window) }
+    }
+
+    private func clearMedia() {
+        pdfCoordinator.clear()
+        content.media.clear()
+        detail.media.clear()
+        for layer in sheets { layer.controller.pane.media.clear() }
     }
 }

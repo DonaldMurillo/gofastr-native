@@ -3,7 +3,6 @@ package winhost
 import (
 	"context"
 	"image"
-	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
@@ -39,7 +38,7 @@ func OwnsPDF(frame nativeframe.Frame, pane string, document *files.Document) boo
 // StartPDFPage binds a single page decode to the preview's deadline and cancel
 // function. The renderer chooses when to run the work and apply its result.
 func StartPDFPage(decode PDFDecode, file *files.Document, index uint32) (context.CancelFunc, func() (image.Image, uint32, error)) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), PDFRenderTimeout)
 	return cancel, func() (image.Image, uint32, error) {
 		defer cancel()
 		bitmap, total, err := decode(ctx, file, index)

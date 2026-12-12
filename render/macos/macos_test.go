@@ -1,6 +1,7 @@
 package macos
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
@@ -19,6 +20,7 @@ import (
 // It prints "ok" when every check passes.
 const checkProgram = `
 import AppKit
+import PDFKit
 
 func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
@@ -212,7 +214,12 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + menuChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + `
+checkPDFWorkerPendingPayload()
+try checkPDFBoundsAndRasterizer()
+try checkPDFWiring()
+try checkPDFMultiPreviewCoordination()
+try checkPDFCancellationAndCleanup()
 try checkFileStreams(in: filesTemp, helloFile: URL(fileURLWithPath: CommandLine.arguments[1]))
 try checkMultiFileImports(in: filesTemp)
 try checkDesktopServices()
@@ -268,9 +275,12 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		{name: "app-menu", args: []string{"--app-menu", dir}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			out, err := exec.CommandContext(ctx, exe, fixture.args...).CombinedOutput()
-			if err != nil || strings.TrimSpace(string(out)) != "ok" {
-				t.Fatalf("check: %v\n%s", err, out)
+			cmd := exec.CommandContext(ctx, exe, fixture.args...)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil || strings.TrimSpace(stdout.String()) != "ok" {
+				t.Fatalf("check: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 			}
 		})
 	}

@@ -242,6 +242,16 @@ This repository holds two Go modules, tagged separately:
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit advertises `pdf-preview/v1` and renders bounded in-memory PDF
+  attachments (`FilePreview.PDF`, up to 1 MiB) after an explicit
+  **Preview PDF** action, allowing at most one active PDF preview per
+  renderer/window and using `PDFKit` off the main thread. Each page
+  rasterizes into a static bitmap capped at 2,048 pixels per edge with
+  **Previous page** / **Next page** controls, a `Page N of M` status label,
+  viewer-scoped keyboard navigation, and cancellation on viewer switch or
+  sheet/window dismissal. Encrypted, password-locked, empty, zero-page,
+  corrupt, or out-of-bounds PDFs show an unavailable notice.
+  See [PDF previews on macOS](docs/files-services.md#pdf-previews-on-macos).
 - AppKit screens can read, write, and clear clipboard text and hand off
   HTTP(S) links through explicit actions. See
   [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).

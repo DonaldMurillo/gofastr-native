@@ -47,12 +47,12 @@ func TestPDFRasterDimensions(t *testing.T) {
 		{1536, 768, 768, 384},
 		{768, 1536, 384, 768},
 		{321, 100, 321, 100},
-		{pdfSourceEdge, 1, 768, 1},
-		{1, pdfSourceEdge, 1, 768},
+		{PDFMaxSourceEdge, 1, 768, 1},
+		{1, PDFMaxSourceEdge, 1, 768},
 		{0, 30, 0, 0},
 		{20, -1, 0, 0},
-		{pdfSourceEdge + 1, 1, 0, 0},
-		{1, pdfSourceEdge + 1, 0, 0},
+		{PDFMaxSourceEdge + 1, 1, 0, 0},
+		{1, PDFMaxSourceEdge + 1, 0, 0},
 		{math.NaN(), 30, 0, 0},
 		{10, math.Inf(1), 0, 0},
 	} {
@@ -86,13 +86,13 @@ func TestReadPDFRaster(t *testing.T) {
 	if _, err := fromBytes([]byte("not PNG")); err == nil || !strings.Contains(err.Error(), "invalid PDF bitmap") {
 		t.Fatalf("invalid PNG header: %v", err)
 	}
-	for _, size := range []image.Point{{X: 3, Y: 2}, {X: pdfPageEdge, Y: 1}, {X: pdfPageEdge + 1, Y: 1}, {X: 1, Y: pdfPageEdge + 1}} {
+	for _, size := range []image.Point{{X: 3, Y: 2}, {X: PDFMaxPixelEdge, Y: 1}, {X: PDFMaxPixelEdge + 1, Y: 1}, {X: 1, Y: PDFMaxPixelEdge + 1}} {
 		var data bytes.Buffer
 		if err := png.Encode(&data, image.NewRGBA(image.Rectangle{Max: size})); err != nil {
 			t.Fatal(err)
 		}
 		bitmap, err := fromBytes(data.Bytes())
-		if size.X > pdfPageEdge || size.Y > pdfPageEdge {
+		if size.X > PDFMaxPixelEdge || size.Y > PDFMaxPixelEdge {
 			if err == nil || !strings.Contains(err.Error(), "dimensions") {
 				t.Fatalf("accepted PNG dimensions %v: %v", size, err)
 			}
