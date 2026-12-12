@@ -37,8 +37,9 @@ attachment surface opens the window's single viewer. It renders one bounded
 CoreGraphics page at a time, and a cancelled draw holds its worker slot until
 it returns. A retained direct viewer refreshes the PDF on the existing screen
 instance before resuming and preserves its page only for the same document.
-Older runtimes that explicitly reject the media command refresh attachments
-through the legacy route render.
+UIKit sends the current buffer revision so older runtimes can reach the
+explicit unknown-command reply after a checkpoint and trigger the legacy
+route render.
 `GofastrPrint.swift` validates PDF snapshots in memory before presenting
 `UIPrintInteractionController` through an injectable `MobilePrintPresenter`
 seam, enforces a single active print task and single settlement, and cancels
@@ -54,7 +55,8 @@ presenter outcomes/concurrency/cancellation/single settlement, and legacy
 and `gofastr.media/v1`; Go tests cover `nativeui` UIKit admission and `inspect`
 profiles. Mounted simulator tests cover direct and media controls, controller
 suspension and return with changed and removed snapshots, ordinary attachment
-updates after a downgrade, and link preflight when Go disables draft support.
+updates after editor checkpoints on a downgraded runtime, and link preflight
+when Go disables draft support.
 Interactive iOS Simulator PDF preview and system print
 sheet, physical iOS device PDF preview and AirPrint, and VoiceOver checks are
 **NOT RUN**.

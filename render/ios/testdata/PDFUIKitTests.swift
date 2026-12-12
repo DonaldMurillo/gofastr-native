@@ -125,7 +125,7 @@ final class PDFUIKitTests: XCTestCase {
     }
 
     @MainActor
-    func testDowngradedConnectionRefreshesOrdinaryAttachments() async throws {
+    func testDowngradedConnectionRefreshesAttachmentsAfterCheckpoint() async throws {
         let fixture = PDFBackend(rejectPDF: true, mediaError: "Unknown mobile command.")
         let (renderer, window, controller) = try await mount(fixture)
         defer { renderer.stop() }
@@ -135,6 +135,20 @@ final class PDFUIKitTests: XCTestCase {
             $0.accessibilityIdentifier == "native.attachment.report"
         })
         XCTAssertEqual(attachment.accessibilityLabel, "original.txt")
+        let field = try XCTUnwrap(descendants(controller.view).first {
+            $0.accessibilityIdentifier == "native.field.title"
+        } as? UITextField)
+        XCTAssertEqual(field.text, "Original title")
+        func checkpoint(_ title: String) async {
+            field.text = title
+            field.sendActions(for: .editingChanged)
+            let stored = await withCheckedContinuation { continuation in
+                controller.checkpointForBackground { continuation.resume(returning: $0) }
+            }
+            XCTAssertTrue(stored)
+        }
+        await checkpoint("First edit")
+
         let navigation = try XCTUnwrap(controller.navigationController)
         let destination = UIViewController()
         navigation.pushViewController(destination, animated: false)
@@ -142,11 +156,15 @@ final class PDFUIKitTests: XCTestCase {
         fixture.renameAttachment("updated.txt")
         XCTAssertTrue(navigation.popViewController(animated: false) === destination)
         await expect("return refreshes the retained attachment card") { attachment.accessibilityLabel == "updated.txt" }
+        XCTAssertEqual(field.text, "First edit")
 
+        await checkpoint("Second edit")
         controller.suspendReads()
         fixture.renameAttachment("resumed.txt")
         controller.resumeVisibleReads()
         await expect("resume refreshes the same attachment card") { attachment.accessibilityLabel == "resumed.txt" }
+        XCTAssertTrue(descendants(controller.view).contains { $0 === field })
+        XCTAssertEqual(field.text, "Second edit")
         XCTAssertEqual(fixture.mediaReads, ["root-instance", "root-instance"])
         XCTAssertEqual(fixture.rawRootReads, 3)
         XCTAssertEqual(fixture.openedRoutes, ["/"])
@@ -244,6 +262,7 @@ private final class PDFBackend {
     private var routes: [String] = []
     private var hellos = 0
     private var rawReads = 0
+    private var checkpointRevision = 0
     var mediaReads: [String] { lock.withLock { reads } }
     var openedRoutes: [String] { lock.withLock { routes } }
     var helloCount: Int { lock.withLock { hellos } }
@@ -302,9 +321,27 @@ private final class PDFBackend {
                 reply["instance"] = route == "/" ? "root-instance" : "destination-instance"
                 reply["screen"] = try screen(route, negotiated: true)
             }
+        case "checkpoint":
+            XCTAssertEqual(command["instance"] as? String, "root-instance")
+            let revision = try XCTUnwrap(command["revision"] as? Int)
+            XCTAssertGreaterThan(revision, checkpointRevision)
+            checkpointRevision = revision
+            let values = try XCTUnwrap(command["values"] as? [String: String])
+            let baseline = ["title": "Original title"]
+            reply["revision"] = revision
+            reply["editor"] = [
+                "baseline": baseline, "values": values, "dirty": baseline != values,
+                "pending": false, "unknown": false, "restored": false,
+                "draftStored": true, "canLeave": true, "canNavigate": true
+            ]
         case "render-media":
             reads.append(try XCTUnwrap(command["instance"] as? String))
-            if let mediaError {
+            let revision = command["revision"] as? Int ?? 0
+            if rejectPDF && revision < checkpointRevision {
+                // Legacy dispatch applies the revision gate before checking the command kind.
+                reply["error"] = ["code": "stale", "message": "A newer editor checkpoint is already present."]
+            } else if let mediaError {
+                if rejectPDF { XCTAssertEqual(revision, checkpointRevision) }
                 reply["error"] = ["code": "invalid_request", "message": mediaError]
             } else {
                 reply["screen"] = try screen("/", negotiated: true)
@@ -324,7 +361,9 @@ private final class PDFBackend {
         }
         guard route == "/" else { result["text"] = "A destination."; return result }
         if rejectPDF {
-            result["text"] = "Report"
+            result["form"] = ["fields": [
+                ["key": "title", "label": "Title", "kind": "text", "value": "Original title"]
+            ]]
             result["attachments"] = [[
                 "id": "report", "name": attachmentName, "mediaType": "text/plain", "size": 12, "destination": "/text"
             ]]
