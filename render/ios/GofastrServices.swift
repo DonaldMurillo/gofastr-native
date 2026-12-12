@@ -120,7 +120,7 @@ struct MobileServiceRequest: Codable {
         }
         try browser?.validate()
         try openURL?.validate()
-        if let clipboard, clipboard.text.utf8.count > MobileServiceBounds.maximumText || clipboard.text.contains("\0") { throw MobileServiceFailure.tooLarge }
+        try clipboard?.validate()
         try audio?.validate()
         try incomingShare?.validate()
         try secureStorage?.validate()
@@ -359,8 +359,6 @@ struct MobileShareRequest: Codable {
     }
 }
 
-struct MobileClipboardRequest: Codable { let text: String }
-
 struct MobileAudioRequest: Codable {
     let title: String?
     let maxSeconds: Int?
@@ -507,6 +505,7 @@ struct MobileServiceResult: Codable {
     var transcript: String?
     /// A completed service extension's JSON result, sent as "extension".
     var extensionResult: String?
+    var clipboard: MobileClipboardResult? = nil
 
     var wire: [String: Any] {
         var value: [String: Any] = ["status": status]
@@ -534,6 +533,7 @@ struct MobileServiceResult: Codable {
             if let refresh { value["refresh"] = ["scheduled": refresh.scheduled] }
             if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
+            if let clipboard, let encoded = clipboard.wire { value["clipboard"] = encoded }
         }
         return value
     }

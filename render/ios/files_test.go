@@ -17,7 +17,7 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	native := readSource(t, Sources, "GofastrNative.swift")
 	requireTokens(t, native, "missing file foreground/wire contract",
 		`"files/v1": "available"`, "let files: MobileFiles?", "let fileId: String?",
-		"let foreground = MobileForegroundCoordinator()", "guard !busy, !host.foreground.isActive",
+		"foreground: MobileForegroundCoordinator = MobileForegroundCoordinator()", "guard !busy, !host.foreground.isActive",
 		`["kind": kind, "instance": instance, "revision": bufferRevision, "values": values]`,
 		"let chained = reply.response?.presentation != nil || reply.response?.files != nil",
 		"if !editor.dirty && response.presentation == nil && response.files == nil",
@@ -30,7 +30,7 @@ func TestFilesForegroundAndSettlementContract(t *testing.T) {
 	submission := native[start:end]
 	requireTokens(t, submission, "file results must write once then settle",
 		"let request = UUID().uuidString", `send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted], numbers: numbers)`,
-		"self.complete(request, foregroundID: identifier, numbers: self.host.supportsDraftNumbers ? numbers : [:])")
+		"self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, numbers: self.host.supportsDraftNumbers ? numbers : [:])")
 	if strings.Count(submission, `send("file-result"`) != 1 || strings.Contains(submission, "self?.fileResult(") || strings.Contains(submission, "self.fileResult(") {
 		t.Error("file-result writes must never retry")
 	}

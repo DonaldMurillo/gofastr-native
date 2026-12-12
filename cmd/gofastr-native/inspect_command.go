@@ -119,6 +119,7 @@ func inspectProfiles() []inspectProfile {
 	profiles := []inspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
 			string(nativeui.CapabilityAR):           {string(ar.Check)},
+			string(nativeui.CapabilityClipboard):    {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 			string(nativeui.CapabilityNetwork):      {network.Status},
 			string(nativeui.CapabilityDeviceInfo):   {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
 			string(nativeui.CapabilityPrint):        {nativeui.PrintPDFOperation},

@@ -151,34 +151,50 @@ when the renderer advertises it.
 
 ### Reading and copying clipboard images
 
-Win32 and Windows GPU advertise `read-image` and `write-image` for
-`clipboard/v1` when they can register the Windows PNG format. Check each
-operation with `contract.OperationSupport` from
+Win32, Windows GPU, and native UIKit advertise `read-image` and `write-image`
+for `clipboard/v1` (Windows when it can register the Windows PNG format; UIKit
+alongside `write`, with selective legacy `hello` downgrade of `read-image` and
+`write-image` for older Go runtimes). Plain-text `read` remains unadvertised on
+UIKit. Check each operation with `contract.OperationSupport` from
 `nativeui.RendererContract(ctx)`. The runtime refuses either image operation
-before admission if the renderer has not advertised it.
+before admission if the renderer has not advertised it, and refuses
+`read-image` from continuations or file drops.
 
 Use `sharing.Clipboard{Operation: sharing.ClipboardReadImage}` in a service
 request returned from a user-chosen action. A successful read delivers
 `outcome.Clipboard.Image` to the registered Go continuation. To copy an image,
 use `sharing.ClipboardWriteImage` and pass a
 `sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: pngBytes}`
-in the request's `Image` field. The completed write returns a status and
-message. Writing an image replaces the clipboard contents.
+in the request's `Image` field. The completed write returns a status without
+echoing image bytes. Writing an image replaces the clipboard contents. Raw
+image bytes are omitted from pre-admission action and `service-result` replies,
+traces, and retained action records.
 
-Both operations use the registered Windows format `PNG`, also used by
+On Windows, both operations use the registered Windows format `PNG`, also used
+by
 [Chromium's Windows clipboard](https://chromium.googlesource.com/chromium/src/+/23dba352a47777b57933ffedae93b481f7d5d76e/ui/base/clipboard/clipboard_format_type_win.cc).
+On native iOS UIKit, both operations are strictly PNG-only (`public.png`):
+reads inspect only `UTType.png.identifier` (`public.png`) without converting
+JPEG, TIFF, HEIC, or other pasteboard formats, returning `unsupported` with
+zero decoding when `public.png` is absent, and `denied` if `UIPasteboard`
+withholds data for a present `public.png` item; writes validate strict base64
+and PNG bounds before replacing `UIPasteboard` with a single `public.png` item.
 The encoded PNG can be at most 1 MiB, and each side can be at most 2048 pixels.
-The host decodes the PNG to verify its content before transfer. A read copies
-at most 1 MiB from native memory and excludes bytes after the PNG end so
-Windows allocation padding stays local. A clipboard with only bitmap, DIB,
-file or text formats returns `unsupported`.
+Both hosts validate PNG structure and IHDR dimensions before decoding to verify
+the content before transfer and excludes trailing bytes after `IEND`. On
+UIKit, the OS can materialize the full PNG representation as `Data`. The
+1 MiB limit applies before PNG decoding and transfer to Go. On Windows, a clipboard
+with only bitmap, DIB, file or text formats returns `unsupported`.
 
-The action runs on the originating window's thread while its window or
-Win32 sheet is in the foreground. A background window returns `denied`, and
-a missing owner returns `unsupported`. Clipboard contention, unreadable
-memory and invalid or oversized PNGs return `failed`. Recovery uses the
-observed outcome and current draft without reopening the clipboard. Keep
-image bytes out of status messages, diagnostic logs and automatic saves.
+On Windows, the action runs on the originating window's thread while its window
+or Win32 sheet is in the foreground; a background window returns `denied`, and
+a missing owner returns `unsupported`. On UIKit, both image operations require
+an admitted action on an active foreground scene; background, inactive, or
+unadmitted requests return `cancelled` without touching `UIPasteboard`.
+Clipboard contention, unreadable memory and invalid or oversized PNGs return
+`failed`. Recovery uses the observed outcome and current draft without
+reopening the clipboard. Keep image bytes out of status messages, diagnostic
+logs and automatic saves.
 
 ### Sharing files on Windows
 

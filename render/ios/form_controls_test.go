@@ -243,7 +243,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 		"GofastrNative.swift": {
 			`"number-field/v1": "available"`, `"secure-text-field/v1": "available"`, `"slider/v1": "available"`, `"progress/v1": "available"`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
-			`next.downgrade(commandError: error.localizedDescription)`, `next.downgradeForErrorMessage(message)`,
+			`negotiation.retry(transportError: error.localizedDescription)`, `negotiation.retry(protocolError: reply.error?.message)`,
 			`reply.acceptedCapabilities(negotiation)`, `routeCapabilities = capabilities`,
 			`guard capabilities != nil || duringStartup`,
 			`MobileResponse.routeScreen(from: encoded, capabilities: capabilities)`,
@@ -258,7 +258,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 			`let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)`,
 			`send("action", extra: ["requestId": request, "action": action, "values": submissionValues], numbers: numbers)`,
 			`if reply.acceptsSecureSubmission`,
-			`self.complete(request, secureSnapshot: secureSnapshot, numbers: settlementNumbers)`,
+			`self.complete(request, clipboardGeneration: clipboardGeneration, secureSnapshot: secureSnapshot, numbers: settlementNumbers)`,
 			`if let secureSnapshot, reply.acceptsSecureSubmission`,
 			`MobileNumberTextField(field`, `MobileSecureTextControl(field)`, `MobileSliderControl(field)`, `MobileProgressView()`,
 			`slider.configure(field, enabled: field.disabled != true && !modalOrBusy)`,
