@@ -227,7 +227,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + formControlChecks + tableChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + gridRichTextChecks + formControlChecks + tableChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -243,6 +243,12 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+try checkGridAndRichText(fixturesPath: CommandLine.arguments[2], in: filesTemp)
+let collectionFixtures = try JSONDecoder().decode(GalleryGridRichTextFixtures.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))).collection
+checkOrdinarySheetSelection(collectionFixtures, in: filesTemp)
+try checkGridQuery(collectionFixtures, in: filesTemp)
+try checkRejectedGridActions(collectionFixtures)
+try checkEmptyGrid(collectionFixtures)
 let formFixturesPath = ProcessInfo.processInfo.environment["GOFASTR_FORM_FIXTURES"]!
 try checkGalleryDecodingAndControls(fixturesPath: formFixturesPath)
 try checkFormControlsRendererWiring(in: filesTemp, fixturesPath: formFixturesPath)

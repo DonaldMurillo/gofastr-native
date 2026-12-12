@@ -31,6 +31,16 @@ This repository holds two Go modules, tagged separately:
   clears submitted text when an action accepts it and clears any remaining
   secure input when the form is removed.
   See [AppKit controls](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit (`render/macos`) advertises `grid/v1` and `rich-text/v1`. Opt-in
+  collection grids (`List.Grid`) render up to 128 equal-width tiles in
+  row-major order with responsive column clamping, single/multi selection
+  synced to screen actions, keyboard navigation, and stable-ID selection and
+  focus across same-query refreshes, reflows, and Back navigation. Read-only
+  rich text (`Screen.RichText`) renders literal UTF-8 spans with bold system
+  font runs in a selectable `NSTextView` with automatic link detection disabled
+  and clamped selection preserved across in-place refreshes. See
+  [desktop renderers](docs/design/desktop-renderers.md#macos-appkit) and
+  [component contracts](docs/design/component-contracts.md#read-only-rich-text).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
