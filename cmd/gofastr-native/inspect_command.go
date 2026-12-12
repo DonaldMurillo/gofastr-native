@@ -231,7 +231,7 @@ func inspectProfiles() []inspectProfile {
 		if name == "linux-gpu-portal" {
 			setSupport(caps, "available", "files")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
+				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 			}
 		}
 		profiles = append(profiles, profile)

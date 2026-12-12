@@ -19,6 +19,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -182,7 +183,7 @@ func TestPortalAvailable(t *testing.T) {
 		ctx       context.Context
 		probe     *fakePortalProbe
 		connectEr error
-		want      bool
+		want      uint32
 		wantVer   int
 		wantAct   int
 	}{
@@ -190,28 +191,26 @@ func TestPortalAvailable(t *testing.T) {
 			name:    "owned with FileChooser version 3",
 			ctx:     context.Background(),
 			probe:   &fakePortalProbe{owned: true, version: 3},
-			want:    true,
+			want:    3,
 			wantVer: 1,
 		},
 		{
 			name:    "owned but missing FileChooser interface",
 			ctx:     context.Background(),
 			probe:   &fakePortalProbe{owned: true, versionErr: errors.New("unknown interface")},
-			want:    false,
 			wantVer: 1,
 		},
 		{
 			name:    "owned with version zero",
 			ctx:     context.Background(),
 			probe:   &fakePortalProbe{owned: true, version: 0},
-			want:    false,
 			wantVer: 1,
 		},
 		{
 			name:    "activatable with FileChooser version 1",
 			ctx:     context.Background(),
 			probe:   &fakePortalProbe{activatable: []string{"org.example.Other", portalBusName}, version: 1},
-			want:    true,
+			want:    1,
 			wantVer: 1,
 			wantAct: 1,
 		},
@@ -219,7 +218,6 @@ func TestPortalAvailable(t *testing.T) {
 			name:    "activatable frontend without FileChooser",
 			ctx:     context.Background(),
 			probe:   &fakePortalProbe{activatable: []string{portalBusName}, versionErr: errors.New("unknown interface")},
-			want:    false,
 			wantVer: 1,
 			wantAct: 1,
 		},
@@ -227,44 +225,39 @@ func TestPortalAvailable(t *testing.T) {
 			name:    "not owned and not activatable",
 			ctx:     context.Background(),
 			probe:   &fakePortalProbe{owned: false, activatable: []string{"org.example.Other"}},
-			want:    false,
 			wantAct: 1,
 		},
 		{
 			name:      "session bus unavailable",
 			ctx:       context.Background(),
 			connectEr: errors.New("no DBUS_SESSION_BUS_ADDRESS"),
-			want:      false,
 		},
 		{
 			name:  "NameHasOwner error",
 			ctx:   context.Background(),
 			probe: &fakePortalProbe{ownedErr: errors.New("bus closed")},
-			want:  false,
 		},
 		{
 			name:    "ListActivatableNames error",
 			ctx:     context.Background(),
 			probe:   &fakePortalProbe{activatableErr: errors.New("bus closed")},
-			want:    false,
 			wantAct: 1,
 		},
 		{
 			name:  "canceled context skips bus",
 			ctx:   canceledCtx,
 			probe: &fakePortalProbe{owned: true, version: 3},
-			want:  false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := portalAvailable(tc.ctx, func(context.Context) (portalProbeClient, error) {
+			got := portalFileChooserVersion(tc.ctx, func(context.Context) (portalProbeClient, error) {
 				if tc.connectEr != nil {
 					return nil, tc.connectEr
 				}
 				return tc.probe, nil
 			})
 			if got != tc.want {
-				t.Fatalf("portalAvailable = %t, want %t", got, tc.want)
+				t.Fatalf("portalFileChooserVersion = %d, want %d", got, tc.want)
 			}
 			if tc.probe != nil && tc.ctx.Err() == nil && tc.connectEr == nil {
 				if !tc.probe.closed {
@@ -278,12 +271,52 @@ func TestPortalAvailable(t *testing.T) {
 		})
 	}
 
-	empty := buildPortalFileDialogs(context.Background(), false, func(context.Context) (portalRequestClient, error) {
+	empty := buildPortalFileDialogs(context.Background(), 0, func(context.Context) (portalRequestClient, error) {
 		t.Fatal("unavailable portal should not connect")
 		return nil, nil
 	})
 	if empty.choose != nil || empty.chooseStream != nil || empty.chooseMultiple != nil {
 		t.Fatalf("unavailable portal produced non-empty dialogs: %+v", empty)
+	}
+}
+
+func TestPortalFileChooserVersionHello(t *testing.T) {
+	for _, version := range []uint32{0, 1, 2, 3, 4} {
+		probe := &fakePortalProbe{owned: true, version: version}
+		got := portalFileChooserVersion(t.Context(), func(context.Context) (portalProbeClient, error) { return probe, nil })
+		dialogs := buildPortalFileDialogs(t.Context(), got, func(context.Context) (portalRequestClient, error) {
+			t.Error("version discovery opened a dialog")
+			return nil, errors.New("unexpected dialog")
+		})
+		if dialogs.close != nil {
+			t.Cleanup(dialogs.close)
+		}
+		f := framefixture.New(t)
+		var hello *nativeui.Hello
+		app := nativeframe.App{Name: "Fixture", ID: "dev.example.fixture", Start: f.Start, Stop: f.Stop, Root: f.Root, Command: func(payload string) (string, error) {
+			var cmd nativeui.Command
+			if err := json.Unmarshal([]byte(payload), &cmd); err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Kind == "hello" {
+				hello = cmd.Hello
+			}
+			return f.Command(payload)
+		}}
+		w := newScreensWithFileDialogs(app, t.TempDir(), func(work func() func()) { work()() }, nil, dialogs, nil)
+		w.view()
+		if hello == nil {
+			t.Fatal("missing hello")
+		}
+		ops := hello.Operations[nativeui.CapabilityFiles]
+		if slices.Contains(ops, nativeui.FileFolderImportOperation) != (version >= 3) ||
+			slices.Contains(ops, nativeui.FileMultiImportOperation) != (version >= 1) ||
+			slices.Contains(ops, nativeui.FileStreamOperation) != (version >= 1) {
+			t.Errorf("FileChooser v%d operations = %v", version, ops)
+		}
+		if err := w.controller.Shutdown(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -393,6 +426,11 @@ func TestDecodePortalFileURI(t *testing.T) {
 		"file:relative.txt",
 		"/tmp/plain-path.txt",
 		"file://server/share/file.txt",
+		"file://localho\u017ft/tmp/file.txt",
+		"file://localho%C5%BFt/tmp/file.txt",
+		"file:///tmp/../etc",
+		"file:///tmp/%2e%2e/etc",
+		"file:///tmp/./etc",
 		"file:////host.example.com/share/report.txt",
 		"file://localhost//host.example.com/share/report.txt",
 		"file://127.0.0.1/tmp/file.txt",
@@ -420,6 +458,8 @@ func TestDecodePortalFileURI(t *testing.T) {
 	for _, raw := range invalid {
 		if got, err := decodePortalFileURI(raw); err == nil {
 			t.Errorf("decodePortalFileURI(%q) unexpectedly accepted as %q", raw, got)
+		} else if strings.Contains(err.Error(), "file://") || strings.Contains(err.Error(), "/tmp/") {
+			t.Errorf("decoder exposed a URI or path in %q", err)
 		}
 	}
 }
@@ -590,6 +630,62 @@ func TestPortalOpenSaveMultiAndResponses(t *testing.T) {
 	})
 }
 
+func TestPortalFolderDialog(t *testing.T) {
+	pick := &files.FolderPick{Title: "Choose a folder", Extensions: []string{".txt"}, MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
+	for _, tc := range []struct {
+		name    string
+		version uint32
+		uris    []string
+		want    nativeui.EffectStatus
+	}{
+		{"old portal", 2, nil, nativeui.EffectUnsupported},
+		{"dismissed", 3, nil, nativeui.EffectCancelled},
+		{"transfer cancelled", 3, nil, nativeui.EffectCancelled},
+		{"two roots", 3, []string{"file:///one", "file:///two"}, nativeui.EffectFailed},
+		{"remote", 3, []string{"file://remote/private"}, nativeui.EffectFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := t.Name()
+			transfer := filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+			defer filebridge.Release(id)
+			fake := newFakePortalRequest(":1.53")
+			fake.onOpen = func(req *fakePortalRequest, expected string) {
+				if tc.name == "transfer cancelled" {
+					filebridge.Cancel(id)
+					return
+				}
+				code := portalResponseSuccess
+				if tc.uris == nil {
+					code = portalResponseCancelled
+				}
+				req.responses <- portalResponse{Path: expected, Code: code, URIs: tc.uris, HasURIs: tc.uris != nil}
+			}
+			dialogs := buildPortalFileDialogs(t.Context(), tc.version, func(context.Context) (portalRequestClient, error) { return fake, nil })
+			defer dialogs.close()
+			w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), func(func() func()) { t.Fatal("unexpected copy") }, nil, dialogs, nil)
+			var result nativeui.FileResult
+			w.StreamFile(id, nativeui.FileRequest{FolderPick: pick}, func(r nativeui.FileResult) { result = r })
+			w.fileWorkers.Wait()
+			w.drain()
+			if result.Status != tc.want || filebridge.Check(id) == nil || transfer.BorrowMultiImport() != nil {
+				t.Fatalf("result = %+v, want %s with no transfer", result, tc.want)
+			}
+			if tc.version < 3 {
+				if len(fake.events) != 0 {
+					t.Fatalf("old portal events = %v", fake.events)
+				}
+				return
+			}
+			if opts := fake.openOpts; !opts.Directory || opts.Multiple || !opts.Modal || len(opts.Filters) != 0 || fake.openTitle != pick.Title {
+				t.Fatalf("folder picker = %q %+v", fake.openTitle, opts)
+			}
+			if tc.name == "transfer cancelled" && !slices.Equal(fake.closedRequests, []string{fake.expectedPath}) {
+				t.Fatalf("closed requests = %v", fake.closedRequests)
+			}
+		})
+	}
+}
+
 func TestPortalCancellationCallsRequestClose(t *testing.T) {
 	t.Run("window context cancel closes active request", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -672,7 +768,7 @@ func TestPortalCancellationCallsRequestClose(t *testing.T) {
 		}
 	})
 
-	t.Run("multi-import enforces at-most-one unsettled ticket and releases on close", func(t *testing.T) {
+	t.Run("folder supersedes multi-import and releases on close", func(t *testing.T) {
 		pick := &files.MultiPick{Title: "Open files", MaxFiles: 2, MaxBytes: 16, MaxTotalBytes: 32}
 		first, second := t.Name()+"-first", t.Name()+"-second"
 		for _, id := range []string{first, second} {
@@ -690,9 +786,10 @@ func TestPortalCancellationCallsRequestClose(t *testing.T) {
 		if filebridge.Check(first) != nil {
 			t.Fatal("first ticket should remain live until replaced or closed")
 		}
-		chooser.chooseMultiple(second, nativeui.FileRequest{MultiPick: pick})
+		folder := &files.FolderPick{Title: "Choose folder", MaxFiles: pick.MaxFiles, MaxBytes: pick.MaxBytes, MaxTotalBytes: pick.MaxTotalBytes}
+		chooser.chooseStream(second, nativeui.FileRequest{FolderPick: folder})
 		if filebridge.Check(first) == nil || filebridge.Check(second) != nil {
-			t.Fatal("second multi-pick should revoke first ticket and keep second live")
+			t.Fatal("folder pick should revoke first ticket and keep second live")
 		}
 		chooser.close()
 		if filebridge.Check(second) == nil {
@@ -727,6 +824,7 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 	// Map virtual POSIX portal paths to real temp files so this test runs on
 	// Windows, macOS, and Linux while exercising strict POSIX file:// decoding.
 	virtualFiles := map[string]string{
+		"/virtual/folder":         inputDir,
 		"/virtual/note.txt":       docPath,
 		"/virtual/exported.txt":   savePath,
 		"/virtual/stream.bin":     streamInPath,
@@ -742,7 +840,16 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		return "file://" + strings.Join(parts, "/")
 	}
 
+	if err := os.Mkdir(filepath.Join(inputDir, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"a.css": "first", "sub/b.c\u017fs": "second"} {
+		if err := os.WriteFile(filepath.Join(inputDir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var (
+		folderNames     []string
 		gotContract     nativeui.Contract
 		importedDoc     *files.Document
 		streamedBody    string
@@ -765,6 +872,7 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 					{ID: "stream-in", Label: "Stream In"},
 					{ID: "stream-out", Label: "Stream Out"},
 					{ID: "multi", Label: "Multi Import"},
+					{ID: "folder", Label: "Import folder"},
 				},
 			}, nil
 		},
@@ -800,6 +908,11 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 					},
 				}}, nil
 			},
+			"folder": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Files: &nativeui.FileRequest{ID: "folder", FolderPick: &files.FolderPick{
+					Title: "Choose folder", Extensions: []string{".css"}, Recursive: true, MaxFiles: 2, MaxBytes: 6, MaxTotalBytes: 11,
+				}}}, nil
+			},
 			"multi": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Files: &nativeui.FileRequest{
 					ID:        "multi",
@@ -825,6 +938,13 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 				}
 				streamedBody = string(data)
 				return nativeui.Result{Announcement: "Streamed"}, nil
+			},
+			"folder": func(_ context.Context, _ nativeui.Request, res nativeui.FileResult) (nativeui.Result, error) {
+				for _, h := range res.Handles {
+					folderNames = append(folderNames, h.Info().Name)
+					h.Close()
+				}
+				return nativeui.Result{Announcement: "Imported folder"}, nil
 			},
 			"multi": func(_ context.Context, _ nativeui.Request, res nativeui.FileResult) (nativeui.Result, error) {
 				for _, handle := range res.Handles {
@@ -891,7 +1011,7 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 	inline := func(work func() func()) { work()() }
 	noTimer := func(time.Duration, func()) func() bool { return func() bool { return true } }
 	h := &screensHarness{t: t}
-	h.w = newScreensWithFileDialogs(binding, dataDir, inline, noTimer, chooser.dialogs(), nil)
+	h.w = newScreensWithFileDialogs(binding, dataDir, inline, noTimer, chooser.dialogs(3), nil)
 	t.Cleanup(func() {
 		chooser.close()
 		_ = h.w.controller.Shutdown()
@@ -903,8 +1023,8 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		gotContract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileMultiImportOperation) != nativeui.SupportAvailable {
 		t.Fatalf("portal capabilities missing: %+v", gotContract)
 	}
-	if gotContract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation) == nativeui.SupportAvailable {
-		t.Fatal("portal advertised Windows folder import")
+	if gotContract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation) != nativeui.SupportAvailable {
+		t.Fatal("FileChooser v3 did not advertise folder import")
 	}
 
 	runAction := func(actionID string, uris ...string) {
@@ -945,9 +1065,13 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 		t.Fatalf("multi-import got names=%v bodies=%v", multiNames, multiBodies)
 	}
 
+	runAction("folder", "file://LOCALHOST/virtual/folder")
+	if !slices.Equal(folderNames, []string{"a.css", "sub/b.c\u017fs"}) {
+		t.Fatalf("folder handles = %v", folderNames)
+	}
 	// Host filesystem paths must never cross into the Go runtime protocol.
 	for _, payload := range commandPayloads {
-		if strings.Contains(payload, inputDir) || strings.Contains(payload, "/virtual/") || strings.Contains(payload, "file://") {
+		if strings.Contains(payload, inputDir) || strings.Contains(payload, "/virtual/") || strings.Contains(payload, "file://") || strings.Contains(payload, "a.css") {
 			t.Fatalf("host path leaked into command protocol: %s", payload)
 		}
 	}
@@ -956,6 +1080,29 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
 		t.Fatalf("scratch files left behind: %v, %v", entries, err)
+	}
+
+	// Supersede the revision after copying, before the worker posts its result.
+	nextURIs = []string{"file:///virtual/folder"}
+	h.w.controller.Action(0, "folder")
+	h.w.fileWorkers.Wait()
+	var complete func()
+	h.w.run = func(work func() func()) { complete = work() }
+	h.w.drain()
+	if complete == nil {
+		t.Fatal("folder copy did not start")
+	}
+	h.w.controller.Edit(0, "body", "new draft")
+	complete()
+	h.w.drain()
+	if len(folderNames) != 2 || filebridge.Check(h.w.fileTransfer) == nil {
+		t.Fatal("stale folder selection settled")
+	}
+	if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
+		t.Fatalf("stale snapshots = %v, %v", entries, err)
+	}
+	if state, _ := h.w.controller.State(0); state.Values["body"] != "new draft" {
+		t.Fatal("stale folder replaced newer edits")
 	}
 
 	// Teardown via runWindow while an async portal dialog is blocked must
@@ -970,7 +1117,7 @@ func TestPortalScreensEndToEndAndTeardown(t *testing.T) {
 	})
 	blockChooser.newToken = func() (string, error) { return "tok_teardown", nil }
 
-	teardownScreen := newScreensWithFileDialogs(binding, t.TempDir(), nil, noTimer, blockChooser.dialogs(), nil)
+	teardownScreen := newScreensWithFileDialogs(binding, t.TempDir(), nil, noTimer, blockChooser.dialogs(1), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
 	go func() {

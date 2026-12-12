@@ -20,7 +20,7 @@ func TestInspectLinuxPortalProfile(t *testing.T) {
 	}
 	profile := profiles[index]
 	if profile.Renderer != "gpu" || profile.Caps["files/v1"] != "available" ||
-		!slices.Equal(profile.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation}) {
+		!slices.Equal(profile.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
 		t.Fatalf("Linux portal profile = %+v", profile)
 	}
 }

@@ -2208,7 +2208,7 @@ a source file. Private-desktop Win32 tests cover folder import, sheet
 focus/draft preservation, mid-copy cancellation, and owner destruction.
 Interactive Windows folder picker UI dialogs and screen-reader checks were
 **NOT RUN**. See
-[import a folder on Windows](../files-services.md#import-a-folder-on-windows).
+[import a folder](../files-services.md#import-a-folder).
 
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
@@ -4159,7 +4159,8 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   NOT RUN.
   The macOS GPU host reports file requests as unavailable. The Linux GPU host
   uses XDG Desktop Portal (`org.freedesktop.portal.FileChooser`) when available
-  on the session bus (see [Linux GPU window](#linux-gpu-window)).
+  on the session bus. Version 3 or later adds `folder-import`
+  (see [Linux GPU window](#linux-gpu-window)).
 - The Windows GPU host advertises `files/v1` operation `drop`.
   `Screen.FileDropAction` names a declared non-commit action that returns
   `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
@@ -4604,13 +4605,14 @@ Portal interactive file chooser runs under Wayland or X11.
 
 ### File chooser over XDG Desktop Portal
 
-The Linux GPU host implements `files/v1` (bounded Open and Save, single-file
-`stream`, and `multi-import`) over `org.freedesktop.portal.FileChooser` in pure
+The Linux GPU host implements `files/v1` (bounded Open and Save, `stream`,
+`multi-import` and `folder-import`) over `org.freedesktop.portal.FileChooser` in pure
 Go using `github.com/godbus/dbus/v5` with `CGO_ENABLED=0`. Startup discovery
 has a two-second budget and uses an existing local Unix session bus. A running
 or activatable portal frontend must return a `FileChooser` version of at
 least 1 before the renderer advertises `files/v1`. The version lookup does not
-open a dialog. The `linux-gpu-portal` inspect profile models a positive probe.
+open a dialog. Version 3 or later adds `folder-import` to the advertised
+operations. The `linux-gpu-portal` inspect profile models this version.
 Each dialog runs off the UI thread, subscribes to
 `org.freedesktop.portal.Request.Response` before calling `OpenFile` or
 `SaveFile`, sanitizes `SaveFile` `current_name`, maps extension and MIME
@@ -4624,11 +4626,24 @@ operation map still receives the bounded file capability. Linux imports
 open the selected path in nonblocking mode and check that the opened file
 is regular before reading. A FIFO without a writer cannot stall teardown.
 
+For [folder import](../files-services.md#import-a-folder), `OpenFile`
+requests a single directory. The host rejects nonlocal authorities and
+opens each path component relative to its parent without following links.
+The scan accepts at most 8,192 entries and four subdirectory levels. It
+checks file identity and size again at copy time. Each chunk counts toward
+the per-file and batch budgets. Only a complete batch reaches the
+continuation, sorted by relative POSIX name. A changed screen revision,
+cancellation or failed copy revokes the batch.
+
 Portable unit tests (`files_portal_test.go`) check prompt-free availability
 discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
 response handling, mismatched portal request paths, strict `file://` URI
 decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
-bounded, streamed, and multi-file transfers through `screens` and `hostfiles`.
+bounded, streamed, multi-file and folder imports. Tests cover FileChooser
+versions 0 through 4, Unicode extension matching and stale revisions.
+Linux tests check D-Bus directory option encoding, link and special file
+rejection, overflow, mid-copy growth and cancellation. They check for open
+snapshot descriptors after rollback.
 Linux socket tests stall D-Bus authentication and `Hello` to check startup
 and window shutdown. They also verify `Request.Close` on an established
 connection after cancellation. A Linux window shutdown test selects a FIFO
