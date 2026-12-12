@@ -2147,8 +2147,9 @@ interactive pop is enabled when idle, and actions, including Save, block
 navigation without rewriting unchanged Back visibility or titles. Compact
 and standard layouts on the iOS 26.5 simulator also cover retained sort
 buttons, selection after a Dynamic Type change during Save, reorder actions
-on reused cells, stale read cancellation, dirty draft confirmation and
-checkpoint recovery.
+and native drag handles on reused cells after fast and delayed refreshes,
+blocked moves during reads and saves, stale read cancellation, dirty draft
+confirmation and checkpoint recovery.
 iOS 27 runtime checks, manual edge swipes, physical iOS device checks,
 VoiceOver, and Dynamic Type visual checks are **NOT RUN** for these changes.
 
