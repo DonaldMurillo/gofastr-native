@@ -117,9 +117,14 @@ struct MobileFailure: Decodable, LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct MobileContract: Decodable {
+    let capabilities: [String: String]
+}
+
 struct MobileReply: Decodable {
     let version: Int
     let connection: String?
+    let contract: MobileContract?
     let instance: String?
     let revision: Int?
     let screen: MobileScreen?
@@ -135,11 +140,14 @@ struct MobileReply: Decodable {
     let appEvents: Bool?
 }
 extension MobileResponse {
-    static func routeScreen(from encoded: String, available: Set<String>) -> MobileScreen? {
+    static func routeScreen(from encoded: String, capabilities: [String: String]) -> MobileScreen? {
         guard let response = try? JSONDecoder().decode(Self.self, from: Data(encoded.utf8)),
               response.version == 1, let screen = response.screen, response.navigation == nil,
               response.presentation == nil, response.files == nil, response.service == nil, response.share == nil,
-              (screen.requires ?? []).allSatisfy({ available.contains($0.capability) }) else { return nil }
+              (screen.requires ?? []).allSatisfy({
+                  let support = capabilities[$0.capability]
+                  return support == "available" || (support == "fallback" && $0.allowFallback == true)
+              }) else { return nil }
         return screen
     }
 
@@ -175,7 +183,7 @@ final class MobileHost {
         return workers
     }()
     private var connection = ""
-    private var acceptedCapabilities: Set<String>?
+    private var acceptedCapabilities: [String: String]?
     private var appEvents = false
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
@@ -264,11 +272,12 @@ final class MobileHost {
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
     }
 
-    var routeCapabilities: Set<String> {
+    var routeCapabilities: [String: String] {
         if let acceptedCapabilities { return acceptedCapabilities }
         // Cold links can queue before hello. Only admit requirements that survive negotiation.
-        return Set(advertisedCapabilities.filter { $0.value == "available" }.keys)
-            .subtracting(MobileHelloNegotiation.legacyCapabilities)
+        return advertisedCapabilities.filter {
+            $0.value == "available" && !MobileHelloNegotiation.legacyCapabilities.contains($0.key)
+        }
     }
 
     func connect(completion: @escaping (Result<MobileReply, Error>) -> Void) {
@@ -309,7 +318,7 @@ final class MobileHost {
             if case .success(let reply) = result, reply.error == nil, let acceptedConnection = reply.connection, !acceptedConnection.isEmpty {
                 connection = acceptedConnection
                 appEvents = reply.appEvents == true
-                acceptedCapabilities = Set(negotiation.capabilities.filter { $0.value == "available" }.keys)
+                acceptedCapabilities = reply.contract?.capabilities ?? negotiation.capabilities
             }
             completion(result)
         }
@@ -473,10 +482,10 @@ public final class GofastrNativeRenderer {
                       !screen.navigationBlocked, screen.presentedViewController == nil else { return false }
             } else { return false }
         }
-        let available = host.routeCapabilities
+        let capabilities = host.routeCapabilities
         let target = host.queue.sync { () -> MobileScreen? in
             guard let encoded = try? self.host.backend.render(route, "{}") else { return nil }
-            return MobileResponse.routeScreen(from: encoded, available: available)
+            return MobileResponse.routeScreen(from: encoded, capabilities: capabilities)
         }
         guard let target else { return false }
         if starting { queuedRoutes.append((route, target.form?.draft?.key)) }
@@ -1814,9 +1823,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let origin = instance
         let route = screen.route
         pdfPreview?.suspend()
+        func isCurrent(_ controller: NativeScreenController) -> Bool {
+            controller.mediaRefreshGeneration.accepts(ticket) && controller.instance == origin &&
+                controller.screen.route == route
+        }
         let receive: (MobileScreen?) -> Void = { [weak self] model in
-            guard let self, self.mediaRefreshGeneration.accepts(ticket), self.instance == origin,
-                  self.screen.route == route else { return }
+            guard let self, isCurrent(self) else { return }
             guard let model, model.route == route else {
                 self.pdfPreview?.update(nil)
                 self.pdfPreview?.resume()
@@ -1834,13 +1846,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.pdfPreview?.resume()
             self.sizeListHeader()
         }
+        let renderLegacy = { [weak self] in
+            guard let self, isCurrent(self) else { return }
+            self.host.render(route, values: self.values) { receive((try? $0.get())?.screen) }
+        }
         if let origin {
             host.command(["kind": "render-media", "instance": origin]) { result in
-                guard case .success(let reply) = result, reply.error == nil else { receive(nil); return }
-                receive(reply.screen)
+                switch result {
+                case .success(let reply) where reply.error == nil:
+                    receive(reply.screen)
+                case .success(let reply) where reply.error?.code == "invalid_request" &&
+                        reply.error?.message == "Unknown mobile command.":
+                    renderLegacy()
+                default:
+                    receive(nil)
+                }
             }
         } else {
-            host.render(route, values: values) { receive((try? $0.get())?.screen) }
+            renderLegacy()
         }
     }
 

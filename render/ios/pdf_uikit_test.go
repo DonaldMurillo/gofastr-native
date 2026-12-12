@@ -1,11 +1,16 @@
 package ios
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 // TestPDFPreviewUIKitMounted exercises the renderer in an explicitly selected simulator.
@@ -25,6 +30,7 @@ func TestPDFPreviewUIKitMounted(t *testing.T) {
 		}
 	}
 	swiftDirectorySources(t, sources, Sources)
+	writePDFUIKitRouteFixture(t, sources)
 	for _, path := range []string{"testdata/PDFUIKitTests.swift", "../../extension/media/GofastrMedia.swift"} {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -54,6 +60,53 @@ func TestPDFPreviewUIKitMounted(t *testing.T) {
 		if strings.HasPrefix(line, "Test Case ") && strings.Contains(line, " passed ") {
 			t.Log(line)
 		}
+	}
+}
+
+func writePDFUIKitRouteFixture(t *testing.T, directory string) {
+	t.Helper()
+	const route = "/requires-drafts"
+	app, err := nativeui.New(route, nativeui.Route{Path: route, Screen: func(_ context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+		return nativeui.Screen{Title: "Drafts", Text: "Draft recovery.", Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityDrafts}}}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := runtime.Handle(t.Context(), nativeui.Command{Version: 1, Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityDrafts:     nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityHaptics:    nativeui.SupportFallback,
+		},
+	}})
+	if hello.Error != nil || hello.Contract == nil || hello.Contract.Capabilities[nativeui.CapabilityDrafts] != nativeui.SupportUnavailable {
+		t.Fatalf("hello without a draft store: %+v", hello)
+	}
+	opened := runtime.Handle(t.Context(), nativeui.Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: route})
+	if opened.Error == nil || opened.Error.Code != "unsupported" {
+		t.Fatalf("open route requiring drafts without a draft store: %+v", opened)
+	}
+	reply, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := app.RenderJSON(t.Context(), route, "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := fmt.Sprintf(`enum PDFUIKitRouteFixture {
+    static let hello = #"%s"#
+    static let draftRoute = #"%s"#
+}
+`, reply, rendered)
+	if err := os.WriteFile(filepath.Join(directory, "PDFUIKitRouteFixture.swift"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

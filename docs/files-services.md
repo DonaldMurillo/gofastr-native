@@ -243,9 +243,11 @@ the `pdf` operation (`nativeui.PrintPDFOperation`) when
 `UIPrintInteractionController.isPrintingAvailable` is true (or `unavailable`
 otherwise). During `hello`, UIKit strips `pdf-preview/v1`, `print/v1`,
 `lifecycle/v1`, or `operations` if connected to an older Go runtime that does
-not recognize them. Local link preflight uses the capabilities accepted by
-that connection. Before negotiation completes, cold links can require only
-capabilities that survive the fallback.
+not recognize them. Local link preflight reads capability support from the
+returned contract and allows a fallback only when the route opts in. If a
+legacy reply omits the contract, preflight uses the successful request.
+Before negotiation completes, cold links can require only capabilities that
+survive the downgrade.
 
 Direct `Screen.FilePreview` attachments and `gofastr.media/v1` attachments
 such as those in Notes show a **Preview PDF** button. Opening the preview
@@ -260,9 +262,11 @@ the `Page N of M` status.
 
 Closing, switching, or suspending the preview clears its bitmap and cancels
 delivery of pending results. A draw already running releases the worker when
-it returns. A retained direct attachment refreshes its snapshot before
-resuming. It keeps its page for the same document, starts at page one for
-changed bytes, and closes if the attachment disappears.
+it returns. A retained screen refreshes its media on the current instance
+before resuming. An explicit unknown-command reply from an older runtime
+uses the legacy route render. A direct preview keeps its page for the same
+document, starts at page one for changed bytes, and closes if the attachment
+disappears.
 
 For `PrintRequest` (`print/v1`, operation `pdf`), UIKit accepts an explicit
 non-committing foreground screen action while the owning view controller is

@@ -106,7 +106,7 @@ func TestPDFPreviewAndPrintSourceWiring(t *testing.T) {
 			`self.updateFilePreview(model.filePreview)`,
 			`self.pdfPreview?.resume()`,
 			`host.command(["kind": "render-media", "instance": origin])`,
-			`let available = host.routeCapabilities`,
+			`let capabilities = host.routeCapabilities`,
 			`host.foreground.cancelPrint(for: self)`,
 		},
 		"GofastrServiceRunner.swift": {
