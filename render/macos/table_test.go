@@ -394,7 +394,7 @@ func checkTableViewBehavior(in dir: URL) throws {
             selection: MacListSelection(key: "picked", selected: ["r5"], maximum: 1)
         )
         return MacScreen(route: route, title: "Tall", prompt: nil, text: nil, richText: nil, actions: nil, appMenu: nil, list: nil, table: table,
-                         form: nil, tabs: nil, activeTab: nil, values: nil, notificationAreaMenu: nil, filePreview: nil, images: nil,
+                         form: nil, tabs: nil, activeTab: nil, values: nil, notificationAreaMenu: nil, fileDropAction: nil, filePreview: nil, images: nil,
                          attachments: nil, components: nil)
     }
 
@@ -463,7 +463,7 @@ func checkTableViewBehavior(in dir: URL) throws {
     let wideRow = MacTableRow(id: "w1", cells: (1...8).map { "Wide cell value number \($0)" })
     let wideScreen = MacScreen(route: "/wide", title: "Wide", prompt: nil, text: nil, richText: nil, actions: nil, appMenu: nil, list: nil,
                                table: MacTable(columns: wideCols, rows: [wideRow]), form: nil, tabs: nil,
-                               activeTab: nil, values: nil, notificationAreaMenu: nil, filePreview: nil, images: nil, attachments: nil, components: nil)
+                               activeTab: nil, values: nil, notificationAreaMenu: nil, fileDropAction: nil, filePreview: nil, images: nil, attachments: nil, components: nil)
     pane.show(MacSession(instance: "w1", screen: wideScreen, editor: nil))
     pane.view.layoutSubtreeIfNeeded()
     expect(tv.frame.width > ctrl.scrollView.contentView.bounds.width,

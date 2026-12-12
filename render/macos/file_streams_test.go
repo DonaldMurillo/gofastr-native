@@ -418,7 +418,7 @@ func checkFileStreams(in dir: URL, helloFile: URL) throws {
             let hello = input["hello"] as? [String: Any]
             let operations = hello?["operations"] as? [String: [String]]
             try Data(raw.utf8).write(to: helloFile)
-            expect(operations?["files/v1"] == ["stream"], "hello from the legacy stream-only initializer advertises stream alone")
+            expect(operations?["files/v1"] == ["stream", "drop"], "the binary bridge enables stream and drop negotiation")
             return reply(#""connection":"stream-fixture""#)
         case "open":
             if input["route"] as? String == "/sheet" { return reply(#""instance":"owner","screen":"# + sheet) }
@@ -723,7 +723,7 @@ func checkMultiFileImports(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as? [String: Any]
             let operations = hello?["operations"] as? [String: [String]]
-            expect(operations?["files/v1"] == ["stream", "multi-import"], "hello advertises multi-import alongside stream")
+            expect(operations?["files/v1"] == ["stream", "drop", "multi-import"], "hello advertises multi-import alongside stream")
             return reply(#""connection":"multi-fixture""#)
         case "open":
             if input["route"] as? String == "/edit" {

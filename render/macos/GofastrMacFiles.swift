@@ -136,8 +136,8 @@ enum MacFileAccess {
 
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let metadata = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard metadata.isRegularFile == true, metadata.isSymbolicLink != true else { throw Failure.unsupported }
+        let metadata = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey])
+        guard metadata.isRegularFile == true, metadata.isSymbolicLink != true, metadata.isAliasFile != true else { throw Failure.unsupported }
         var coordinationError: NSError?
         var result: Result<T, Error>?
         coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { source in
@@ -212,13 +212,19 @@ final class MacFilePanel {
     typealias Selection = (NSApplication.ModalResponse, URL?) -> Void
     typealias MultiSelection = (NSApplication.ModalResponse, [URL]) -> Void
     typealias Present = (NSSavePanel, NSWindow, @escaping Selection) -> Void
+    typealias ValidateDrop = (URL, [String], Int64) throws -> URL
+    private let validateDrop: ValidateDrop
     typealias PresentMultiple = (NSSavePanel, NSWindow, @escaping MultiSelection) -> Void
     private let present: PresentMultiple
     private let worker = DispatchQueue(label: "dev.gofastr.macos.files", qos: .userInitiated)
     private var streamTask: MacFileStreamTask?
     private var settling: MacFileSettlement?
 
-    init(presentMultiple: @escaping PresentMultiple = { panel, owner, done in
+    private var panelActive = false
+    var isBusy: Bool { streamTask != nil || settling != nil || panelActive }
+
+    init(validateDrop: @escaping ValidateDrop = MacFileDrop.validatedURL,
+         presentMultiple: @escaping PresentMultiple = { panel, owner, done in
         panel.beginSheetModal(for: owner) { response in
             if let picker = panel as? NSOpenPanel, picker.allowsMultipleSelection {
                 done(response, picker.urls)
@@ -228,6 +234,7 @@ final class MacFilePanel {
         }
     }) {
         self.present = presentMultiple
+        self.validateDrop = validateDrop
     }
 
     convenience init(present: @escaping Present) {
@@ -249,9 +256,36 @@ final class MacFilePanel {
         settling = nil
     }
 
+    func cancelAll() {
+        streamTask?.cancelForStop()
+        settling?.end()
+        settling = nil
+    }
+
+    func streamDropped(_ url: URL, pick: MacFiles.Pick, on owner: NSWindow?, stream: MacFileStream?,
+                       done: @escaping (MacFileOutcome) -> Void) {
+        guard let owner, owner.attachedSheet == nil, !isBusy else { return done(.failed) }
+        guard let stream else { return done(.unsupported) }
+        guard let suffixes = try? pick.suffixes(upTo: Int64.max) else { return done(.failed) }
+        let task = MacFileStreamTask(stream: stream, owner: owner, worker: worker, title: "Importing File…",
+                                     transfer: { [validateDrop] urls in
+            guard urls.count == 1, let source = urls.first else { return .failed }
+            guard !stream.isCancelled else { throw CocoaError(.userCancelled) }
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            let file = try validateDrop(source, suffixes, pick.maxBytes)
+            return try stream.read(file, suffixes: suffixes, limit: pick.maxBytes)
+        }) { [weak self] outcome in
+            self?.streamTask = nil
+            done(outcome)
+        }
+        streamTask = task
+        task.start(url)
+    }
+
     func show(_ request: MacFiles, on owner: NSWindow?, stream: MacFileStream? = nil,
               onEndSheet: (() -> Void)? = nil, done: @escaping (MacFileOutcome) -> Void) {
-        guard let owner, owner.attachedSheet == nil, streamTask == nil, settling == nil else { return done(.failed) }
+        guard let owner, owner.attachedSheet == nil, !isBusy else { return done(.failed) }
         if request.isStream && stream == nil { return done(.unsupported) }
         let panel: NSSavePanel
         let transfer: ([URL]) throws -> MacFileOutcome
@@ -327,9 +361,11 @@ final class MacFilePanel {
         }
 
         var answered = false
-        present(panel, owner) { [worker] answer, urls in
+        panelActive = true
+        present(panel, owner) { [weak self, worker] answer, urls in
             guard !answered else { return }
             answered = true
+            self?.panelActive = false
             guard answer == .OK else { return done(.cancelled) }
             guard urls.count == 1 else { return done(.failed) }
             worker.async {

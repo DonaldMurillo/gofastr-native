@@ -53,9 +53,12 @@ Attachment storage is separate from the Notes repository.
 ## Stream a file
 
 AppKit, Win32, Windows GPU and native Android advertise the `stream` operation under
-`files/v1`. Check `nativeui.RendererContract(ctx)` and
+`files/v1`. AppKit, Win32 and Windows GPU also advertise the `drop` operation
+alongside `stream` for single-file pane drops (`Screen.FileDropAction`). Check
+`nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
-for `nativeui.SupportAvailable` before offering a stream action.
+(or `nativeui.FileDropOperation`) for `nativeui.SupportAvailable` before offering
+a stream or drop action.
 
 Return a `StreamPick` from an action and register its ID in `Route.Files`.
 The application sets a positive `MaxBytes` for the private snapshot on disk.
@@ -105,6 +108,20 @@ window or sheet owns both the chooser and the copy dialog. Use Cancel in
 the copy dialog to stop the transfer. AppKit cancels if the owner closes or
 the owning sheet ends before the export starts its final rename. Open
 rechecks the selected file's extension and byte limit before streaming it.
+On AppKit, a pane or app sheet whose screen sets `Screen.FileDropAction`
+accepts a single local file drop when the renderer and runtime have negotiated
+both `stream` and `drop` under `files/v1`. Drop admission requires the
+front pane and its current editor revision. It is blocked while busy or
+while an alert sheet or standalone application-modal window covers the pane.
+Drag hover checks only the pasteboard payload and pane eligibility. After
+a drop, the worker resolves Finder file references and checks for a regular
+file, rejecting directories, symlinks, Finder aliases, special files,
+disallowed extensions, and oversized files. The worker checks the opened
+file descriptor again before streaming. The owning window or sheet holds
+the cancellable copy sheet, and the live editor draft is preserved on
+success, cancellation, or rejection. Stopping the renderer disables drops,
+cancels an active copy, and releases outstanding stream tickets before
+backend shutdown.
 Android reads from the selected Storage Access
 Framework provider, including streams that cannot seek. Android creates a
 new document for each export and asks the provider to delete it if the copy
