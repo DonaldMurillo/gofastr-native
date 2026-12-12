@@ -194,16 +194,19 @@ Field and list keys stay out even then: no registry declares them, so they could
 
 The profiles are assumptions taken from renderer source, not device measurements, and the output says so.
 
+Shared controls here means numeric and secure text fields, sliders, progress,
+rich text, sortable tables, grids, sectioned lists and row reordering.
+
 | Profile | Renderer | Assumed capabilities |
 |---|---|---|
-| `uikit` | uikit | Core UIKit screens and built-in services such as device and network snapshots, AR availability, text-to-speech, contacts, notifications, and purchases. Assumes iOS 16+ without opt-ins, camera or extensions. |
-| `android` | android | Core Android screens and built-in services such as device info, clipboard, repeating reminders, notification actions and calendar `edit`. Assumes no opt-ins, optional providers or extensions. |
+| `uikit` | uikit | Shared controls, live reads, file streams and multi-import, PDF preview and printing, clipboard text writes and PNG reads/writes, sharing, contacts, notifications, purchases, store review, browser, URL handoff, OAuth, device and network snapshots, AR `check` and speech synthesis. Assumes iOS 16+ without opt-ins, camera or extensions. |
+| `android` | android | Shared controls, live reads, file streams, bookmarks and multi-import, PDF preview and printing, photo save, video playback and seek, audio route and interruption observation, device and battery info, battery and locale observation, text and image clipboard, sharing, repeating reminders and actions, calendar `edit`, URL and settings handoff, keep-awake, brightness, orientation and status bar. No opt-ins, optional providers or extensions. |
 | `webview` | webview | Navigation, editor, drafts, announcements, presentations, live reads, shared form controls, progress, rich text, tables, grids, sectioned lists and list reordering. Sheets, share and files as fallback. Assumes the bundled file adapter with no services host or optional browser APIs. |
 | `android-webview` | webview | The WebView profile plus Android network status, device snapshots, contact picking, reminders, text clipboard and sharing, URL handoff, Custom Tabs and app settings. Assumes a trusted Android WebView on API 29 or later with handlers and network status enabled. |
 | `minimal` | webview | navigation and editor only. |
-| `appkit` | same as profile | Navigation, editor, drafts, announcement, presentation, sheets and bounded files. |
+| `appkit` | appkit | Navigation, editor, drafts, announcements, presentations, sheets, shared controls, secondary windows, bounded files, streaming, drop and multi-import, PDF preview and printing, text and image clipboard, URL handoff and text/file sharing. No live reads. |
 | `win32` | win32 | Shared Windows desktop capabilities and secondary windows. |
-| `gtk` | gtk | Navigation, editor, drafts, announcements, presentations, sheets, live reads, shared form and collection controls, progress, rich text, clipboard text on Wayland, URL handoff and file streaming with a chooser. |
+| `gtk` | gtk | Navigation, editor, drafts, announcements, presentations, sheets, live reads, shared controls, URL handoff and file streaming with a chooser. Assumes Wayland for clipboard text reads and writes; the X11 host offers writes only. |
 | `gpu` | gpu | Navigation, editor, drafts, announcements, presentations, sheets and live reads common to the desktop hosts. |
 | `linux-gpu-portal` | gpu | The common GPU capabilities plus bounded Open and Save, `stream`, and `multi-import`, assuming a Linux session bus with an XDG Desktop Portal FileChooser backend. |
 | `windows-gpu` | gpu | The common GPU capabilities plus shared Windows desktop capabilities. |
@@ -214,7 +217,10 @@ text and images, external URL handoff, text and file sharing, device snapshots,
 network status, keep-awake, OCR with an installed recognizer, SAPI5 speech
 with an installed voice, and PDF printing with the Windows print and PDF APIs.
 
-`--profile all`, the default, runs every profile.
+`--profile all`, the default, runs every listed profile. There is no `tui`
+inspect profile. The [terminal renderer](tui-renderer.md) negotiates its own
+capabilities at runtime; it supports tables and sectioned lists but does not
+advertise grids or list reordering.
 
 ### Output and exit codes
 

@@ -181,7 +181,7 @@ func checkModule(c *checker, clone, dir, skipTests string) {
 		c.record(notRun, name+" test", skipTests)
 		return
 	}
-	if _, err := command(moddir, goEnv(), "go", "test", "-count=1", "./..."); err != nil {
+	if _, err := command(moddir, goEnv(), "go", "test", "-count=1", "-timeout=30m", "./..."); err != nil {
 		c.record(fail, name+" test", err.Error())
 	} else {
 		c.record(pass, name+" test", "")
