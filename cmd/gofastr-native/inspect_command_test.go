@@ -869,6 +869,29 @@ func TestInspectAppKitClipboardProfile(t *testing.T) {
 	t.Fatal("missing AppKit profile")
 }
 
+func TestPrintInspectProfiles(t *testing.T) {
+	seenAppKit := false
+	for _, profile := range inspectProfiles() {
+		want := profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		if profile.Name == "appkit" {
+			seenAppKit = true
+		}
+		got := profile.Caps["print/v1"] == "available"
+		if got != want {
+			t.Errorf("%s: print/v1 available = %v, want %v", profile.Name, got, want)
+		}
+		if want && !slices.Equal(profile.Operations["print/v1"], []string{"pdf"}) {
+			t.Errorf("%s: print/v1 operations = %v, want [pdf]", profile.Name, profile.Operations["print/v1"])
+		}
+		if !want && len(profile.Operations["print/v1"]) != 0 {
+			t.Errorf("%s: unexpected print/v1 operations %v", profile.Name, profile.Operations["print/v1"])
+		}
+	}
+	if !seenAppKit {
+		t.Fatal("missing AppKit profile")
+	}
+}
+
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"

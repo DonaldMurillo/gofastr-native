@@ -136,6 +136,18 @@ cancellation or failure. Outcome-only responses preserve the editor, selection
 and focus. See [AppKit text sharing](device-services.md#appkit-text-sharing) and
 [AppKit file sharing](device-services.md#appkit-file-sharing).
 
+An AppKit action can print a bounded local PDF through
+`nativeui.ServiceRequest.Print` and `print/v1` operation `pdf`. After Go admits
+a non-committing action, the adapter validates the canonical leaf filename,
+`application/pdf` media type, 1 MiB decoded byte ceiling, `%PDF-` signature,
+and in-memory `PDFDocument` (refusing encrypted, locked, zero-page, >64-page,
+and >16,384-point pages) before building an `NSPrintOperation` sheet attached
+to the foreground window or app sheet. Background owners settle as `denied`,
+concurrent requests fail without disturbing an active sheet, and owner loss
+cancels the sheet and settles once as `cancelled`. Print outcomes preserve the
+mounted editor, live draft, selection, and pane focus. See
+[Print a PDF on macOS (AppKit)](../files-services.md#print-a-pdf-on-macos-appkit).
+
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
 card activates its registered event. Opening a card checkpoints a dirty

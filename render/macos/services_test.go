@@ -101,9 +101,10 @@ func checkServiceWiring(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as! [String: Any]
             let caps = hello["capabilities"] as! [String: String]
-            expect(caps["clipboard/v1"] == "available" && caps["open-url/v1"] == "available" && caps["sharing/v1"] == "available",
-                   "AppKit advertises text clipboard and external links")
-            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"]],
+            expect(caps["clipboard/v1"] == "available" && caps["open-url/v1"] == "available" &&
+                   caps["sharing/v1"] == "available" && caps["print/v1"] == "available",
+                   "AppKit advertises text clipboard, external links, sharing, and PDF printing")
+            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"], "print/v1": ["pdf"]],
                    "only the supported operations are advertised")
             return try reply(["connection": "conn"])
         case "open":

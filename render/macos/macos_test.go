@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 )
 
 // checkProgram drives renderer decisions and controlled AppKit windows.
-// It prints "ok" when every check passes.
+// It emits the print result commands for Go to verify when its checks pass.
 const checkProgram = `
 import AppKit
 import PDFKit
@@ -216,7 +215,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -232,7 +231,9 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
-print("ok")
+try checkPrintAdapter()
+let printResults = try checkPrintWiring(in: filesTemp)
+print(String(decoding: printResults, as: UTF8.self))
 `
 
 func TestRendererCompilesAndDecides(t *testing.T) {
@@ -271,20 +272,39 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
 	helloFile := filepath.Join(dir, "stream-hello.json")
-	for _, fixture := range []struct {
-		name string
-		args []string
-	}{
-		{name: "renderer", args: []string{helloFile}},
-		{name: "app-menu", args: []string{"--app-menu", dir}},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			cmd := exec.CommandContext(ctx, exe, fixture.args...)
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout = &stdout
-			cmd.Stderr = &stderr
-			if err := cmd.Run(); err != nil || strings.TrimSpace(stdout.String()) != "ok" {
-				t.Fatalf("check: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	t.Run("app-menu", func(t *testing.T) {
+		out, err := exec.CommandContext(ctx, exe, "--app-menu", dir).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("check: %v\n%s", err, out)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, exe, helloFile)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("check: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	var commands []nativeui.Command
+	if err := json.Unmarshal(stdout.Bytes(), &commands); err != nil {
+		t.Fatalf("decode print result commands: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	}
+	wantOutcomes := []nativeui.ServiceResult{
+		{Status: nativeui.EffectCancelled, Message: "Printing cancelled."},
+		{Status: nativeui.EffectFailed, Message: "Could not confirm print submission."},
+	}
+	if len(commands) != len(wantOutcomes) {
+		t.Fatalf("got %d print commands, want %d", len(commands), len(wantOutcomes))
+	}
+	for i, want := range wantOutcomes {
+		t.Run(string(want.Status), func(t *testing.T) {
+			command := commands[i]
+			got := command.ServiceResult
+			if command.Kind != "service-result" || got == nil {
+				t.Fatalf("got command %q with result present = %t, want service-result with an outcome", command.Kind, got != nil)
+			}
+			if got.Status != want.Status || got.Message != want.Message {
+				t.Fatalf("print result = (%q, %q), want (%q, %q)", got.Status, got.Message, want.Status, want.Message)
 			}
 		})
 	}

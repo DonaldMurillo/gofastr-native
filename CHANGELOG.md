@@ -277,6 +277,15 @@ This repository holds two Go modules, tagged separately:
   menu selection acts on the top screen. Busy commands, modal prompts, IME
   composition, navigation, and window close guard action dispatch. See
   [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit advertises `print/v1` with the `pdf` operation. A non-committing
+  explicit action can print a bounded in-memory PDF (up to 1 MiB, 64 pages,
+  and 16,384 points per edge) through an AppKit modal print sheet owned by the
+  foreground window or app sheet. Encrypted, locked, zero-page, malformed, and
+  oversized PDFs are rejected before constructing print UI. The print bridge
+  reports confirmed cancellations and submission failures separately. Owner
+  loss dismisses the active print sheet and settles once as cancelled while
+  preserving the live draft and focus. See
+  [Print a PDF on macOS (AppKit)](docs/files-services.md#print-a-pdf-on-macos-appkit).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,

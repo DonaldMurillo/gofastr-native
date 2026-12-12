@@ -1466,6 +1466,19 @@ Outcome-only responses leave the draft, selection and focus in place.
 See [AppKit text sharing](device-services.md#appkit-text-sharing) and
 [AppKit file sharing](device-services.md#appkit-file-sharing).
 
+AppKit advertises `print/v1` with the `pdf` operation. A non-committing Go
+action admitted for the foreground window or app sheet can submit a bounded
+in-memory PDF (up to 1 MiB, 64 pages, and 16,384 points per edge) through
+PDFKit and a window-modal `NSPrintOperation` sheet. The adapter validates the
+operation, `application/pdf` media type, canonical leaf filename, base64
+payload, `%PDF-` header, and in-memory `PDFDocument` before constructing print
+UI, refusing encrypted, locked, zero-page, malformed, and out-of-bounds
+documents cleanly as failed without echoing raw PDF bytes. Background windows
+return `denied`, concurrent requests fail without disturbing an active print
+sheet, and owner loss cancels the active sheet and settles once as `cancelled`.
+Outcomes leave the live editor draft, selection, and pane focus in place. See
+[Print a PDF on macOS (AppKit)](../files-services.md#print-a-pdf-on-macos-appkit).
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1705,6 +1718,25 @@ during menu tracking and target/item cleanup across navigation, in-place
 screen replacement and window close.
 NOT RUN for AppKit menus and shortcuts: live interactive macOS menu-bar
 tracking, physical keyboard and IME input, VoiceOver, and Intel Mac checks.
+
+Local AppKit PDF printing fixtures on Apple silicon with macOS 27.2.1 and the
+macOS 27.2 SDK exercised `print/v1` `pdf` negotiation, request and `PDFKit`
+document validation (operation, `application/pdf` media type, canonical leaf
+filename, strict base64 and 1 MiB ceiling, `%PDF-` header, encrypted/locked,
+zero-page, page-count and page-dimension bounds), real `NSPrintOperation`
+construction (job title, print/progress panel flags, fit pagination, in-memory
+`PDFDocument`), and the `didRun` bridge's distinction between confirmed
+cancellation and submission failure. The Go test decoded both outcomes from
+the renderer's `service-result` commands. The fixtures also exercised
+completion, non-foreground `denied` rejection, concurrent busy
+rejection, window and sheet ownership, owner-loss cancellation on sheet
+dismissal, `windowWillClose` and `stop()` cleanup, byte-identical result retry
+after acknowledgement loss, and retention of the live draft, selection and
+focus. Go tests also checked `appkit` runtime admission, retained-byte clearing,
+continuation restrictions, and `inspect` profile alignment.
+NOT RUN for AppKit PDF printing: interactive system print dialog interaction,
+physical printer output, Save-to-PDF workflow, keyboard-only dialog navigation,
+VoiceOver, and Intel or other macOS versions.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
