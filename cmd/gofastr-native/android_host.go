@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/maps"
@@ -57,23 +58,11 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		}
 		sources = append(sources, service)
 	}
-	entries, err := renderandroid.Sources.ReadDir(".")
+	renderer, err := prepareAndroidRenderer(r, dir)
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range entries {
-		dst := filepath.Join(dir, "renderer", entry.Name())
-		if err := r.do("copy native Android renderer "+entry.Name(), func() error {
-			content, err := renderandroid.Sources.ReadFile(entry.Name())
-			if err != nil {
-				return err
-			}
-			return writeSource(dst, content)
-		}); err != nil {
-			return nil, err
-		}
-		sources = append(sources, dst)
-	}
+	sources = append(sources, renderer...)
 	var factories []string
 	if a.PlayBillingConfig != "" {
 		entries, err := renderbilling.Sources.ReadDir(".")
@@ -174,6 +163,53 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		return nil, err
 	}
 	return append(sources, catalog), nil
+}
+
+func prepareAndroidRenderer(r *runner, dir string) ([]string, error) {
+	entries, err := renderandroid.Sources.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	var sources []string
+	for _, entry := range entries {
+		dst := filepath.Join(dir, "renderer", entry.Name())
+		if err := r.do("copy native Android renderer "+entry.Name(), func() error {
+			content, err := renderandroid.Sources.ReadFile(entry.Name())
+			if err != nil {
+				return err
+			}
+			return writeSource(dst, content)
+		}); err != nil {
+			return nil, err
+		}
+		sources = append(sources, dst)
+	}
+	foldTable := filepath.Join(dir, "renderer", "SimpleFoldTable.java")
+	if err := r.do("generate Android Unicode fold table", func() error {
+		return writeSource(foldTable, []byte(androidSimpleFoldTable()))
+	}); err != nil {
+		return nil, err
+	}
+	return append(sources, foldTable), nil
+}
+
+// Android releases ship different Unicode versions. Map each noncanonical
+// rune to the smallest member of its Go simple-fold cycle at build time.
+func androidSimpleFoldTable() string {
+	var from, to strings.Builder
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		lowest := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			lowest = min(lowest, next)
+		}
+		if lowest != r {
+			fmt.Fprintf(&from, "%d,", r)
+			fmt.Fprintf(&to, "%d,", lowest)
+		}
+	}
+	return "package dev.gofastr.nativeui;\nfinal class SimpleFoldTable {\n" +
+		"    static final int[] FROM = {" + from.String() + "};\n" +
+		"    static final int[] TO = {" + to.String() + "};\n}\n"
 }
 
 // androidBindPackages is the app package followed by every Go package a

@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
-	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
 const extensionUsage = `Usage:
@@ -154,19 +152,10 @@ func compileExtensionJava(ctx context.Context, output io.Writer, definitions []c
 		return 0
 	}
 	defer os.RemoveAll(directory)
-	renderer, err := fs.Glob(renderandroid.Sources, "*.java")
+	base, err := prepareAndroidRenderer(&runner{ctx: ctx, out: io.Discard}, directory)
 	if err != nil {
+		fmt.Fprintf(output, "error: preparing Android renderer: %v\n", err)
 		return 1
-	}
-	var base []string
-	for _, name := range renderer {
-		content, _ := renderandroid.Sources.ReadFile(name)
-		path := filepath.Join(directory, "renderer", name)
-		if err := writeSource(path, content); err != nil {
-			fmt.Fprintf(output, "NOT CHECKED: Java compilation: %v\n", err)
-			return 0
-		}
-		base = append(base, path)
 	}
 	failures := 0
 	for index, definition := range definitions {

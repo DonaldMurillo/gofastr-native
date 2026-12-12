@@ -475,14 +475,16 @@ are **NOT RUN**.
 Native Android offers [folder import](../files-services.md#import-a-folder-on-windows-or-android)
 when the stream bridge is present and `ACTION_OPEN_DOCUMENT_TREE` resolves.
 The worker queries at most four subdirectory levels and rejects trees over
-8,192 entries. It validates relative names and document IDs, filters by
-extension and streams up to 32 matches in relative name order. The same
-private snapshot bridge enforces the requested byte limits and discards
-interrupted batches. Tree URIs stay in Android.
+8,192 entries. It checks each listing against the provider's row count
+before copying, validates relative names and document IDs, and matches
+extensions using Go's Unicode simple folding. It streams up to 32 matches
+in relative name order. The private snapshot bridge enforces the requested
+byte limits and discards interrupted batches. Tree URIs stay in Android.
 
 Go tests cover Android protocol admission, receipt handling and snapshot
-cleanup. JVM fixtures cover tree queries, unsafe and duplicate names, cycles,
-virtual documents, count and byte limits, cancellation and late results.
+cleanup. JVM fixtures cover interrupted listings, Unicode extension filters,
+unsafe and duplicate names, cycles, virtual documents, count and byte limits,
+cancellation and late results.
 The renderer compiles against the Android SDK with generated Go bindings.
 Interactive emulator picker, physical Android device and TalkBack verification
 are **NOT RUN**.
