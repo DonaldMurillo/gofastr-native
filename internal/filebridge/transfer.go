@@ -179,6 +179,29 @@ func Cancel(id string) {
 	}
 }
 
+// AbortImport marks an in-flight import failed and immediately closes any
+// scratch snapshots it owns without cancelling the transfer context.
+func AbortImport(id string) {
+	t, err := lookup(id)
+	if err != nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.accept == nil || t.ready.Load() {
+		return
+	}
+	t.failed = true
+	t.imported.Close()
+	t.imported = nil
+	if t.multi != nil {
+		for _, handle := range t.multi.finished {
+			handle.Close()
+		}
+		t.multi.finished = nil
+	}
+}
+
 // Release removes the adapter's access and discards snapshots it still owns.
 func Release(id string) {
 	value, found := transfers.LoadAndDelete(id)

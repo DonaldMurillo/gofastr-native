@@ -208,9 +208,13 @@ Native Notes adds **Save note** to its editor's notification-area menu.
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
-documents, single-file streams and multi-file import. The active window or
-sheet owns the Windows Open or Save As dialog and the stream's cancellable
-copy dialog. The Windows GPU renderer also offers multi-file import; see
+documents, single-file streams, multi-file import, and bounded folder
+imports (`folder-import`). The active window or sheet owns the Windows Open,
+Save As, or folder chooser dialog and the stream's cancellable copy dialog.
+The Windows GPU renderer also offers multi-file import and bounded folder
+import (`folder-import`) via `IFileOpenDialog` (`FOS_PICKFOLDERS`) when COM
+file dialogs are available, copying bounded snapshots off the UI thread and
+preserving unsaved form drafts; see
 [import multiple files on Windows](../files-services.md#import-multiple-files-on-windows).
 When a Windows OCR recognizer is installed for a profile language, `win32`
 also advertises `ocr/v1` with `recognize`, runs recognition off the UI

@@ -6,6 +6,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -79,19 +80,53 @@ func (w *screens) File(request nativeui.FileRequest, answer func(nativeui.FileRe
 	})
 }
 
-// StreamFile opens the chooser and copies the selection on a worker.
+// StreamFile opens the chooser and copies the selected file, files, or folder on a worker.
 func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
 	w.fileTransfer = id
+	if request.FolderPick != nil {
+		w.streamSelectedFolder(id, request, answer)
+		return
+	}
 	if request.MultiPick != nil {
 		w.streamMultipleFiles(id, request, answer)
 		return
 	}
 	path, status := w.fileDialogs.choose(request)
 	if status != nativeui.EffectCompleted {
+		filebridge.Release(id)
 		answer(nativeui.FileResult{Status: status})
 		return
 	}
 	w.streamSelectedFile(id, path, request, answer)
+}
+
+func (w *screens) streamSelectedFolder(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+	finish := func(result nativeui.FileResult) {
+		if result.Status != nativeui.EffectCompleted {
+			filebridge.Release(id)
+		}
+		answer(result)
+	}
+	if w.fileDialogs.choose == nil {
+		finish(nativeui.FileResult{Status: nativeui.EffectUnsupported})
+		return
+	}
+	if filebridge.Check(id) != nil {
+		finish(nativeui.FileResult{Status: nativeui.EffectCancelled})
+		return
+	}
+	path, status := w.fileDialogs.choose(request)
+	if filebridge.Check(id) != nil {
+		status = nativeui.EffectCancelled
+	}
+	if status != nativeui.EffectCompleted {
+		finish(nativeui.FileResult{Status: status})
+		return
+	}
+	pick := *request.FolderPick
+	w.streamCopy(id, "Importing folder", true, func() nativeui.EffectStatus {
+		return winhost.TransferFolderImport(id, path, w.dir, pick)
+	}, finish)
 }
 
 func (w *screens) streamMultipleFiles(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {

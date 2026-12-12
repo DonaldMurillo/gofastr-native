@@ -37,6 +37,16 @@ This repository holds two Go modules, tagged separately:
   voices, and purges playback on cancel, navigation, modal sheets, window
   minimize, close, or shutdown. `speech-recognition/v1` remains unadvertised on
   Windows. See [foreground speech](docs/speech.md#windows-win32-and-gpu).
+- Win32 and Windows GPU advertise `folder-import` alongside `stream` under
+  `files/v1` for bounded folder selection (`FileRequest.FolderPick`). Go apps
+  set file-count (`1..32`), per-file, and combined byte limits, optional
+  lowercase extension filters, and flat or bounded-depth recursive traversal
+  (up to depth 4). Native Windows folder selection uses `IFileOpenDialog` with
+  `FOS_PICKFOLDERS` parented to the owning window or sheet, refuses symlinks,
+  reparse points, directory cycles, non-regular files, and empty or over-limit
+  batches whole, and delivers sorted private `files.Handle` snapshots without
+  exposing OS folder paths. See
+  [import a folder on Windows](docs/files-services.md#import-a-folder-on-windows).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
