@@ -138,6 +138,12 @@ struct MobileReply: Decodable {
     let changed: Bool?
     let appEvents: Bool?
     let contract: MobileRendererContract?
+
+    func acceptedCapabilities(_ negotiation: MobileHelloNegotiation) -> Set<String> {
+        contract.map { contract in
+            Set(contract.capabilities.filter { $0.value == "available" }.keys)
+        } ?? negotiation.availableCapabilities
+    }
 }
 extension MobileResponse {
     static func routeScreen(from encoded: String, available: Set<String>) -> MobileScreen? {
@@ -316,9 +322,7 @@ final class MobileHost {
             if case .success(let reply) = result, reply.error == nil {
                 self.connection = reply.connection ?? ""
                 self.appEvents = reply.appEvents == true
-                self.negotiatedCapabilities = reply.contract.map { contract in
-                    Set(contract.capabilities.filter { $0.value == "available" }.keys)
-                } ?? negotiation.availableCapabilities
+                self.negotiatedCapabilities = reply.acceptedCapabilities(negotiation)
             }
             completion(result)
         }
