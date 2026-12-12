@@ -760,10 +760,12 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	}
 	refused := map[string]string{}
 	opened := 0
+	webviewScreens := map[string]inspectScreen{}
 	for _, result := range report.Results {
-		var slider, reorder inspectScreen
+		var slider, reorder, sections, table inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
+				webviewScreens[screen.Pattern] = screen
 				if screen.Status == "refused" {
 					refused[screen.Pattern] = screen.Capability
 				} else {
@@ -776,23 +778,40 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/lists/reorder" {
 				reorder = screen
 			}
+			if screen.Pattern == "/lists/sections" {
+				sections = screen
+			}
+			if screen.Pattern == "/gallery/table" {
+				table = screen
+			}
 		}
-		if result.Profile == "win32" || result.Profile == "windows-gpu" {
+		if result.Profile == "win32" || result.Profile == "windows-gpu" || result.Profile == "webview" || result.Profile == "android-webview" {
 			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
 				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
-			}
-			if reorder.Status != "ok" || reorder.Outline == nil {
-				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
 			}
 		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
 			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
 		}
+		if result.Profile == "win32" || result.Profile == "windows-gpu" {
+			if reorder.Status != "ok" || reorder.Outline == nil {
+				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
+			}
+		}
+		if result.Profile == "webview" || result.Profile == "android-webview" {
+			for name, screen := range map[string]inspectScreen{"reorder": reorder, "sections": sections, "table": table} {
+				if screen.Status != "ok" || screen.Outline == nil {
+					t.Errorf("%s did not open the Gallery %s screen: %+v", result.Profile, name, screen)
+				}
+			}
+		}
+	}
+	for _, pattern := range []string{"/gallery/number", "/gallery/progress", "/gallery/secure-text", "/gallery/slider", "/gallery/rich-text"} {
+		if screen := webviewScreens[pattern]; screen.Status != "ok" || screen.Outline == nil {
+			t.Errorf("webview did not open %s: %+v", pattern, screen)
+		}
 	}
 	for pattern, capability := range map[string]string{
 		"/device/protected": "privacy/v1", "/device/clipboard": "clipboard/v1", "/device/share-text": "sharing/v1",
-		"/gallery/number": "number-field/v1", "/gallery/progress": "progress/v1", "/gallery/secure-text": "secure-text-field/v1",
-		"/lists/sections": "sectioned-list/v1", "/lists/reorder": "list-reorder/v1",
-		"/gallery/rich-text": "rich-text/v1", "/gallery/table": "table/v1",
 	} {
 		if refused[pattern] != capability {
 			t.Errorf("%s refused with %q, want %q (all refusals %v)", pattern, refused[pattern], capability, refused)
@@ -808,7 +827,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 
 func TestInspectTableProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["table/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["table/v1"] == "available"; available != inspectSupportsSharedControls(profile.Name) {
 			t.Errorf("%s: unexpected shared table support", profile.Name)
 		}
 	}
@@ -816,7 +835,7 @@ func TestInspectTableProfiles(t *testing.T) {
 
 func TestInspectGridProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["grid/v1"] == "available"; available != inspectSupportsSharedControls(profile.Name) {
 			t.Errorf("%s: unexpected collection grid support", profile.Name)
 		}
 	}
@@ -828,17 +847,37 @@ func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 			t.Errorf("%s fields are missing from inspect output", kind)
 		}
 		for _, profile := range inspectProfiles() {
-			if available := profile.Caps[capability] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			if available := profile.Caps[capability] == "available"; available != inspectSupportsSharedControls(profile.Name) {
 				t.Errorf("%s: unexpected %s support", profile.Name, capability)
 			}
+		}
+	}
+	for _, profile := range inspectProfiles() {
+		if available := profile.Caps["progress/v1"] == "available"; available != inspectSupportsSharedControls(profile.Name) {
+			t.Errorf("%s: unexpected progress/v1 support", profile.Name)
 		}
 	}
 }
 
 func TestInspectRichTextProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["rich-text/v1"] == "available"; available != inspectSupportsSharedControls(profile.Name) {
 			t.Errorf("%s: unexpected rich text support", profile.Name)
+		}
+	}
+}
+
+func inspectSupportsSharedControls(profile string) bool {
+	return profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
+}
+
+func TestInspectOCRProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		want := profile.Name == "win32" || profile.Name == "windows-gpu"
+		available := profile.Caps["ocr/v1"] == "available"
+		hasRecognize := slices.Equal(profile.Operations["ocr/v1"], []string{"recognize"})
+		if available != want || hasRecognize != want {
+			t.Errorf("%s: ocr capability %q, operations %v, want available=%t", profile.Name, profile.Caps["ocr/v1"], profile.Operations["ocr/v1"], want)
 		}
 	}
 }
@@ -859,16 +898,20 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"
+		androidWebView := profile.Name == "android-webview"
 		windowsDesktop := profile.Name == "win32" || profile.Name == "windows-gpu"
 		for capability, available := range map[string]bool{
-			"deviceinfo/v1":         uikit || profile.Name == "android",
-			"network/v1":            uikit || windowsDesktop,
-			"text-to-speech/v1":     uikit,
+			"deviceinfo/v1":         uikit || profile.Name == "android" || androidWebView || windowsDesktop,
+			"network/v1":            uikit || androidWebView || windowsDesktop,
+			"text-to-speech/v1":     uikit || windowsDesktop,
 			"speech-recognition/v1": false,
 		} {
 			if got := profile.Caps[capability]; (got == "available") != available {
 				t.Errorf("%s %s support = %q", profile.Name, capability, got)
 			}
+		}
+		if windowsDesktop && !slices.Equal(profile.Operations["text-to-speech/v1"], []string{"speak"}) {
+			t.Errorf("%s text-to-speech/v1 operations = %v, want [speak]", profile.Name, profile.Operations["text-to-speech/v1"])
 		}
 		if windowsDesktop && !slices.Equal(profile.Operations["network/v1"], []string{"status"}) {
 			t.Errorf("%s network/v1 operations = %v, want [status]", profile.Name, profile.Operations["network/v1"])

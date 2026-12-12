@@ -113,6 +113,23 @@ func Screen(page Page, children ...render.HTML) render.HTML {
 	if err := page.Platform.Validate(); err != nil {
 		panic(err)
 	}
+	content := []render.HTML{}
+	if !page.Editor {
+		content = append(content, render.Tag("div", map[string]string{"class": "gfm-heading"},
+			render.Tag("h1", nil, render.Text(page.Title)), render.Tag("p", nil, render.Text(page.Subtitle))))
+	}
+	content = append(content, children...)
+	attrs := map[string]string{"class": "gfm-screen", "data-gfm-screen": "list", "data-gfm-platform": string(page.Platform)}
+	if page.Editor {
+		attrs["data-gfm-screen"] = "editor"
+	}
+	return mobileStyle.WrapHTML(render.Tag("section", attrs, NavigationBar(page),
+		render.Tag("div", map[string]string{"class": "gfm-content"}, content...), FloatingAction(page)))
+}
+
+// NavigationBar renders the page header, with any extra controls after the
+// trailing action buttons.
+func NavigationBar(page Page, extra ...render.HTML) render.HTML {
 	var leading render.HTML
 	if page.BackHref != "" {
 		leading = render.Tag("a", map[string]string{"class": "gfm-back", "href": urlsafe.CleanAnchor(page.BackHref), "aria-label": page.BackLabel},
@@ -139,28 +156,21 @@ func Screen(page Page, children ...render.HTML) render.HTML {
 	if page.Primary.Label != "" && (page.Platform != Android || page.Editor) {
 		buttons = append(buttons, action(page.Primary, "gfm-nav-action"))
 	}
-	trailing := render.Tag("div", map[string]string{"class": "gfm-nav-actions"}, buttons...)
+	trailing := render.Tag("div", map[string]string{"class": "gfm-nav-actions"}, append(buttons, extra...)...)
 	titleTag := "span"
 	if page.Editor {
 		titleTag = "h1"
 	}
-	bar := render.Tag("header", map[string]string{"class": "gfm-nav"}, leading,
+	return render.Tag("header", map[string]string{"class": "gfm-nav"}, leading,
 		render.Tag(titleTag, map[string]string{"class": "gfm-nav-title"}, render.Text(editorTitle(page))), trailing)
-	content := []render.HTML{}
-	if !page.Editor {
-		content = append(content, render.Tag("div", map[string]string{"class": "gfm-heading"},
-			render.Tag("h1", nil, render.Text(page.Title)), render.Tag("p", nil, render.Text(page.Subtitle))))
-	}
-	content = append(content, children...)
-	parts := []render.HTML{bar, render.Tag("div", map[string]string{"class": "gfm-content"}, content...)}
+}
+
+// FloatingAction renders the primary button for an Android large-title page.
+func FloatingAction(page Page) render.HTML {
 	if page.Platform == Android && !page.Editor && page.Primary.Label != "" {
-		parts = append(parts, action(page.Primary, "gfm-fab"))
+		return action(page.Primary, "gfm-fab")
 	}
-	attrs := map[string]string{"class": "gfm-screen", "data-gfm-screen": "list", "data-gfm-platform": string(page.Platform)}
-	if page.Editor {
-		attrs["data-gfm-screen"] = "editor"
-	}
-	return mobileStyle.WrapHTML(render.Tag("section", attrs, parts...))
+	return ""
 }
 
 func editorTitle(page Page) string {

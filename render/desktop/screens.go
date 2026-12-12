@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -74,12 +75,20 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
 	printContext, cancelPrint := context.WithCancel(ctx)
 	w.services.PrintPDF = w.platformPDFPrinter(printContext)
+	speechContext, cancelSpeech := context.WithCancel(ctx)
+	newSpeaker := w.newSpeaker
+	if newSpeaker == nil {
+		newSpeaker = w.platformSpeaker
+	}
+	w.services.SpeakText = newSpeaker(speechContext)
 	err := run(ctx, w.view, w.updates)
 	cancelPrint()
+	cancelSpeech()
 	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
 	w.fileWorkers.Wait()
 	w.printWorkers.Wait()
+	w.speechWorkers.Wait()
 	return errors.Join(err, w.controller.Shutdown())
 }
 
@@ -114,22 +123,24 @@ func ScreensDataDir(id string) (string, error) {
 // methods run on the window thread; work finished elsewhere is posted and
 // runs at the start of the next view.
 type screens struct {
-	app          nativeframe.App
-	dir          string
-	controller   *nativeframe.Controller
-	started      bool
-	updates      chan struct{}
-	after        func(time.Duration, func()) func() bool
-	run          nativeframe.Runner
-	fileDialogs  fileDialogs
-	fileDrops    bool
-	fileTransfer string
-	fileWorkers  sync.WaitGroup
-	printWorkers sync.WaitGroup
-	services     nativeframe.DesktopServices
-	decodePDF    pdfDecoder
-	pdf          *pdfPreview
-	pdfWorking   bool
+	app           nativeframe.App
+	dir           string
+	controller    *nativeframe.Controller
+	started       bool
+	updates       chan struct{}
+	after         func(time.Duration, func()) func() bool
+	run           nativeframe.Runner
+	fileDialogs   fileDialogs
+	fileDrops     bool
+	fileTransfer  string
+	fileWorkers   sync.WaitGroup
+	printWorkers  sync.WaitGroup
+	speechWorkers sync.WaitGroup
+	newSpeaker    func(context.Context) func(context.Context, speech.Request, func(nativeui.ServiceResult))
+	services      nativeframe.DesktopServices
+	decodePDF     pdfDecoder
+	pdf           *pdfPreview
+	pdfWorking    bool
 
 	mu     sync.Mutex
 	posted []func()
@@ -194,6 +205,7 @@ func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.
 	}
 	if dialogs.choose != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
+		renderer.FolderPick = true
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
 	}
@@ -310,6 +322,14 @@ func (w *screens) resized(width int, focus string) bool {
 	return true
 }
 
+// visibilityChanged updates foreground visibility when the GPU window is
+// minimized, hidden, or restored, and reports whether the view changed.
+func (w *screens) visibilityChanged(visible bool) bool {
+	wasSpeaking := w.controller.SpeakingText()
+	w.controller.SetWindowVisible(visible)
+	return wasSpeaking && !w.controller.SpeakingText()
+}
+
 func (w *screens) wideAt() bool { return w.width == 0 || w.width >= splitWidth }
 
 func (w *screens) build() View {
@@ -329,6 +349,9 @@ func (w *screens) build() View {
 	}
 	if w.controller.RecognizingText() {
 		content = DialogLayer("ocr", Dialog{Title: "Recognizing text", Cancel: "Cancel", OnCancel: w.controller.CancelTextRecognition}, content)
+	}
+	if w.controller.SpeakingText() {
+		content = DialogLayer("speech", Dialog{Title: "Speaking", Cancel: "Cancel", OnCancel: w.controller.CancelSpeech}, content)
 	}
 	if a := w.asking; a != nil {
 		content = DialogLayer("ask", w.askDialog(a), content)
@@ -353,8 +376,9 @@ func (w *screens) build() View {
 		}
 	}
 	return View{
-		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, fileDrops: w.fileDrops,
+		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
 		appMenu: w.screenAppMenu(frame), notificationArea: w.screenNotificationArea(frame),
+		teardown: w.controller.FinalizeKeepAwake,
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
 		},

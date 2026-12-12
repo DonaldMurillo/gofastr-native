@@ -47,8 +47,8 @@ func TestAndroidAppSettingsManifest(t *testing.T) {
 			queries, _, _ := bytes.Cut(afterQueries, []byte("</queries>"))
 			query := []byte(`<action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
             <data android:scheme="package" />`)
-			if got := bytes.Contains(bytes.ReplaceAll(queries, []byte("\r\n"), []byte("\n")), query); got != (renderer == "native") {
-				t.Errorf("app settings query present = %t", got)
+			if !bytes.Contains(bytes.ReplaceAll(queries, []byte("\r\n"), []byte("\n")), query) {
+				t.Errorf("%s manifest omits app settings query", renderer)
 			}
 			if bytes.Contains(manifest, []byte("QUERY_ALL_PACKAGES")) {
 				t.Fatal("unexpected package visibility permission")

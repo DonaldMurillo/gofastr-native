@@ -123,25 +123,26 @@ the mounted component containers, so their adapters get an update instead of
 a remount, and it restores focus and scroll. If the route now resolves
 elsewhere, the renderer navigates instead. Watch commands send
 `dataVersion: Screen.Live.Version` and current query values without selection
-operands. A changed reply causes a replaceable read-only `open` of the current
-query, not an action or automatic navigation. The new screen instance authorizes
-the newly rendered rows; the old instance is closed. Query changes, refresh and
-paging also use this cancellable read path for connected non-editor collections.
-The initial protocol open also hydrates rows from its authoritative snapshot,
-so cached navigation HTML cannot claim the current watch version with old rows.
+operands. A changed reply causes a replaceable `open-collection` read of the
+current query. A list reply carries a new instance that authorizes its rows.
+If the route now renders a different kind of screen, the read returns its route
+without opening an instance or claiming a draft. The renderer navigates only if
+that read is still current. Query changes, refresh and paging also use this
+cancellable read path. The initial protocol open hydrates rows and header
+actions from its snapshot before watching for updates.
 
 The renderer checks generation, instance/query identity, current state and
-cancellation both before admission display and before committing read results.
-Late unused open instances are closed. Live updates reconcile valid selected IDs
-and preserve current query controls, DOM form/editor buffers, focus where the row
-survives, and scroll. Rows retain list/heading/link/disabled/menu semantics, and
+cancellation before committing read results. The renderer closes the previous
+instance on commit and closes unused instances from late list replies. Live
+updates reconcile valid selected IDs and preserve current query controls, DOM
+form/editor buffers, focus where the row survives, and scroll. Rows retain
+list/heading/link/disabled/menu semantics, and
 actions continue using stable row IDs. Only replaceable reads are coalesced.
 Hidden query/page values are updated from the admitted read and prior row-action
 operands are cleared, so later commands cannot target the preceding page/row.
-New opaque hidden values are inserted, removed values are retired, and selection
-toolbar actions are replaced from that same snapshot. Archive/Undo therefore
-adopts the current receipt and visible action together rather than refreshing
-only row text.
+The renderer reconciles hidden values, the default action, and actions in the
+header, floating button and selection toolbar before binding the new instance.
+Archive/Undo therefore adopts the current receipt and visible action together.
 
 AbortSignals reach `fetch` or the parent-owned `__gofastr_transport`. The parent
 transport should honor them. Suspension/retirement never awaits a long poll;
