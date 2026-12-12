@@ -482,7 +482,9 @@ func unknownRoute(called func(string)) nativeui.Route {
 	}}, Presentations: map[string]nativeui.Respond{"loss": func(context.Context, nativeui.Request, nativeui.PresentationResult) (nativeui.Result, error) {
 		called(path + " reset")
 		// Reopening from Controls gives the next attempt a fresh set of action receipts.
+		// Clear the demo draft so returning to Controls does not trigger an unsaved-changes prompt.
 		return nativeui.Result{
+			ClearDraft:   true,
 			Navigation:   &nativeui.Navigation{Kind: "pop", Route: Root},
 			Announcement: "Demo reset. Nothing was saved.",
 		}, nil

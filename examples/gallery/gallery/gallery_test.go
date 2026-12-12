@@ -367,15 +367,21 @@ func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
 	}
 	s := connect(t, app, "uikit", everything())
 	// Save and Reset consume two receipts each. A single instance runs out after 32 cycles.
+	// Editing the field before Save exercises dirty-draft cleanup on Reset so leaving does not prompt.
 	var previous string
-	for cycle := 1; cycle <= 40; cycle++ {
+	for cycle := 1; cycle <= 45; cycle++ {
 		opened := s.send(nativeui.Command{Kind: "open", Route: "/gallery/unknown"})
 		instance := opened.Instance
 		if opened.Error != nil || instance == "" || instance == previous {
 			t.Fatalf("cycle %d expected fresh instance: %+v", cycle, opened)
 		}
-		save := nativeui.Command{Kind: "action", Instance: instance, Revision: 1, RequestID: fmt.Sprintf("save-%d", cycle),
-			Action: "save", Values: map[string]string{"text": "Edited sample"}}
+		edited := fmt.Sprintf("Edited sample %d", cycle)
+		cp := s.send(nativeui.Command{Kind: "checkpoint", Instance: instance, Revision: 2, Values: map[string]string{"text": edited}})
+		if cp.Error != nil || cp.Editor == nil || !cp.Editor.Dirty {
+			t.Fatalf("cycle %d checkpoint: %+v", cycle, cp)
+		}
+		save := nativeui.Command{Kind: "action", Instance: instance, Revision: 2, RequestID: fmt.Sprintf("save-%d", cycle),
+			Action: "save", Values: map[string]string{"text": edited}}
 		if reply := s.send(save); reply.Error != nil {
 			t.Fatalf("cycle %d save: %+v", cycle, reply.Error)
 		}
@@ -385,7 +391,7 @@ func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
 			alert.Editor == nil || alert.Editor.Pending || alert.Editor.Unknown {
 			t.Fatalf("cycle %d alert: %+v", cycle, alert)
 		}
-		reset := nativeui.Command{Kind: "respond", Instance: instance, Revision: 1, RequestID: fmt.Sprintf("reset-%d", cycle),
+		reset := nativeui.Command{Kind: "respond", Instance: instance, Revision: 2, RequestID: fmt.Sprintf("reset-%d", cycle),
 			PresentationID: alert.PresentationID, Choice: "reset"}
 		if reply := s.send(reset); reply.Error != nil {
 			t.Fatalf("cycle %d reset: %+v", cycle, reply.Error)
@@ -393,11 +399,15 @@ func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
 		reset.Kind = "complete"
 		done := s.send(reset)
 		if done.Error != nil || done.Response == nil || done.PresentationID != "" || done.Editor == nil ||
-			done.Editor.Pending || done.Editor.Unknown || !done.Editor.CanNavigate || !done.Editor.CanLeave {
-			t.Fatalf("cycle %d cannot leave: %+v", cycle, done)
+			done.Editor.Pending || done.Editor.Unknown || done.Editor.Dirty || !done.Editor.CanNavigate || !done.Editor.CanLeave {
+			t.Fatalf("cycle %d cannot leave cleanly: %+v", cycle, done)
 		}
 		if nav := done.Response.Navigation; nav == nil || nav.Kind != "pop" || nav.Route != Root {
 			t.Fatalf("cycle %d expected pop to Controls, got %+v", cycle, nav)
+		}
+		leave := s.send(nativeui.Command{Kind: "leave", Instance: instance, Revision: 2})
+		if leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave || leave.Editor.Dirty {
+			t.Fatalf("cycle %d leave after reset: %+v", cycle, leave)
 		}
 		if reply := s.send(nativeui.Command{Kind: "close", Instance: instance}); reply.Error != nil {
 			t.Fatalf("cycle %d close: %+v", cycle, reply.Error)
