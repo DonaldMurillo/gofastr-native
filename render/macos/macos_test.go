@@ -21,6 +21,14 @@ func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
 }
 
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--app-menu" {
+    _ = NSApplication.shared
+    try checkMenuLogic()
+    try checkMenuWiring(in: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+    print("ok")
+    exit(0)
+}
+
 func response(_ json: String) throws -> MacResponse {
     try decodeReply(#"{"version":1,"response":"# + json + "}").response!
 }
@@ -201,7 +209,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + serviceChecks + sharingChecks + menuChecks + `
 try checkFileStreams(in: filesTemp)
 try checkDesktopServices()
 try checkServiceWiring(in: filesTemp)
@@ -247,9 +255,19 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
-	out, err := exec.CommandContext(ctx, exe).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("check: %v\n%s", err, out)
+	for _, fixture := range []struct {
+		name string
+		args []string
+	}{
+		{name: "renderer"},
+		{name: "app-menu", args: []string{"--app-menu", dir}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			out, err := exec.CommandContext(ctx, exe, fixture.args...).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "ok" {
+				t.Fatalf("check: %v\n%s", err, out)
+			}
+		})
 	}
 }
 

@@ -86,6 +86,7 @@ selected item beside the list rather than pushed over it.
 |---|---|
 | Window and navigation | `NSSplitViewController` with three columns: sidebar, list, detail. Selecting a row shows its destination in the detail column; a push from the detail goes deeper there, with Back in the toolbar and Cmd-[. A screen without a list takes the whole width. |
 | `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
+| `AppMenu`, `Shortcut` | Synchronizes the top main-window screen's `Screen.AppMenu` groups into `NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, displaying declared Command / Command+Shift key equivalents. Standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`) remain preserved. Menu entries and screen shortcuts invoke the same action handler, live editor values, selection, and pending-action guards as clicking the action control, and are blocked while busy, under a sheet or modal alert, during IME marked-text composition, or after window close. |
 | `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
 | `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A list with a selection allows several rows up to its maximum, and its actions get their IDs. |
 | `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
@@ -257,19 +258,21 @@ index changes. See the [Go contract](component-contracts.md#list-reordering).
 
 ### Keyboard shortcuts for screen actions
 
-The Win32 and Windows GPU renderers run named screen actions from an
-optional `nativeui.Action.Shortcut`. Notes binds Ctrl+S to its Done action.
+The AppKit, Win32, and Windows GPU renderers run named screen actions from an
+optional `nativeui.Action.Shortcut`. Notes binds `Ctrl+S` to its Done action.
 
 ```go
 nativeui.Action{ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut: "Ctrl+S"}
 ```
 
 Use `Ctrl+S` or `Ctrl+Shift+S` with one uppercase ASCII letter in place
-of S. Either form reserves A, C, H, I, J, M, V, X, Y and Z for editing
-and control input. Screen validation rejects unsupported spelling and
-duplicate chords within one screen. Different screens can reuse a chord.
-Renderers without shortcut support ignore the field and still show the
-action.
+of S. On macOS AppKit, `Ctrl+` maps to Command (`⌘`) and `Ctrl+Shift+` maps to
+Command+Shift (`⇧⌘`); macOS also reserves `Cmd+Q`, `Cmd+Shift+Q`, and `Cmd+W`
+alongside standard host menu bindings. Either form reserves A, C, H, I, J, M,
+V, X, Y and Z for editing and control input. Screen validation rejects
+unsupported spelling and duplicate chords within one screen. Different screens
+can reuse a chord. Renderers without shortcut support ignore the field and
+still show the action.
 
 The foreground window handles a fresh key press for its one visible
 pane. In a split view, focus must be in the pane that owns the action.
@@ -277,6 +280,11 @@ An open sheet owns the shortcuts until it closes. Composition, menus
 and popup controls take precedence. Invoking a shortcut uses the same
 action handler, form values and pending-action guards as the button.
 Bindings live inside the app window.
+
+On AppKit, the main menu shows the top screen's shortcuts. Pressing
+one of those chords still follows pane focus and ignores key repeat.
+Explicitly choosing an enabled menu entry invokes the top screen's
+action regardless of pane focus.
 
 ### Opt-in collection grids
 
