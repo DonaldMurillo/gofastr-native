@@ -2112,6 +2112,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func resumeVisibleReads() {
         guard !privacyRevoked, isViewLoaded, liveVisible, view.window != nil, navigationController?.topViewController === self else { return }
+        updateBack()
         progressView?.update(screen.progress, animated: false)
         componentViews?.activate(screen.components ?? [])
         liveReadRecovery.reset()

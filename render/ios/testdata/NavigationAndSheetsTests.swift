@@ -104,6 +104,58 @@ final class NavigationAndSheetsTests: XCTestCase {
         [root] + root.subviews.flatMap(descendants)
     }
 
+    func testResumeRestoresDirtyDraftLeaveControl() async throws {
+        for (pending, unknown) in [(false, false), (true, false), (false, true)] {
+            try await checkDraftLeaveAfterResume(pending: pending, unknown: unknown)
+        }
+    }
+
+    private func checkDraftLeaveAfterResume(pending: Bool, unknown: Bool) async throws {
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        let window = try await mount(navigation)
+        defer { window.isHidden = true }
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: { encoded in
+                let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+                let revision = command["revision"] as? Int ?? 0
+                return #"""
+                    {"version":1,"revision":\#(revision),
+                     "editor":{"values":{"body":"Draft"},"baseline":{"body":"Original"},"dirty":true,
+                     "pending":\#(pending),"unknown":\#(unknown),"restored":false,"draftStored":true,
+                     "canLeave":false,"canNavigate":false}}
+                    """#
+            })
+        let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"note","revision":0,"screen":{"route":"/note","title":"Note",
+             "form":{"fields":[{"key":"body","kind":"multiline","label":"Body","value":"Original"}],
+             "draft":{"key":"note","changed":"Changed","restored":"Restored","backLabel":"Leave","title":"Keep?",
+             "message":"Keep changes?","keepEditing":"Edit","keepDraft":"Keep","discard":"Discard"}}}}
+            """#.utf8))
+        let host = MobileHost(backend)
+        let controller = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
+        navigation.pushViewController(controller, animated: false)
+        try await waitUntil { controller.viewIfLoaded?.window === window }
+        let input = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UITextView }.first)
+        input.text = "Draft"
+        controller.textViewDidChange(input)
+        let leave = try XCTUnwrap(controller.navigationItem.leftBarButtonItem)
+        XCTAssertTrue(leave.isEnabled)
+
+        host.active = false
+        controller.suspendReads()
+        let checkpoint = expectation(description: "Background draft checkpoint")
+        controller.checkpointForBackground { _ in checkpoint.fulfill() }
+        await fulfillment(of: [checkpoint], timeout: 4)
+        XCTAssertFalse(leave.isEnabled)
+
+        host.active = true
+        controller.resumeVisibleReads()
+        XCTAssertEqual(controller.navigationBlocked, pending || unknown)
+        XCTAssertEqual(leave.isEnabled, !pending && !unknown)
+        XCTAssertFalse(try XCTUnwrap(navigation.interactivePopGestureRecognizer).isEnabled)
+    }
+
     func testServiceAppliesDirtyDraftWithoutClearingLeaveProtection() async throws {
         try await checkServiceDraft(editDuringService: false)
     }
