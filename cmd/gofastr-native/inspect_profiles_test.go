@@ -204,12 +204,14 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	multiImportSource := read("render/android/MultiImport.java")
 	fileStreamOp := regexp.MustCompile(`\bSTREAM_OPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
 	fileMultiOp := regexp.MustCompile(`\bOPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
-	if len(fileStreamOp) != 2 || len(fileMultiOp) != 2 ||
+	fileFolderOp := regexp.MustCompile(`\bOPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(read("render/android/FolderImport.java"))
+	if len(fileStreamOp) != 2 || len(fileMultiOp) != 2 || len(fileFolderOp) != 2 ||
+		!strings.Contains(activity, `if (services.supportsFolderImport()) fileOps.add(FolderImport.OPERATION);`) ||
 		!strings.Contains(activity, `if (services.supportsMultiImport()) fileOps.add(MultiImport.OPERATION);`) ||
 		!strings.Contains(activity, `operations.put("files/v1", fileOps)`) {
 		t.Fatal("could not find the Android files operation declaration")
 	}
-	androidFilesOps := []string{fileStreamOp[1], bookmarkOp[1], fileMultiOp[1]}
+	androidFilesOps := []string{fileStreamOp[1], bookmarkOp[1], fileMultiOp[1], fileFolderOp[1]}
 	androidPrint := regexp.MustCompile(`operations\.put\("print/v1",\s*Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidPrint) != 2 {
 		t.Fatal("could not find the Android print operation declaration")

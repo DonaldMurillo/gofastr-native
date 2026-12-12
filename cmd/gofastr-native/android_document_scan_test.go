@@ -230,6 +230,7 @@ public class DocumentScanHostChecks {
         }
         static class Base64 { static final int DEFAULT = 0; static byte[] decode(String s, int f) { return new byte[0]; } }
         static class MultiImport {
+            void startFolder(String id, JSONObject pick, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
             void start(String id, JSONObject pick, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
         }
         static final int EXPORT = 402;
