@@ -46,8 +46,11 @@ no-navigation mutations refresh the current list. Other retained lists refresh
 when next visible if a mutation occurred; live editors remain intact.
 Read refresh submits only declared filter/search/paging keys, never selection,
 row context, or undo tokens. Refreshed `Screen.Values` replaces action metadata
-so the next action receives the latest undo token (or none); retained local
-controls and stable-ID selection are not recreated or reset.
+so the next action receives the latest undo token (or none). A refresh with the
+same selection key keeps local selection and prunes IDs missing from the new
+rows or now disabled. A new key initializes selection from the refreshed list.
+When the binding disappears, UIKit clears selection and exits selection mode
+so row taps open destinations again, including after a grid becomes a flat list.
 
 ## Tabs, restoration, and pending policy
 
@@ -192,9 +195,11 @@ with `nativeui: invalid command`.
 Verification for `table/v1`, `grid/v1`, and `rich-text/v1` covers Go
 `RenderJSON` wire-key pinning, `nativeui.Runtime` admission, executable Swift
 Foundation checks (`table_grid_richtext_test.go`), `inspect` profile
-alignment, and optimized iOS simulator dylib compilation. Interactive iOS
-Simulator runs, physical iOS devices, VoiceOver on hardware, and Dynamic Type
-visual checks are **NOT RUN**.
+alignment, and optimized iOS simulator dylib compilation. A Mac Catalyst
+regression checks that a refresh can replace a preselected grid with a flat
+list of 129 rows and that tapping the last row pushes its destination.
+Interactive iOS Simulator runs, physical iOS devices, VoiceOver, and Dynamic
+Type visual checks are **NOT RUN**.
 
 ## Verification and next-time notes
 
