@@ -5112,8 +5112,9 @@ reading; iOS binds `gofastrServices` to the trusted app main frame and active
 document generation. Controlled Swift, Java, Go, and Node checks cover
 discovery, admission, cancellation, navigation revocation, and settlement.
 The CLI built a debug WebView APK with both ABIs and the generated Go bindings.
-Emulator, live WKWebView simulator, physical device, and accessibility
-acceptance for the WebView snapshot bridges are **NOT RUN**. See
+The iOS 26.5 Simulator returned device, battery and network snapshots to
+JavaScript in a mounted WKWebView. Android emulator, physical device and
+accessibility acceptance for these WebView snapshots are **NOT RUN**. See
 [WebView hosting](../webview-hosting.md#ios-native-services).
 
 UIKit reports unknown internet validation on connected paths and unknown
@@ -5604,9 +5605,21 @@ replays, mismatched operations, tampered payloads, retirement, and navigation
 invalidation), dispatch, cancellation, busy rejection, navigation revocation,
 IAP/UIKit-only refusals, and rejected frame origins and subframes. The
 executable Swift bridge tests and iOS simulator SDK typechecks run on macOS
-with Swift/Xcode and do not run in CI. Live WKWebView Simulator, physical
-iPhone, headless Chromium, and VoiceOver checks are **NOT RUN**. See
-[iOS native services](../webview-hosting.md#ios-native-services).
+with Swift/Xcode and do not run in CI.
+
+Mounted WKWebView tests passed on an iPhone 17 Pro Simulator running iOS 26.5.
+The generated controller and both message handlers ran with fixture Go replies
+and the real UIKit runner. JavaScript exercised device and battery info,
+network, calendar and location status, contact picker cancellation and browser
+completion. The tests invoked the presented controllers' delegates and checked
+foreground reuse, retirement and navigation revocation. Both handlers refused
+a same-origin iframe and foreign host and port. `GoBridge` now checks the full
+origin before calling Go and rejects stale replies before replacing a document.
+Both handlers refused the outgoing page during a held same-origin load and
+resumed after commit or cancellation without restoring stale admissions.
+Physical iPhone, headless Chromium and VoiceOver checks for this bridge are
+**NOT RUN**. See
+[iOS Simulator verification](../webview-hosting.md#ios-simulator-verification).
 
 ## Android composers and dialer
 

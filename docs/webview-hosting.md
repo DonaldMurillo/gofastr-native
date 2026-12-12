@@ -11,8 +11,9 @@ the phone app's process.
   through `window.__gofastr_transport`, which `bridge.js` installs. It sends
   the method, URL, headers and base64 body as JSON over the native channel to
   `Host.Bridge`:
-  - iOS: a `WKScriptMessageHandlerWithReply` named `gofastr`, main frame and
-    app scheme only.
+  - iOS: a `WKScriptMessageHandlerWithReply` named `gofastr`. Both the main
+    frame and the attached WebView's current URL must match the app origin
+    (scheme, host and port). A scheme match alone is insufficient.
   - Android: a `WebMessageChannel` port posted to the app origin after each
     page load, instead of `addJavascriptInterface`.
 - **Native POST forms** the runtime leaves alone are sent the same way with
@@ -70,13 +71,49 @@ Each `perform` message must supply the Go-issued `serviceId` along with a
 service kind, operation, and canonical payload matching the unconsumed Go
 admission for the current document generation, and the host executes the
 Go-admitted payload once before consuming the ID so replays and forged or
-tampered page calls are refused. Provisional navigation increments the
-generation, clears pending admissions and active state, rejects the previous
-document's pending reply once, cancels the active runner, and discards late
-completion callbacks so the previous document's reply is discarded rather than
-settling on a new screen (an EventKit write already received by the OS can
-still commit). Only one native service may run at a time; concurrent calls are
-rejected without cancelling the active task.
+tampered page calls are refused. Only one native service may run at a time;
+concurrent calls are rejected without cancelling the active task.
+
+At provisional navigation start the host revokes pending admissions, rejects
+the previous document's pending reply once and cancels the active runner.
+The outgoing page can still run JavaScript, so both the Go and native service
+handlers refuse new messages until that same navigation commits or fails.
+The committed page, or the surviving page after failure or cancellation,
+gets a fresh generation. Late callbacks cannot settle on it, though an
+EventKit write already received by the OS can still commit.
+
+`GoBridge` also checks the document generation and current origin when a Go
+reply returns to the main thread, before admitting a service or showing a
+native form response. A provisional navigation revokes earlier replies even
+if the load fails and WebKit keeps the original page. This does not undo or
+retry work already sent to Go.
+
+### iOS Simulator verification
+
+From the repository root, select a booted iOS Simulator by UDID:
+
+```sh
+GOFASTR_UIKIT_DEVICE="$UDID" GOWORK=off go test -count=1 -v -timeout=10m -run '^TestWKWebViewServicesMounted$' ./render/ios
+```
+
+The mounted tests use the generated `GoWebViewController` and `GoBridge`,
+the WebView JavaScript adapters, real WebKit frames and the UIKit service
+runner. A local scheme handler serves test documents; fixture bindings supply
+startup and Go replies, including admission and retirement metadata. The
+separate `TestIOSServiceAdmissionThroughGoBridge` Go test exercises metadata
+production and service-result settlement in `mobilehost.Host.Bridge`.
+
+On iOS 26.5 the page received device, battery, network and calendar status
+results and exercised location status without prompting. The tests present
+the system contact picker and in-app browser and invoke their delegates for
+Cancel and Done. They check dismissal, picker release, foreground reuse,
+retirement, replay, late callbacks, current and stale form replies, and
+rejection of a same-origin iframe and main frames with a different host or
+port. A held same-origin load checks that neither handler accepts outgoing
+messages before commit and that cancellation restores both handlers without
+reviving an unused admission. Physical hardware, system button taps, contact
+selection, permission prompts, calendar writes, location fixes and VoiceOver:
+**NOT RUN** by this suite.
 
 ## Android native snapshots
 
