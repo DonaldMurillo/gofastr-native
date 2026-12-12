@@ -47,6 +47,13 @@ that the waiting payload's deallocator fires before opening the gate.
 - Next time: Check the active editor's accessibility value and Copy and Cut validation, then inspect the next action after a form remount.
 - Status: active.
 
+## 2026-12-11 - AppKit selection and detail navigation
+- Scope: AppKit collection grids and ordinary detail and sheet lists.
+- Trigger: Back can revisit a destination after the content grid changes query. Ordinary detail and sheet tables display one highlighted row even when Go supplies several selected IDs.
+- Approach: keep grid selection with the grid session. Apply detail-route synchronization only to table rows and preserve Go's selection values for ordinary detail and sheet actions.
+- Evidence: `GOWORK=off go test ./render/macos -run TestRendererCompilesAndDecides` checks the outgoing selection after Back and on the first detail and sheet actions.
+- Next time: use overlapping row IDs across queries and assert the submitted action payload alongside the visible selection.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

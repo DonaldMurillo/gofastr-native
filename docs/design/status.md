@@ -1258,9 +1258,11 @@ under them.
 
 ### Read-only rich text
 
-Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
-optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
-reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+AppKit, Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text
+with optional bold spans. In the Gallery, **Controls → Rich text → Switch
+hours** reloads the notice in place. See the
+[rich text contract](component-contracts.md#read-only-rich-text) and
+[AppKit status](#macos-native-renderer-appkit).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,
@@ -1433,11 +1435,13 @@ after typing stops; the field keeps its text and focus while the list
 reloads. Select and switch filters are sections of a Filter menu in the
 toolbar, with the current choice checked; other filter kinds are not
 offered. A search or filter change starts from the first page, and Load
-More under the list reads the next one. A list that takes a selection
-allows several rows (Cmd-click, Shift-click) up to its maximum: one row
-opens beside the list, several are counted in the detail column, and the
-list's actions get the selected row IDs. The selection is kept by ID
-across reloads. A `sheet` navigation opens a window sheet with its own
+More under the list reads the next one. A content table that takes a
+selection allows several rows (Cmd-click, Shift-click) up to its maximum:
+one row opens beside the list, several are counted in the detail column,
+and the list's actions get the selected row IDs. The selection is kept by
+ID across reloads. Ordinary detail and sheet lists highlight one row for
+navigation, and their actions carry the full selection supplied by Go.
+A `sheet` navigation opens a window sheet with its own
 stack, Back, and buttons at the bottom: the primary action is the default
 button, a form gets Cancel and a screen without actions Close, and Escape
 cancels (asking first when a form has unsaved changes). Pop goes back in
@@ -1553,10 +1557,11 @@ screen replacement and window close.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
-sheet. A search or filter change keeps the selected rows that are still
-listed (iOS clears the selection). An option list is not scrolled, so a
-presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Legacy share effects and `protection` remain unavailable.
+sheet. A search or filter change in an ordinary content table keeps the
+selected rows that are still listed (iOS clears the selection). An option
+list is not scrolled, so a presentation with many options grows tall, and
+a chosen radio button cannot be cleared. Legacy share effects and
+`protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -1796,6 +1801,32 @@ states, in-place refresh updates, and animation cleanup on unmount. Synthetic
 declarations and opens all four Gallery demos.
 NOT RUN for AppKit form and status controls: interactive macOS AppKit Gallery
 runs, VoiceOver checks, and Intel Mac runtime checks.
+
+AppKit also advertises `grid/v1` and `rich-text/v1`. Opt-in collection grids
+(`List.Grid`, `GofastrMacGrid.swift`) lay out up to 128 equal-width tiles in
+row-major order inside a scrollable container, clamping columns (1–6) to pane
+width on resize, with title/subtitle/badge content, header/footer and empty
+states, single and multi selection synced into screen action values, removed
+and disabled ID pruning on refresh, arrow-key and Home/End focus movement
+skipping disabled tiles, click/Return activation, accessible tile labels and
+descriptions, stable-ID selection and focus across same-query refreshes,
+reflows and Back navigation, and busy/modal interaction gating.
+Read-only rich text (`Screen.RichText`, `GofastrMacRichText.swift`) decodes
+literal UTF-8 spans safely (skipping malformed entries), applies bold system
+font runs across coalesced UTF-16 ranges without interpreting HTML or Markdown,
+mounts a read-only selectable `NSTextView` with automatic link and data detection
+disabled, skips redundant re-binds on unchanged spans, and restores clamped
+selection across in-place refreshes.
+Checked on Apple silicon macOS in `TestRendererCompilesAndDecides`,
+`TestAppKitGalleryGridAndRichTextNegotiation`, and
+`TestAppKitGridCollectionRuntime`. The fixtures cover Go-marshaled Gallery
+grid and rich-text screens, empty grid rows encoded as an empty array and
+as null, canonical search and filter changes with overlapping IDs, paging,
+push and Back, and runtime rejection of grid swipe actions. The action
+payload checks cover a grid query change followed by Back in the detail
+stack and ordinary detail and sheet lists with two Go-preselected IDs.
+NOT RUN for AppKit collection grids and rich text: interactive macOS AppKit
+Gallery runs, VoiceOver checks, and Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set

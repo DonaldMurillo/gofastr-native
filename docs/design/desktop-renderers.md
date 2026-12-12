@@ -88,12 +88,12 @@ selected item beside the list rather than pushed over it.
 | `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
 | `AppMenu`, `Shortcut` | Synchronizes the top main-window screen's `Screen.AppMenu` groups into `NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, displaying declared Command / Command+Shift key equivalents. Standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`) remain preserved. Menu entries and screen shortcuts invoke the same action handler, live editor values, selection, and pending-action guards as clicking the action control, and are blocked while busy, under a sheet or modal alert, during IME marked-text composition, or after window close. |
 | `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
-| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A list with a selection allows several rows up to its maximum, and its actions get their IDs. |
+| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A content table allows several rows up to its selection maximum and submits their IDs. Ordinary detail and sheet lists highlight one row for navigation and submit the selection supplied by Go. With `List.Grid` (`grid/v1`), up to 128 equal-width tiles lay out in row-major order, clamping columns to the pane width on resize, with single/multi selection, arrow-key and Home/End focus movement, Return/click activation, and stable-ID focus preservation. |
 | `Table` | `NSScrollView` + `NSTableView` with `NSTableHeaderView` and horizontal and vertical scrolling. Sortable column headers cycle ascending and descending local order (`↑` / `↓`) with accessible direction labels for case-sensitive UTF-8 text and signed 64-bit integers. Supports single-row selection synced to screen actions, Return/Enter or double-click row activation, disabled-row refusal, empty-state messaging, and same-route preservation of sort, selection, scroll and focus. |
 | `Form` fields | `NSTextField` (text and `number`, preserving raw decimal text for Go validation), `NSSecureTextField` (`secure-text`, masked with Copy and Cut disabled, cleared on form removal, and kept out of drafts and checkpoints), `NSSlider` (`slider`, snapped to `min`/`max`/`step` with a live numeric readout and disabled/busy gating), `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
 | `Progress` | Horizontal `NSProgressIndicator` above pane content with task label and status/percentage text, supporting determinate and indeterminate states with animation cleanup on unmount. |
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
-| `Text` | Read-only `NSTextView` |
+| `Text`, `RichText` | Read-only `NSTextView`. `Screen.RichText` (`rich-text/v1`) renders literal UTF-8 spans with bold system font runs, automatic link detection disabled, unchanged re-bind skipping, and clamped selection preserved across in-place refreshes. |
 | Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, explicit **Preview PDF** rasterized pages with Previous/Next controls (`pdf-preview/v1`, one active preview per window), and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 | File actions | A screen action can request one file or multiple files through `NSOpenPanel`, or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
@@ -323,7 +323,7 @@ action regardless of pane focus.
 
 ### Opt-in collection grids
 
-Win32 and Windows GPU advertise `grid/v1`. Set
+AppKit, Win32 and Windows GPU advertise `grid/v1`. Set
 `List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
 Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
 columns in narrow panes. Each response can contain up to 128 tiles. Every tile
@@ -337,7 +337,11 @@ and skip disabled tiles. Home and End focus the first and last enabled
 tiles. Enter opens a tile that has a destination. With collection selection,
 Space toggles the focused tile and **Open** activates its destination.
 Resizing or reading the same collection again keeps focus and selection on
-the same IDs while those tiles remain available.
+the same IDs while those tiles remain available. On AppKit, a changed search
+or filter starts with the new query’s selection and focus. Loading another
+page keeps both by ID. Back restores selection and focus when it returns to a
+retained grid. Back within a tile's details leaves the content grid's current
+selection and focus alone.
 
 UI Automation sees each tile as a separate button, or a check box when the
 list has a selection, named by its title and detail text. Neither renderer

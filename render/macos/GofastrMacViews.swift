@@ -89,12 +89,15 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     let media = MacMediaView()
     let progressView = MacProgressView()
     private let progressSpacer = NSView()
+    var canInteract: (() -> Bool)?
+    let gridView = MacGridView()
+    let richTextView = MacRichTextView()
     private var mediaHeight: NSLayoutConstraint?
     private var isBusy = false
 
+    private weak var currentSession: MacSession?
     private var rows: [MacRow] = []
     private var selectedIDs: [String] = []
-    private weak var currentSession: MacSession?
     private var selecting = false
     private let heading = NSTextField(labelWithString: "")
     private let prompt = NSTextField(wrappingLabelWithString: "")
@@ -146,6 +149,23 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
 
+        gridView.canInteract = { [weak self] in
+            guard let self else { return false }
+            if let canInteract = self.canInteract { return canInteract() }
+            return self.canSelectRows?() != false
+        }
+        gridView.onOpen = { [weak self] row in self?.onOpen?(row) }
+        gridView.onFocusChange = { [weak self] id in self?.currentSession?.gridState?.focusedTileID = id }
+        gridView.onSelectionChange = { [weak self] rows in
+            guard let self else { return }
+            self.syncGridSelection()
+            if self.column == .content {
+                self.onSelectRows?(rows)
+            }
+        }
+        gridView.isHidden = true
+        richTextView.isHidden = true
+
         if let text = textScroll.documentView as? NSTextView {
             text.isEditable = false
             text.isSelectable = true
@@ -192,7 +212,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         dataTable.onOpenRow = { [weak self] destination in self?.onOpenTableRow?(destination) }
         dataTable.onSelectionChange = { [weak self] ids in self?.onTableSelectionChange?(ids) }
         dataTable.view.isHidden = true
-        stack = NSStackView(views: [titles, progressView, headerRow, scroll, dataTable.view, textScroll, formSlot, media, progressSpacer, footerRow])
+        stack = NSStackView(views: [titles, progressView, headerRow, scroll, gridView, dataTable.view, textScroll, richTextView, formSlot, media, progressSpacer, footerRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -201,7 +221,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         progressSpacer.isHidden = true
         root.addSubview(stack)
         root.addSubview(message)
-        for view in [scroll, dataTable.view, textScroll, formSlot, media, progressSpacer] {
+        for view in [scroll, gridView, dataTable.view, textScroll, richTextView, formSlot, media, progressSpacer] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             view.setContentHuggingPriority(.defaultLow, for: .vertical)
         }
@@ -230,6 +250,10 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         table.reloadData()
         dataTable.reset()
         dataTable.view.isHidden = true
+        gridView.clear()
+        gridView.isHidden = true
+        richTextView.clear()
+        richTextView.isHidden = true
         removeForm()
         progressView.update(nil)
         progressSpacer.isHidden = true
@@ -246,9 +270,13 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         }
         let restoredTableState = currentSession === session ? nil : session.tableState
         session.tableState = nil
-        currentSession = session
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
+        let sameRichText = self.screen?.route == screen.route && self.screen?.richText != nil && screen.richText != nil
+        if let previous = currentSession, previous !== session {
+            previous.gridState?.restoreKeyboardFocus = gridView.hasKeyboardFocus
+        }
+        currentSession = session
         showMedia(session)
         stack.isHidden = false
         if !noteRoutes.contains(screen.route) { clearNote() }
@@ -265,7 +293,9 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             dataTable.view.isHidden = true
             removeForm()
             progressSpacer.isHidden = true
-            rows = list.rows
+            richTextView.clear()
+            richTextView.isHidden = true
+            textScroll.isHidden = true
             header.stringValue = list.header ?? ""
             footer.stringValue = list.footer ?? ""
             footer.isHidden = footer.stringValue.isEmpty
@@ -275,8 +305,20 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             loadMore.isEnabled = true
             header.superview?.isHidden = header.stringValue.isEmpty
             footer.superview?.isHidden = footer.isHidden && loadMore.isHidden && note.isHidden
+            if let grid = list.grid {
+                rows = Array(list.rows.prefix(MacGridMetrics.maxTiles))
+                scroll.isHidden = true
+                gridView.isHidden = false
+                gridView.configure(list: list, grid: grid, state: session.gridState)
+                syncGridSelection()
+                message.stringValue = list.empty ?? ""
+                message.isHidden = !rows.isEmpty || message.stringValue.isEmpty || !media.isHidden
+                return
+            }
+            gridView.clear()
+            gridView.isHidden = true
+            rows = list.rows
             scroll.isHidden = false
-            textScroll.isHidden = true
             // Several rows at once only where the list takes a selection.
             table.allowsMultipleSelection = column == .content && list.selection != nil
             // A reload keeps the rows that are still there selected; a new
@@ -284,10 +326,11 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             let keep = sameList ? selectedIDs : (list.selection?.selected ?? [])
             selecting = true
             table.reloadData()
-            let indexes = IndexSet(rows.indices.filter { rows[$0].id.map(keep.contains) == true })
+            let indexes = IndexSet(rows.indices.filter { rows[$0].id.map(keep.contains) == true && rows[$0].disabled != true })
             table.selectRowIndexes(table.allowsMultipleSelection ? indexes : IndexSet(indexes.first.map { [$0] } ?? []),
                                    byExtendingSelection: false)
             selectedIDs = selectedRows.compactMap(\.id)
+            syncSelectionToSession(selectedRows)
             selecting = false
             message.stringValue = list.empty ?? ""
             message.isHidden = !rows.isEmpty || message.stringValue.isEmpty || !media.isHidden
@@ -296,12 +339,17 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         rows = []
         selectedIDs = []
         table.reloadData()
+        gridView.clear()
+        gridView.isHidden = true
         header.superview?.isHidden = true
         footer.isHidden = true
         loadMore.isHidden = true
         footer.superview?.isHidden = note.isHidden
         scroll.isHidden = true
         if let tableSpec = screen.table {
+            richTextView.clear()
+            richTextView.isHidden = true
+            progressSpacer.isHidden = true
             removeForm()
             textScroll.isHidden = true
             message.isHidden = true
@@ -315,6 +363,17 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         }
         dataTable.reset()
         dataTable.view.isHidden = true
+        if let richText = screen.richText, !richText.isEmpty, screen.form == nil {
+            progressSpacer.isHidden = true
+            removeForm()
+            textScroll.isHidden = true
+            richTextView.isHidden = false
+            richTextView.show(richText, title: screen.title, preserveSelection: sameRichText)
+            message.isHidden = true
+            return
+        }
+        richTextView.clear()
+        richTextView.isHidden = true
         textScroll.isHidden = (screen.text ?? "").isEmpty || screen.form != nil
         (textScroll.documentView as? NSTextView)?.string = screen.text ?? ""
         if let spec = screen.form {
@@ -355,7 +414,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         media.show(session.screen)
         mediaHeight?.isActive = false
         let screen = session.screen
-        if !media.isHidden && (screen.list != nil || screen.table != nil || screen.form != nil || screen.text?.isEmpty == false) {
+        if !media.isHidden && (screen.list != nil || screen.table != nil || screen.form != nil || screen.text?.isEmpty == false || screen.richText?.isEmpty == false) {
             let height = media.heightAnchor.constraint(equalToConstant: 168)
             height.priority = .defaultHigh
             height.isActive = true
@@ -378,11 +437,19 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     }
 
     /// Selects the row that opens route, without opening it again.
-    func select(route: String?) {
+    func select(route: String?, restoringCancelledSelection: Bool = false) {
         loadViewIfNeeded()
+        if screen?.list?.grid != nil {
+            // Navigation does not own the grid's selection within a query.
+            guard restoringCancelledSelection else { return }
+            gridView.select(route: route)
+            syncGridSelection()
+            return
+        }
         selecting = true
         defer {
             selectedIDs = selectedRows.compactMap(\.id)
+            syncSelectionToSession(selectedRows)
             selecting = false
         }
         if let route, let index = rows.firstIndex(where: { $0.destination == route }) {
@@ -397,7 +464,23 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     /// The selected rows, in list order.
     var selectedRows: [MacRow] {
-        table.selectedRowIndexes.filter { rows.indices.contains($0) }.map { rows[$0] }
+        if screen?.list?.grid != nil {
+            return gridView.selectedRows
+        }
+        return table.selectedRowIndexes.filter { rows.indices.contains($0) }.map { rows[$0] }
+    }
+
+    private func syncGridSelection() {
+        selectedIDs = gridView.selectedIDs
+        currentSession?.gridState = MacGridState(selectedIDs: gridView.selectedIDs, focusedTileID: gridView.focusedTileID)
+        syncSelectionToSession(gridView.selectedRows)
+    }
+
+    var sendsPaneSelection: Bool { column == .content || screen?.list?.grid != nil }
+
+    private func syncSelectionToSession(_ selected: [MacRow]) {
+        guard sendsPaneSelection, let key = screen?.list?.selection?.key, !key.isEmpty else { return }
+        currentSession?.values[key] = macSelectionValue(selected.compactMap(\.id))
     }
 
     /// The selected row ID for a shared sortable table, if any.
@@ -478,6 +561,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !selecting else { return }
         selectedIDs = selectedRows.compactMap(\.id)
+        syncSelectionToSession(selectedRows)
         guard column == .content else { return }
         onSelectRows?(selectedRows)
     }

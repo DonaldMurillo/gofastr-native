@@ -161,6 +161,7 @@ struct MacScreen: Decodable {
     let title: String
     let prompt: String?
     let text: String?
+    let richText: MacRichText?
     let actions: [MacAction]?
     let appMenu: [MacMenuGroup]?
     let list: MacList?
@@ -174,6 +175,15 @@ struct MacScreen: Decodable {
     var images: [MacImagePreview]?
     var attachments: [MacAttachment]?
     var components: [MacMediaComponent]?
+
+    /// Matches the Go collection query. Paging can add rows to the same query.
+    var gridQuery: [String: String]? {
+        guard let list, list.grid != nil else { return nil }
+        var query: [String: String] = [:]
+        if let key = list.searchKey, !key.isEmpty { query[key] = values?[key] ?? "" }
+        for field in list.filters ?? [] { query[field.key] = field.value }
+        return query
+    }
 
     var hasUndrawnContent: Bool { components?.contains { $0.content == nil } == true }
 
@@ -202,6 +212,7 @@ struct MacAction: Decodable {
 }
 
 struct MacList: Decodable {
+    let grid: MacGridLayout?
     let header: String?
     let footer: String?
     let empty: String?
@@ -210,7 +221,14 @@ struct MacList: Decodable {
     let filters: [MacField]?
     let selection: MacListSelection?
     let paging: MacPaging?
-    let rows: [MacRow]
+    private let wireRows: [MacRow]?
+
+    private enum CodingKeys: String, CodingKey {
+        case grid, header, footer, empty, searchKey, searchPlaceholder, filters, selection, paging
+        case wireRows = "rows"
+    }
+
+    var rows: [MacRow] { wireRows ?? [] }
 
     /// The keys a reload of this list carries: its search, filters and page.
     var queryKeys: Set<String> {
@@ -521,6 +539,20 @@ final class MacSession {
     private(set) var secureValues: [String: String] = [:]
     private var secureRevisions: [String: Int] = [:]
     private var secureRevision = 0
+    var gridState: MacGridState?
+
+    func keepGridState(from previous: MacSession?) {
+        guard let previous, screen.route == previous.screen.route,
+              let query = screen.gridQuery, query == previous.screen.gridQuery else { return }
+        gridState = previous.gridState
+    }
+
+    func replaceScreen(_ next: MacScreen) {
+        if screen.route != next.route || screen.gridQuery != next.gridQuery { gridState = nil }
+        if next.list?.grid != nil { values = next.values ?? [:] }
+        screen = next
+    }
+
     /// Raised on every edit; the runtime rejects commands older than the
     /// newest it has seen.
     var revision = 0
@@ -845,7 +877,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let capabilities = ["navigation/v1": "available", "editor/v1": "available", "drafts/v1": "available",
                             "announcement/v1": "available", "presentation/v1": "available", "sheets/v1": "available",
                             "files/v1": "available", "pdf-preview/v1": "available", "clipboard/v1": "available",
-                            "open-url/v1": "available", "sharing/v1": "available", "print/v1": "available", "number-field/v1": "available", "secure-text-field/v1": "available", "slider/v1": "available", "progress/v1": "available", "table/v1": "available"]
+                            "open-url/v1": "available", "sharing/v1": "available", "print/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "number-field/v1": "available", "secure-text-field/v1": "available", "slider/v1": "available", "progress/v1": "available", "table/v1": "available"]
         var operations = ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"],
                           "print/v1": ["pdf"]]
         if let streams = backend.fileStreams {
@@ -1104,7 +1136,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     // MARK: Columns
 
-    private func showContent(_ session: MacSession) {
+    private func showContent(_ session: MacSession, reloading: Bool = false) {
+        if reloading { session.keepGridState(from: contentSession) }
         if let old = contentSession, old !== session { close(old) }
         contentSession = session
         let screen = session.screen
@@ -1186,7 +1219,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 self.setDetail([])
                 self.showSelectionCount()
             }, cancelled: {
-                self.content.select(route: self.detailStack.first?.screen.route)
+                self.content.select(route: self.detailStack.first?.screen.route, restoringCancelledSelection: true)
             })
         } else if let row = rows.first {
             select(row)
@@ -1199,7 +1232,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private func select(_ row: MacRow) {
         guard !previewActive, row.opens, let destination = row.destination, detailStack.first?.screen.route != destination else { return }
         leaveDetail({ self.show(destination) }, cancelled: {
-            self.content.select(route: self.detailStack.first?.screen.route)
+            self.content.select(route: self.detailStack.first?.screen.route, restoringCancelledSelection: true)
         })
     }
 
@@ -1239,7 +1272,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         // Only a list is reloaded: reopening a form would drop its buffer.
         guard let route = contentSession?.screen.route, contentSession?.isForm != true else { return next() }
         open(route, values: { self.listQuery(self.contentSession) }, failed: { _ in next() }) {
-            self.showContent($0)
+            self.showContent($0, reloading: true)
             next()
         }
     }
@@ -1268,12 +1301,14 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             switch column {
             case .content:
                 guard self.contentSession?.screen.route == route else { return self.close(fresh) }
-                self.showContent(fresh)
+                self.showContent(fresh, reloading: true)
             case .detail:
-                guard self.detailStack.last?.screen.route == route else { return self.close(fresh) }
+                guard let old = self.detailStack.last, old.screen.route == route else { return self.close(fresh) }
+                fresh.keepGridState(from: old)
                 self.setDetail(Array(self.detailStack.dropLast()) + [fresh])
             case .sheet:
                 guard let old = self.sheetStack.last, old.screen.route == route else { return self.close(fresh) }
+                fresh.keepGridState(from: old)
                 self.sheetStack[self.sheetStack.count - 1] = fresh
                 self.close(old)
                 self.showSheet()
@@ -1462,6 +1497,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         pane.media.pdfWorker = pdfWorker
         pane.media.pdfCoordinator = pdfCoordinator
         pane.canSelectRows = { [weak self] in self?.allowsInteraction(in: column) == true }
+        pane.canInteract = { [weak self] in
+            guard let self else { return false }
+            return !self.busy && self.allowsInteraction(in: column)
+        }
         pane.media.onOpen = { [weak self] button, route in self?.openMedia(route, card: button, in: column) }
     }
 
@@ -1704,9 +1743,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             return renewActionSession(session, in: column) { self.perform(action, extra: extra, from: column) }
         }
         var extra = extra
-        // An action on the list or table acts on its selected rows.
-        if column == .content, let key = session.screen.list?.selection?.key, !key.isEmpty {
-            extra[key] = macSelectionValue(content.selectedRows.compactMap(\.id))
+        // An action on a list or grid acts on its selected rows.
+        if let key = session.screen.list?.selection?.key, !key.isEmpty,
+           let activePane = pane(session), activePane.sendsPaneSelection {
+            extra[key] = macSelectionValue(activePane.selectedRows.compactMap(\.id))
         }
         if let key = session.screen.table?.selection?.key, !key.isEmpty, let pane = pane(session) {
             extra[key] = macSelectionValue(pane.selectedTableRowIDs)
@@ -2168,7 +2208,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
         case .replace(.sheet):
             if let screen = response.screen, !session.isForm, sheetStack.last === session {
-                session.screen = screen
+                session.replaceScreen(screen)
                 showSheet()
             } else if let screen = response.screen, session.isForm, sheetStack.last === session {
                 session.screen.progress = screen.progress
@@ -2199,6 +2239,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     guard top.screen.list != nil || top.screen.table != nil else { return }
                     self.open(top.screen.route, values: { self.listQuery(top) }, failed: { _ in }) { fresh in
                         guard self.detailStack.last === top else { return self.close(fresh) }
+                        fresh.keepGridState(from: top)
                         self.setDetail(Array(self.detailStack.dropLast()) + [fresh])
                     }
                 }
@@ -2212,6 +2253,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 } else if (session.screen.list != nil || session.screen.table != nil), self.sheetStack.last === session {
                     self.open(session.screen.route, values: { self.listQuery(session) }, failed: { _ in }) { fresh in
                         guard self.sheetStack.last === session else { return self.close(fresh) }
+                        fresh.keepGridState(from: session)
                         self.sheetStack[self.sheetStack.count - 1] = fresh
                         self.close(session)
                         self.showSheet()
@@ -2224,8 +2266,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         case .pop(.content), .reload:
             if column == .detail, !session.isForm, detailStack.last === session {
                 let route = session.screen.route
+                let query = listQuery(session)
                 reloadContent {
-                    self.open(route, failed: { _ in }) { self.setDetail(Array(self.detailStack.dropLast()) + [$0]) }
+                    self.open(route, values: { query }, failed: { _ in }) { fresh in
+                        guard self.detailStack.last === session else { return self.close(fresh) }
+                        fresh.keepGridState(from: session)
+                        self.setDetail(Array(self.detailStack.dropLast()) + [fresh])
+                    }
                 }
             } else {
                 if session.isForm { refreshMedia(session) }
@@ -2239,9 +2286,9 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 }
                 refreshMedia(session)
             } else if let screen = response.screen {
-                session.screen = screen
+                session.replaceScreen(screen)
                 if target == .content {
-                    showContent(session)
+                    showContent(session, reloading: true)
                 } else if detailStack.last === session {
                     detail.show(session)
                     refreshToolbar()
