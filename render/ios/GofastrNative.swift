@@ -1483,7 +1483,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.send("close") { _ in }
             self.instance = reply.instance
             self.liveVersion = reply.dataVersion ?? model.live?.version
-            self.applyRefreshedList(model, list: list, values: queryValues, message: model.live == nil ? nil : "Live updates")
+            self.applyRefreshedList(model, list: list, values: queryValues, message: model.live == nil ? nil : "Live updates",
+                                    restoreReorderControls: self.reorderMode)
             self.restoreListScroll(anchor)
             self.startWatch()
         }) { return }
@@ -1497,7 +1498,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let response):
                 guard let model = response.screen, let list = model.list else { self.listReadFailed("The list could not be loaded."); return }
                 self.liveVersion = model.live?.version
-                self.applyRefreshedList(model, list: list, values: queryValues)
+                self.applyRefreshedList(model, list: list, values: queryValues, restoreReorderControls: self.reorderMode)
                 self.restoreListScroll(anchor)
                 self.restorePendingFocusRow()
             case .failure(let error): self.listReadFailed(error.localizedDescription)
@@ -1505,7 +1506,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String], message: String? = nil) {
+    func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String], message: String? = nil,
+                            restoreReorderControls: Bool = false) {
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
@@ -1544,8 +1546,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             buildListContent(list)
         } else if contentChanged {
             showList()
-        } else if footerChanged {
-            showListFooter()
+        } else {
+            if footerChanged { showListFooter() }
+            // UIKit can reuse cells while moves are blocked during a read.
+            if restoreReorderControls { table?.reloadData() }
         }
         if layoutChanged || filtersChanged { configureInputs(modelChanged: true) }
     }
