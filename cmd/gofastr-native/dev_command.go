@@ -252,7 +252,7 @@ func (s *devSession) pinTarget(r *runner) error {
 		s.sdk, s.serial = sdk, serial
 		label := serial
 		if s.phone && !r.dryRun {
-			if model, err := r.quietOutput(sdk.adb, "-s", serial, "shell", "getprop", "ro.product.model"); err == nil && strings.TrimSpace(model) != "" {
+			if model, err := r.adbProbe(sdk.adb, "-s", serial, "shell", "getprop", "ro.product.model"); err == nil && strings.TrimSpace(model) != "" {
 				label += " (" + strings.TrimSpace(model) + ")"
 			}
 		}
@@ -377,7 +377,7 @@ func (s *devSession) androidPackage(ctx context.Context) (androidPackageState, e
 		return androidPackageState{}, nil
 	}
 	query := runner{ctx: ctx}
-	out, err := query.quietOutput(s.sdk.adb, "-s", s.serial, "shell", "dumpsys", "package", s.a.ID)
+	out, err := query.adbProbe(s.sdk.adb, "-s", s.serial, "shell", "dumpsys", "package", s.a.ID)
 	if err != nil {
 		return androidPackageState{}, err
 	}

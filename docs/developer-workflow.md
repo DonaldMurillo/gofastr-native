@@ -62,8 +62,9 @@ go run ./cmd/gofastr-native dev --platform android-device --renderer native --pk
 With several ready phones or connections, add `--device` and the exact serial
 from `adb devices`. This can be a USB serial, an address such as
 `192.168.1.20:37099`, or an mDNS name such as
-`adb-R58M456-AbCd._adb-tls-connect._tcp`. The loop pins that serial, ignores
-emulators and refuses a wireless target if it cannot verify it with `getprop`.
+`adb-R58M456-AbCd._adb-tls-connect._tcp`. The loop pins that serial and
+checks only that device. If `getprop` fails, times out or returns an
+incomplete reply, the loop skips the install on USB and wireless connections.
 Add `--dry-run` to preview a rebuild without contacting the phone.
 
 After the first launch, save a Go change. Once the new APK builds, `dev`
@@ -76,7 +77,8 @@ the same debug key. Both default to `dist/mobile/android-device`.
 
 - `--logs` streams logcat entries tagged `gofastr-native`, `GoLog` or
   `chromium` from the pinned serial. Other apps can use these tags too.
-- `--screenshot phone.png --wait 2s` replaces the PNG after each launch.
+- `--screenshot phone.png --wait 2s` replaces the PNG after each launch
+  only if the new capture decodes completely.
   The default delay is eight seconds. The image captures the whole screen.
 - If the phone disconnects, reconnect it and accept any debugging prompt.
   Check `adb devices` and save another change. If the wireless port or serial
