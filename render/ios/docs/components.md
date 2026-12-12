@@ -111,8 +111,9 @@ such as `URL(string: "/notes")` are also supported by `openURL`. HTTP(S), file a
 external-service schemes, userinfo, ports, fragments, nonlocal paths, traversal,
 encoded slashes/control characters, and malformed/bounded-out input return false.
 No bootstrap domain validator is required: a synchronous, read-only backend
-render preflight checks the registered route/current screen and supported required
-capabilities before acceptance. Only this infrequent URL admission can synchronously
+render preflight checks the registered route/current screen against the
+capability set accepted during `hello`. Before `hello` completes, a cold
+link can require only capabilities that survive downgrade. Only this infrequent URL admission can synchronously
 enter Go; typing/filter updates never do. New destinations then use `host.open`
 and the existing authoritative draft/leave policy. A retained route/semantic draft
 reuses its controller rather than opening a second editor for the same draft.

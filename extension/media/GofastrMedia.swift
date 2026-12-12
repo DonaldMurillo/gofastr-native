@@ -44,13 +44,20 @@ final class GofastrMediaView: MobileComponentExtensionView {
     private let stack = UIStackView()
     private let gallery = MobileImageGallery()
     private let attachments = MobileAttachmentList()
-    private let pdfPreview = MobilePDFPreviewView()
+    private let mediaStack = UIStackView()
+    private let previewText = UIStackView()
+    private let pdfPreview = MobilePDFPreviewControl()
     private var generation = UUID()
     var view: UIView { stack }
 
     init(_ media: GofastrMediaPayload, compact: Bool, emit: @escaping (String) -> Void) {
         stack.axis = .vertical
         stack.spacing = 20
+        mediaStack.axis = .vertical
+        mediaStack.spacing = 20
+        stack.addArrangedSubview(mediaStack)
+        stack.addArrangedSubview(pdfPreview)
+        stack.addArrangedSubview(previewText)
         gallery.compact = compact
         apply(media, emit: emit)
     }
@@ -90,30 +97,14 @@ final class GofastrMediaView: MobileComponentExtensionView {
         attachments.open = callback
         attachments.update(media.eventAttachments)
         children.append(attachments)
-        if let preview = media.preview, preview.pdf != nil {
-            pdfPreview.update(preview)
-            children.append(pdfPreview)
+        mediaStack.replaceArrangedSubviews(children)
+        pdfPreview.update(media.preview)
+        if let preview = media.preview, preview.text?.isEmpty == false {
+            previewText.replaceArrangedSubviews([MobileFilePreviewText(preview)])
+            previewText.isHidden = false
         } else {
-            pdfPreview.stop()
-        }
-        if let preview = media.preview, let text = preview.text, !text.isEmpty {
-            let divider = UIView()
-            divider.backgroundColor = .separator
-            divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-            children.append(divider)
-            let heading = MobileAppearance.label(preview.previewTitle ?? "Text preview", style: .footnote, color: .secondaryLabel)
-            heading.accessibilityTraits.insert(.header)
-            children.append(heading)
-            let body = MobileAppearance.label(text, style: .body)
-            body.accessibilityIdentifier = "native.file.preview"
-            children.append(body)
-        }
-        if stack.arrangedSubviews.count != children.count || zip(stack.arrangedSubviews, children).contains(where: { $0 !== $1 }) {
-            for child in stack.arrangedSubviews {
-                stack.removeArrangedSubview(child)
-                child.removeFromSuperview()
-            }
-            children.forEach(stack.addArrangedSubview)
+            previewText.replaceArrangedSubviews([])
+            previewText.isHidden = true
         }
     }
 
@@ -122,7 +113,7 @@ final class GofastrMediaView: MobileComponentExtensionView {
         gallery.open = nil
         attachments.open = nil
         attachments.stop()
-        pdfPreview.stop()
+        pdfPreview.update(nil)
     }
 
     deinit { dispose() }

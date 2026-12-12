@@ -297,7 +297,7 @@ final class MobilePDFPreviewWorker {
     // Accessed strictly on workerQueue.
     private var cachedData: Data?
     private var cachedDocument: CGPDFDocument?
-    // Test hook executed on workerQueue before rasterization.
+    // Runs within the serial worker slot immediately before the draw.
     var beforeRenderHook: (() -> Void)?
 
     init(callbackQueue: DispatchQueue = .main, timeoutSeconds: TimeInterval = MobilePDFBounds.defaultTimeoutSeconds) {
@@ -349,8 +349,6 @@ final class MobilePDFPreviewWorker {
 
         workerQueue.async { [weak self] in
             guard let self, self.isCurrent(token) else { return }
-            self.beforeRenderHook?()
-            guard self.isCurrent(token) else { return }
             let outcome: Result<MobilePDFRenderedPage, MobilePDFValidationError>
             do {
                 let document: CGPDFDocument
@@ -363,6 +361,7 @@ final class MobilePDFPreviewWorker {
                     document = opened
                 }
                 guard self.isCurrent(token) else { return }
+                self.beforeRenderHook?()
                 let page = try MobilePDFValidation.rasterize(
                     document: document,
                     pageNumber: pageNumber,
@@ -408,8 +407,85 @@ final class MobilePDFPreviewWorker {
 #if canImport(UIKit)
 import UIKit
 
+final class MobileNativeWindow: UIWindow {
+    let pdfPreviewWorker = MobilePDFPreviewWorker()
+    private(set) lazy var pdfPreview = MobilePDFPreviewView(worker: pdfPreviewWorker)
+}
+
+/// Attachment controls carry snapshots. Only the window's viewer can render one.
+final class MobilePDFPreviewControl: UIStackView {
+    private let button = UIButton(type: .system)
+    private var preview: MobileFilePreview?
+    private weak var viewer: MobilePDFPreviewView?
+    private var suspended = false
+
+    init() {
+        super.init(frame: .zero)
+        axis = .vertical
+        spacing = 12
+        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.contentHorizontalAlignment = .leading
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        button.accessibilityIdentifier = "native.pdf.open"
+        button.addAction(UIAction { [weak self] _ in self?.toggle() }, for: .touchUpInside)
+        addArrangedSubview(button)
+        setOpen(false)
+        isHidden = true
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func update(_ snapshot: MobileFilePreview?) {
+        let next = snapshot.flatMap { $0.pdf == nil ? nil : $0 }
+        let sameAttachment = preview?.file.id == next?.file.id
+        preview = next
+        isHidden = next == nil
+        if let next, sameAttachment {
+            viewer?.update(next, from: self)
+        } else {
+            close()
+        }
+    }
+
+    func suspend() {
+        suspended = true
+        button.isEnabled = false
+        viewer?.suspend(from: self)
+    }
+
+    func resume() {
+        suspended = false
+        button.isEnabled = true
+        if window != nil { viewer?.resume(from: self) }
+    }
+
+    func close() {
+        viewer?.close(from: self)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else { viewer?.suspend(from: self); return }
+        if let viewer, viewer !== (window as? MobileNativeWindow)?.pdfPreview { close() }
+        if !suspended { viewer?.resume(from: self) }
+    }
+
+    fileprivate func setOpen(_ open: Bool) {
+        button.setTitle(open ? "Close PDF preview" : "Preview PDF", for: .normal)
+        if !open { viewer = nil }
+    }
+
+    private func toggle() {
+        guard !suspended, let preview, let window = window as? MobileNativeWindow else { return }
+        if viewer != nil { close(); return }
+        viewer = window.pdfPreview
+        window.pdfPreview.open(preview, from: self)
+    }
+}
+
 final class MobilePDFPreviewView: UIStackView {
-    private let worker = MobilePDFPreviewWorker()
+    private let worker: MobilePDFPreviewWorker
     private let headingLabel = MobileAppearance.label("PDF preview", style: .footnote, color: .secondaryLabel)
     private let pageContainer = UIView()
     private let pageImageView = UIImageView()
@@ -424,14 +500,16 @@ final class MobilePDFPreviewView: UIStackView {
     private var validatedBytes: Data?
     private var navigation: MobilePDFPageNavigation?
     private var rendering = false
-    private var stoppedOffscreen = false
+    private var stoppedOffscreen = true
+    private weak var source: MobilePDFPreviewControl?
 
-    init(_ preview: MobileFilePreview? = nil) {
+    init(worker: MobilePDFPreviewWorker) {
+        self.worker = worker
         super.init(frame: .zero)
         axis = .vertical
         spacing = 12
         setupViews()
-        if let preview { update(preview) }
+        isHidden = true
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -512,64 +590,76 @@ final class MobilePDFPreviewView: UIStackView {
         addArrangedSubview(unavailableLabel)
     }
 
-    func update(_ preview: MobileFilePreview) {
-        if currentPreview == preview, validatedBytes != nil, !stoppedOffscreen {
-            return
-        }
-        stop()
+    fileprivate func open(_ preview: MobileFilePreview, from control: MobilePDFPreviewControl) {
+        reset()
+        source = control
         currentPreview = preview
-        stoppedOffscreen = false
-        headingLabel.text = preview.previewTitle?.isEmpty == false ? preview.previewTitle : "PDF preview"
-        guard preview.pdf != nil else {
-            validatedBytes = nil
-            navigation = nil
-            isHidden = true
-            return
-        }
-        isHidden = false
-        do {
-            let bytes = try MobilePDFValidation.validatePreviewBytes(preview)
-            validatedBytes = bytes
-            navigation = nil
-            unavailableLabel.isHidden = true
-            pageContainer.isHidden = false
-            controlsStack.isHidden = false
-            loadPage(1, announce: false)
-        } catch let error as MobilePDFValidationError {
-            validatedBytes = nil
-            navigation = nil
-            showUnavailable(error.unavailableMessage)
-        } catch {
-            validatedBytes = nil
-            navigation = nil
-            showUnavailable(MobilePDFValidationError.corrupt.unavailableMessage)
-        }
+        control.setOpen(true)
+        control.addArrangedSubview(self)
+        resume(from: control)
     }
 
-    func stop() {
+    fileprivate func update(_ preview: MobileFilePreview, from control: MobilePDFPreviewControl) {
+        guard source === control, let currentPreview else { return }
+        self.currentPreview = preview
+        updateTitle(preview)
+        guard !currentPreview.hasSamePDF(as: preview) else { return }
+        let wasVisible = !stoppedOffscreen
+        stop()
+        navigation = nil
+        if wasVisible { resume(from: control) }
+    }
+
+    fileprivate func suspend(from control: MobilePDFPreviewControl) {
+        guard source === control else { return }
+        stop()
+    }
+
+    fileprivate func close(from control: MobilePDFPreviewControl) {
+        guard source === control else { return }
+        reset()
+    }
+
+    private func reset() {
+        stop()
+        source?.setOpen(false)
+        source = nil
+        currentPreview = nil
+        navigation = nil
+        removeFromSuperview()
+    }
+
+    private func stop() {
+        guard !stoppedOffscreen else { return }
+        stoppedOffscreen = true
         worker.cancel()
         rendering = false
         spinner.stopAnimating()
         pageImageView.image = nil
-        if validatedBytes != nil {
-            stoppedOffscreen = true
-        }
-        updateControls()
+        validatedBytes = nil
+        isHidden = true
     }
 
-    func resumeIfNeeded() {
-        guard stoppedOffscreen, validatedBytes != nil else { return }
+    fileprivate func resume(from control: MobilePDFPreviewControl) {
+        guard source === control, stoppedOffscreen, let preview = currentPreview else { return }
         stoppedOffscreen = false
-        loadPage(navigation?.currentPage ?? 1, announce: false)
+        updateTitle(preview)
+        isHidden = false
+        do {
+            validatedBytes = try MobilePDFValidation.validatePreviewBytes(preview)
+            unavailableLabel.isHidden = true
+            pageContainer.isHidden = false
+            controlsStack.isHidden = false
+            loadPage(navigation?.currentPage ?? 1, announce: false)
+        } catch let error as MobilePDFValidationError {
+            showUnavailable(error.unavailableMessage)
+        } catch {
+            showUnavailable(MobilePDFValidationError.corrupt.unavailableMessage)
+        }
     }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil {
-            stop()
-        } else {
-            resumeIfNeeded()
-        }
+    private func updateTitle(_ preview: MobileFilePreview) {
+        headingLabel.text = preview.previewTitle?.isEmpty == false ? preview.previewTitle : "PDF preview"
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -649,10 +739,6 @@ final class MobilePDFPreviewView: UIStackView {
             previousButton.isEnabled = false
             nextButton.isEnabled = false
         }
-    }
-
-    deinit {
-        worker.cancel()
     }
 }
 #endif

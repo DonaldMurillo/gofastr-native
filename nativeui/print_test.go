@@ -252,6 +252,7 @@ func TestUIKitPrintAndPDFPreviewAdmission(t *testing.T) {
 	ctx := t.Context()
 	pdfBytes := []byte("%PDF-1.4\n")
 	doc := files.Document{Name: "sample.pdf", MediaType: "application/pdf", Data: pdfBytes}
+	snapshot := doc
 	var settled []ServiceResult
 	route := Route{
 		Path: "/doc",
@@ -261,10 +262,11 @@ func TestUIKitPrintAndPDFPreviewAdmission(t *testing.T) {
 				t.Errorf("unexpected renderer contract: %+v (%v)", contract, ok)
 			}
 			preview := &FilePreview{
-				File: Attachment{ID: "pdf-1", Name: doc.Name, MediaType: doc.MediaType, Size: len(doc.Data), Destination: "/doc"},
+				File: Attachment{ID: "pdf-1", Name: snapshot.Name, MediaType: snapshot.MediaType, Size: len(snapshot.Data), Destination: "/doc"},
 			}
 			if contract.Capabilities[CapabilityPDFPreview] == SupportAvailable {
-				preview.PDF = &doc
+				document := snapshot
+				preview.PDF = &document
 			}
 			var actions []Action
 			if contract.OperationSupport(CapabilityPrint, PrintPDFOperation) == SupportAvailable {
@@ -316,6 +318,14 @@ func TestUIKitPrintAndPDFPreviewAdmission(t *testing.T) {
 	}
 	if len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "print" {
 		t.Fatalf("uikit open missing Print PDF action: %+v", opened.Screen.Actions)
+	}
+	snapshot.Data = []byte("%PDF-1.4\n% updated snapshot\n")
+	media := serviceCommand(t, ctx, runtime, Command{Kind: "render-media", Connection: hello.Connection, Instance: opened.Instance})
+	if media.Error != nil || media.Screen == nil || media.Screen.FilePreview == nil || media.Screen.FilePreview.PDF == nil {
+		t.Fatalf("uikit media refresh lost the negotiated PDF preview: %+v", media)
+	}
+	if got := media.Screen.FilePreview; got.File.ID != "pdf-1" || got.File.Size != len(snapshot.Data) || string(got.PDF.Data) != string(snapshot.Data) {
+		t.Fatalf("uikit media refresh did not return the latest document: %+v", got)
 	}
 	action := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "req-print", Action: "print", Revision: 1}
 	if got := serviceCommand(t, ctx, runtime, action); got.Error != nil {

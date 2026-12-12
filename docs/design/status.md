@@ -30,13 +30,12 @@ is left. Updated with the work; the dates are in the [implementation log](agent-
 UIKit advertises `pdf-preview/v1` and `print/v1` (with operation `pdf` when
 `UIPrintInteractionController.isPrintingAvailable` is true, or `unavailable`
 otherwise), downgrading cleanly in `hello` when an older Go runtime rejects
-`pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`.
-`GofastrPDFPreview.swift` validates `FilePreview.PDF` (1 MiB ceiling, matching
-attachment metadata, `application/pdf`, `%PDF-`) and rasterizes one static page
-at a time via `CoreGraphics` on a serial background worker with a 10-second
-per-page deadline, capped at 2,048 pixels per edge, without mounting `PDFView`.
-Encrypted, corrupt, zero-page, >1,000-page, and >16,384-point-page PDFs show an
-accessible unavailable notice; detaching or closing cancels pending renders.
+`pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`. Local
+link admission uses the accepted capability set. **Preview PDF** on either
+attachment surface opens the window's single viewer. It renders one bounded
+CoreGraphics page at a time, and a cancelled draw holds its worker slot until
+it returns. A retained direct viewer refreshes the PDF on the existing screen
+instance before resuming and preserves its page only for the same document.
 `GofastrPrint.swift` validates PDF snapshots in memory before presenting
 `UIPrintInteractionController` through an injectable `MobilePrintPresenter`
 seam, enforces a single active print task and single settlement, and cancels
@@ -50,8 +49,12 @@ output, the 2,048 px cap, page navigation boundaries, encrypted/corrupt/oversize
 presenter outcomes/concurrency/cancellation/single settlement, and legacy
 `hello` downgrade; iOS Simulator SDK compilation links the full UIKit library
 and `gofastr.media/v1`; Go tests cover `nativeui` UIKit admission and `inspect`
-profiles. Interactive iOS Simulator UI runs, physical iOS device AirPrint /
-printing runs, and VoiceOver checks are **NOT RUN**.
+profiles. Mounted simulator tests cover direct and media controls, controller
+suspension and return with changed and removed snapshots, and link preflight
+after a downgrade. Interactive iOS Simulator PDF preview and system print
+sheet, physical iOS device PDF preview and AirPrint, and VoiceOver checks are
+**NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
