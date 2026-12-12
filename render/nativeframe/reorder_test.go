@@ -2,12 +2,15 @@ package nativeframe
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
 )
 
 func TestControllerListReorderWaitsForPendingWork(t *testing.T) {
@@ -277,5 +280,127 @@ func TestControllerListReorderKeepsSelectionAndDraft(t *testing.T) {
 	if pane.List.Selected != 2 || pane.List.Rows[2].ID != "pack" || pane.List.MoveDown != nil || frame.Status == "" ||
 		c.at(pane.Level+1) != detail || detail.values["note"] != "Draft kept during moves" || len(surface.alerts) != 0 {
 		t.Fatalf("stale move did not refresh in place: list %+v, status %q, alerts %v", pane.List, frame.Status, surface.alerts)
+	}
+}
+
+func TestHelloDowngradesLegacySectionedListAndReorder(t *testing.T) {
+	cases := []struct {
+		name     string
+		rejected []nativeui.Capability
+	}{
+		{name: "rejects sectioned-list", rejected: []nativeui.Capability{nativeui.CapabilitySectionedList}},
+		{name: "rejects list-reorder", rejected: []nativeui.Capability{nativeui.CapabilityListReorder}},
+		{name: "rejects both", rejected: []nativeui.Capability{nativeui.CapabilitySectionedList, nativeui.CapabilityListReorder}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := framefixture.New(t)
+			app := appOf(f)
+			var attempts []map[nativeui.Capability]nativeui.Support
+			app.Command = func(payload string) (string, error) {
+				var command nativeui.Command
+				if err := json.Unmarshal([]byte(payload), &command); err != nil {
+					t.Fatal(err)
+				}
+				if command.Kind == "hello" && command.Hello != nil {
+					attempts = append(attempts, maps.Clone(command.Hello.Capabilities))
+					for _, cap := range tc.rejected {
+						if _, ok := command.Hello.Capabilities[cap]; ok {
+							reply := nativeui.Reply{
+								Version: nativeui.ProtocolVersion,
+								Error:   &nativeui.ActionError{Code: "protocol", Message: fmt.Sprintf("nativeui: invalid capability %q", cap)},
+							}
+							encoded, err := json.Marshal(reply)
+							return string(encoded), err
+						}
+					}
+				}
+				return f.Command(payload)
+			}
+			callerCaps := maps.Clone(testRenderer.Capabilities)
+			callerCaps[nativeui.CapabilitySectionedList] = nativeui.SupportAvailable
+			callerCaps[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
+			r := testRenderer
+			r.Capabilities = callerCaps
+
+			surface := &recorder{}
+			c := NewController(r, app, surface, inline)
+			c.Start(t.TempDir())
+			t.Cleanup(func() { _ = c.Shutdown() })
+			if !c.Started() || len(surface.alerts) != 0 {
+				t.Fatalf("start failed: started=%v alerts=%v", c.Started(), surface.alerts)
+			}
+			if len(attempts) != len(tc.rejected)+1 {
+				t.Fatalf("hello attempts = %d, want %d", len(attempts), len(tc.rejected)+1)
+			}
+			finalCaps := attempts[len(attempts)-1]
+			for _, cap := range tc.rejected {
+				if _, ok := finalCaps[cap]; ok {
+					t.Errorf("final hello still advertised %s: %v", cap, finalCaps)
+				}
+				if _, ok := c.renderer.Capabilities[cap]; ok {
+					t.Errorf("controller renderer still advertises %s after downgrade", cap)
+				}
+			}
+			// The caller's capability map must remain untouched.
+			if callerCaps[nativeui.CapabilitySectionedList] != nativeui.SupportAvailable ||
+				callerCaps[nativeui.CapabilityListReorder] != nativeui.SupportAvailable {
+				t.Fatalf("caller capability map was mutated: %v", callerCaps)
+			}
+		})
+	}
+}
+
+func TestControllerMoveAnyRow(t *testing.T) {
+	app, err := gallery.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testRenderer
+	r.Capabilities = maps.Clone(r.Capabilities)
+	r.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
+	surface := &recorder{}
+	c := NewController(r, App{Name: "Gallery", Root: app.Root,
+		Start: func(string) error { return nil }, Stop: func() error { return nil },
+		Command: func(payload string) (string, error) { return runtime.CommandJSON(t.Context(), payload) },
+	}, surface, inline)
+	c.Start(t.TempDir())
+	t.Cleanup(func() { _ = c.Shutdown() })
+	c.OpenTab(1)
+	lists := c.Frame(false).Panes[0]
+	c.OpenRow(lists.Level, slices.IndexFunc(lists.List.Rows, func(row RowView) bool { return row.ID == "reorder" }))
+
+	pane := c.Frame(false).Panes[0]
+	if pane.List == nil || !pane.List.Reorder {
+		t.Fatalf("reorder list: %+v", pane.List)
+	}
+	if got := pane.List.RowMoves["plan"]; got.Up != nil || got.Down == nil || got.Down.Row() != "plan" || got.Down.Neighbor() != "pack" || got.Down.MoveKey() != "moveAfter" {
+		t.Fatalf("plan moves: %+v", got)
+	}
+	if got := pane.List.RowMoves["pack"]; got.Up == nil || got.Up.Neighbor() != "plan" || got.Up.MoveKey() != "moveBefore" || got.Down == nil || got.Down.Neighbor() != "meet" || got.Down.MoveKey() != "moveAfter" {
+		t.Fatalf("pack moves: %+v", got)
+	}
+	if got := pane.List.RowMoves["meet"]; got.Up == nil || got.Up.Neighbor() != "pack" || got.Down != nil {
+		t.Fatalf("meet moves (adjacent to disabled row): %+v", got)
+	}
+	if _, ok := pane.List.RowMoves["archived"]; ok {
+		t.Fatalf("disabled row should have no moves: %+v", pane.List.RowMoves["archived"])
+	}
+	// Move "pack" up directly without pre-selecting it.
+	target := *pane.List.RowMoves["pack"].Up
+	if !c.MoveAnyRow(target) {
+		t.Fatal("MoveAnyRow refused valid target")
+	}
+	after := c.Frame(false)
+	if after.Panes[0].List.Rows[0].ID != "pack" || after.Panes[0].List.Selected != 0 || after.Status != "Moved Pack supplies." {
+		t.Fatalf("after MoveAnyRow: rows=%+v selected=%d status=%q", after.Panes[0].List.Rows, after.Panes[0].List.Selected, after.Status)
+	}
+	// Stale target from previous frame is refused.
+	if c.MoveAnyRow(target) {
+		t.Fatal("stale MoveAnyRow target was admitted")
 	}
 }

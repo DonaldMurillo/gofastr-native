@@ -17,8 +17,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
-// Only Windows supplies a multi-file picker, and the window advertises
-// multi-import only alongside the single-file chooser.
+// The window advertises multi-import only alongside the single-file chooser.
 func TestScreensAdvertiseMultiImportOnlyWithBothPickers(t *testing.T) {
 	choose := func(nativeui.FileRequest) (string, nativeui.EffectStatus) { return "", nativeui.EffectCancelled }
 	chooseMultiple := func(string, nativeui.FileRequest) ([]string, nativeui.EffectStatus) {
@@ -30,7 +29,7 @@ func TestScreensAdvertiseMultiImportOnlyWithBothPickers(t *testing.T) {
 		files   bool
 		multi   bool
 	}{
-		{"both pickers", fileDialogs{choose: choose, chooseMultiple: chooseMultiple}, true, runtime.GOOS == "windows"},
+		{"both pickers", fileDialogs{choose: choose, chooseMultiple: chooseMultiple}, true, true},
 		{"single-file picker", fileDialogs{choose: choose}, true, false},
 		{"multi-file picker without a chooser", fileDialogs{chooseMultiple: chooseMultiple}, false, false},
 	} {
