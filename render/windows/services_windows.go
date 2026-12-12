@@ -29,6 +29,13 @@ func (w *window) platformServices() nativeframe.DesktopServices {
 		w.cancelPrint = cancel
 		services.PrintPDF = w.pdfPrinter(ctx, winhost.ChoosePDFPrinter)
 	}
+	ocrCtx, cancelOCR := context.WithCancel(context.Background())
+	if recognize := ocrService(winhost.OCRAvailable, ocrCtx, &w.ocrWorkers, w.post, winhost.RecognizeText); recognize != nil {
+		w.cancelOCR = cancelOCR
+		services.RecognizeText = recognize
+	} else {
+		cancelOCR()
+	}
 	return services
 }
 

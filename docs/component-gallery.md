@@ -51,9 +51,9 @@ On Win32, run `gofastr-native run --platform windows --renderer native
 draft in new window**. Enter text in the second window and close it with
 **Keep draft**. Use the same button to reopen the draft.
 
-Open **Device → Text recognition** in Windows GPU and choose **Recognize text**
-to read the bundled image with the local Windows recognizer. The action appears
-when Windows has a recognizer for a profile language.
+Open **Device → Text recognition** in Win32 or Windows GPU and choose
+**Recognize text** to read the bundled image with the local Windows recognizer.
+The action appears when Windows has a recognizer for a profile language.
 
 On native Android built with `--android-document-scan`, open **Device → Scan
 document** and choose **Scan first page** to capture up to four camera pages

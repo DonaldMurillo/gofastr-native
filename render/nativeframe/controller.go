@@ -1350,6 +1350,11 @@ func (c *Controller) endSheet(then func()) {
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
 func (c *Controller) CloseSheet() {
+	if c.ocr != nil && c.sheetAt >= 0 {
+		c.waiting = c.CloseSheet
+		c.CancelTextRecognition()
+		return
+	}
 	if c.busy || c.sheetAt < 0 {
 		return
 	}

@@ -932,6 +932,21 @@ cleanup, and owner destruction. Chooser Copy could not be activated through
 the test controls. Recipient, live cancellation, and modal sheet checks for
 file sharing: NOT RUN.
 
+Win32 advertises `ocr/v1` with `recognize` when the Windows OCR engine can
+activate for an installed profile language without prompting. Recognition runs
+off the UI thread through `winhost` while the window stays responsive and shows
+a status-bar Cancel control (also triggered by Escape). Closing either
+window in a two-window app cancels recognition in that window before checking
+its draft. A primary close request checks the secondary window first.
+
+The private-desktop Win32 fixture verified unavailable-recognizer gating,
+controlled cancellation, late-result discard, focus and selection restoration,
+draft retention across window close, modal sheet cancellation, and shutdown
+revocation. The live Win32 Gallery fixture recognized `SAMPLE TEXT` from the
+bundled sample image. Manual interactive UI, other Windows versions and
+languages, and screen-reader checks for Win32 OCR: NOT RUN. See
+[local text recognition](../files-services.md#local-text-recognition-on-windows).
+
 Win32 apps can opt into a notification-area icon with `windows.App` or
 `--notification-area-icon`. The shell receives the app name for its tooltip
 and the window's icon. Open restores or activates the window or its active
@@ -2142,15 +2157,17 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   cancellation, failure and simulated job acceptance. The GPU Notes fixture
   checked the open preview, focus and draft. Native print dialog UI, live
   spooler submission, physical printing, and print accessibility: NOT RUN.
-- Windows GPU advertises `ocr/v1` with `recognize` after activating the
-  Windows OCR engine for a profile language. An explicit action supplies one
-  private PNG or JPEG. Worker cancellation and owner closure revoke the
-  image handoff. Go tests checked operation negotiation, byte and dimension
-  limits, continuation settlement, late results, draft retention and focus
-  restoration. The local recognizer on Windows 10 build 19045 with `en-US`
-  read `SAMPLE TEXT` from the Gallery image. The Windows GPU CLI built
-  Gallery. Manual OCR window, other Windows versions and languages, and
-  screen-reader testing: NOT RUN. See
+- Win32 and Windows GPU advertise `ocr/v1` with `recognize` after activating
+  the Windows OCR engine for a profile language without prompting. An explicit
+  action supplies one private PNG or JPEG and runs recognition off the UI
+  thread. Worker cancellation and owner closure revoke the image handoff. Go
+  tests checked operation negotiation, byte and dimension limits, continuation
+  settlement, late results, draft and selection retention, and focus
+  restoration across both renderers, including Win32 private-desktop controlled
+  and live Gallery fixtures. The local recognizer on Windows 10 build 19045
+  with `en-US` read `SAMPLE TEXT` from the Gallery image. Manual interactive
+  OCR window checks, other Windows versions and languages, and screen-reader
+  testing: NOT RUN. See
   [local text recognition](../files-services.md#local-text-recognition-on-windows).
 - A list whose screen declares `Live` refreshes itself (`live/v1`)
   while it is on view, alone or beside the screen opened from it, and no

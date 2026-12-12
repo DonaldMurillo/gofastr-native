@@ -79,7 +79,7 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	if services.ShareFiles != nil {
 		add(nativeui.CapabilitySharing, sharing.ShareFiles)
 	}
-	if services.RecognizeText != nil && hello.Renderer == "gpu" {
+	if services.RecognizeText != nil && (hello.Renderer == "gpu" || hello.Renderer == "win32") {
 		add(nativeui.CapabilityOCR, ocr.Recognize)
 	}
 	if services.PrintPDF != nil {
