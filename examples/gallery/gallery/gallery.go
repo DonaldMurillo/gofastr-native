@@ -466,7 +466,7 @@ func unknownRoute(called func(string)) nativeui.Route {
 	return nativeui.Route{Path: path, Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		called(path + " screen")
 		return nativeui.Screen{Title: "Simulated unknown save",
-			Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityEditor}, {Capability: nativeui.CapabilityPresentation}},
+			Requires: []nativeui.Requirement{{Capability: nativeui.CapabilityEditor}, {Capability: nativeui.CapabilityPresentation}, {Capability: nativeui.CapabilityNavigation}},
 			Actions:  []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
 			Form: &nativeui.Form{Status: "Save simulates a lost confirmation. Nothing is written.",
 				Fields: []nativeui.Field{{Key: "text", Label: "Text", Placeholder: "Anything", Kind: "text", Value: "Example"}}}}, nil
@@ -481,7 +481,11 @@ func unknownRoute(called func(string)) nativeui.Route {
 		}}, nil
 	}}, Presentations: map[string]nativeui.Respond{"loss": func(context.Context, nativeui.Request, nativeui.PresentationResult) (nativeui.Result, error) {
 		called(path + " reset")
-		return nativeui.Result{Announcement: "Demo reset. Nothing was saved."}, nil
+		// Reopening from Controls gives the next attempt a fresh set of action receipts.
+		return nativeui.Result{
+			Navigation:   &nativeui.Navigation{Kind: "pop", Route: Root},
+			Announcement: "Demo reset. Nothing was saved.",
+		}, nil
 	}}}
 }
 

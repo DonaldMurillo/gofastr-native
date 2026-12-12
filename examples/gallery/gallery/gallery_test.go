@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -357,8 +358,51 @@ func TestSimulatedUnknownSaveRequiresExplicitReset(t *testing.T) {
 	if got := calls.actions(); !slices.Equal(got, []string{"/gallery/unknown save", "/gallery/unknown reset"}) {
 		t.Fatalf("actions ran %v", got)
 	}
-	if reply := s.send(retry); reply.Error != nil || reply.Editor == nil || !reply.Editor.Pending {
-		t.Fatalf("explicit new attempt after reset: %+v", reply)
+}
+
+func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := connect(t, app, "uikit", everything())
+	// Save and Reset consume two receipts each. A single instance runs out after 32 cycles.
+	var previous string
+	for cycle := 1; cycle <= 40; cycle++ {
+		opened := s.send(nativeui.Command{Kind: "open", Route: "/gallery/unknown"})
+		instance := opened.Instance
+		if opened.Error != nil || instance == "" || instance == previous {
+			t.Fatalf("cycle %d expected fresh instance: %+v", cycle, opened)
+		}
+		save := nativeui.Command{Kind: "action", Instance: instance, Revision: 1, RequestID: fmt.Sprintf("save-%d", cycle),
+			Action: "save", Values: map[string]string{"text": "Edited sample"}}
+		if reply := s.send(save); reply.Error != nil {
+			t.Fatalf("cycle %d save: %+v", cycle, reply.Error)
+		}
+		save.Kind = "complete"
+		alert := s.send(save)
+		if alert.Error != nil || alert.PresentationID == "" || alert.Response == nil || alert.Response.Presentation == nil ||
+			alert.Editor == nil || alert.Editor.Pending || alert.Editor.Unknown {
+			t.Fatalf("cycle %d alert: %+v", cycle, alert)
+		}
+		reset := nativeui.Command{Kind: "respond", Instance: instance, Revision: 1, RequestID: fmt.Sprintf("reset-%d", cycle),
+			PresentationID: alert.PresentationID, Choice: "reset"}
+		if reply := s.send(reset); reply.Error != nil {
+			t.Fatalf("cycle %d reset: %+v", cycle, reply.Error)
+		}
+		reset.Kind = "complete"
+		done := s.send(reset)
+		if done.Error != nil || done.Response == nil || done.PresentationID != "" || done.Editor == nil ||
+			done.Editor.Pending || done.Editor.Unknown || !done.Editor.CanNavigate || !done.Editor.CanLeave {
+			t.Fatalf("cycle %d cannot leave: %+v", cycle, done)
+		}
+		if nav := done.Response.Navigation; nav == nil || nav.Kind != "pop" || nav.Route != Root {
+			t.Fatalf("cycle %d expected pop to Controls, got %+v", cycle, nav)
+		}
+		if reply := s.send(nativeui.Command{Kind: "close", Instance: instance}); reply.Error != nil {
+			t.Fatalf("cycle %d close: %+v", cycle, reply.Error)
+		}
+		previous = instance
 	}
 }
 
