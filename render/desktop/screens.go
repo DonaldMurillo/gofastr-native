@@ -66,7 +66,9 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err != nil {
 		return err
 	}
-	w := newScreensWithFileDialogs(app, dir, nil, nil, platformFileDialogs(), platformPDFDecoder())
+	fileContext, cancelFiles := context.WithCancel(ctx)
+	defer cancelFiles()
+	w := newScreensWithFileDialogs(app, dir, nil, nil, platformFileDialogs(fileContext), platformPDFDecoder())
 	w.bindServices = func(serviceCtx context.Context) {
 		w.services = w.platformServices(serviceCtx)
 	}
@@ -85,6 +87,9 @@ func (w *screens) runWindow(ctx context.Context, run func(context.Context, func(
 	err := run(ctx, w.view, w.updates)
 	cancelServices()
 	cancelPrint()
+	if w.fileDialogs.close != nil {
+		w.fileDialogs.close()
+	}
 	w.clearPDF()
 	filebridge.Release(w.fileTransfer)
 	w.serviceWorkers.Wait()
@@ -208,9 +213,9 @@ func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
+		renderer.MultiFilePick = dialogs.chooseMultiple != nil
 	}
 	if runtime.GOOS == "windows" {
-		renderer.MultiFilePick = dialogs.chooseMultiple != nil
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityRichText] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable

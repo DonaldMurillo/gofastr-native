@@ -182,7 +182,6 @@ var (
 	gtkEditableInsertText             func(editable uintptr, text string, length int32, position *int32)
 	gtkEntryGrabFocusWithoutSelecting func(entry uintptr) bool
 	gtkEditableGetText                func(editable uintptr) string
-	gtkEditableGetDelegate            func(editable uintptr) uintptr
 	gtkEditableSetText                func(editable uintptr, text string)
 	gtkEditableSetEditable            func(editable uintptr, isEditable bool)
 	gtkEditableSetWidthChars          func(editable uintptr, chars int32)
@@ -402,7 +401,6 @@ var (
 	gtkLabelSetWrapMode                func(label uintptr, mode int32)
 	gtkButtonNew                       func() uintptr
 	gtkButtonSetChild                  func(button, child uintptr)
-	gtkToggleButtonNew                 func() uintptr
 	gtkGridSetColumnHomogeneous        func(grid uintptr, homogeneous bool)
 	gtkGridRemove                      func(grid, child uintptr)
 	gtkFlowBoxNew                      func() uintptr
@@ -543,7 +541,6 @@ func loadGTK() error {
 		{&gtkEditableInsertText, "gtk_editable_insert_text"},
 		{&gtkEntryGrabFocusWithoutSelecting, "gtk_entry_grab_focus_without_selecting"},
 		{&gtkEditableGetText, "gtk_editable_get_text"},
-		{&gtkEditableGetDelegate, "gtk_editable_get_delegate"},
 		{&gtkEditableSetText, "gtk_editable_set_text"},
 		{&gtkEditableSetEditable, "gtk_editable_set_editable"},
 		{&gtkEditableSetWidthChars, "gtk_editable_set_width_chars"},
@@ -719,7 +716,6 @@ func loadGTK() error {
 		{&gtkLabelSetWrapMode, "gtk_label_set_wrap_mode"},
 		{&gtkButtonNew, "gtk_button_new"},
 		{&gtkButtonSetChild, "gtk_button_set_child"},
-		{&gtkToggleButtonNew, "gtk_toggle_button_new"},
 		{&gtkGridSetColumnHomogeneous, "gtk_grid_set_column_homogeneous"},
 		{&gtkGridRemove, "gtk_grid_remove"},
 		{&gtkFlowBoxNew, "gtk_flow_box_new"},
