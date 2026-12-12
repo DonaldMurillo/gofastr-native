@@ -130,6 +130,18 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android status-bar capability declaration")
 	}
 	android[statusBarCapability[1]] = "available"
+	grids := read("render/android/Grids.java")
+	gridCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(grids)
+	if len(gridCapability) != 2 || !strings.Contains(androidHello, `caps.put(Grids.CAPABILITY, "available")`) {
+		t.Fatal("could not find the Android grid capability declaration")
+	}
+	android[gridCapability[1]] = "available"
+	richText := read("render/android/RichText.java")
+	richTextCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(richText)
+	if len(richTextCapability) != 2 || !strings.Contains(androidHello, `caps.put(RichText.CAPABILITY, "available")`) {
+		t.Fatal("could not find the Android rich-text capability declaration")
+	}
+	android[richTextCapability[1]] = "available"
 	var statusBarOps []string
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
@@ -141,6 +153,34 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android audio observation operation declarations")
 	}
 	audioOps := []string{audioRouteOp[1], audioIntOp[1]}
+	photoLibrary := read("render/android/PhotoLibrary.java")
+	photoLibraryCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(photoLibrary)
+	photoLibrarySave := regexp.MustCompile(`static final String SAVE = "([a-z-]+)"`).FindStringSubmatch(photoLibrary)
+	if len(photoLibraryCapability) != 2 || len(photoLibrarySave) != 2 ||
+		!strings.Contains(androidHello, `caps.put(PhotoLibrary.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, `PhotoLibrary.mergeOperations(`) {
+		t.Fatal("could not find the Android photo-library save capability declaration")
+	}
+	android[photoLibraryCapability[1]] = "available"
+	clipboardSource := read("render/android/ClipboardAccess.java")
+	var clipboardOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(clipboardSource, "private static final String READ", ";"), -1) {
+		clipboardOps = append(clipboardOps, match[1])
+	}
+	if len(clipboardOps) == 0 || !strings.Contains(activity, `operations.put("clipboard/v1", clipboardModes)`) {
+		t.Fatal("could not find the Android clipboard operation declaration")
+	}
+	videoSource := read("render/android/VideoPlayer.java")
+	videoCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(videoSource)
+	if len(videoCapability) != 2 || !strings.Contains(androidHello, `caps.put(VideoPlayer.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, "operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations())") {
+		t.Fatal("could not find the Android video capability and operations")
+	}
+	android[videoCapability[1]] = "available"
+	var videoOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(videoSource, "String PLAY_LOCAL", ";"), -1) {
+		videoOps = append(videoOps, match[1])
+	}
 	storeReview := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/StoreReview.java"))
 	if len(storeReview) != 2 || !strings.Contains(androidHello, "caps.put(StoreReview.CAPABILITY,") {
 		t.Fatal("could not find the Android store-review capability declaration")
@@ -150,12 +190,29 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
 	}
+	bookmarkOp := regexp.MustCompile(`static final String OPERATION = "([a-z-]+)"`).FindStringSubmatch(read("render/android/DocumentBookmarks.java"))
+	if len(bookmarkOp) != 2 || !strings.Contains(activity, `fileOps.add("stream");`) || !strings.Contains(activity, `if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);`) {
+		t.Fatal("could not find the Android files/v1 bookmarks operation declaration")
+	}
 	var providerOps []string
 	for _, match := range quoted.FindAllStringSubmatch(androidCalendar[1], -1) {
 		providerOps = append(providerOps, match[1])
 	}
 	if want := []string{"edit", "status", "read", "calendars", "add", "update", "delete"}; !slices.Equal(providerOps, want) {
 		t.Errorf("Android calendar provider operations = %v, want %v", providerOps, want)
+	}
+	multiImportSource := read("render/android/MultiImport.java")
+	fileStreamOp := regexp.MustCompile(`\bSTREAM_OPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
+	fileMultiOp := regexp.MustCompile(`\bOPERATION\s*=\s*"([a-z-]+)"`).FindStringSubmatch(multiImportSource)
+	if len(fileStreamOp) != 2 || len(fileMultiOp) != 2 ||
+		!strings.Contains(activity, `if (services.supportsMultiImport()) fileOps.add(MultiImport.OPERATION);`) ||
+		!strings.Contains(activity, `operations.put("files/v1", fileOps)`) {
+		t.Fatal("could not find the Android files operation declaration")
+	}
+	androidFilesOps := []string{fileStreamOp[1], bookmarkOp[1], fileMultiOp[1]}
+	androidPrint := regexp.MustCompile(`operations\.put\("print/v1",\s*Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
+	if len(androidPrint) != 2 {
+		t.Fatal("could not find the Android print operation declaration")
 	}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
@@ -319,6 +376,21 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations["audio/v1"]; !slices.Equal(modes, audioOps) {
 					t.Errorf("audio operations are %v in the profile and %v in the renderer", modes, audioOps)
+				}
+				if modes := profile.Operations[photoLibraryCapability[1]]; !slices.Equal(modes, []string{photoLibrarySave[1]}) {
+					t.Errorf("photo-library operations are %v in the profile and %v in the renderer", modes, []string{photoLibrarySave[1]})
+				}
+				if modes := profile.Operations["clipboard/v1"]; !slices.Equal(modes, clipboardOps) {
+					t.Errorf("clipboard operations are %v in the profile and %v in the renderer", modes, clipboardOps)
+				}
+				if modes := profile.Operations[videoCapability[1]]; !slices.Equal(modes, videoOps) {
+					t.Errorf("video operations are %v in the profile and %v in the renderer", modes, videoOps)
+				}
+				if modes := profile.Operations["files/v1"]; !slices.Equal(modes, androidFilesOps) {
+					t.Errorf("files/v1 operations are %v in the profile and %v in the renderer", modes, androidFilesOps)
+				}
+				if modes := profile.Operations["print/v1"]; !slices.Equal(modes, []string{androidPrint[1]}) {
+					t.Errorf("print operations are %v in the profile and %q in the renderer", modes, androidPrint[1])
 				}
 			}
 			if profile.Name == "uikit" {

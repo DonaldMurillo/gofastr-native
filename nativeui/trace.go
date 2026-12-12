@@ -176,6 +176,16 @@ func (runtime *Runtime) noteRefused(ctx context.Context, contract Contract, requ
 	}
 }
 
+func (runtime *Runtime) noteRefusedCapability(ctx context.Context, capability Capability) {
+	scratch := traceFrom(runtime, ctx)
+	if scratch == nil || !runtime.app.declaredCapability(capability) {
+		return
+	}
+	scratch.mu.Lock()
+	scratch.capability = capability
+	scratch.mu.Unlock()
+}
+
 // captureSession runs while the session lock is held, just before Handle
 // releases it, and copies only structural facts.
 func (runtime *Runtime) captureSession(scratch *traceScratch, session *runtimeSession, action string) {

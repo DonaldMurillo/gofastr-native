@@ -262,13 +262,33 @@ class NfcHelloAdvertisementChecks {
     }
     static class Extensions {
         static boolean seedStaleNfcOp;
-        static Map<String,String> capabilities(Object host) { return Collections.emptyMap(); }
-        static Map<String,List<String>> supportedOperations(Object host) {
-            Map<String,List<String>> ops = new LinkedHashMap<>();
-            if (seedStaleNfcOp) ops.put(NfcReader.CAPABILITY, List.of(NfcReader.READ_NDEF));
-            return ops;
+        static class Discovery {
+            final Map<String,String> capabilities = Collections.emptyMap();
+            final Map<String,List<String>> operations = new LinkedHashMap<>();
+        }
+        static Discovery discover(Object host) {
+            Discovery result = new Discovery();
+            if (seedStaleNfcOp) result.operations.put(NfcReader.CAPABILITY, List.of(NfcReader.READ_NDEF));
+            return result;
         }
     }
+    static class Grids { static final String CAPABILITY = "grid/v1"; }
+    static class RichText { static final String CAPABILITY = "rich-text/v1"; }
+    static class VideoPlayer {
+        static final String CAPABILITY = "video/v1";
+        static List<String> operations() { return List.of("play-local", "play-stream", "seek"); }
+    }
+    static class PhotoLibrary {
+        static final String CAPABILITY = "photos/v1";
+        static boolean saveAvailable() { return false; }
+        static List<String> mergeOperations(List<String> ops, boolean pick, boolean save) {
+            if (pick || save || ops != null) throw new AssertionError("photos disabled");
+            return Collections.emptyList();
+        }
+    }
+    static class PdfPrint { static boolean available(Object host) { return false; } }
+    static class DocumentBookmarks { static final String OPERATION = "bookmarks"; }
+    static class MultiImport { static final String OPERATION = "multi-import"; }
     static class BluetoothLE {
         static final String CAPABILITY = "bluetooth-le/v1";
         static final String SCAN = "scan";
@@ -293,6 +313,8 @@ class NfcHelloAdvertisementChecks {
         List<String> clipboardOperations() { return List.of("read", "write"); }
         boolean supportsFileStreams() { return false; }
         boolean supportsDocumentScan() { return false; }
+        boolean supportsDocumentBookmarks() { return false; }
+        boolean supportsMultiImport() { return false; }
     }
 
     final ServicesStub services = new ServicesStub();

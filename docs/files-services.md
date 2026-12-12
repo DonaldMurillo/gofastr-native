@@ -142,9 +142,51 @@ a provider name longer than 200 bytes or an unparseable provider media type
 then fails the import instead of being filtered or renamed. Windows filters
 extensions in the dialog.
 
+## Persistent document bookmarks
+
+Native Android advertises the `bookmarks` operation alongside `stream` under
+`files/v1` when streamed file transfers and Android's Storage Access Framework
+document picker are available. Check `nativeui.RendererContract(ctx)` and
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileBookmarkOperation)`
+for `nativeui.SupportAvailable` before offering bookmark actions. Protocol
+negotiation requires `stream` whenever `bookmarks` is advertised.
+
+Each bookmark operation requires an explicit non-committing screen action that
+preserves the editor, and a registered continuation in `Route.Files`. Returning
+a bookmark request from a continuation is refused.
+
+- **`files.PickBookmark`**: opens the system document picker, requests a
+  read-only persistable grant, checks extension and `MaxBytes` bounds, stores an
+  opaque identifier (`bm-<32 hex>`, up to `files.MaxBookmarks` = 32 entries) in
+  app-private storage, and returns `FileResult.Bookmark` (`ID`, canonical leaf
+  `Name`, `MediaType`, `Size`, `Status`) and `FileResult.GrantStatus` (`active`).
+  If the OS refuses a persistable grant, the request settles as `denied` or
+  `unsupported` without storing a broken entry. The host publishes the grant
+  and bookmark only while the originating screen still owns the picker.
+  Updates that exceed the 256 KiB store limit fail and preserve saved bookmarks.
+- **`files.ReopenBookmark`**: verifies the opaque identifier and live persisted
+  read grant, then streams a fresh bounded snapshot through the stream bridge
+  into `FileResult.Handle`. Reopening works after an app restart as long as the
+  OS grant remains intact. If the OS or user revoked the grant, the host removes
+  the stale entry and invokes the continuation with `Status: EffectDenied`,
+  `GrantStatus: files.BookmarkRevoked`, and a `nil` handle. If the backing
+  document was deleted or the bookmark is missing, it settles with
+  `Status: EffectFailed`, `GrantStatus: files.BookmarkExpired`, and a `nil`
+  handle. Neither case opens a partial snapshot, and an unsuccessful reopen
+  cannot commit editor state.
+- **`files.ListBookmarks`**: returns stored opaque bookmarks in
+  `FileResult.Bookmarks` with live `Status` (`active` or `revoked`) verified
+  without reading file bytes.
+- **`files.ForgetBookmark`**: removes the stored entry. When a forget or reopen
+  removes the last bookmark for the URI, the host releases its OS read grant.
+
+Raw `content://` URIs and filesystem paths never cross into Go replies or
+errors. Other renderers do not advertise `bookmarks` and refuse bookmark
+requests as unsupported.
+
 ## Import multiple files
 
-The generated AppKit host, Win32, and Windows GPU advertise `multi-import`
+Native Android, the generated AppKit host, Win32, and Windows GPU advertise `multi-import`
 alongside `stream` under `files/v1`. A custom AppKit stream host enables
 `multi-import` by passing a `finishMultiImport` callback to
 `GofastrMacFileStreams.init`. Check the renderer contract for
@@ -175,6 +217,20 @@ the platform picker. Each handle is a private snapshot for the current
 process. The application owns every handle after successful settlement and
 must close each one. The runtime revokes the whole set if the continuation
 or its result fails, or if the owner disappears before settlement.
+
+On native Android, multi-file import uses `Intent.ACTION_OPEN_DOCUMENT` with
+`CATEGORY_OPENABLE` and `EXTRA_ALLOW_MULTIPLE`, deriving advisory
+`EXTRA_MIME_TYPES` from `Extensions` when every requested extension maps to a
+known MIME type. The adapter preserves `ClipData` selection order (falling back
+to a single `Intent.getData()` URI), revalidates leaf display names, extension
+suffixes, count, per-file byte limits, and combined byte budgets before and
+during sequential chunked streaming, and rejects invalid or unreadable
+selections whole without calling `FinishMultiImport`. A cancellable progress
+dialog (`"Importing files…"`) opens after the activity resumes with the
+originating screen still current. If the descriptor has no declared length,
+the importer checks the bytes read against the provider's file size when
+available. User cancellation, activity pause during copy, owner loss, or
+activity teardown cancels and releases the transfer immediately.
 
 ## Import a folder on Windows
 
@@ -222,10 +278,10 @@ deterministically by relative POSIX name, reusing the multi-import ownership
 and revocation model. Cancelling, failing, or closing the owning window or
 sheet revokes pending snapshots and preserves unsaved form drafts and focus.
 
-Folder selection on non-Windows renderers, multi-file selection on other
-renderers, restart-persistent grants and their expiration or revocation,
-outgoing shares, byte progress reporting, and recovery after process death
-remain in [#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
+Folder selection outside Windows, multi-file selection outside Windows and
+native Android, persistent grants on other renderers, outgoing shares, byte
+progress reporting, and recovery after process death remain in
+[#92](https://github.com/DonaldMurillo/gofastr-native/issues/92).
 That issue also tracks resumable background transfers.
 
 ## File cards in a screen
@@ -342,6 +398,43 @@ That confirms job submission to Windows. Final printer delivery is unverified.
 In Notes, open a PDF attachment and choose **More → Print PDF**. On a Win32
 attachment sheet, use the **Print PDF** button. The attachment, control focus
 and note draft stay in place when the print result is shown.
+
+### PDF previews on Android
+
+Native Android advertises `pdf-preview/v1` as available. When a detail screen
+supplies an authorized `FilePreview.PDF` matching `FilePreview.File`, the
+renderer shows a **Preview PDF** button and decodes nothing until the user taps
+it. At most one PDF preview remains active in the activity at a time; opening a
+second preview closes the first.
+
+The Android viewer validates the leaf filename, `application/pdf` media type,
+matching byte count up to 1 MiB, `%PDF-` header, and absence of `/Encrypt`
+before staging a private cache file for `android.graphics.pdf.PdfRenderer`. It
+admits 1 to 1,000 pages with source dimensions up to 16,384 points per edge,
+caps rendered `ARGB_8888` bitmaps at 2,048 pixels per edge on a white
+background, and gives each page a 10-second UI deadline. **Previous page**,
+**Next page**, and **Close preview** navigate one page at a time with TalkBack
+descriptions. Closing, navigating, detaching, pausing/stopping, or locking a
+protected screen closes the viewer. If the renderer is busy, it releases the
+descriptor and cache file after the native call returns. New previews use
+the same worker. See [Android PDF previews and printing](android.md#pdf-previews-and-printing).
+
+### Print a PDF on Android
+
+Native Android advertises `print/v1` with the `pdf` operation when Android's
+`PrintManager` is available. The capability check opens no dialog.
+
+Printing uses the same Go `ServiceRequest{ID: "print", Print: &PrintRequest{PDF: document}}`
+contract as Windows and requires an explicit, non-committing foreground screen
+action. Before presenting the system print sheet, `PdfPrint` validates the
+1 MiB byte cap, `application/pdf` media type, `%PDF-` header, absence of
+`/Encrypt`, and 1–64 page count (matching the shared Go print page limit) via
+`PdfRenderer` with a 10-second staging timeout. The `PrintDocumentAdapter`
+streams from a private cache file on a worker, closes the destination before
+each result, and retains the source for retries while the sheet is open.
+Completion confirms submission to Android's print service. Physical printer
+delivery is unverified. See
+[Android PDF previews and printing](android.md#pdf-previews-and-printing).
 
 ### Scan documents on Android
 
@@ -503,8 +596,10 @@ add remote executable presentation or upload attachments to a server.
 - One shared `Store` per installation process; quotas are process-coordinated,
   not a multi-process transaction/lock service. Disk access is synchronous Go
   work, never work for the native UI thread.
-- No cloud sync, arbitrary filesystem browsing from Go, background transfer,
-  persistent OS bookmarks, or cross-launch deduplication of import mutations.
+- No cloud sync, arbitrary filesystem browsing from Go, background transfer, or
+  cross-launch deduplication of import mutations. Persistent document bookmarks
+  are implemented on native Android via Storage Access Framework persistable
+  read grants and are unavailable on other renderers.
 - Extension/MIME labels are advisory. Notes performs UTF-8/content validation;
   future consumers must provide their own parsers and safety policy.
 - Device-provider errors and real-device signing/permissions still need physical
@@ -542,8 +637,8 @@ add remote executable presentation or upload attachments to a server.
   system pickers. Its reported SHA-256 matched the saved file. Cancelling the
   Open dialog returned to Files with a cancelled outcome.
 - Native Android Gallery built and signed for ARM64 and x86-64 with the SDK
-  and generated binary bindings. Android emulator and provider acceptance
-  were NOT RUN.
+  and generated binary bindings. Android emulator, physical-device multi-file
+  picker, provider, and TalkBack acceptance were NOT RUN.
 - Linux GTK 4 (`render/linux`) portable unit tests cover `files/v1` `stream`
   advertisement, legacy `hello` downgrade, streamed Open and Save round-trips
   without raw OS path leaks, extension filter construction, symlink/non-regular/oversize

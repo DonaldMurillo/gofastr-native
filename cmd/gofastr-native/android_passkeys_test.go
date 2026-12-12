@@ -105,8 +105,9 @@ func TestAndroidPasskeysWiring(t *testing.T) {
 	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
 	gate := strings.Index(hello, "applyPasskeySupport(caps, operations);")
 	for _, merge := range []string{
-		"caps.putAll(Extensions.capabilities(this));",
-		"operations = Extensions.supportedOperations(this);",
+		"Extensions.Discovery extensions = Extensions.discover(this);",
+		"caps.putAll(extensions.capabilities);",
+		"operations = extensions.operations;",
 	} {
 		if i := strings.Index(hello, merge); i < 0 || i >= gate {
 			t.Errorf("passkey support must be applied after %s", merge)

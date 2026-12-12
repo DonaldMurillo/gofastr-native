@@ -14,6 +14,8 @@ import (
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
+const androidHelloCapabilities = androidConnectCapabilities
+
 func TestAndroidUSBReceiverPermissionManifest(t *testing.T) {
 	a := nativeApp(t).forAndroid(34)
 	permission := a.ID + ".GOFASTR_USB_PERMISSION"
@@ -91,7 +93,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	if output, err := exec.Command(sdk.javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("native Android SDK compile: %v\n%s", err, output)
 	}
-	for _, class := range []string{"AudioObserver", "AudioObserver$Api26", "DeviceLocation", "DeviceLocale", "Geofences", "Geofences$Api28", "Geofences$Api31", "Geofences$Relay", "GeofenceReceiver", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "NfcReader", "BluetoothLEGatt", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "Passkeys", "Passkeys$Api34", "ScreenOrientation", "StatusBar", "StoreReview", "DocumentScan", "DocumentScanPdf", "MediaControls", "MediaControls$EventRelay", "MediaPlaybackService"} {
+	for _, class := range []string{"AudioObserver", "AudioObserver$Api26", "DeviceLocation", "DeviceLocale", "Geofences", "Geofences$Api28", "Geofences$Api31", "Geofences$Relay", "GeofenceReceiver", "CalendarEvents", "MotionSensors", "MotionEventRelay", "WindowBrightness", "BluetoothLE", "NfcReader", "BluetoothLEGatt", "AppSettings", "Contacts", "ThermalStatus", "ThermalStatus$Api29", "KeepAwake", "ReminderReceiver", "OAuthLogin", "OAuthCallbackActivity", "Passkeys", "Passkeys$Api34", "ScreenOrientation", "StatusBar", "StoreReview", "DocumentScan", "DocumentScanPdf", "MediaControls", "MediaControls$EventRelay", "MediaPlaybackService", "PhotoLibrary", "Tables", "Grids", "VideoPlayer", "VideoPlayer$Api26", "RichText", "RichText$Span", "FormControls", "SectionedLists", "SectionedLists$Api28", "DocumentBookmarks", "MultiImport", "PdfPreview", "PdfPreview$Coordinator", "PdfPrint"} {
 		if _, err := os.Stat(filepath.Join(directory, "classes", "dev", "gofastr", "nativeui", class+".class")); err != nil {
 			t.Fatalf("%s.java was not compiled: %v", class, err)
 		}

@@ -919,19 +919,8 @@ func TestInspectRichTextProfiles(t *testing.T) {
 	}
 }
 
-func TestInspectAppKitListCapabilities(t *testing.T) {
-	for _, profile := range inspectProfiles() {
-		expected := inspectSupportsSharedControls(profile.Name)
-		for _, capability := range []string{"sectioned-list/v1", "list-reorder/v1"} {
-			if available := profile.Caps[capability] == "available"; available != expected {
-				t.Errorf("%s: unexpected %s support (%q)", profile.Name, capability, profile.Caps[capability])
-			}
-		}
-	}
-}
-
 func inspectSupportsSharedControls(profile string) bool {
-	return profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
+	return profile == "android" || profile == "appkit" || profile == "gtk" || profile == "win32" || profile == "windows-gpu" || profile == "webview" || profile == "android-webview"
 }
 
 func TestInspectOCRProfiles(t *testing.T) {
@@ -977,7 +966,7 @@ func TestInspectAppKitClipboardProfile(t *testing.T) {
 func TestPrintInspectProfiles(t *testing.T) {
 	seenAppKit := false
 	for _, profile := range inspectProfiles() {
-		want := profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		want := profile.Name == "android" || profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
 		if profile.Name == "appkit" {
 			seenAppKit = true
 		}

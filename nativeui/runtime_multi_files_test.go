@@ -45,6 +45,95 @@ func TestMultiFileAdmission(t *testing.T) {
 	}
 }
 
+func TestAndroidMultiFileAdmission(t *testing.T) {
+	pick := files.MultiPick{Title: "Choose files", Extensions: []string{".txt"}, MaxFiles: 4, MaxBytes: 1024, MaxTotalBytes: 4096}
+	app, err := New("/", Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Files", Text: "Files", Actions: []Action{{ID: "multi", Label: "Import files"}}}, nil
+		},
+		Actions: map[string]Handle{
+			"multi": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{ID: "multi", MultiPick: &pick}}, nil
+			},
+		},
+		Files: map[string]FileRespond{
+			"multi": func(context.Context, Request, FileResult) (Result, error) {
+				return Result{Announcement: "Imported"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := map[Capability]Support{
+		CapabilityNavigation: SupportAvailable,
+		CapabilityEditor:     SupportAvailable,
+		CapabilityFiles:      SupportAvailable,
+	}
+	if _, err := Negotiate(Hello{
+		Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: caps,
+		Operations:   map[Capability][]string{CapabilityFiles: {FileMultiImportOperation}},
+	}); err == nil {
+		t.Fatal("android negotiated multi-import without stream")
+	}
+
+	for _, tc := range []struct {
+		name  string
+		ops   []string
+		admit bool
+	}{
+		{"stream only refuses multi-pick", []string{FileStreamOperation}, false},
+		{"stream and multi-import admits multi-pick", []string{FileStreamOperation, FileMultiImportOperation}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := rt.Handle(t.Context(), Command{
+				Version: ProtocolVersion, Kind: "hello",
+				Hello: &Hello{
+					Minimum: 1, Maximum: 1, Renderer: "android",
+					Capabilities: caps,
+					Operations:   map[Capability][]string{CapabilityFiles: tc.ops},
+				},
+			})
+			if hello.Error != nil {
+				t.Fatalf("hello failed: %+v", hello.Error)
+			}
+			opened := rt.Handle(t.Context(), Command{
+				Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/",
+			})
+			if opened.Error != nil {
+				t.Fatalf("open failed: %+v", opened.Error)
+			}
+			action := rt.Handle(t.Context(), Command{
+				Version: ProtocolVersion, Kind: "action", Connection: hello.Connection,
+				Instance: opened.Instance, RequestID: "req-1", Action: "multi",
+			})
+			if action.Error != nil {
+				t.Fatalf("action failed: %+v", action.Error)
+			}
+			completed := rt.Handle(t.Context(), Command{
+				Version: ProtocolVersion, Kind: "complete", Connection: hello.Connection,
+				Instance: opened.Instance, RequestID: "req-1",
+			})
+			if tc.admit {
+				if completed.Error != nil || completed.FileID == "" || completed.Response == nil || completed.Response.Files == nil || completed.Response.Files.MultiPick == nil {
+					t.Fatalf("android with multi-import did not admit MultiPick: %+v", completed)
+				}
+				filebridge.Release(completed.FileID)
+			} else {
+				if completed.Error == nil || completed.Error.Code != "unsupported" || completed.FileID != "" {
+					t.Fatalf("android without multi-import admitted MultiPick: %+v", completed)
+				}
+			}
+		})
+	}
+}
+
 func TestMultiFileSettlement(t *testing.T) {
 	for _, mode := range []string{"success", "cancel", "close", "continuation error", "owner lost", "owner lost before continuation", "screen locked"} {
 		t.Run(mode, func(t *testing.T) {
