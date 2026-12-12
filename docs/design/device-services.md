@@ -24,7 +24,9 @@ behavior and device checks are documented in the
   An empty text write clears the clipboard. `sharing.ClipboardRead` reads text
   and takes no input. Clipboard text must be valid UTF-8 without NUL bytes and
   at most 64 KiB. `sharing.ClipboardReadImage` and
-  `sharing.ClipboardWriteImage` transfer bounded PNG images. Clipboard
+  `sharing.ClipboardWriteImage` transfer bounded PNG images.
+  `sharing.ClipboardReadFiles` and `sharing.ClipboardWriteFiles` transfer
+  [bounded documents](#reading-and-copying-clipboard-files). Clipboard
   requests carry bytes directly and have no file path field.
 - `device/audio.Request{Title string; MaxSeconds, MaxBytes int}` exposes
   `Validate() error` and `Accept(files.Document, durationMillis int) error`.
@@ -66,7 +68,9 @@ present, must match the admitted reminder. Non-audio and unsuccessful results
 must contain **neither file nor duration**. A completed clipboard read must
 include `Clipboard *sharing.ClipboardResult` with the requested content.
 A text result has a `text` field that can be empty. An image result has an
-`image` field with `mediaType` and base64-encoded `data`. A write or
+`image` field with `mediaType` and base64-encoded `data`. A file result has
+a `files` array of documents with `name`, `mediaType` and base64-encoded
+`data`. The result must contain exactly one of these formats. A write or
 unsuccessful read has no clipboard content.
 
 1. Explicit registered `action` returns `Result.Service`. The runtime validates
@@ -232,6 +236,50 @@ Recovery uses the observed outcome and current draft without
 reopening the clipboard. The runtime keeps binary image bytes out of raw action
 replies, traces, errors, and retained post-settlement replay state; keep image
 bytes out of status messages, diagnostic logs and automatic saves.
+
+### Reading and copying clipboard files
+
+Win32 and Windows GPU advertise `read-files` and `write-files` independently
+under `clipboard/v1`. Check that `contract.OperationSupport` for the chosen
+operation returns `nativeui.SupportAvailable`. The runtime refuses fallback
+support, an absent operation, a file drop or a continuation. Discovery never
+inspects clipboard contents. Each operation requires a new screen action.
+
+Return a service request from a registered action to read files.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID:        "paste-files",
+    Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadFiles},
+}}, nil
+```
+
+On completion, the continuation receives `outcome.Clipboard.Files`.
+To copy files, use `sharing.ClipboardWriteFiles` and set `Clipboard.Files`
+to a `[]files.Document`. Both directions accept one to four nonempty
+documents with plain UTF-8 filenames, valid media types and at most 1 MiB
+of decoded data in total. A single invalid document rejects the batch.
+Writes return only status and message. Keep filenames and bytes out of
+announcements and logs. The runtime omits write payloads from initial
+action replies and drops them from action records on admission or refusal.
+
+Windows uses the Unicode
+[`CF_HDROP` file list](https://learn.microsoft.com/en-us/windows/win32/shell/clipboard#cf_hdrop).
+The originating window or sheet must own the foreground. Losing foreground
+returns `denied`, as does a file permission refusal. A missing owner or
+missing file format returns `unsupported`. Busy access, malformed lists
+and invalid files return `failed`. No unsuccessful read returns content.
+
+The host closes the clipboard before opening files. Reads accept regular
+files on fixed local drives, with at most 64 path components. Network and
+device paths, alternate streams, directories and reparse points are refused.
+Only the basename and bytes leave the host, with a media type inferred from
+the extension or `application/octet-stream` for unknown extensions.
+Writes stage temporary copies using the Windows share policy before replacing
+the clipboard. Successful copies are scheduled for removal after 15 minutes.
+If the process exits first, a later file share or clipboard write prunes
+expired copies. Paste before expiry. Windows applications that read the
+clipboard can access the staged paths and files during that interval.
 
 ### Sharing files on Windows
 

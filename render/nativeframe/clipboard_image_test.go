@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/framefixture"
@@ -25,9 +26,18 @@ func testClipboardPNG(t *testing.T) *sharing.ClipboardImage {
 }
 
 func TestClipboardImageReadSettlesOnceWithCurrentDraft(t *testing.T) {
+	checkClipboardReadSettlement(t, sharing.ClipboardReadImage, &sharing.ClipboardResult{Image: testClipboardPNG(t)})
+}
+
+func TestClipboardFileReadSettlesOnceWithCurrentDraft(t *testing.T) {
+	docs := []files.Document{{Name: "note.txt", MediaType: "text/plain", Data: []byte("private")}}
+	checkClipboardReadSettlement(t, sharing.ClipboardReadFiles, &sharing.ClipboardResult{Files: docs})
+}
+
+func checkClipboardReadSettlement(t *testing.T, operation string, content *sharing.ClipboardResult) {
+	t.Helper()
 	f := framefixture.NewServices(t)
-	f.ReadOperation = sharing.ClipboardReadImage
-	content := &sharing.ClipboardResult{Image: testClipboardPNG(t)}
+	f.ReadOperation = operation
 	const before, current = "admitted draft", "current draft"
 	var controller *Controller
 	var hello *nativeui.Hello
@@ -50,13 +60,17 @@ func TestClipboardImageReadSettlesOnceWithCurrentDraft(t *testing.T) {
 		}
 		return reply, err
 	}
-	surface := &serviceSurface{services: DesktopServices{
-		ReadClipboardImage: func() nativeui.ServiceResult {
-			reads++
-			controller.Edit(0, "body", current)
-			return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: content}
-		},
-	}}
+	read := func() nativeui.ServiceResult {
+		reads++
+		controller.Edit(0, "body", current)
+		return nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: content}
+	}
+	surface := &serviceSurface{}
+	if operation == sharing.ClipboardReadFiles {
+		surface.services.ReadClipboardFiles = read
+	} else {
+		surface.services.ReadClipboardImage = read
+	}
 	controller = NewController(testRenderer, app, surface, inline)
 	controller.Start(t.TempDir())
 	t.Cleanup(func() {
@@ -64,7 +78,7 @@ func TestClipboardImageReadSettlesOnceWithCurrentDraft(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if hello == nil || !slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{sharing.ClipboardReadImage}) {
+	if hello == nil || !slices.Equal(hello.Operations[nativeui.CapabilityClipboard], []string{operation}) {
 		t.Fatalf("unexpected clipboard operations: %+v", hello)
 	}
 	controller.Edit(0, "body", before)
