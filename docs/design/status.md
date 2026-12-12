@@ -67,7 +67,9 @@ and in the synthetic `webview` inspect profile:
   with stable source-order tie-breaks, disabled rows (`aria-disabled="true"`),
   single-row selection bound to `Selection.Key`, `Enter`/click activation for
   navigable enabled rows, empty-state messaging, and local sort/selection
-  preservation across same-route refreshes (resetting on route change).
+  preservation across same-route refreshes (resetting on route change). A table
+  refresh updates rows in place and replaces the page when the screen's content
+  type, heading, or actions change.
 - **Collection grids (`grid/v1`)**: Responsive CSS Grid
   (`repeat(auto-fill, minmax(...))`) bounded to the declared column limit
   (`1` to `6`), escaped plain-text tile cards with optional icon/media,

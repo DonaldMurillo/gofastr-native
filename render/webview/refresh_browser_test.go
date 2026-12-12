@@ -17,7 +17,7 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 		t.Skip("no Chromium found; set SIM_CHROME")
 	}
 	progress := nativeui.Progress{Label: "Copying", Value: 1, Max: 2}
-	var noticeStep, editorStep, listStep atomic.Int32
+	var noticeStep, editorStep, listStep, tableStep atomic.Int32
 	advance := func(step *atomic.Int32) map[string]nativeui.Handle {
 		return map[string]nativeui.Handle{"advance": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 			step.Add(1)
@@ -64,6 +64,22 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 				screen.Actions = actions
 			} else {
 				screen.List.Rows = []nativeui.Row{{ID: "item", Title: "After", Destination: "/edit"}}
+			}
+			return screen, nil
+		}},
+		nativeui.Route{Path: "/stock", Actions: advance(&tableStep), Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			screen := nativeui.Screen{Title: "Stock", LargeTitle: true, Actions: actions, Table: &nativeui.Table{
+				Columns: []nativeui.TableColumn{{ID: "item", Label: "Item", Sort: nativeui.TableSortText}},
+				Rows:    []nativeui.TableRow{{ID: "box", Cells: []string{"Box"}}},
+			}}
+			switch tableStep.Load() {
+			case 1:
+				screen.Table.Rows[0].Cells[0] = "Updated box"
+			case 2:
+				screen.Title = "Stock ready"
+				screen.Actions = []nativeui.Action{{ID: "advance", Label: "Finish", Primary: true}}
+			case 3:
+				screen.Table, screen.Actions, screen.Text = nil, nil, "Stock complete."
 			}
 			return screen, nil
 		}},
@@ -136,6 +152,27 @@ func TestWebViewRefreshFromGoScreenSnapshots(t *testing.T) {
 				if (window.listForm !== document.querySelector('[data-gfw-form]')) throw new Error('Collection form was replaced');
 				if (JSON.parse(document.querySelector('[data-gfw-config]').dataset.gfwConfig).defaultAction) throw new Error('Advance remains the default action');
 			})()`),
+		)
+	})
+	t.Run("table", func(t *testing.T) {
+		check(t, "/stock",
+			chromedp.Click(chromedp.CSS(`[data-gfw-table-sort="item"]`)),
+			chromedp.Evaluate[chromedp.Void](`(() => {
+				window.stockForm = document.querySelector('[data-gfw-form]');
+				window.stockInstance = document.querySelector('[data-gfw-instance]').dataset.gfwInstance;
+			})()`),
+			click(), poll(`document.querySelector('[data-gfw-table-row="box"]')?.textContent.includes('Updated box') &&
+				document.querySelector('[data-gfw-instance]').dataset.gfwInstance !== window.stockInstance &&
+				window.stockForm === document.querySelector('[data-gfw-form]') &&
+				document.querySelector('[data-gfw-table-col="item"]').getAttribute('aria-sort') === 'ascending'`),
+			click(), poll(`document.querySelector('h1')?.textContent.trim() === 'Stock ready' &&
+				document.querySelector('button[form="gfw-form"][value="advance"]')?.textContent.trim() === 'Finish' &&
+				window.stockForm !== document.querySelector('[data-gfw-form]') &&
+				document.querySelector('[data-gfw-instance]')`),
+			click(), poll(`document.querySelector('.gfw-text')?.textContent === 'Stock complete.' &&
+				!document.querySelector('[data-gfw-table-content]') &&
+				!document.querySelector('button[form="gfw-form"][value="advance"]') &&
+				document.querySelector('[data-gfw-instance]')`),
 		)
 	})
 }
