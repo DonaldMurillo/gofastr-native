@@ -13,13 +13,16 @@ import (
 // buildFlags is the one parser for the flags doctor, build, run, and dev
 // share. Build, run, and dev use the same app and feature validation.
 type buildFlags struct {
-	fs            *flag.FlagSet
-	networkStatus *bool
-	bluetoothLE   *bool
-	location      *bool
-	locationUsage *string
-	calendar      *bool
-	calendarUsage *string
+	fs               *flag.FlagSet
+	networkStatus    *bool
+	bluetoothLE      *bool
+	androidNFC       *bool
+	location         *bool
+	locationUsage    *string
+	calendar         *bool
+	calendarUsage    *string
+	androidGeofences *bool
+	contacts         *bool
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
@@ -31,9 +34,11 @@ type buildFlags struct {
 	androidMapConfig                                                *string
 	healthRationale                                                 *string
 	androidDocumentScan                                             *bool
+	androidBackgroundAudio                                          *bool
 	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
 	oauthRedirect                                                   *string
+	passkeysRPID                                                    *string
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
 	signInWithApple, backgroundRefresh, push                        *bool
 	notifyIcon                                                      *bool
@@ -46,54 +51,59 @@ type buildFlags struct {
 
 func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 	return &buildFlags{
-		fs:                  fs,
-		networkStatus:       fs.Bool("network-status", false, "enable Android network status queries"),
-		bluetoothLE:         fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native Android 12+"),
-		location:            fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
-		locationUsage:       fs.String("location-usage", "", "iOS when-in-use location purpose text; required on iOS, unused on Android"),
-		calendar:            fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
-		calendarUsage:       fs.String("calendar-usage", "Read and manage calendar events when you use calendar features.", "calendar permission purpose text"),
-		platform:            fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
-		pkg:                 fs.String("pkg", "", "bind package"),
-		id:                  fs.String("id", "", "bundle / application id"),
-		name:                fs.String("name", "", "home-screen name"),
-		version:             fs.String("version", "", "app version"),
-		out:                 fs.String("out", "", "output directory"),
-		hostTemplate:        fs.String("host-template", "", "caller-owned native host template"),
-		renderer:            fs.String("renderer", "webview", "webview or native (iOS/Android); native, webview or gpu on desktop"),
-		cameraUsage:         fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
-		microphoneUsage:     fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
-		speechUsage:         fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
-		urlScheme:           fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
-		appLinkHosts:        fs.String("app-link-hosts", "", "comma-separated Universal Link or App Link hosts (native iOS and Android)"),
-		oauthRedirect:       fs.String("android-oauth-redirect-uri", "", "exact custom-scheme OAuth callback URI (native Android)"),
-		receiveShares:       fs.Bool("receive-shares", false, "enable the private incoming-share inbox"),
-		secureStorage:       fs.Bool("secure-storage", false, "enable secure storage and authentication"),
-		biometricUsage:      fs.String("biometric-usage", "", "Face ID purpose text"),
-		widgets:             fs.Bool("widgets", false, "package a home-screen widget"),
-		signInWithApple:     fs.Bool("sign-in-with-apple", false, "enable Sign in with Apple (native iOS)"),
-		backgroundRefresh:   fs.Bool("background-refresh", false, "enable periodic background refresh (iOS, Android)"),
-		androidJobNames:     fs.String("android-background-jobs", "", "comma-separated background job names (native Android)"),
-		push:                fs.Bool("push", false, "enable iOS APNs registration"),
-		appGroup:            fs.String("app-group", "", "iOS app-group identifier"),
-		pushConfig:          fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
-		pushLibraries:       fs.String("push-libraries", "", "directory filled by gofastr-native push-libraries"),
-		playBillingConfig:   fs.String("play-billing-config", "", "Play Billing public key and non-consumable catalog JSON"),
-		playBillingLibs:     fs.String("play-billing-libraries", "", "directory filled by gofastr-native play-billing-libraries"),
-		arcoreAAR:           fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
-		androidMapConfig:    fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),
-		healthRationale:     fs.String("android-health-rationale", "", "Java activity source that displays the app's Health Connect privacy policy"),
-		androidDocumentScan: fs.Bool("android-document-scan", false, "enable multi-page camera scans on native Android"),
-		dry:                 fs.Bool("dry-run", false, "print the steps only"),
-		debugTrace:          fs.Bool("debug-trace", false, "enable redacted tracing in instrumented debug native apps"),
-		device:              fs.String("device", "", "simulator / device / AVD"),
-		shot:                fs.String("screenshot", "", "screenshot path"),
-		existingApp:         fs.String("app", "", "existing signed iOS device app (doctor only)"),
-		icon:                fs.String("icon", "", "app icon: a square PNG at least 512 pixels wide (--platform macos only)"),
-		notifyIcon:          fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
-		require:             fs.String("require", "", "required iOS device features (doctor only)"),
-		devices:             fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
-		wait:                fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
+		fs:                     fs,
+		networkStatus:          fs.Bool("network-status", false, "enable Android network status queries"),
+		bluetoothLE:            fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
+		androidNFC:             fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading on native Android"),
+		location:               fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
+		locationUsage:          fs.String("location-usage", "", "location purpose text; required on iOS and with --android-geofences, optional on Android"),
+		androidGeofences:       fs.Bool("android-geofences", false, "enable opt-in Android geofence monitoring (requires --location and --location-usage)"),
+		calendar:               fs.Bool("calendar", false, "enable iOS calendar events and Android calendar provider access"),
+		calendarUsage:          fs.String("calendar-usage", "Read and manage calendar events when you use calendar features.", "calendar permission purpose text"),
+		platform:               fs.String("platform", "", "ios-sim, android-emu (or android), android-device, ios-device, macos, windows, linux; dev also accepts go"),
+		pkg:                    fs.String("pkg", "", "bind package"),
+		id:                     fs.String("id", "", "bundle / application id"),
+		name:                   fs.String("name", "", "home-screen name"),
+		version:                fs.String("version", "", "app version"),
+		out:                    fs.String("out", "", "output directory"),
+		hostTemplate:           fs.String("host-template", "", "caller-owned native host template"),
+		renderer:               fs.String("renderer", "webview", "webview or native (iOS/Android); native, webview or gpu on desktop"),
+		cameraUsage:            fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
+		microphoneUsage:        fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
+		speechUsage:            fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
+		urlScheme:              fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
+		appLinkHosts:           fs.String("app-link-hosts", "", "comma-separated Universal Link or App Link hosts (native iOS and Android)"),
+		oauthRedirect:          fs.String("android-oauth-redirect-uri", "", "exact custom-scheme OAuth callback URI (native Android)"),
+		passkeysRPID:           fs.String("android-passkeys-rp-id", "", "comma-separated WebAuthn relying party domain(s) (native Android)"),
+		receiveShares:          fs.Bool("receive-shares", false, "enable the private incoming-share inbox"),
+		secureStorage:          fs.Bool("secure-storage", false, "enable secure storage and authentication"),
+		biometricUsage:         fs.String("biometric-usage", "", "Face ID purpose text"),
+		widgets:                fs.Bool("widgets", false, "package a home-screen widget"),
+		signInWithApple:        fs.Bool("sign-in-with-apple", false, "enable Sign in with Apple (native iOS)"),
+		backgroundRefresh:      fs.Bool("background-refresh", false, "enable periodic background refresh (iOS, Android)"),
+		androidJobNames:        fs.String("android-background-jobs", "", "comma-separated background job names (native Android)"),
+		push:                   fs.Bool("push", false, "enable iOS APNs registration"),
+		appGroup:               fs.String("app-group", "", "iOS app-group identifier"),
+		pushConfig:             fs.String("push-config", "", "Firebase google-services.json enabling Android push notifications"),
+		pushLibraries:          fs.String("push-libraries", "", "directory filled by gofastr-native push-libraries"),
+		playBillingConfig:      fs.String("play-billing-config", "", "Play Billing public key and product catalog JSON"),
+		playBillingLibs:        fs.String("play-billing-libraries", "", "directory filled by gofastr-native play-billing-libraries"),
+		arcoreAAR:              fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
+		androidMapConfig:       fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),
+		healthRationale:        fs.String("android-health-rationale", "", "Java activity source that displays the app's Health Connect privacy policy"),
+		androidDocumentScan:    fs.Bool("android-document-scan", false, "enable multi-page camera scans on native Android"),
+		dry:                    fs.Bool("dry-run", false, "print the steps only"),
+		debugTrace:             fs.Bool("debug-trace", false, "enable redacted tracing in instrumented debug native apps"),
+		device:                 fs.String("device", "", "simulator / device / AVD"),
+		shot:                   fs.String("screenshot", "", "screenshot path"),
+		existingApp:            fs.String("app", "", "existing signed iOS device app (doctor only)"),
+		icon:                   fs.String("icon", "", "app icon: a square PNG at least 512 pixels wide (--platform macos only)"),
+		notifyIcon:             fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
+		require:                fs.String("require", "", "required iOS device features (doctor only)"),
+		devices:                fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
+		wait:                   fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
+		androidBackgroundAudio: fs.Bool("android-background-audio", false, "enable background audio playback and lock-screen media controls on native Android"),
+		contacts:               fs.Bool("contacts", false, "enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection on native Android"),
 	}
 }
 
@@ -136,6 +146,14 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--android-document-scan applies only to build, run, and dev")
 			return 2
 		}
+		if f.given("android-background-audio") {
+			fmt.Fprintln(stderr, "--android-background-audio applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("contacts") {
+			fmt.Fprintln(stderr, "--contacts applies only to build, run, and dev")
+			return 2
+		}
 		if f.given("android-health-rationale") {
 			fmt.Fprintln(stderr, "--android-health-rationale applies only to build, run, and dev")
 			return 2
@@ -152,8 +170,16 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--android-oauth-redirect-uri applies only to build, run, and dev")
 			return 2
 		}
+		if f.given("android-passkeys-rp-id") {
+			fmt.Fprintln(stderr, "--android-passkeys-rp-id applies only to build, run, and dev")
+			return 2
+		}
 		if f.given("android-background-jobs") {
 			fmt.Fprintln(stderr, "--android-background-jobs applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-geofences") {
+			fmt.Fprintln(stderr, "--android-geofences applies only to build, run, and dev")
 			return 2
 		}
 		if *f.debugTrace {
@@ -235,6 +261,20 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if f.given("android-passkeys-rp-id") || *f.passkeysRPID != "" {
+		if *f.platform != "android-emu" || *f.renderer != "native" {
+			fmt.Fprintln(stderr, "--android-passkeys-rp-id requires the native Android renderer")
+			return 2
+		}
+		if strings.TrimSpace(*f.passkeysRPID) == "" {
+			fmt.Fprintln(stderr, "--android-passkeys-rp-id expects one or more lowercase registrable domains")
+			return 2
+		}
+		if _, err := parseAndroidPasskeysRPIDs(*f.passkeysRPID); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
 	if *f.wait < 0 {
 		fmt.Fprintln(stderr, "--wait must not be negative")
 		return 2
@@ -307,6 +347,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	if a.Calendar {
 		a.CalendarUsage = strings.TrimSpace(*f.calendarUsage)
 	}
+	a.Contacts = *f.contacts
 	a.HostTemplate = *f.hostTemplate
 	a.Icon = *f.icon
 	a.NotificationAreaIcon = *f.notifyIcon
@@ -318,6 +359,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.URLScheme = *f.urlScheme
 	a.AppLinkHosts, _ = parseAppLinkHosts(*f.appLinkHosts)
 	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
+	a.AndroidPasskeysRPIDs, _ = parseAndroidPasskeysRPIDs(*f.passkeysRPID)
 	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets
 	a.NetworkStatus = *f.networkStatus
 	a.SignInWithApple = *f.signInWithApple
@@ -346,7 +388,10 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
 	a.AndroidDocumentScan = *f.androidDocumentScan
+	a.AndroidGeofences = *f.androidGeofences
+	a.AndroidBackgroundAudio = *f.androidBackgroundAudio
 	a.BluetoothLE = *f.bluetoothLE
+	a.AndroidNFC = *f.androidNFC
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		fmt.Fprintln(stderr, err)
 		return app{}, 2

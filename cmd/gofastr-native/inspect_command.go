@@ -26,6 +26,7 @@ import (
 	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/device/ar"
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/brightness"
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
@@ -34,11 +35,13 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
 	"github.com/DonaldMurillo/gofastr-native/device/storereview"
+	"github.com/DonaldMurillo/gofastr-native/device/video"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -109,11 +112,12 @@ func inspectProfiles() []inspectProfile {
 		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print", "store-review")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings")
-	setSupport(android, "available", "screen-orientation")
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "number-field", "secure-text-field", "slider", "progress", "rich-text", "grid", "table")
+	setSupport(android, "available", "screen-orientation", "sectioned-list", "list-reorder")
 	android[string(nativeui.CapabilityStatusBar)] = "available"
-	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
-		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets")
+	android[string(nativeui.CapabilityVideo)] = "available"
+	setSupport(android, "unavailable", "ar", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "nfc", "media-controls", "oauth-web-login", "passkeys", "push",
+		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets", "widget-actions")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
 	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live",
 		"number-field", "secure-text-field", "slider", "progress", "rich-text", "table", "grid", "sectioned-list", "list-reorder")
@@ -147,13 +151,18 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityStoreReview):  {storereview.RequestReview},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
+			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions},
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
-			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite},
+			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 			string(nativeui.CapabilityDeviceInfo):        {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), deviceinfo.ObserveBattery, deviceinfo.ObserveLocale},
+			string(nativeui.CapabilityFiles):             {nativeui.FileStreamOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation},
+			string(nativeui.CapabilityPrint):             {nativeui.PrintPDFOperation},
 			string(nativeui.CapabilityWindowBrightness):  {string(brightness.Set), string(brightness.Reset)},
 			string(nativeui.CapabilityKeepAwake):         {keepawake.Set},
+			string(nativeui.CapabilityPhotos):            {photos.Save},
 			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},
 			string(nativeui.CapabilityStatusBar):         {string(statusbar.LightIcons), string(statusbar.DarkIcons), string(statusbar.Reset)},
+			string(nativeui.CapabilityVideo):             {video.PlayLocal, video.PlayStream, video.Seek},
 			string(nativeui.CapabilityAppSettings):       {settings.OpenApp},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
@@ -167,17 +176,18 @@ func inspectProfiles() []inspectProfile {
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
 		if renderer == "appkit" {
-			setSupport(caps, "available", "files", "clipboard", "open-url", "sharing")
+			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows", "sectioned-list", "list-reorder", "grid", "rich-text", "number-field", "secure-text-field", "slider", "progress", "table")
 		} else {
 			setSupport(caps, "available", "live")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "appkit" {
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation},
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation},
+				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
 		}
 		if renderer == "gtk" {
@@ -283,6 +293,7 @@ type inspectOutline struct {
 	Images         int                  `json:"images,omitempty"`
 	Attachments    int                  `json:"attachments,omitempty"`
 	Progress       bool                 `json:"progress,omitempty"`
+	Video          bool                 `json:"video,omitempty"`
 	Destinations   []string             `json:"destinations,omitempty"`
 	Links          []string             `json:"links,omitempty"`
 	LinksOmitted   int                  `json:"linksOmitted,omitempty"`
@@ -825,7 +836,7 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 			if outline == nil {
 				continue
 			}
-			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "none"}) ||
+			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "video", "none"}) ||
 				!tokens(outline.ActionIDs, inspectToken.MatchString) || !tokens(outline.RowActionIDs, inspectToken.MatchString) ||
 				!tokens(outline.Destinations, inspectPattern) || len(outline.ComponentNames) != 0 && !registry {
 				return false

@@ -16,7 +16,10 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -124,27 +127,28 @@ func (session *runtimeSession) foreground() string {
 }
 
 type runtimeAction struct {
-	action         string
-	dropRevision   *uint64
-	values         map[string]string
-	actionValues   [sha256.Size]byte
-	draftNumbers   map[string]string
-	sourceAction   string
-	inputValues    map[string]string
-	submitted      *behavior.Submission
-	response       Response
-	failure        *ActionError
-	serviceFailure *ActionError
-	admittingImage bool
-	finished       bool
-	settled        bool
-	unknown        bool
-	effectIDs      map[string]string
-	presentationID string
-	resolves       string
-	selected       []string
-	fileID         string
-	serviceID      string
+	action                     string
+	dropRevision               *uint64
+	values                     map[string]string
+	actionValues               [sha256.Size]byte
+	draftNumbers               map[string]string
+	sourceAction               string
+	inputValues                map[string]string
+	submitted                  *behavior.Submission
+	response                   Response
+	failure                    *ActionError
+	serviceFailure             *ActionError
+	admittingImage             bool
+	finished                   bool
+	settled                    bool
+	unknown                    bool
+	effectIDs                  map[string]string
+	presentationID             string
+	resolves                   string
+	selected                   []string
+	fileID                     string
+	serviceID                  string
+	clipboardImageContinuation bool
 }
 
 func (record *runtimeAction) matchesContinuation(command Command, fingerprint string) bool {
@@ -281,11 +285,58 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					contract.Operations[CapabilityDeviceInfo] = operations
 				}
 			}
+			if operations := contract.Operations[CapabilityAudio]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == audio.ObserveRoute || operation == audio.ObserveInterruptions
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityAudio)
+					if contract.Capabilities[CapabilityAudio] == SupportAvailable {
+						contract.Capabilities[CapabilityAudio] = SupportUnavailable
+					}
+				} else {
+					contract.Operations[CapabilityAudio] = operations
+				}
+			}
+			if operations := contract.Operations[CapabilityLocation]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == string(location.ObserveGeofences) ||
+						(!android && (operation == string(location.RegisterGeofence) ||
+							operation == string(location.RemoveGeofence) ||
+							operation == string(location.ListGeofences)))
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityLocation)
+				} else {
+					contract.Operations[CapabilityLocation] = operations
+				}
+			}
+			if operations := contract.Operations[CapabilityMediaControls]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == mediacontrols.ObserveControls || !android
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityMediaControls)
+				} else {
+					contract.Operations[CapabilityMediaControls] = operations
+				}
+			}
 		}
 		reply.ThermalEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
+		reply.AudioEvents = reply.AppEvents && android &&
+			(contract.OperationSupport(CapabilityAudio, audio.ObserveRoute) == SupportAvailable ||
+				contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable)
+		reply.GeofenceEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable
+		reply.MediaControlEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
+		reply.MediaControlsUpdates = reply.MediaControlEvents &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Publish)) == SupportAvailable &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Clear)) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
+		reply.RecoverableCloseDiscard = true
 		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
 		return reply
 	}
@@ -305,10 +356,15 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	switch command.Kind {
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
-		"thermal-interest", "thermal-change", "locale-interest", "locale-change", "events-close":
+		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
+		"audio-visibility", "audio-route-interest", "audio-route-change",
+		"audio-interruption-interest", "audio-interruption-change",
+		"geofence-interest", "geofence-event", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)
+	case "media-controls-interest", "media-controls-event", "media-controls-result":
+		return runtime.options.Events.handleMediaControls(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)
 	scratch := traceFrom(runtime, ctx)
@@ -387,6 +443,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = runtime.fail(ctx, err)
 		} else if err := connection.contract.Check(screen.Requires); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
+		} else if err := checkScreenOperations(connection.contract, screen); err != nil {
+			reply.Error = commandFailure("unsupported", err.Error())
 		} else if command.Kind == "render-screen" {
 			// A refresh can discover a new editor without opening it or
 			// exposing its fields before the renderer navigates.
@@ -396,7 +454,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				reply.Screen = &screen
 			}
 		} else {
-			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Images: screen.Images, Attachments: screen.Attachments,
+			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Video: screen.Video, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}
 		}
 		return reply
@@ -463,7 +521,12 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("pending", "Finish the presented task before leaving this screen.")
 			return reply
 		}
-		if command.Choice == "discard" && session.editor != nil {
+		discardOnClose := command.Kind == "leave" && command.Choice == "discard-on-close"
+		if discardOnClose && session.uncertain {
+			reply.Error, reply.Editor = commandFailure("pending", "Resolve the pending edit before closing this screen."), runtime.editorState(session)
+			return reply
+		}
+		if (command.Choice == "discard" || discardOnClose) && session.editor != nil {
 			snapshot := session.editor.Snapshot()
 			if !snapshot.Pending && snapshot.Outcome != behavior.SaveUnknown {
 				if failure := runtime.clearDraft(ctx, session); failure != nil {
@@ -471,6 +534,12 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					return reply
 				}
 				session.editor.Checkpoint(snapshot.Baseline)
+				if discardOnClose {
+					// A later window can still veto quit. Leave the original
+					// durable baseline available for a recovery checkpoint.
+					reply.Editor = runtime.editorState(session)
+					return reply
+				}
 				session.restoreBaseline = nil
 			}
 		}
@@ -507,6 +576,11 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	}
 	if err := contract.Check(screen.Requires); err != nil {
 		runtime.noteRefused(ctx, contract, screen.Requires)
+		reply.Error = commandFailure("unsupported", err.Error())
+		return reply
+	}
+	if err := checkScreenOperations(contract, screen); err != nil {
+		runtime.noteRefusedCapability(ctx, CapabilityVideo)
 		reply.Error = commandFailure("unsupported", err.Error())
 		return reply
 	}
@@ -728,10 +802,10 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	return reply
 }
 
-// Give the host the print document, orientation request, clipboard image or
-// AppKit share only after complete admits it.
+// Give the host the print document, photo save payload, orientation request,
+// passkey request, clipboard image or AppKit share only after complete admits it.
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
-	if request != nil && (request.Print != nil || request.Orientation != nil ||
+	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil || request.Passkey != nil ||
 		request.Clipboard != nil && request.Clipboard.Image != nil ||
 		renderer == "appkit" && request.Share != nil) {
 		return nil

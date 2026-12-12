@@ -94,7 +94,7 @@ func TestAndroidDocumentScanHostWiring(t *testing.T) {
 		name, source, start, end, call string
 	}{
 		{"capability advertisement", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(caps, operations);", `services.supportsDocumentScan()`},
-		{"operation list", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(caps, operations);", `Arrays.asList("stream", "scan-document")`},
+		{"operation list", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(caps, operations);", `if (services.supportsDocumentScan()) fileOps.add("scan-document");`},
 		{"protected screen lock", string(activity), "private void lockProtectedFrames()", "private void reopenLocked()", `services.cancelDocumentScan();`},
 		{"files owner admission", string(activity), "private void apply(Frame ", "private void ack(", `services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,`},
 		{"show owner loss", string(activity), "private void show(Frame ", "private void toolbar()", `services.ownerLost(current);`},
@@ -135,12 +135,7 @@ import java.util.*;
 import java.util.function.Consumer;
 
 public class DocumentScanHostChecks {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
-    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
-    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
-    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
-    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(String json) {}
@@ -215,6 +210,10 @@ public class DocumentScanHostChecks {
             Intent setType(String t) { return this; }
             void putExtra(String k, String v) {}
         }
+        static class DocumentBookmarks {
+            static boolean handles(JSONObject r) { return false; }
+            void perform(String id, JSONObject r, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
+        }
         static class DocumentScan {
             String gotId;
             long gotMaxPages, gotMaxBytes;
@@ -230,9 +229,15 @@ public class DocumentScanHostChecks {
             void startActivityForResult(Intent i, int c) {}
         }
         static class Base64 { static final int DEFAULT = 0; static byte[] decode(String s, int f) { return new byte[0]; } }
+        static class MultiImport {
+            void start(String id, JSONObject pick, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
+        }
         static final int EXPORT = 402;
+        final DocumentBookmarks bookmarks = new DocumentBookmarks();
         final DocumentScan documentScan = new DocumentScan();
+        final MultiImport multiImport = new MultiImport();
         final Host host = new Host();
+        boolean foreground = true;
         boolean fileTask;
         int activityCode;
         Consumer<Uri> picked;

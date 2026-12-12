@@ -75,10 +75,12 @@ func TestAndroidWindowBrightnessAdmission(t *testing.T) {
 // activity does.
 const androidBrightnessAdmissionFixture = `
 import java.util.*;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 class BrightnessAdmissionChecks {
+    static final class ClipboardAccess {
+        static final class Owner {}
+    }
     static final class WindowBrightness {
         static final long INELIGIBLE = -1;
         long generation;
@@ -124,7 +126,7 @@ class BrightnessAdmissionChecks {
     void mutate(Frame f, String kind, JSONObject extras, Map<String,String> extra, Runnable accepted, Runnable rejected, Long brightnessReceipt) {
         receipt = brightnessReceipt;
     }
-    void apply(Frame f, JSONObject response, JSONObject reply, long actionGeneration, long generation, boolean brightnessResult, KeepAwake.Scope scope, BooleanSupplier clipboardOwner, long orientationLease, boolean orientationReceipt) {
+    void apply(Frame f, JSONObject response, JSONObject reply, long actionGeneration, long generation, boolean brightnessResult, KeepAwake.Scope scope, ClipboardAccess.Owner clipboardOwner, long orientationLease, boolean orientationReceipt) {
         applyBrightness(f, (JSONObject) response.fields.get("brightness"), "brightness", generation);
     }
 

@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -114,6 +115,93 @@ func TestBackgroundJobOutcomeMatchesNamedRequest(t *testing.T) {
 	if request.Validate() == nil {
 		t.Fatal("accepted a service with two operations")
 	}
+}
+
+func TestBackgroundJobPersistedStatusAndProgressRoundTrip(t *testing.T) {
+	statusReq := &ServiceRequest{ID: "device", BackgroundJob: &jobs.Request{Operation: jobs.Status, Name: "sync"}}
+	want := jobs.State{
+		Name:            "sync",
+		Scheduled:       true,
+		Phase:           jobs.PhaseRunning,
+		Progress:        &jobs.Progress{Completed: 4, Total: 10, Label: "Syncing batch 2"},
+		LastRunAtMillis: 1700000001234,
+		AttemptCount:    3,
+		Persisted:       true,
+	}
+	var observed *jobs.State
+	runtime, command := serviceFixtureForRenderer(t, statusReq, func(_ context.Context, _ Request, result ServiceResult) (Result, error) {
+		observed = result.BackgroundJob
+		return Result{Announcement: "Status loaded"}, nil
+	}, nil, "android")
+	shown := admitService(t, runtime, command)
+	command.Kind, command.RequestID, command.ServiceID = "service-result", "status-ok", shown.ServiceID
+	command.ServiceResult = &ServiceResult{Status: EffectCompleted, BackgroundJob: &want}
+	if reply := serviceCommand(t, context.Background(), runtime, command); reply.Error != nil {
+		t.Fatalf("status round-trip failed: %+v", reply.Error)
+	}
+	if observed == nil || observed.Name != want.Name || !observed.Scheduled || observed.Phase != want.Phase ||
+		observed.Progress == nil || *observed.Progress != *want.Progress ||
+		observed.LastRunAtMillis != want.LastRunAtMillis || observed.AttemptCount != want.AttemptCount || !observed.Persisted {
+		t.Fatalf("observed unexpected background job state: %+v", observed)
+	}
+
+	// Tampered or oversized progress and unsafe error codes must be refused before continuation.
+	tampered := []struct {
+		name  string
+		state jobs.State
+	}{
+		{"completedExceedsTotal", jobs.State{Name: "sync", Scheduled: true, Phase: jobs.PhaseRunning, Progress: &jobs.Progress{Completed: 11, Total: 10}}},
+		{"negativeCompleted", jobs.State{Name: "sync", Scheduled: true, Phase: jobs.PhaseRunning, Progress: &jobs.Progress{Completed: -1, Total: 10}}},
+		{"oversizedLabel", jobs.State{Name: "sync", Scheduled: true, Phase: jobs.PhaseRunning, Progress: &jobs.Progress{Completed: 1, Total: 2, Label: strings.Repeat("x", jobs.MaxProgressLabelBytes+1)}}},
+		{"controlCharLabel", jobs.State{Name: "sync", Scheduled: true, Phase: jobs.PhaseRunning, Progress: &jobs.Progress{Completed: 1, Total: 2, Label: "bad\nlabel"}}},
+		{"unsafeErrorPath", jobs.State{Name: "sync", Scheduled: false, Phase: jobs.PhaseFailed, LastErrorCode: "/data/user/0/app/crash.log"}},
+		{"unsafeErrorTrace", jobs.State{Name: "sync", Scheduled: false, Phase: jobs.PhaseFailed, LastErrorCode: "java.lang.RuntimeException"}},
+		{"oversizedErrorCode", jobs.State{Name: "sync", Scheduled: false, Phase: jobs.PhaseFailed, LastErrorCode: strings.Repeat("a", jobs.MaxErrorCodeBytes+1)}},
+		{"negativeTimestamp", jobs.State{Name: "sync", Scheduled: false, Phase: jobs.PhaseFailed, LastRunAtMillis: -5}},
+		{"negativeAttempts", jobs.State{Name: "sync", Scheduled: false, Phase: jobs.PhaseFailed, AttemptCount: -1}},
+		{"scheduledPhaseMismatch", jobs.State{Name: "sync", Scheduled: false, Phase: jobs.PhaseScheduled}},
+	}
+	for _, tc := range tampered {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			rt, cmd := serviceFixtureForRenderer(t, statusReq, func(context.Context, Request, ServiceResult) (Result, error) {
+				called = true
+				return Result{}, nil
+			}, nil, "android")
+			admitted := admitService(t, rt, cmd)
+			cmd.Kind, cmd.RequestID, cmd.ServiceID = "service-result", "tampered-"+tc.name, admitted.ServiceID
+			stateCopy := tc.state
+			cmd.ServiceResult = &ServiceResult{Status: EffectCompleted, BackgroundJob: &stateCopy}
+			reply := serviceCommand(t, context.Background(), rt, cmd)
+			if reply.Error == nil || reply.Error.Code != "validation" {
+				t.Fatalf("expected validation error for %s, got %+v", tc.name, reply.Error)
+			}
+			if called {
+				t.Fatalf("continuation ran for tampered state %s", tc.name)
+			}
+		})
+	}
+	t.Run("directHandleInvalidUTF8Label", func(t *testing.T) {
+		called := false
+		rt, cmd := serviceFixtureForRenderer(t, statusReq, func(context.Context, Request, ServiceResult) (Result, error) {
+			called = true
+			return Result{}, nil
+		}, nil, "android")
+		admitted := admitService(t, rt, cmd)
+		cmd.Version = ProtocolVersion
+		cmd.Kind, cmd.RequestID, cmd.ServiceID = "service-result", "tampered-utf8", admitted.ServiceID
+		cmd.ServiceResult = &ServiceResult{
+			Status:        EffectCompleted,
+			BackgroundJob: &jobs.State{Name: "sync", Scheduled: true, Phase: jobs.PhaseRunning, Progress: &jobs.Progress{Completed: 1, Total: 2, Label: "bad\xfflabel"}},
+		}
+		reply := rt.Handle(context.Background(), cmd)
+		if reply.Error == nil || reply.Error.Code != "validation" {
+			t.Fatalf("expected validation error for invalid UTF-8 label, got %+v", reply.Error)
+		}
+		if called {
+			t.Fatal("continuation ran for invalid UTF-8 label")
+		}
+	})
 }
 
 func TestAuthenticationResultIsBoundToItsServiceAndOutcome(t *testing.T) {

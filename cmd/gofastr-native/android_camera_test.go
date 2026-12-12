@@ -44,6 +44,9 @@ class CameraPermission {
         static Intent cameraIntent(Uri uri) { return new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri); }
         boolean permissionsResult(int code, int[] grants) { return false; }
     }
+    static class Contacts {
+        boolean permissionsResult(int code, int[] grants) { return false; }
+    }
     static class TransferProvider {
         static File create(Host host,String name) { return new File(name); }
         static Uri uri(Host host,File file) { return new Uri(); }
@@ -83,6 +86,7 @@ class CameraPermission {
     static final int CAMERA=403, MICROPHONE=405, NOTIFICATION=406;
     final DeviceLocation location=new DeviceLocation();
     final CalendarEvents calendar=new CalendarEvents();
+    final Contacts contacts=new Contacts();
     final DocumentScan documentScan=new DocumentScan();
     final BluetoothLE bluetoothLE=new BluetoothLE();
     final Host host=new Host();
@@ -137,7 +141,7 @@ func androidJavaSection(t *testing.T, source, start, end string) string {
 	return start + body
 }
 
-func runAndroidJavaFixture(t *testing.T, class, source string) {
+func runAndroidJavaFixture(t *testing.T, class, source string, args ...string) {
 	t.Helper()
 	java, err := exec.LookPath("java")
 	if err != nil {
@@ -147,7 +151,7 @@ func runAndroidJavaFixture(t *testing.T, class, source string) {
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.Command(java, path).CombinedOutput(); err != nil {
+	if output, err := exec.Command(java, append([]string{path}, args...)...).CombinedOutput(); err != nil {
 		t.Fatalf("Java fixture %s: %v\n%s", class, err, output)
 	}
 }

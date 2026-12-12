@@ -132,6 +132,328 @@ refusal. Optimized iOS Simulator library compilation and linking (including
 Interactive iOS Simulator runs, physical iOS device / TestFlight / App Store
 review prompt presentation, and VoiceOver checks are **NOT RUN**.
 
+## Android NFC NDEF tag reading
+
+Native Android builds can opt into foreground read-only
+[NFC NDEF tag reading](../nfc.md) with `--android-nfc`. Capability discovery
+advertises `nfc/v1` and `read-ndef` only when the build opts in and NFC hardware
+is present, without prompting or requiring NFC to be enabled in system settings.
+Requests require an explicit, non-committing screen action and enforce bounded
+timeout, record count, per-record size, and a 16 KiB combined payload cap. Tag
+identifiers are opaque and scoped to the app process.
+
+Go checks cover `device/nfc` contract bounds, capability negotiation, operation
+discovery, `Requires`, admission, non-committing action guards, one-shot
+settlement outcomes, replay rejection, and oversized/invalid result rejection.
+Controlled JVM checks cover `NfcReader`, NDEF record decoding (UTF-8 and UTF-16
+Text, URI prefix table, absolute URI, MIME, external, unknown), malformed and
+oversized payload rejection, missing hardware, disabled NFC, tag I/O errors,
+`disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose, and
+legacy-hello fallback in `GofastrActivity.connect`. Late callbacks skip tag I/O if
+first delivered after retirement, even after a new request starts. Cancellation
+during connect closes the connection without reading NDEF. Both tag call boundaries,
+`connect()` and `getNdefMessage()`, are covered by JVM tests that pause the NFC
+callback and verify that neither call can start after cancellation settles. The
+native Android renderer compiled against the Android SDK and generated Go bindings.
+Physical Android NFC hardware, Android emulator runtime, and TalkBack checks are
+**NOT RUN**.
+
+## Android passkeys
+
+`device/passkeys` defines WebAuthn passkey creation (`create`) and sign-in
+(`sign-in`) under `passkeys/v1`. Native Android implements the adapter using
+the platform `android.credentials.CredentialManager` API on Android 14 (API 34)
+and newer with no external dependencies. The feature is opt-in via
+`--android-passkeys-rp-id` (one or more lowercase registrable domains, native
+renderer only): `passkeys/v1` and its operations are advertised only when at
+least one relying party ID is configured and the platform service is present
+without prompting, and `Passkeys.java` refuses any request whose `rp.id` or
+`rpId` does not match the build-time domain(s) before calling Credential
+Manager. Challenge issuance and WebAuthn verification remain strictly with the
+Go application. Sensitive `RequestJSON` and `ResponseJSON` payloads are
+withheld from unadmitted replies, traces, error messages, and post-settlement
+replay records. Credential Manager receives the original request in the full
+bundle for the selected provider. Its candidate query carries the subtype,
+validated relying party ID, and a fixed placeholder challenge for sign-in.
+See [passkeys](../passkeys.md).
+
+Go tests cover `device/passkeys` validation, `nativeui` request validation
+wiring, discovery, non-committing action and continuation guards, and
+sensitive-payload redaction across first replies and replays (`action`,
+`file-result`, `respond`, and `service-result`). SDK-free CLI tests cover
+`--android-passkeys-rp-id` flag validation, native activity template opt-in,
+and inspect-profile alignment. Controlled JVM tests cover the activity's hello
+after extension discovery, including absent configuration or Credential Manager,
+API-level gating, RP ID mismatch refusal, redaction in candidate queries and
+exact forwarding in full request bundles, error mapping, `CancellationSignal`
+teardown and stale-callback fencing, `Services` admission gating, and
+legacy-hello fallback. The native Android renderer compiled against the Android
+SDK and generated Go bindings. Android 14+ device/emulator Credential Manager
+UI, Digital Asset Links verification, and TalkBack checks are **NOT RUN**.
+
+## Android audio route and interruption observation
+
+Native Android's `observe-route` operation samples selected media outputs on
+API 33+ without requesting focus. It reports coarse output categories and
+detects switches between outputs that remain connected. The
+`observe-interruptions` operation requests permanent media audio focus while
+subscribed and resumed, which can stop other apps' playback. API 26+ delivers
+duck and unduck callbacks for the subscriber to handle. API 24-25 uses the
+legacy focus request. Apps discover both operations independently of opt-in
+voice-note recording under `audio/v1`. Pause stops the Android observers and
+revokes Go audio demand without changing app lifecycle. See
+[audio route and interruption observation](../android.md#audio-route-and-interruption-observation).
+
+Go checks cover payload validation, independent operation support, voice-note
+recording compatibility, and pause/resume without `onStop`. Subscribers added
+during the pause receive a fresh route after resume. JVM checks cover the
+selected-output switch, route deduplication, the explicit duck callback
+policy, the API 24 focus fallback, observer cleanup, and legacy Go bindings.
+The renderer compiled against Android SDK 36 and generated Go bindings.
+Android emulator service smoke, physical headset, Bluetooth, call interruption,
+and TalkBack checks are **NOT RUN**.
+
+## Android geofences
+
+`device/location`, `nativeui`, and opt-in native Android builds
+(`--location --location-usage "<purpose>" --android-geofences`) support bounded
+geofence registration, removal, listing, and entry/exit event delivery under
+`location/v1` (`register-geofence`, `remove-geofence`, `list-geofences`,
+`observe-geofences`). Builds without `--android-geofences` omit
+`GeofenceReceiver`. The Android adapter uses `LocationManager` proximity
+alerts with a non-exported `GeofenceReceiver` and enforces a 20-region cap.
+The manifest declares coarse and fine foreground location. Registration
+requires fine location. On Android 10 and later, proximity alerts should
+not be expected to fire while the app is in the background or closed.
+`GeofenceReceiver` re-arms stored regions on `BOOT_COMPLETED` and
+`MY_PACKAGE_REPLACED` when fine location permission is held and buffers
+delivered transitions in private storage (up to 64 events, 24-hour delivery
+cutoff). Startup, resume and hourly foreground cleanup prune expired
+transitions without a subscriber. Removing a region deletes its queued
+transitions in the same write. Builds that disable `--android-geofences` or
+`--location` clear stored regions and transitions and disarm the alerts on
+startup. See [geofences](../location.md#geofences).
+
+Go checks cover `device/location` geofence bounds and acceptance, `nativeui`
+operation discovery, non-committing action and continuation refusal, renderer
+gating, event delivery, cancel buffer drain, post-close subscription, malformed
+event rejection, and teardown. Controlled JVM checks cover `Geofences.java` and
+`GeofenceReceiver.java` discovery, register/list/remove, 20-region limit,
+fine-location denial, `SecurityException` mapping, rollback when a failed
+write changes live preferences, registration and queue removal in one write,
+24-hour disk cleanup without a subscriber, disabled-startup cleanup and retry,
+pause and resume during an in-flight drain, enter/exit delivery,
+`admittedAction && foreground` gating, `GofastrActivity` hello eligibility,
+relay lifecycle wiring across `GofastrActivity`, `Services`, and `AppEventRelay`, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello downgrade. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime
+checks, physical-device GPS/geofence transition tests, reboot/package-replace
+runtime checks, Android 10+ background delivery tests, and TalkBack checks are
+**NOT RUN**.
+
+## Android background audio and OS media controls
+
+Native Android builds can opt into bounded background audio and lock-screen
+[media controls](../android.md#background-audio-and-media-controls) with
+`--android-background-audio`. Without the flag, `media-controls/v1` is
+`unavailable` and the manifest omits `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and
+`MediaPlaybackService`. When enabled, Go screens publish or clear bounded Now
+Playing metadata and playback state through `device/mediacontrols` and receive
+filtered remote lock-screen, notification, and headset transport commands
+through `nativeui.AppEvents.SubscribeMediaControls()`. A completed background
+publication returns a session handle that can update or clear Now Playing
+and settle the Android outcome while the activity is hidden. The adapter uses
+standard Android SDK `MediaSession`, `Notification.MediaStyle`, and a
+non-exported `mediaPlayback` foreground service without external dependencies,
+preserving `audio/v1` voice-note recording and playback unchanged.
+
+Go checks cover `device/mediacontrols` request/event validation and acceptance,
+`nativeui` capability/operation negotiation, explicit non-committing screen
+action admission, continuation refusal, draft preservation, `AppEvents` demand
+and background control delivery, CLI/manifest flag gating, and permission
+deduplication. Controlled JVM fixtures compile unmodified `MediaControls.java`,
+`MediaPlaybackService.java`, and `GofastrActivity.connect` against stubbed
+Android APIs covering publish, updates, `AllowedActions` filtering, remote
+callbacks, negative seek rejection, paused notification removal, owner and
+session replacement, launch and promotion refusal, and hidden Pause and Stop
+settlement. They also cover legacy `hello` downgrade. The native Android
+renderer compiles against the Android SDK and generated Go bindings. Android
+emulator runs, physical-device lock-screen media controls, Bluetooth headset
+media-button handling, hardware background audio persistence, and TalkBack
+checks are **NOT RUN**.
+
+## Android expanded contact selection
+
+Native Android keeps the permission-free single-contact `ACTION_PICK` (and
+Android 17+ session picker) path intact by default with zero `READ_CONTACTS`
+declaration. Native Android builds can opt into `--contacts` to declare
+`READ_CONTACTS` and advertise `multiple`, `phone`, `email`, `postal`, and
+`organization` under `contacts/v1` when the system contacts provider is
+available, without prompting during capability discovery. Single-contact
+expanded requests launch a system `ACTION_PICK` activity and verify the
+local contact item URI against its provider row. Multi-contact
+requests scan up to 500 rows, allow up to 50 selections, and resolve each
+selected lookup URI again at confirmation. Contacts whose row ID or lookup
+key changed are skipped. Both flows scope `ContactsContract.Data` reads by
+verified row ID and lookup key and request only the chosen MIME types plus
+`StructuredName`. Both return opaque
+process-scoped contact IDs, enforce explicit foreground screen action admission
+(refusing continuations and file drops in Go), bound values/text/postal
+lengths, and clean up on pause, Back, owner loss, protected-screen lock, and
+disposal with zero logging of contact data.
+
+Go checks cover `device/contacts` bounds, `nativeui` multi-field/multi-contact
+settlement and continuation/file-drop refusal, CLI `--contacts` flag and
+manifest gating, and inspect profile alignment. CI-runnable JDK fixtures
+compile and run unmodified `Contacts.java` and `GofastrActivity.connect`
+against controlled Android stubs, covering default permission-free mode,
+opt-in discovery, permission grant/denial/policy-revocation, picker source and
+URI rejection, stale selection handling, skipped rows at the scan limit,
+field projection, lifecycle cleanup, and legacy `hello` downgrade. Local Android SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, SKIPPED in CI when
+the Android SDK is absent) compiled the native Android renderer against the
+Android SDK and generated Go bindings. Android emulator runtime,
+physical-device Contacts picker and `READ_CONTACTS` permission prompt, and
+TalkBack checks are **NOT RUN**.
+
+## Android photo-library save
+
+Native Android 10+ (API 29+) advertises `save` under `photos/v1` for explicit,
+bounded JPEG and PNG writes into the device photo library through scoped
+`MediaStore` (`IS_PENDING = 1` -> stream -> `IS_PENDING = 0`) with no broad
+storage permission. When the compiled photo extension is installed, Android
+advertises `library` alongside `save` under `photos/v1`; without the extension,
+Go refuses photo-library selection (`FileRequest.Photo` or `extension/photos`)
+up front with `unsupported`. Android API 28 and earlier omits `save` and
+settles as `unsupported`. See
+[saving to the photo library](../photos-services.md#saving-to-the-photo-library)
+and [Android photo-library save](../android.md#saving-to-the-photo-library).
+
+Go tests cover `device/photos.SaveRequest` validation (JPEG/PNG decode, byte
+and dimension bounds, filename sanitization, MIME/extension matching) and
+`SaveResult` acceptance, plus `nativeui` capability/operation negotiation,
+operation-gated photo-pick refusal vs admission, non-committing action gating,
+continuation refusal (`invalid_request`), unsupported renderer refusal,
+settlement validation, settled-record byte clearing, and trace/error payload
+redaction. Controlled JVM fixture tests cover API 29+ vs API 28 discovery,
+atomic `IS_PENDING` write/publish, partial-write and publish-failure deletion
+of pending rows, pre-decode bounds rejection, `admittedAction && foreground`
+gating, corrupt image rejection, `Services.run` dispatch, activity `dispose()`
+cleanup, and `GofastrActivity.connect` legacy-hello compatibility. Synthetic inspect profiles match renderer declarations.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed on a local
+Windows host with an Android SDK and JDK installed (CI hosts do not install an
+Android SDK and skip that check). Android emulator runtime checks, physical
+Android gallery verification, and TalkBack checks are **NOT RUN**.
+
+## Android foreground video player
+
+`device/video` and `nativeui.Screen.Video` define a bounded foreground video
+player contract under `video/v1` with `play-local`, `play-stream`, and `seek`
+operations. Go validates single-source exclusivity (relative app-private
+`.mp4`/`.webm`/`.m4v` key or credential-free `https://` URL), label and seek
+bounds, and bounded `video.PlaybackEvent` values with safe error codes, and
+gates `open` and `render-media` on capability and operation support. Native
+Android implements `render/android/VideoPlayer.java` with `MediaPlayer`,
+`SurfaceView`, and `SeekBar` plus play/pause/mute controls and TalkBack
+descriptions. It validates app-private paths, owns transient audio focus
+during visible playback, and supports legacy `hello` downgrade.
+`GofastrActivity` drives playback controls locally and does not yet deliver
+`video.PlaybackEvent` transitions back to Go screens. See
+[foreground video playback](../video.md).
+
+Go tests cover contract validation, capability/operation gating, and redacted
+outlines. Controlled JVM fixture checks compile unmodified `VideoPlayer.java`
+and `GofastrActivity.java` mount/visibility wiring against stubbed Android
+media/view classes and round-trip Go-marshaled JSON across sandbox/symlink
+rejection, stream URL validation, foreground-only playback, mute preservation
+on unchanged `render-media` replies, cleanup on failed updates, bounded seeks,
+focus-free preparation and audio focus release on pause, late completion after
+suspension, surface recreation, and legacy `hello` downgrade.
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` passed locally with
+an Android SDK and JDK 17; CI has no Android SDK job, so SDK compilation is
+**NOT RUN** in CI. Android emulator playback, physical-device
+codec/stream/audio-focus acceptance, and TalkBack checks: **NOT RUN**.
+
+## Android form and status controls
+
+Native Android advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` and omits them when downgrading for older Go
+bindings. `render/android/FormControls.java` renders numeric `EditText` fields,
+password fields with a show/hide toggle and masked accessibility text, and
+`SeekBar` sliders that move one step per arrow key press and block changes
+while busy or behind a modal. Password values stay out of drafts and checkpoints.
+`Screen.Progress` renders as a horizontal determinate `ProgressBar`. See
+[form and status controls](../android.md#form-and-status-controls).
+
+Go tests verify capability profile alignment and Gallery inspection under the
+`android` profile. Controlled JVM fixture checks compile unmodified
+`render/android/FormControls.java` and round-trip real Go-marshaled Gallery and
+custom `nativeui.Screen` JSON payloads, covering numeric input-type selection,
+disabled/read-only states, secure masking, toggle reveal and suspend re-masking,
+masked accessibility nodes and text-change events in both visibility modes,
+slider snapping, keyboard steps and busy/modal gating, determinate progress
+updates, and legacy-hello downgrade in `GofastrActivity.connect`. The native
+Android renderer compiles against the Android SDK and generated Go bindings.
+Android emulator runtime checks, physical-device keyboard/IME/slider
+interaction, and TalkBack accessibility acceptance: **NOT RUN**.
+
+## Android persistent document bookmarks
+
+Native Android advertises `bookmarks` alongside `stream` under `files/v1` for
+opaque persistent Storage Access Framework document bookmarks (`device/files`,
+`nativeui`, and `render/android/DocumentBookmarks.java`). Explicit
+non-committing screen actions can pick a document with a read-only persistable
+URI grant, list stored bookmarks with live grant status without reading file
+bytes, reopen a bookmarked document after an app restart as a bounded streamed
+snapshot (`FileResult.Handle`), and forget a bookmark. Forgetting or pruning
+the last bookmark for a URI releases its OS read grant. Host storage caps
+bookmarks at 32 entries and 256 KiB, and keeps raw `content://` URIs inside the
+Android adapter. Revoked grants and deleted documents report `revoked` or
+`expired` without opening a partial stream. See
+[persistent document bookmarks](../files-services.md#persistent-document-bookmarks)
+and [Android document bookmarks](../android.md#document-bookmarks).
+
+Go tests cover contract bounds, protocol negotiation, renderer and operation
+gating, non-committing action enforcement, continuation refusal, `filebridge`
+reopen streaming, revocation and expiry reporting, forget, and restart
+persistence. Controlled JVM fixture tests compile unmodified
+`DocumentBookmarks.java` against stubbed SAF/ContentResolver APIs and verify
+pick-restart-reopen byte equality, grant revocation, deleted documents,
+oversized rejection, preservation of bookmarks after failed store updates,
+shared grant cleanup, picker owner loss before and after the provider result,
+pause/dispose teardown, `admittedAction && foreground` gating, and legacy
+`hello` downgrade. The native Android renderer compiles against the
+Android SDK and generated Go bindings. The Android services smoke test was
+**NOT RUN** because the installed emulator rejected a launch option.
+Physical-device restart, SAF grant revocation on hardware, and TalkBack checks
+are **NOT RUN**.
+
+## Android multi-file streamed import
+
+Native Android advertises `multi-import` alongside `stream` under `files/v1`
+when `ACTION_OPEN_DOCUMENT` resolves, downgrading `multi-import` cleanly when
+connecting to older Go bindings. `FileRequest.MultiPick` launches SAF
+multi-selection with `EXTRA_ALLOW_MULTIPLE`, derives advisory `EXTRA_MIME_TYPES`
+from `Extensions`, preserves `ClipData` picker order (with single-URI fallback),
+revalidates leaf display names, extension suffixes, count, per-file byte limits,
+and combined total byte budgets before and during sequential chunked streaming.
+Copying starts when the activity resumes with the originating screen still
+current. If the descriptor has no declared length, the importer checks the
+bytes read against the provider's file size when available. An invalid or
+truncated file cancels and releases the whole batch before `FinishMultiImport`.
+The progress dialog supports cancellation during copy. Pausing during copy,
+losing screen ownership, or disposing the activity also releases the batch. See
+[import multiple files](../files-services.md#import-multiple-files).
+
+Go tests cover `streambind.FinishMultiImport`, `nativeui` Android admission,
+manifest queries, and synthetic inspect profile alignment. Controlled JDK 17
+JVM checks exercise `MultiImport.java` and `StreamFiles.java`, the picker
+result and resume through `Services`, and `GofastrActivity.connect` legacy
+downgrade against stubbed Android APIs. The native Android renderer compiles
+against the Android SDK and generated Go bindings. Android emulator runtime,
+physical-device multi-file picker, and TalkBack checks are **NOT RUN**.
+
 ## Reusable camera controls component (Android)
 
 `extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
@@ -649,19 +971,59 @@ The renderer compiles against the Android SDK and generated Go bindings.
 The Android 14 emulator exited before boot. Emulator and physical-device
 runtime checks and TalkBack acceptance: **NOT RUN**.
 
-## Android Bluetooth LE discovery
+## Android Bluetooth LE discovery and GATT
 
-Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
-for advertised service UUIDs on Android 12 and later. Capability discovery
-does not request permission. Each scan has a duration and result limit, and
-device IDs are opaque and scoped to the app process.
+Native Android builds can opt into [foreground BLE discovery and bounded GATT operations](../android.md#bluetooth-le-discovery)
+(`scan`, `connect`, `disconnect`, `read`, `write`, and `read-notifications`) on
+Android 12 and later (`--bluetooth-le`). Capability discovery does not request
+permission. Device IDs (`ble-...`) and GATT session IDs (`bles-...`) are opaque
+and scoped to the app process; raw Bluetooth MAC addresses never cross the
+Go/Java boundary. Characteristics and notifications are capped at 512 bytes,
+notification windows at 15 seconds / 32 events, and concurrent GATT sessions at
+4. The renderer retires sessions when a read or write times out or is
+cancelled. Notification reads hold their session until the matching CCCD
+disable callback arrives, and close it if cleanup cannot be confirmed within
+5 seconds. Pause and screen changes cancel pending replies from the previous
+foreground session.
 
-Go checks cover capability negotiation, request and result validation, and
-one-shot outcomes. The controlled JVM provider checks filtered discovery,
-permission failure, cancellation, owner loss, and late callbacks. The renderer
-compiled against the Android SDK and generated Go bindings. Android emulator
-runtime and service smoke, real BLE accessory discovery, physical-device
-acceptance, and TalkBack checks are **NOT RUN**.
+Go checks cover per-operation capability negotiation, the explicit GATT
+capability, non-committing admission, request and result validation,
+and one-shot outcomes. Controlled JVM provider checks cover filtered discovery,
+API 31-32 and API 33+ GATT read/write/notify/indicate flows, `BLUETOOTH_SCAN`
+and `BLUETOOTH_CONNECT` permission denial/revocation, unexpected disconnect,
+timeout, cancellation, pause, owner loss, and disposal. Regressions also cover
+callbacks arriving during a retry, a provider busy during CCCD writes, BLE
+replies delivered after pause and resume on the same screen, and negotiation
+with a scan-only peer. The renderer compiled against the Android SDK and
+generated Go bindings. Android emulator runtime and service smoke, real BLE
+peripheral hardware tests, physical-device acceptance, and TalkBack checks are
+**NOT RUN**.
+
+## Android local reminder actions
+
+Native Android advertises `notification-actions/v1` alongside
+`notifications/v1`. A scheduled local reminder may include up to three
+`notifications.Action` buttons (matching Android's visible notification action
+button limit), each with a unique token ID, plain label, and registered local
+route. Actions persist across repeating deliveries and boot/update restores.
+Each action opens its route through `GofastrActivity`'s guarded navigation path.
+Android uses a distinct immutable `PendingIntent` for each button and checks a
+per-delivery token before dismissing the displayed notification. Native renderers
+without `notification-actions/v1` reject reminders with actions as `unsupported`.
+The Android WebView shell also rejects reminders with actions.
+See [local reminders](../android.md#local-reminders).
+
+Go checks cover `device/notifications` validation, `nativeui` capability
+gating, route registration, and settlement. Controlled JVM checks cover
+`ReminderReceiver` validation, persistence, cancellation, distinct
+`PendingIntent` request codes, cold-launch (`onCreate`) and warm (`onNewIntent`)
+action-route delivery, and `GofastrActivity.connect` legacy-hello fallback. They
+also verify that external body and action intents and taps from an older delivery
+cannot dismiss the current notification.
+The native Android renderer compiles against the Android SDK and generated Go
+bindings. Android emulator runtime/service smoke, physical Android device
+scheduling and action-button taps, reboot restore on hardware, and TalkBack
+checks are **NOT RUN**.
 
 ## Android repeating reminders
 
@@ -1466,21 +1828,30 @@ NOT RUN for Linux GTK 4 form and status controls:
 
 ### Sectioned lists
 
-UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. UIKit renders
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
+non-selectable `NSTableView` group headers, omits empty sections, and preserves
+selection and keyboard focus by stable row ID across section reorders and
+cross-section moves.
+UIKit renders
 non-empty sections in its inset-grouped table with plain-text Dynamic Type
 headers (`.header` VoiceOver trait, omitting empty section headers), preserves
 flat lists when no sections are declared, and keeps selection, row actions,
 and scroll anchors across sections and refreshes. UIKit `hello` selectively
 downgrades `sectioned-list/v1` when an older Go runtime rejects it. A pending
 cold link opens only when the negotiated capabilities satisfy its requirements.
-Win32 uses
-native list-view groups. Windows GPU exposes read-only heading nodes and
-scrolls the keyed row controls with their headers. Linux GTK 4 uses
+Win32 uses native
+list-view groups. Windows GPU exposes read-only heading nodes and scrolls
+the keyed row controls with their headers. Linux GTK 4 uses
 `GtkListView` section headers with the heading accessible role and keeps
 only rows in the selection model. It omits empty sections and exposes
-per-row action menus (`Actions for <title>`). All three keep selection and
-focus aligned with row identity when sections reorder. Win32 offers row actions in a
-context menu; Windows GPU and Linux GTK 4 offer them next to the row. See the
+per-row action menus (`Actions for <title>`). These desktop renderers keep selection and
+focus aligned with row identity when sections reorder. AppKit and Win32 offer row actions in a
+context menu; Windows GPU and Linux GTK 4 offer them next to the row.
+Native Android renders declared non-empty sections in
+order, marks section headers as accessibility headings on API 28+ (safe no-op on
+API 24–27), keeps selection by stable row ID, prunes removed or disabled
+selections, and restores keyboard and accessibility focus by row ID and control
+across section reorders and moves. It offers swipe rails and a row actions menu. See the
 [sectioned list contract](component-contracts.md#sectioned-lists),
 [UIKit components](../../render/ios/docs/components.md), and the
 Gallery's **Sectioned list**.
@@ -1499,19 +1870,31 @@ compiled and linked against the iOS simulator SDK.
 Portable Linux GTK 4 tests cover section grouping, empty-section omission,
 flat-list fallback, multi-select and Load More index mapping across sections,
 row-action dispatch and modal/busy gating against Gallery `/lists/sections`,
-and `CGO_ENABLED=0` Linux `amd64`
-and `arm64` cross-compilation (`go vet` and `go test -c`). Controller tests
-cover pending opens, duplicate destinations, modal guards, legacy `hello`
-downgrade, and an unsaved detail that stays open when a row action moves its
-row. The all-profile inspection opened the Gallery demo under UIKit, Win32, Windows
-GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
-Xvfb, the native selection model selected only the two rows in a range
-that crossed a section header.
+and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation (`go vet` and
+`go test -c`). Controller tests cover pending opens, duplicate destinations,
+modal guards, legacy `hello` downgrade, and an unsaved detail that stays open
+when a row action moves its row. Controlled JVM tests compile unmodified
+`render/android/SectionedLists.java` against stubbed Android views and
+round-trip Go-marshaled Gallery and synthetic screens to check section order,
+empty-section omission, all-empty fallback, API 28+ headings and API 24–27
+fallback, selection and independent keyboard and accessibility focus across
+cross-section moves and section reversal, failed keyboard focus requests,
+removed/disabled ID pruning, and legacy-hello downgrade. The native Android
+renderer compiled against the Android SDK and generated Go bindings.
+Compiled AppKit checks decode Go-marshaled Gallery sectioned lists and verify
+section header ordering, empty-section omission, empty-list display,
+non-selectable headers, selection and focus preservation across section
+reorders and cross-section moves, and pruning of removed or disabled IDs.
+The all-profile inspection opened the Gallery demo under native Android, AppKit, UIKit,
+Win32, Windows GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
+Xvfb, the native selection model selected only the two rows in a range that
+crossed a section header.
 
-Interactive Gallery runs, interactive iOS Simulator runs, physical iOS devices,
-Dynamic Type, VoiceOver, end-to-end UI Automation, live Linux GTK 4 desktop
-runs on Wayland or X11, Orca, and other screen readers are **NOT RUN** for
-sectioned lists.
+Interactive Gallery runs, interactive iOS Simulator runs, physical iOS
+devices, Dynamic Type, end-to-end UI Automation, live Linux GTK 4 desktop
+runs on Wayland or X11, Orca, Android emulator runs, physical-device layout and
+interaction, TalkBack, VoiceOver, Intel Mac runtime checks, and other screen readers are **NOT RUN** for sectioned
+lists.
 
 ### Application menus and keyboard shortcuts
 
@@ -1609,7 +1992,7 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
@@ -1632,7 +2015,9 @@ queries against a running GPU window, screen reader checks, interactive iOS
 Simulator UI runs, physical iOS device runs, and VoiceOver acceptance are
 **NOT RUN**.
 
-Win32 and Windows GPU support [opt-in collection grids](desktop-renderers.md#opt-in-collection-grids)
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView support opt-in collection grids
+([desktop](desktop-renderers.md#opt-in-collection-grids),
+[Android](../android.md#collection-grids))
 with up to 128 tiles. Both Gallery CLI builds passed on Windows amd64.
 Windows fixtures checked tile activation and kept focus and selection on the
 same tile through data reorder and layout changes. The Win32 fixture queried
@@ -2120,16 +2505,43 @@ fail without the fix:
 
 ### Sortable tables
 
-Win32, Windows GPU and Linux GTK 4 advertise `table/v1` for the shared screen
-contract. Win32 uses a report list view and focusable header buttons. Windows
-GPU uses the virtual table and exposes sort buttons and single-row selection
-through its UI Automation provider. Linux GTK 4 uses purego GTK 4 header
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `table/v1` for the shared screen
+contract. AppKit uses a native `NSScrollView` and `NSTableView` with
+`NSTableHeaderView`, horizontal and vertical scrolling, `↑` / `↓` header
+indicators with accessible direction labels and help text, single-row
+selection, Return/Enter and double-click row activation, and same-route
+preservation of sort order, selection, scroll position and focus. Win32 uses a
+report list view and focusable header buttons. Windows GPU uses the virtual
+table and exposes sort buttons and single-row selection through its UI
+Automation provider. Linux GTK 4 uses purego GTK 4 header
 buttons and a scrolled row list (live Linux desktop and Orca checks are
-**NOT RUN**). The active header shows an arrow and its accessible name spells
-out the direction. Tab reaches the sortable headers and the row list. Enter on
-a selected row opens its detail when declared. See the
-[table contract](component-contracts.md#sortable-tables) and the Gallery's
-**Sortable table**.
+**NOT RUN**). The active header shows an arrow and its accessible name
+spells out the direction. Tab reaches the sortable headers and the row list on
+Windows. Enter on a selected row opens its detail when declared.
+
+Native Android renders tables with a `TableLayout` inside a
+`HorizontalScrollView` so wide tables scroll horizontally while keeping
+column headers and row cells aligned. Sortable column headers are buttons
+with `↑` / `↓` direction indicators and TalkBack content descriptions
+(`"Sort by <Column>"`, `"Sort by <Column>, ascending"`,
+`"Sort by <Column>, descending"`). Sorting runs locally with case-sensitive
+UTF-8/code-point text order, signed 64-bit integer order, and stable
+source-order tie-breaking in both directions. Single-row selection updates
+the screen's selection value map for declared screen actions, tapping a row
+with a destination selects and opens it, disabled rows refuse selection and
+activation, and empty tables show the header row with the table's empty
+message. Refreshes keep the local sort while its column stays sortable, keep
+the selected row ID while that row remains enabled, prune removed or disabled
+selections, and preserve horizontal scroll position. The renderer restores
+keyboard focus by stable tag when the table owned focus at the start of a
+same-route update. Switching routes resets the table's scroll and focus state.
+Refresh passes screen values to Go with only the table selection key omitted.
+Table interactions are gated while commands, navigation, or modal presentations
+are active. Legacy-hello fallback omits `table/v1` when an older Go binding
+rejects it.
+See the [table contract](component-contracts.md#sortable-tables),
+[Android sortable tables](../android.md#sortable-tables), and the
+Gallery's **Sortable table**.
 
 Screen readers get a list, not a table, from Windows GPU. Its UI
 Automation provider publishes the table as a list with one list item per
@@ -2166,9 +2578,42 @@ simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
 device checks, VoiceOver on hardware, and Dynamic Type visual checks are
 **NOT RUN**.
 
+For native Android, controlled JDK 17 JVM fixture tests compile the unmodified
+`render/android/Tables.java` against stubbed Android views and round-trip
+Go-marshaled `nativeui.Screen` JSON (including the Gallery's `/gallery/table`
+screen opened through `nativeui.NewRuntime`), verifying column/row parsing,
+text and signed 64-bit integer sort cycling with stable ties, TalkBack content
+descriptions, single-row selection, destination navigation, disabled rows,
+empty states, busy/modal gating, and legacy-hello fallback when an older Go
+binding rejects `table/v1`. The fixture checks that a refresh preserves focus
+on a control outside the table and that a route change discards the previous
+horizontal scroll and focus. A Go runtime test reopens the screen using the
+Android refresh request and verifies that the screen handler receives the
+warehouse value without the stale row selection. On Windows,
+`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled the renderer
+against the Android SDK and generated Go bindings. Android emulator runtime and service smoke checks, physical-device
+keyboard focus, layout and scroll checks, and TalkBack are **NOT RUN**.
+
+On macOS, executable AppKit tests in `render/macos` decode real Go-marshaled
+`nativeui.Screen{Table: ...}` replies (including Gallery's `/gallery/table`),
+verify case-sensitive UTF-8 text and signed 64-bit integer sorting with
+source-order tie-breaking in both directions, non-sortable header refusal,
+single-row selection syncing and refresh pruning, disabled-row refusal,
+Return/Enter, VoiceOver press and programmatic row activation, empty-state text,
+accessible header labels and help, scroll and focus preservation across
+same-route refreshes, sort/selection/scroll preservation across Back in the
+detail column and app sheets, route-change and fresh-open resets, busy and modal
+sheet gating, and keeping an open detail editor's draft intact when a root table
+sorts or refreshes. `gofastr-native inspect` profiles match renderer declarations
+and open `/gallery/table` under `android`, `appkit`, `uikit`, `win32`, `windows-gpu`, `gtk`, `webview`,
+and `android-webview` while refusing it on other profiles. Interactive macOS AppKit Gallery runs,
+double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks are
+**NOT RUN**.
+
 ### Numeric form fields
 
-UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`. All use a single-line
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
+UIKit and both Windows renderers use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. UIKit selects `numbersAndPunctuation`
 when negative bounds are permitted, `numberPad` for non-negative integers, and
@@ -2202,10 +2647,11 @@ under them.
 
 ### Read-only rich text
 
-Win32, Windows GPU and Linux GTK 4 advertise `rich-text/v1` and wrap literal
-text with optional bold spans (live Linux GTK 4 desktop and Orca checks are
-**NOT RUN**). In the Gallery, **Controls → Rich text → Switch hours** reloads
-the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+Native Android, AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1` and wrap literal text
+with optional bold spans (live Linux GTK 4 desktop and Orca checks are **NOT RUN**). In the Gallery, **Controls → Rich text → Switch
+hours** reloads the notice in place. See the
+[rich text contract](component-contracts.md#read-only-rich-text) and
+[AppKit status](#macos-native-renderer-appkit).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,
@@ -2235,9 +2681,22 @@ simulator dylib compilation. Interactive iOS Simulator runs, physical iOS
 device checks, VoiceOver on hardware, and Dynamic Type visual checks are
 **NOT RUN**.
 
+On Android, `render/android/RichText.java` formats literal spans into a
+read-only, selectable `TextView` (`SpannableStringBuilder` and `StyleSpan`) with
+auto-linking disabled, retains the mounted view and clamps active selection
+across in-place refreshes, clears retained text when a protected screen locks,
+and downgrades in `GofastrActivity.connect` against older Go runtimes that
+reject `rich-text/v1`. JVM fixture checks compile unmodified `RichText.java`
+against Go-marshaled `nativeui.Screen` JSON (including the Gallery notice before
+and after **Switch hours**, literal HTML/RTF/URL text, supplementary Unicode
+offsets, adjacent bold coalescing, the 64-span bound, and malformed inputs), and
+SDK compilation checks compile the renderer against Android SDK APIs and
+generated Go bindings. Android emulator runs, physical-device typography and
+text selection, and TalkBack checks are **NOT RUN**.
+
 ### Secure text fields
 
-UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`. Win32 and Windows
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`. Win32 and Windows
 GPU mask the input and block copy, cut and reveal. UIKit masks the input by
 default with an optional Show/Hide toggle that re-masks on resign-active,
 background, or screen leave, blocks copy and cut, disables autocorrection and
@@ -2272,7 +2731,7 @@ VoiceOver acceptance are **NOT RUN**.
 
 ### Sliders
 
-UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. UIKit uses a stepped
 `UISlider` with exact integer snapping, a live value readout, VoiceOver
 increment/decrement by `step`, and disabled/busy/modal gating. Win32 uses a
@@ -2288,7 +2747,8 @@ and saved the current value through the Gallery action. Shared tests checked
 validation and refusal of fallback support. UIKit Foundation checks decoded the
 Go-marshaled Gallery slider screen and exercised exact step snapping and
 VoiceOver stepping; UIKit sources compiled and linked against the iOS Simulator
-SDK. The UIKit, Windows, Linux GTK 4, WebView and Android WebView synthetic profiles
+SDK. The native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, WebView and
+Android WebView synthetic profiles
 open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 screen-reader speech, interactive iOS Simulator UI runs, physical iOS device
@@ -2337,49 +2797,71 @@ are **NOT RUN**.
 
 ### List reordering
 
-UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in ordinary
-list sends adjacent moves (`row` with `moveBefore` or `moveAfter`) through a
-registered Go action. UIKit provides edit-mode drag reordering (`Reorder` /
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
+ordinary list sends adjacent moves (`moveBefore` / `moveAfter`) through a
+registered Go action. It keeps the moved row selected by ID and restores
+focus to that row without stealing focus from search or filter inputs. An
+open detail keeps its draft.
+UIKit provides edit-mode drag reordering (`Reorder` /
 `Done` with adjacent-step clamping), VoiceOver `Move up` / `Move down` custom
 actions, and labelled non-drag `Move up` / `Move down` entries in the row
 actions menu, while keeping row order authoritative with Go on refresh or
 rollback after failure and selectively downgrading `list-reorder/v1` for older
-Go runtimes. Win32 and Windows GPU keep the moved row selected by ID and
-restore focus to that row without taking focus from search or filter inputs, and an open detail keeps its draft. While an action
-or presentation runs, a leave question or modal/alert is open, a sheet covers
-the list, or the screen is blocked, the list offers no moves and refuses them.
-Linux GTK 4 renders per-row accessible Move
-up and Move down buttons (`Move <title> up` / `Move <title> down`), disables
-invalid boundary and disabled-row moves, and cleanly downgrades `hello` when
-connecting to an older Go runtime that does not recognize `list-reorder/v1`.
-See the Gallery's **Lists → Reorder a list** and
-[UIKit components](../../render/ios/docs/components.md).
+Go runtimes. See [UIKit components](../../render/ios/docs/components.md).
+Linux GTK 4
+renders per-row accessible Move up and Move down buttons (`Move <title> up` /
+`Move <title> down`), disables invalid boundary and disabled-row moves, and
+cleanly downgrades `hello` when connecting to an older Go runtime that does not
+recognize `list-reorder/v1`. Native Android renders accessible **Move up** and
+**Move down** buttons on reorderable rows, disables boundary moves and moves
+across disabled neighbors, gates moves while commands, navigation, modal
+presentations, or device services are active, and restores accessibility focus
+to the same Move button after refresh when it is still enabled. The moved row
+takes focus when that direction is no longer available. The renderer leaves
+focus on outside controls. While an action or presentation runs, a leave
+question is open, a sheet covers the list or the screen is blocked, the list
+offers no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
 disabled, stale and unavailable moves, moves while other work is pending
 and the move announcement, legacy `hello` downgrade, and verified that the
 original detail session kept its edits. Win32 tests checked button text,
-disabled state, Enter activation and row focus. Portable GPU window tests
-drove keyboard and accessibility actions, checked the button and row
-semantics, and verified stable row identity and focus return after a move.
-Portable Linux GTK 4 tests verified per-row `moveBefore`/`moveAfter` targets,
-boundary and disabled-row gating, busy/modal gating, dispatch through
+disabled state, Enter activation and row focus. Portable GPU window tests drove
+keyboard and accessibility actions, checked the button and row semantics, and
+verified stable row identity and focus return after a move. Portable Linux GTK 4
+tests verified per-row `moveBefore`/`moveAfter` targets, boundary and
+disabled-row gating, busy/modal gating, dispatch through
 `nativeframe.Controller` against Gallery `/lists/reorder`, focus target
-tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation.
-With GTK 4.18 under Xvfb, a regression test checked that focus restoration
-does not use the borrowed widget after a model splice and that the
-deferred scroll resolves the moved row's position after a second refresh.
+tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation. With
+GTK 4.18 under Xvfb, a regression test checked that focus restoration does not
+use the borrowed widget after a model splice and that the deferred scroll
+resolves the moved row's position after a second refresh. Controlled JVM tests
+compile unmodified `render/android/SectionedLists.java`, round-trip Gallery's
+reorderable list from Go, verify boundary and disabled-neighbor disabling,
+TalkBack content descriptions, busy/navigation/modal gating, Move button
+activation and accessibility focus after a reorder, keyboard focus on the moved
+row, outside focus preservation, and legacy-hello downgrade. The tests dispatch
+Java-emitted reorder payloads back into a fresh Gallery `nativeui.Runtime`. The
+native Android renderer compiled against the Android SDK and generated Go
+bindings.
+Compiled AppKit checks decode Go-marshaled
+Gallery reorder lists, verify Move Up / Move Down button states and VoiceOver
+labels, boundary and disabled-neighbor disabling, Option+Up / Option+Down
+shortcuts, busy and modal gating, focus return to the moved row after refresh,
+and dispatch the emitted `row`/`moveBefore`/`moveAfter` payloads back into the
+Go Gallery reorder handler.
 Executable Swift fixtures covered UIKit wire
 decoding, Move up / Move down payload generation, drag clamping, boundary and
 disabled-row guards, busy/loading/modal/unnegotiated gating, selective legacy
 `hello` downgrade, and authoritative rollback/reconcile; the optimized UIKit
-library compiled and linked against the iOS simulator SDK, and all-profile
-inspection opened `/lists/reorder` under UIKit, Win32, Windows GPU, Linux GTK 4, WebView,
-and Android WebView. Manual keyboard and pointer checks, external UI Automation clients, interactive iOS
-Simulator runs, physical iOS device checks, Dynamic Type visual checks,
-VoiceOver drag and Move Up / Move Down on hardware, live
-Linux GTK 4 desktop runs on Wayland or X11, Orca, and screen-reader speech
-are **NOT RUN**.
+library compiled and linked against the iOS Simulator SDK. The all-profile inspection opened the Gallery
+demo under native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, WebView,
+and Android WebView. Manual keyboard and pointer checks, interactive iOS Simulator runs, physical
+iOS-device VoiceOver and Dynamic Type checks, interactive macOS
+AppKit Gallery runs, VoiceOver, Intel Mac runtime checks, external UI Automation
+clients, live Linux GTK 4 desktop runs on Wayland or X11, Orca, screen-reader
+speech, Android emulator runs, physical-device layout and interaction, and
+TalkBack checks are **NOT RUN**.
 
 ### Live updates
 
@@ -2474,10 +2956,13 @@ context menu. Text screens are read-only text views.
 
 Every screen is opened through the runtime's command protocol as the
 `appkit` renderer, so forms get the same editor and draft policy as on
-iOS. Field kinds text, multiline, toggle, select, date and time are drawn
-as Mac controls, with labels in a trailing-aligned column; a document
-form (a note) shows its title and text full width and its other fields in
-a disclosure section. Edits are checkpointed to Go 250 ms after typing
+iOS. Field kinds text, multiline, toggle, select, date, time, number
+(`number-field/v1`), secure-text (`secure-text-field/v1`) and slider
+(`slider/v1`) are drawn as Mac controls, with labels in a trailing-aligned
+column; a document form (a note) shows its title and text full width and its
+other fields in a disclosure section. `Screen.Progress` (`progress/v1`) draws a
+horizontal `NSProgressIndicator` with its label and status/percentage text
+above the pane's content. Edits are checkpointed to Go 250 ms after typing
 stops. Leaving a form with unsaved changes (choosing another row or tab,
 Back, closing the window, quitting) asks with the form's own Keep Draft,
 Keep Editing and Discard words, as a window sheet; a form without a draft
@@ -2494,11 +2979,13 @@ after typing stops; the field keeps its text and focus while the list
 reloads. Select and switch filters are sections of a Filter menu in the
 toolbar, with the current choice checked; other filter kinds are not
 offered. A search or filter change starts from the first page, and Load
-More under the list reads the next one. A list that takes a selection
-allows several rows (Cmd-click, Shift-click) up to its maximum: one row
-opens beside the list, several are counted in the detail column, and the
-list's actions get the selected row IDs. The selection is kept by ID
-across reloads. A `sheet` navigation opens a window sheet with its own
+More under the list reads the next one. A content table that takes a
+selection allows several rows (Cmd-click, Shift-click) up to its maximum:
+one row opens beside the list, several are counted in the detail column,
+and the list's actions get the selected row IDs. The selection is kept by
+ID across reloads. Ordinary detail and sheet lists highlight one row for
+navigation, and their actions carry the full selection supplied by Go.
+A `sheet` navigation opens a window sheet with its own
 stack, Back, and buttons at the bottom: the primary action is the default
 button, a form gets Cancel and a screen without actions Close, and Escape
 cancels (asking first when a form has unsaved changes). Pop goes back in
@@ -2513,22 +3000,54 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
-The generated AppKit host advertises bounded documents and single-file
-streams under `files/v1`. Actions open an Open or Save As panel on the
-initiating window or app sheet. File I/O runs off the UI thread and paths
-stay inside the host. Small documents retain the 1 MiB ceiling, while
-streams use bounded chunks and enforce the application's import limit.
-An import yields a process-owned Go handle. Save As keeps the draft open
-and replaces the destination after the streamed copy closes successfully.
-The owning window or app sheet holds the cancellable copy sheet. See
-[typed file services](../files-services.md).
+The generated AppKit host advertises bounded documents, single-file streams
+(`stream`), pane drops (`drop`) and multi-file imports (`multi-import`) under `files/v1`. A custom
+AppKit host can omit the batch finalizer to omit `multi-import`. Actions
+open an Open or Save As panel on the initiating window or app sheet. Screens that declare
+`Screen.FileDropAction` accept a single local file drop on the active
+front pane or app sheet after negotiating both `stream` and `drop`.
+Hover checks the pasteboard and pane eligibility. Busy state, covering
+sheets, standalone application-modal windows, and stale screen or revision
+targets block admission. After a drop, a worker resolves file references
+and rejects directories, symlinks, Finder aliases, pipes and sockets,
+disallowed extensions, and oversized files. The worker checks the opened
+descriptor again before streaming, and paths stay inside the host.
+Small documents retain
+the 1 MiB ceiling, while streams use bounded chunks and enforce the
+application's import limits. A single-file import yields a process-owned Go
+handle, and `FileRequest.MultiPick` streams up to 32 selected files in picker
+order under per-file and combined byte limits, rejecting invalid or over-limit
+selections whole and releasing all snapshots on cancellation, error or owner
+loss. Save As keeps the draft open and replaces the destination after the
+streamed copy closes successfully. The owning window or app sheet holds the
+cancellable copy sheet. See [typed file services](../files-services.md).
 
-AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
-and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
-the active window or app sheet can read up to 64 KiB of UTF-8 text, write
-text, clear with an empty write, or hand a validated link to macOS.
-The typed result reports the observed OS outcome. An outcome-only
-continuation leaves the live editor and focus in place. See
+AppKit advertises `table/v1` for shared sortable tables (`Screen.Table`), drawn
+with a native `NSScrollView` and `NSTableView` (`NSTableHeaderView`, horizontal
+and vertical scrolling, `↑` / `↓` header indicators, and accessible sort labels
+and help). Local sorting matches `nativeui` for case-sensitive UTF-8 text and
+signed 64-bit integer columns with stable source-order tie-breaking. Single-row
+selection syncs into declared screen action values, Return/Enter or double-click
+opens an enabled row's destination, disabled rows refuse selection and
+activation, and empty tables show the table's empty message (`"No rows."` by
+default). Sort order, selected row ID (pruning removed or disabled rows), scroll
+position and keyboard focus survive same-route refreshes; sort order, selected
+row ID and scroll position also survive Back navigation in the detail column and
+app sheets, and reset on route changes or fresh opens; interactions are gated
+while requests or modal sheets are active. Interactive macOS AppKit Gallery
+runs, double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks
+for sortable tables are **NOT RUN**.
+
+AppKit advertises `read`, `write`, `read-image`, and `write-image` under
+`clipboard/v1`, and HTTP(S) handoff `open` under `open-url/v1`. A Go action
+admitted for the active window or app sheet can read up to 64 KiB of UTF-8
+text, write text, clear with an empty write, read or copy bounded PNG images
+(up to 1 MiB and 2048 pixels per side, PNG-only via `public.png`, returning
+`unsupported` for TIFF or other non-PNG formats, with
+`NSPasteboard.data(forType: .png)` loading the pasteboard item before checking
+the 1 MiB bound and foreground window enforcement), or hand a
+validated link to macOS. The typed result reports the observed OS outcome. An
+outcome-only continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
 AppKit advertises `text` and `files` under `sharing/v1`. A Go-admitted action
@@ -2543,6 +3062,38 @@ Outcome-only responses leave the draft, selection and focus in place.
 See [AppKit text sharing](device-services.md#appkit-text-sharing) and
 [AppKit file sharing](device-services.md#appkit-file-sharing).
 
+AppKit advertises `print/v1` with the `pdf` operation. A non-committing Go
+action admitted for the foreground window or app sheet can submit a bounded
+in-memory PDF (up to 1 MiB, 64 pages, and 16,384 points per edge) through
+PDFKit and a window-modal `NSPrintOperation` sheet. The adapter validates the
+operation, `application/pdf` media type, canonical leaf filename, base64
+payload, `%PDF-` header, and in-memory `PDFDocument` before constructing print
+UI, refusing encrypted, locked, zero-page, malformed, and out-of-bounds
+documents cleanly as failed without echoing raw PDF bytes. Background windows
+return `denied`, concurrent requests fail without disturbing an active print
+sheet, and owner loss cancels the active sheet and settles once as `cancelled`.
+Outcomes leave the live editor draft, selection, and pane focus in place. See
+[Print a PDF on macOS (AppKit)](../files-services.md#print-a-pdf-on-macos-appkit).
+
+AppKit advertises `sectioned-list/v1` and `list-reorder/v1`. Sectioned lists
+render non-selectable `NSTableView` group headers in declared order, omit empty
+sections, display the list's empty message when every section is empty, and
+keep row selection and keyboard focus on the same stable row ID across section
+reorders and cross-section moves while pruning removed or disabled IDs. A
+same-list refresh keeps this selection when another row's detail is open.
+Reorderable lists show accessible Move Up and Move Down row buttons (with
+VoiceOver labels naming the row and direction), matching context-menu items,
+and Option+Up / Option+Down keyboard shortcuts. Moves disable at boundaries and
+beside disabled rows, respect busy and modal/sheet guards, submit `row` with
+`moveBefore` or `moveAfter`, and return focus to the moved row after refresh.
+Context-menu moves expire when the list instance or the displayed move changes.
+Compiled AppKit tests cover real Go-marshaled Gallery sectioned and reorderable
+list screens and round-trip reorder payloads through the Go Gallery handler.
+They also exercise a mounted list with another row's detail open and activate
+menu items retained through changes to adjacent rows and the list instance.
+Interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
+checks are **NOT RUN**.
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -2551,18 +3102,69 @@ Closing the preview preserves the source editor, its text selection,
 and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
-of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard,
-drag and drop, application-defined menus and key equivalents,
-multiple windows, and a menu-bar item remain under
-[#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
+of selectable plain text, explicit **Preview PDF** in-memory PDF pages
+(`pdf-preview/v1` via `PDFKit` off the main thread into static bitmaps, at
+most one active PDF preview per renderer/window, with **Previous page** /
+**Next page** controls, `Page N of M`, viewer-scoped keyboard navigation, and
+cancellation on dismissal), or file metadata with an unavailable message.
+Quick Look and playback remain unavailable.
+
+AppKit advertises `secondary-windows/v1` and downgrades cleanly against older
+Go runtimes that reject it. A screen action with a literal `Action.WindowRoute`
+(such as Gallery's **Open draft in new window** button) opens a secondary
+top-level `NSWindow` with its own `nativeui` connection, navigation stack,
+draft buffer, sheets, file panels, busy state, title, and initial first
+responder, capped at 8 open secondary windows. Re-invoking the same route
+restores and focuses the existing secondary window. Closing a secondary window
+prompts only that window's unsaved edits, sends `disconnect` for its
+connection, and leaves other windows untouched. Closing the primary window or
+quitting checks dirty secondary windows before the primary window and checks
+all windows again after each leave decision. New edits need a leave decision.
+Discard takes effect after all windows approve. Keep Editing or a busy window
+cancels the close, preserves the edits and draft of any window that chose
+Discard, and leaves every window and connection open. A failed draft clear
+also cancels the close. AppKit re-checkpoints all attempted discards and
+reports any recovery write that fails. Runtimes that advertise
+`recoverableCloseDiscard` preserve the original conflict baseline during
+that recovery. Older runtimes use the original choice when closing or
+quitting would discard a single draft. If several drafts would be discarded
+together, the close is cancelled before any draft is cleared.
+
+AppKit synchronizes the current main window's `Screen.AppMenu` groups into
+`NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, and
+maps `nativeui.Action.Shortcut` (`Ctrl+` / `Ctrl+Shift+`) to Command and
+Command+Shift key equivalents for the focused pane or active app sheet.
+Main-menu fallback uses the same focus and key-repeat rules as the window.
+Explicit selection of an enabled menu entry invokes the top screen's action.
+Standard text-editing shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`,
+`Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`)
+are preserved. Triggering an enabled menu item or shortcut routes through the
+same action handler, live unsaved form values, list selection, and
+pending-action guards as the action button. Menu items and shortcuts are
+blocked while busy, under a sheet, modal presentation, or leave prompt, during
+IME marked-text composition, when the window is not foreground, or after
+screen replacement and window close.
+
+AppKit registers a native menu-bar item (`NSStatusItem`) named for the app
+with **Show**, the active front pane's Go screen actions (`NotificationAreaMenu`
+when declared, otherwise `Screen.Actions` with primary actions first, honoring
+`disabled` and capped at 32 entries), and **Close**. Screen actions disable and
+refuse dispatch while busy or while a sheet or modal alert owns the window,
+re-validate screen route, pane identity and eligibility before activation and
+dispatch, and reconcile in-progress text edits. **Show** restores miniaturized
+or hidden windows and focuses the active sheet or modal window. **Close**
+reconciles the same edits and follows the window's normal unsaved-draft
+prompts. Both paths preserve untouched and disabled fields' wire values.
+Stop disables menu dispatch immediately and removes the item on the main
+thread. Window close and teardown also remove the item.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
-sheet. A search or filter change keeps the selected rows that are still
-listed (iOS clears the selection). An option list is not scrolled, so a
-presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Legacy share effects and `protection` remain unavailable.
+sheet. A search or filter change in an ordinary content table keeps the
+selected rows that are still listed (iOS clears the selection). An option
+list is not scrolled, so a presentation with many options grows tall, and
+a chosen radio button cannot be cleared. Legacy share effects and
+`protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -2627,6 +3229,30 @@ opened as an image, and a PDF showed its metadata and unavailable message.
 Closing the previews kept the selected note, unsaved body and editor focus.
 Physical keyboard and VoiceOver acceptance are NOT RUN.
 
+The AppKit PDF preview Swift fixture (`render/macos/pdf_test.go`) ran locally
+on Apple silicon (macOS 27.2.1) and runs in the `macOS desktop` CI job
+(`macos-26-arm64`). It compiles against the macOS SDK and exercises real
+`PDFKit` rasterization for minimal single-page, multi-page, and rotated PDFs,
+explicit **Preview PDF** activation (zero parses or bitmaps on display alone),
+window/renderer-scoped single active PDF coordination across multiple PDF
+previews on one screen (including cancelling an in-flight render when
+activating another viewer), **Previous page** / **Next page** controls,
+boundary disabling, focus handoff, viewer-scoped keyboard navigation (not
+stealing keys from an `NSDatePicker` or table outside the viewer), and
+`Page N of M` labels inside owned preview sheets. It verifies clean
+unavailable notices for corrupt, non-PDF, empty, zero-page,
+encrypted/password-locked, oversized-byte, and oversized-page inputs, and
+confirms in-flight render cancellation, timeout handling, zero retained
+preview state after dismissal of the preview sheet or owning window, and
+preservation of source editor drafts, selections, and focus. The stalled
+worker fixtures check that repeated switches replace the waiting payload,
+that timeout and owner loss release it before the running render resumes,
+and that only the latest waiting request reaches the decoder. Cross-platform
+Go tests (including Linux CI) verify `MacPDFBounds` against the shared Go
+policy in `render/internal/winhost` and `device/files.MaxBytes`, as well as
+`pdf-preview/v1` alignment with the `appkit` inspect profile. Live
+interactive PDF sheet viewing, VoiceOver, and Intel Mac checks are NOT RUN.
+
 Typing that lands while a leave request is on its way keeps the form open
 ("You kept typing, so this form stayed open."), and typing after a leave
 was approved, while the next screen opens, is checkpointed into the
@@ -2657,18 +3283,66 @@ native CLI built and signed Gallery. A fixture linked to that Go framework
 exported 2,097,152 bytes and matched the saved file's SHA-256 to Gallery's
 Go import continuation.
 
-NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
+For multi-file import, the AppKit executable fixture on Apple silicon with
+macOS 27.2.1 and the macOS 27.2 SDK exercised `multi-import` advertisement
+alongside `stream`, multi-selection `NSOpenPanel` configuration on an owning
+app sheet, ordered copying (including empty files within the combined budget),
+path-free `file-result` payloads, whole-batch rejection for over-count, empty,
+per-file, combined-total, missing, disallowed-extension, directory, symlink
+and FIFO selections, copy cancellation, owner-sheet revocation during Open,
+during copy, and after copy before settlement, and preservation of the unsaved
+form draft, first responder and text selection. Go end-to-end tests through
+`macfilebind` and `nativeui.Runtime` verified ordered snapshot bytes after
+removing originals, scratch cleanup after handle close, limit cleanup and
+pre-settlement revocation. The legacy Swift initializer advertises `stream`
+and `drop` without `multi-import`. Go negotiates that same hello and checks
+all three file operations.
+
+NOT RUN for streams and multi-file import: live interactive `NSOpenPanel`
+multi-selection by hand, manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+For single-file drag and drop, the AppKit executable fixture and real
+`nativeui.NewRuntime` + `macfilebind` round-trip test ran on Apple silicon
+with macOS 27.2.1 and the macOS 27.2 SDK. They verified `files/v1`
+`["stream", "drop"]` negotiation, legacy runtime downgrade to `["stream"]`,
+disabled drops when the hello reply omits the contract, end-to-end chunked
+streaming of an 80 KiB regular file into Go with matching SHA-256 and metadata, refusal of multi-file, mixed, non-file URL, directory,
+symlink, Finder alias, FIFO, disallowed-extension, oversized, busy,
+sheet-blocked, alert-blocked, background-pane, and stale-revision drops,
+highlight clearing, and cancellation on progress Cancel, sheet dismissal,
+and window close while preserving unsaved drafts. They also verified that
+AppKit stays responsive during a deliberately stalled metadata lookup,
+that a standalone application-modal window blocks drop registration and
+admission, and that Stop releases each outstanding ticket once before
+backend shutdown during both admission and copying. The checks left zero
+temporary files behind.
+NOT RUN for AppKit drag and drop: interactive Finder drag-and-drop runs,
+VoiceOver checks, and Intel Mac runtime checks.
 
 The clipboard and link executable fixture ran on Apple silicon with macOS
 27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and
 a controlled URL handler. It checked text bounds, clear and read outcomes,
 handoff acceptance and rejection, window and sheet ownership, lost result
 acknowledgement, and retention of the live draft and first responder. The
-normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
-interactive general-pasteboard and browser handoff, macOS pasteboard permission
-prompts, keyboard and accessibility verification, and other hardware or OS versions.
+image clipboard executable fixture used a private `NSPasteboard.withUniqueName()`
+pasteboard and checked exact PNG `write-image` to `read-image` round trips,
+2048-pixel boundary images, trailing-byte trimming after `IEND`, direct PNG
+reads when `public.tiff` is also present, `unsupported` reads for empty,
+text-only, TIFF-only (valid and corrupt), JPEG-only, file-URL, and custom-UTI
+pasteboards, oversized and corrupt PNG failures, strict base64 and invalid
+`write-image` rejections that leave the existing pasteboard untouched,
+unsaved draft/selection/focus retention across a lost acknowledgement,
+non-foreground `denied` rejection, and dismissed-sheet `cancelled` owner loss.
+Go tests checked AppKit admission, unadvertised refusal, and stripping of binary
+image bytes from raw action replies, traces, errors, retained action records on
+admitted and refused writes, and chained `service-result` replies and replays.
+The normal native CLI built and ad-hoc signed Notesnative (for the text
+clipboard slice). NOT RUN for clipboard and links: live cross-app
+general-pasteboard copy/paste by hand, interactive browser handoff, macOS
+pasteboard permission prompts, keyboard and VoiceOver verification, and Intel
+Mac or other OS versions.
 
 The text sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
 27.2 SDK exercised admission, pane and sheet ownership, provider callbacks,
@@ -2692,6 +3366,136 @@ selection and first responder.
 NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
+
+AppKit app-menu and shortcut fixtures ran on Apple silicon macOS through
+`GOWORK=off go test -count=1 ./render/macos/...`. They checked Go wire
+decoding, `NSMenu` group/item construction and ordering alongside standard
+App/Edit/Go/Window menus, `Command` and `Command+Shift` key equivalent
+mapping, preservation of standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`,
+`Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) while a text editor is first responder,
+suppression during marked-text IME composition in both multiline and
+single-line text inputs, live unsaved draft and multi-selection submission,
+split-view focus routing and active-sheet ownership, application dispatch
+of an installed detail shortcut with sidebar focus, main-menu routing of a
+shared chord to the focused pane, key-repeat suppression, explicit selection
+with sidebar focus, and guards for busy commands, modal presentations, leave
+prompts and background state. The fixtures also checked deferred rebuilds
+during menu tracking and target/item cleanup across navigation, in-place
+screen replacement and window close.
+NOT RUN for AppKit menus and shortcuts: live interactive macOS menu-bar
+tracking, physical keyboard and IME input, VoiceOver, and Intel Mac checks.
+
+Local AppKit PDF printing fixtures on Apple silicon with macOS 27.2.1 and the
+macOS 27.2 SDK exercised `print/v1` `pdf` negotiation, request and `PDFKit`
+document validation (operation, `application/pdf` media type, canonical leaf
+filename, strict base64 and 1 MiB ceiling, `%PDF-` header, encrypted/locked,
+zero-page, page-count and page-dimension bounds), real `NSPrintOperation`
+construction (job title, print/progress panel flags, fit pagination, in-memory
+`PDFDocument`), and the `didRun` bridge's distinction between confirmed
+cancellation and submission failure. The Go test decoded both outcomes from
+the renderer's `service-result` commands. The fixtures also exercised
+completion, non-foreground `denied` rejection, concurrent busy
+rejection, window and sheet ownership, owner-loss cancellation on sheet
+dismissal, `windowWillClose` and `stop()` cleanup, byte-identical result retry
+after acknowledgement loss, and retention of the live draft, selection and
+focus. Go tests also checked `appkit` runtime admission, retained-byte clearing,
+continuation restrictions, and `inspect` profile alignment.
+NOT RUN for AppKit PDF printing: interactive system print dialog interaction,
+physical printer output, Save-to-PDF workflow, keyboard-only dialog navigation,
+VoiceOver, and Intel or other macOS versions.
+
+AppKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
+`progress/v1`. Executable Swift checks in `render/macos` decode real
+Go-marshaled Gallery screens (`/gallery/number`, `/gallery/secure-text`,
+`/gallery/slider`, and `/gallery/progress`) and exercise raw numeric edits,
+disabled controls, and validation errors. AppKit checks examine the active
+secure input and editor for masked accessibility values and disabled Copy
+and Cut. They submit byte-distinct, canonically equivalent edits and check
+the exact UTF-8 bytes in the action. They also push a screen while a newer
+secure edit is present, then check that Back restores the ordinary edit and
+submits no hidden secure text. Secure input stays out of checkpoints and
+completions, and accepted actions clear the submitted input. Tests exercise
+slider min/max/step snapping and clamping, disabled and busy gating, live action
+submission, determinate (0%, partial, 100%, clamped) and indeterminate progress
+states, in-place refresh updates, and animation cleanup on unmount. Synthetic
+`gofastr-native inspect` checks confirm the `appkit` profile matches renderer
+declarations and opens all four Gallery demos.
+NOT RUN for AppKit form and status controls: interactive macOS AppKit Gallery
+runs, VoiceOver checks, and Intel Mac runtime checks.
+
+AppKit also advertises `grid/v1` and `rich-text/v1`. Opt-in collection grids
+(`List.Grid`, `GofastrMacGrid.swift`) lay out up to 128 equal-width tiles in
+row-major order inside a scrollable container, clamping columns (1–6) to pane
+width on resize, with title/subtitle/badge content, header/footer and empty
+states, single and multi selection synced into screen action values, removed
+and disabled ID pruning on refresh, arrow-key and Home/End focus movement
+skipping disabled tiles, click/Return activation, accessible tile labels and
+descriptions, stable-ID selection and focus across same-query refreshes,
+reflows and Back navigation, and busy/modal interaction gating.
+Read-only rich text (`Screen.RichText`, `GofastrMacRichText.swift`) decodes
+literal UTF-8 spans safely (skipping malformed entries), applies bold system
+font runs across coalesced UTF-16 ranges without interpreting HTML or Markdown,
+mounts a read-only selectable `NSTextView` with automatic link and data detection
+disabled, skips redundant re-binds on unchanged spans, and restores clamped
+selection across in-place refreshes.
+Checked on Apple silicon macOS in `TestRendererCompilesAndDecides`,
+`TestAppKitGalleryGridAndRichTextNegotiation`, and
+`TestAppKitGridCollectionRuntime`. The fixtures cover Go-marshaled Gallery
+grid and rich-text screens, empty grid rows encoded as an empty array and
+as null, canonical search and filter changes with overlapping IDs, paging,
+push and Back, and runtime rejection of grid swipe actions. The action
+payload checks cover a grid query change followed by Back in the detail
+stack and ordinary detail and sheet lists with two Go-preselected IDs.
+NOT RUN for AppKit collection grids and rich text: interactive macOS AppKit
+Gallery runs, VoiceOver checks, and Intel Mac runtime checks.
+
+The menu-bar status item executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK using an injected `MacStatusBarHost` so automated
+runs do not touch the live macOS menu bar. It checked title, tooltip and
+accessibility-label setup, blank/control-character rejection, clean removal on
+stop, window close and `deinit`, menu synchronization across navigation and
+screen replacement, `NotificationAreaMenu` and `Screen.Actions` projection
+(primary ordering, `disabled`, invalid labels and the 32-entry cap), window
+restore and active-sheet focus, busy, sheet and modal-alert gating, and
+stale-click rejection across route changes and transient busy states while
+a menu is open. It checked that status actions and **Close** collect live
+text edits and preserve empty enabled and disabled toggles. **Close** skips
+draft prompts on a clean form and follows the main-window and sheet prompts
+for unsaved drafts. It also checked that a worker can stop the backend while
+the main thread waits, with menu clicks refused before AppKit cleanup runs.
+NOT RUN for the menu-bar item: interactive macOS menu-bar UI runs against the
+live system status bar, VoiceOver checks, and Intel Mac runtime checks.
+
+The secondary-window fixtures compiled the real AppKit renderer sources and ran
+both on Apple silicon with macOS 27.2.1 (macOS 27.2 SDK) and in the `macOS
+desktop` CI job on `macos-26-arm64`. They exercise literal route validation,
+legacy `hello` capability downgrade, independent secondary `NSWindow` sessions
+against both controlled fixtures and a live `nativeui.NewRuntime` running
+Gallery with `behavior.NewFileDraftStore`, same-route reuse, unique per-window
+`NSToolbar` isolation across simultaneous secondary windows and toolbar
+refreshes, independent busy state, sheet and file-panel ownership, attached
+sheet-parent window ownership resolution, per-window unsaved-edit leave prompts
+and draft recovery, bounded window-cap enforcement and slot release on
+`windowWillClose`, primary-window close sequencing and `shouldTerminate()`
+behavior across dirty (Keep Editing and Discard via `MacWindowHooks.replyTerminate`)
+and busy secondary windows, `disconnect` cleanup across all connections, and
+weak-reference deallocation without retain cycles. The Apple silicon fixtures
+also check that cancellation after an earlier Discard keeps both editors dirty,
+preserves the stored draft, and leaves all runtime connections and sessions
+open. The live runtime fixture then fails the second of two draft clears
+after unlink and checks that quit is cancelled, both editors stay dirty,
+and both drafts are recoverable from the file store. A successful retry
+clears both drafts. The fixtures also check that primary-window close handles
+new edits and work started while the primary leave prompt is open. On Apple
+silicon, the legacy AppKit fixture checks Discard Changes for a dirty primary
+window on close and quit with both accepted and downgraded secondary-window
+hellos. On Apple silicon, the shutdown fixture calls `stop()` with a primary
+and a secondary window open. It checks that each connection disconnects once
+and none remain at backend stop, both on the main thread and on a worker
+while the main thread waits.
+NOT RUN for secondary windows: interactive multi-window macOS UI runs,
+interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
+Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -3131,8 +3935,22 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   the GPU window advertises bounded UTF-8 `clipboard/v1` (`read`, `write`)
   and `open-url/v1` (`open`) when host display tools resolve (see
   [Linux GPU window](#linux-gpu-window)), while PNG clipboard images and
-  sharing remain unavailable. The macOS GPU host leaves these typed
-  operations unavailable.
+  sharing remain unavailable.
+- On macOS, the GPU window advertises `clipboard/v1` (`read` and `write`, with
+  empty writes clearing the clipboard) and `open-url/v1` (`open`) for direct
+  screen actions. Requests check active, key and visible window ownership.
+  Clipboard workers use the original UTF-8 plain-text pasteboard type with a
+  64 KiB read ceiling. URL workers invoke `/usr/bin/open -- <url>` with a
+  timeout. A window close request cancels pending work and runs the draft
+  check after settlement. Go tests checked operation negotiation, explicit
+  action admission, foreground checks, URL validation and argument separation,
+  text size and validity, redaction, cancellation and draft retention. Tests
+  on macOS used a private pasteboard to reject RTF-only and EPS-only data and
+  verify that text with RTF or EPS headers is published as plain text. An
+  empty write clears the pasteboard through AppKit. The test checks that
+  the clear removes every item and subsequent reads return no text.
+  Interactive macOS GPU window launch, general pasteboard access, browser
+  handoff, and VoiceOver checks for these services: **NOT RUN**.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
   the same Network List Manager adapter as Win32; portable GPU screen tests
   checked discovery, connected, disconnected, failure, draft preservation, and
@@ -3980,15 +4798,24 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 
-Native Android advertises clipboard text reads and writes separately. Gallery's
+Native Android advertises clipboard text and PNG image operations (`read`,
+`write`, `read-image` and `write-image`) under `clipboard/v1`. Gallery's
 **Device → Clipboard** offers **Read clipboard** on supported renderers.
-The Android host accepts one bounded plain-text item after an explicit action
-on the current, resumed and focused screen. Controlled JVM tests cover
-discovery, focus loss, unsupported content, UTF-8 bounds and write/clear
-compatibility. Go tests cover admission and settlement with an edited draft.
-The renderer compiled against the Android SDK and generated Go bindings. The
-Android 14 emulator exited before boot on two attempts. Android service smoke,
-physical-device clipboard behavior, TalkBack and hardware IME are NOT RUN.
+The Android host accepts one bounded plain-text item or one bounded `content://`
+image item (PNG directly or static JPEG/WebP transcoded to PNG, up to 1 MiB and
+2048 pixels per side) after an explicit action on the current, resumed and
+focused screen. Image writes validate PNG bytes and stage a single read-only
+`TransferProvider` `content://` URI, deleting and revoking the prior file on
+overwrite, text write/clear or disposal. Controlled JVM tests verify that a queued
+read makes zero provider calls after focus loss, skips opening the stream if
+focus ends during type lookup, and cancels delivery if focus ends after reading.
+They also cover discovery, `TransferProvider` staging and cleanup,
+PNG/JPEG/WebP handling, animated/corrupt/oversized rejection,
+UTF-8 bounds and write/clear compatibility. Go tests cover `android` admission,
+unadvertised rejection, trace/replay stripping and settlement with an edited
+draft. The renderer compiled against the Android SDK and generated Go bindings.
+Android emulator runs, service smoke, cross-app paste on physical Android
+hardware, TalkBack and hardware IME are **NOT RUN**.
 See [Android clipboard access](../android.md#clipboard).
 
 Notes opens the system calendar event editor on Android and in iOS builds
@@ -4063,6 +4890,23 @@ also use shared Go requests with Android and iOS adapters. The Go-only
 Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
+[Interactive home-screen widget actions](../widgets.md#interactive-widget-actions-and-capability-gating)
+extend `widgets.Snapshot` with up to three bounded `widgets.Action` buttons
+(`MaxActions = 3`) gated on `widget-actions/v1` alongside `widgets/v1`. Plain
+snapshots without actions remain compatible with `widgets/v1` alone. Native
+Android (`--widgets --url-scheme`) renders up to three explicit-component
+`PendingIntent` buttons in `@layout/gofastr_widget` and hides unused slots.
+Cold and warm launches resolve each action token against the current snapshot
+before passing its route to Go. Clear and replacement retire the previous
+tokens. Older Go runtimes downgrade during `hello`. iOS supports plain widget
+snapshots (`widgets/v1`). Desktop renderers and WebView do not implement widgets
+or widget actions.
+Go tests, JDK 17 JVM fixtures running unmodified `HomeWidget.java` and
+extracted `GofastrActivity` launch and handshake logic, Android SDK compilation,
+and `aapt2` widget layout linking pass. Android emulator runs, physical-device
+home-screen widget pinning and cold-launch taps, and TalkBack checks are
+**NOT RUN**.
+
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
 requests on native Android, UIKit, and trusted iOS and Android WebView hosts
 without permissions or opt-in flags. The devicefeatures demo displays both
@@ -4106,23 +4950,38 @@ persistence across reboot. Unforced timing, Doze, API 24 runtime behavior,
 physical devices and accessibility are NOT RUN. WebView is unsupported.
 
 [Named background jobs](../background-refresh.md#named-jobs-on-android) use a
-separate native Android opt-in. Go contract tests and a controlled JVM scheduler
-fixture cover independent status, replacement, cancellation, constraints,
-stale delivery, restored scheduler records and legacy refresh compatibility.
-The named JobService compiles against the Android SDK and generated Go
-bindings. Android runtime, reboot, timing and accessibility acceptance are
-NOT RUN for named jobs.
+separate native Android opt-in (`background-jobs/v1`) backed by `JobScheduler`
+and app-private per-job JSON status storage. `jobs.State` exposes persisted
+lifecycle phases (`idle`, `scheduled`, `running`, `succeeded`, `failed`,
+`cancelled`), bounded `Progress`, `LastRunAtMillis`, monotonic `AttemptCount`,
+fixed safe `LastErrorCode` tokens, and honest `Persisted` reporting, while
+staying compatible with legacy `{Name, Scheduled}` states. Go contract and
+`nativeui` tests cover validation, progress bounds, error-code sanitization, and
+`ServiceResult.BackgroundJob` settlement. Controlled JVM scheduler fixtures
+cover independent rescheduling, persisted progress updates, sibling-safe
+cancellation, error-code sanitization, failed writes and atomic replacements,
+and restart reconciliation for interrupted runs, schedule replacements, and
+cancellations. The fixtures also cover simulated reboot, loss of a persisted
+schedule, constraints, stale delivery, and legacy refresh compatibility.
+The named `JobService` compiles against the Android SDK and
+generated Go bindings. Android emulator runs, physical-device `JobScheduler`
+trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN** for named jobs.
 
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
-products. It supports catalog lookup, checkout, owned-purchase queries and
-explicit acknowledgement after durable delivery. The fake billing client and
-Go contract tests pass. Windows builds against Android SDK 36 and generated Go
-bindings pass with and without the opt-in. Default Android and WebView report
-the service as unavailable. Configured Play storefront, emulator,
-physical-device and accessibility acceptance are **NOT RUN**. Android
-subscriptions and consumable purchases remain open in
+products and auto-renewable subscriptions (`INAPP` and `SUBS`). It supports
+catalog lookup, deterministic base-plan `offerToken` checkout, merged
+owned-purchase queries (`entitlements`), client-local `subscriptionStatus`
+(`subscribed` with `autoRenews`; server-side Play Developer API / RTDN is still
+required for `billingRetry`, `gracePeriod`, `expired`, and `revoked`), and
+explicit idempotent acknowledgement (`finish`) after durable delivery. The fake
+billing client, Billing Library stub tests, and Go contract tests cover checkout
+authorization through launch and one-time catalog operations with subscriptions
+unavailable. Default Android and WebView report the service as unavailable.
+Google Play Console test-storefront runs, emulator acceptance, physical-device
+subscription purchases, and TalkBack checks are **NOT RUN**. Consumable
+purchases and `consume` remain open in
 [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
@@ -4182,13 +5041,16 @@ bindings. Emulator service smoke, physical thermal behavior, and accessibility
 acceptance are **NOT RUN**. The emulator could not start because its installed
 version rejected a launch option.
 
-[Foreground motion sensors](../motion.md) provide typed accelerometer and
-gyroscope samples on native Android. Hardware discovery is independent for
-each sensor. Go and executable JVM checks with a fake sensor provider cover
-independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
-loss and late callbacks. The renderer compiles against the Android SDK and generated Go
-bindings. The Android 14 emulator exited before boot. Emulator services smoke,
-physical-device sensor and accessibility checks are **NOT RUN**.
+[Foreground motion sensors](../motion.md) provide typed accelerometer,
+gyroscope, compass (magnetic heading), and barometer (atmospheric pressure)
+samples on native Android. Hardware discovery is independent for each operation
+under `motion/v1` without prompting. Go and executable JVM checks with a fake
+sensor provider cover discovery, heading normalization, singular and
+gravity-free matrix rejection, pressure validation, independent polling, a
+50 ms delivery floor, last unsubscribe, pause, stop, destroy, owner loss and
+late callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. Emulator services smoke, physical Android sensor hardware, and
+TalkBack accessibility checks are **NOT RUN**.
 
 [App orientation](../android.md#app-orientation) is available through a
 foreground screen action on native Android. Go and JVM tests cover discovery,
@@ -4606,6 +5468,35 @@ the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
 because the Android 14 emulator exited before coming online. Installed
 provider, physical-device, and accessibility acceptance are NOT RUN.
 
+## Android collection grids
+
+Native Android advertises `grid/v1` and renders `List.Grid` collections with up
+to 128 tiles in row-major order using standard Android SDK views. Responsive
+column calculation caps `List.Grid.Columns` (1–6) to the available width and
+reflows when container width or configuration changes. Queued reflows use the
+grid's width when they run. Single and multi selection sync to screen values,
+prune removed or disabled IDs on refresh, and preserve focus and selection by
+stable tile ID across refreshes and reflows.
+Tile activation, selection, the grid `Select` toggle, and grid paging refuse
+disabled tiles and are gated while commands, navigation, or modal presentations
+are active. `GofastrActivity.connect` downgrades cleanly when an older Go
+runtime rejects `grid/v1`. Tiles do not expose `CollectionInfo` or
+`CollectionItemInfo`, so TalkBack does not announce row/column counts or tile
+positions.
+
+Controlled JDK fixture tests compile unmodified `render/android/Grids.java`
+against stubbed Android views and round-trip real Go-marshaled `nativeui.Screen`
+JSON including Gallery's `/lists/grid` screen, covering responsive columns,
+row-major ordering, TalkBack descriptions, empty state, selection toggling
+(including default unset maximum) and pruning, focus preservation, queued reflow
+after rapid width changes and grid replacement, tile activation,
+busy/modal/uncertain/settling gating via extracted `GofastrActivity` guards, and
+legacy `hello` downgrade. Android SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`) runs outside CI
+where an Android SDK is installed. Android emulator runs, physical-device
+layout and rotation checks, keyboard/D-pad traversal, and TalkBack acceptance
+are **NOT RUN**.
+
 ## Android WebView reminders
 
 The trusted Android WebView advertises `status`, `schedule` and `cancel`
@@ -4622,6 +5513,48 @@ the WebView services. Manifest and SDK compilation checks
 cover the Android WebView shell with generated Go bindings. Emulator acceptance,
 notification delivery, restart and tap behavior on Android, physical device
 and accessibility acceptance are **NOT RUN**.
+
+## Android PDF attachment previews and system PDF printing
+
+Native Android advertises `pdf-preview/v1` (`available`) and `print/v1`
+(`available` with operation `pdf` when `PrintManager` is available; otherwise
+`unavailable`), with legacy `connect()` handshake downgrade when an older Go
+runtime rejects `pdf-preview/v1`, `print/v1`, `lifecycle/v1`, or `operations`.
+
+- Bounded PDF attachment previews (`PdfPreview.java`) require explicit user
+  activation via **Preview PDF** (no automatic decode or `PdfRenderer` open on
+  screen render or view attach) and coordinate at most one active preview per
+  activity. Opening a second preview closes the first viewer. One worker per
+  activity serializes rendering and releases a retired renderer before
+  starting the next one. Bounds match the shared Go policy (1 MiB source
+  limit, `%PDF-` header, `/Encrypt` refusal, 1–1,000 pages, 16,384 pt max source
+  edge, 2,048 px max rendered edge, and a 10-second UI deadline per page). A
+  native render can run past that deadline. **Previous page**, **Next page**,
+  and **Close preview** provide bounded page navigation and TalkBack
+  descriptions. Close, navigation, detach, activity pause/stop, protected-screen
+  lock, and disposal discard queued work and recycle the displayed bitmap.
+  In-flight rendering releases the native PDF and private cache file on return.
+- System PDF printing (`PdfPrint.java`) requires an explicit, non-committing
+  foreground screen action (`admittedAction && foreground` on Android, and Go
+  `runtime_services.go` rejects `print/v1` from continuations and file drops
+  while stripping raw PDF bytes from `session.actions` on admission). Before
+  opening `PrintManager`, `PdfPrint` validates the 1 MiB limit, `%PDF-` header,
+  `/Encrypt` refusal, and 1–64 page limit (matching Go's `PrintPageLimit`) via
+  `PdfRenderer` under a 10-second staging timeout. The adapter writes from a
+  private cache file on a worker and closes the destination before reporting
+  each pass. The job state and latest pass determine the single service
+  settlement. Startup sweeps preserve PDF cache files with live owners.
+
+CI-runnable Go and JDK tests cover Go negotiation/admission/continuation/file-drop
+rejection and byte stripping (`nativeui`), shared Go/Java constant parity
+(`render/android`), `inspect` profile matching, host wiring, legacy hello
+downgrade, print retries and destination failures, overlapping activities,
+and a renderer that ignores interruption. Local compilation against the
+Android SDK and generated Go bindings passed
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`). Android emulator
+runs, physical-device `PdfRenderer`, system print spooler UI, and TalkBack checks
+are **NOT RUN**. See [Android PDF previews and printing](../android.md#pdf-previews-and-printing)
+and [file previews and printing](../files-services.md#pdf-previews-on-android).
 
 ## Android WebView native services
 

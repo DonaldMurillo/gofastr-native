@@ -36,7 +36,7 @@ func TestWebViewServicesWithControlledAndroid(t *testing.T) {
 		"WebViewServices.java",
 		"AppSettings.java",
 		"Browser.java",
-		"ClipboardAccess.java",
+		"ClipboardText.java",
 		"DeviceInfo.java",
 		"DeviceLocale.java",
 		"JSON.java",

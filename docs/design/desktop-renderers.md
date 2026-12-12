@@ -86,31 +86,55 @@ selected item beside the list rather than pushed over it.
 |---|---|
 | Window and navigation | `NSSplitViewController` with three columns: sidebar, list, detail. Selecting a row shows its destination in the detail column; a push from the detail goes deeper there, with Back in the toolbar and Cmd-[. A screen without a list takes the whole width. |
 | `Title`, `Actions` | Window title and subtitle (`Prompt`) for the list; a large heading for the detail. Unified toolbar whose sections follow the columns. An action with an icon is an SF Symbol button (the label is its tooltip and accessibility name), and so is the primary action; the rest go in a More menu. |
+| `AppMenu`, `Shortcut` | Synchronizes the top main-window screen's `Screen.AppMenu` groups into `NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, displaying declared Command / Command+Shift key equivalents. Standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`) remain preserved. Menu entries and screen shortcuts invoke the same action handler, live editor values, selection, and pending-action guards as clicking the action control, and are blocked while busy, under a sheet or modal alert, during IME marked-text composition, or after window close. |
 | `Tabs` | Sidebar: a source list with SF Symbols, the active tab selected |
-| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A list with a selection allows several rows up to its maximum, and its actions get their IDs. |
-| `Form` fields | `NSTextField`, `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
+| `List` | `NSTableView`: row title and detail, row actions in a context menu. Search is a toolbar `NSSearchToolbarItem`; select and switch filters are sections of a Filter menu; Load More under the list reads the next page. A content table allows several rows up to its selection maximum and submits their IDs. Ordinary detail and sheet lists highlight one row for navigation and submit the selection supplied by Go. With `List.Grid` (`grid/v1`), up to 128 equal-width tiles lay out in row-major order, clamping columns to the pane width on resize, with single/multi selection, arrow-key and Home/End focus movement, Return/click activation, and stable-ID focus preservation. Sectioned lists (`sectioned-list/v1`) draw non-selectable `NSTableView` group headers in declared order, omit empty sections, and preserve selection and focus by stable row ID across section reorders and cross-section moves. Reorderable lists (`list-reorder/v1`) show accessible Move Up and Move Down row buttons, context-menu items, and Option+Up / Option+Down shortcuts that disable at boundaries and beside disabled rows and restore focus to the moved row after refresh. |
+| `Table` | `NSScrollView` + `NSTableView` with `NSTableHeaderView` and horizontal and vertical scrolling. Sortable column headers cycle ascending and descending local order (`↑` / `↓`) with accessible direction labels for case-sensitive UTF-8 text and signed 64-bit integers. Supports single-row selection synced to screen actions, Return/Enter or double-click row activation, disabled-row refusal, empty-state messaging, and same-route preservation of sort, selection, scroll and focus. |
+| `Form` fields | `NSTextField` (text and `number`, preserving raw decimal text for Go validation), `NSSecureTextField` (`secure-text`, masked with Copy and Cut disabled, cleared on form removal, and kept out of drafts and checkpoints), `NSSlider` (`slider`, snapped to `min`/`max`/`step` with a live numeric readout and disabled/busy gating), `NSTextView` (multiline), `NSSwitch`, `NSPopUpButton`, `NSDatePicker` (date, time; an optional one has a checkbox, since a picker always holds a value). Labels end in a colon in a trailing-aligned column (`NSGridView`). A `document` form shows its title and text full width and its `detail` fields in a disclosure section. |
+| `Progress` | Horizontal `NSProgressIndicator` above pane content with task label and status/percentage text, supporting determinate and indeterminate states with animation cleanup on unmount. |
 | Drafts | The runtime's command protocol as renderer `appkit`: checkpoints 250 ms after typing stops; leaving unsaved changes asks with the form's Keep Draft, Keep Editing and Discard words in a window sheet |
-| `Text` | Read-only `NSTextView` |
-| Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, and file metadata with an explicit fallback for unsupported previews. |
+| `Text`, `RichText` | Read-only `NSTextView`. `Screen.RichText` (`rich-text/v1`) renders literal UTF-8 spans with bold system font runs, automatic link detection disabled, unchanged re-bind skipping, and clamped selection preserved across in-place refreshes. |
+| Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, explicit **Preview PDF** rasterized pages with Previous/Next controls (`pdf-preview/v1`, one active preview per window), and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
-| File actions | A screen action can request a single file through `NSOpenPanel` or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
+| File actions | A screen action can request one file or multiple files through `NSOpenPanel`, or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. A screen with `FileDropAction` also accepts a single local regular file dropped onto the active front pane or modal sheet. |
+| Menu-bar item | An `NSStatusItem` titled and labeled with the app name offers **Show**, the active front pane's Go screen actions (using `NotificationAreaMenu` when declared or projecting `Screen.Actions` with primary actions first, respecting `disabled` and capped at 32), and **Close**. |
+
+Same-list refreshes preserve selection and keyboard focus by stable row ID
+when another row's detail is open. AppKit's Move Up and Move Down menu items
+apply only to the list instance and adjacent row shown when the menu opened.
+Reopen the menu after a refresh changes the instance or the move.
 
 The generated AppKit host advertises `files/v1` for bounded picks and
-exports up to 1 MiB and `stream` for single-file imports and exports.
+exports up to 1 MiB, `stream` for single-file imports and exports,
+`drop` for pane drops when negotiated with Go, and
+`multi-import` for multi-file imports of up to 32 files.
 The user opens the panel through a Go-defined action. The renderer uses
 the opaque admission from `complete`, performs coordinated file I/O on
 a worker, submits one accepted `file-result`, and observes settlement
 with `complete`. A small pick carries a filename, media type and bytes.
-A streamed pick yields an owned Go handle, and Save As reports its
-outcome. Export leaves the editor and draft open. See
+A streamed pick or drop yields an owned Go handle, a multi-file pick yields
+ordered handles in `FileResult.Handles` after every selected file copies
+cleanly, and Save As reports its outcome. Multi-file import rejects
+over-limit or invalid selections whole, revokes the transfer on owner
+loss before settlement, and keeps unsaved drafts and focus in place on
+outcome-only results. Export leaves the editor and draft open. See
 [typed file services](../files-services.md#stream-a-file).
 
+Drop admission rejects multi-item drags, non-file URLs, directories,
+symlinks, Finder aliases, special files, disallowed extensions, oversized
+files, busy states, and blocked windows before starting a stream.
+
 Use `nativeui.ServiceRequest.Clipboard` and `.OpenURL` from a registered
-AppKit action. The renderer advertises `clipboard/v1` with `read` and `write`,
-and `open-url/v1` with `open`. An empty clipboard write clears the system
-pasteboard. The adapter starts the OS operation after Go admits it for the
-current window or app sheet. It submits the result with the live editor
-buffer and retains the editor and its selection for an outcome-only
+AppKit action. The renderer advertises `clipboard/v1` with `read`, `write`,
+`read-image`, and `write-image`, and `open-url/v1` with `open`. An empty text
+clipboard write clears the system pasteboard; image writes validate bounded
+PNGs (up to 1 MiB and 2048 pixels per side) before clearing `NSPasteboard`,
+and image reads are PNG-only (`public.png`), returning `unsupported` for TIFF
+or other non-PNG formats (`NSPasteboard.data(forType: .png)` loads the
+pasteboard item before checking the 1 MiB bound). The adapter starts the OS
+operation after Go admits it for the current window or app sheet (requiring a
+foreground window for image clipboard access). It submits the result with the
+live editor buffer and retains the editor and its selection for an outcome-only
 continuation. AppKit's Edit menu still routes Cut, Copy and Paste to the
 first responder. See [typed device services](device-services.md#appkit-clipboard-and-external-links).
 
@@ -125,6 +149,18 @@ cancellation or failure. Outcome-only responses preserve the editor, selection
 and focus. See [AppKit text sharing](device-services.md#appkit-text-sharing) and
 [AppKit file sharing](device-services.md#appkit-file-sharing).
 
+An AppKit action can print a bounded local PDF through
+`nativeui.ServiceRequest.Print` and `print/v1` operation `pdf`. After Go admits
+a non-committing action, the adapter validates the canonical leaf filename,
+`application/pdf` media type, 1 MiB decoded byte ceiling, `%PDF-` signature,
+and in-memory `PDFDocument` (refusing encrypted, locked, zero-page, >64-page,
+and >16,384-point pages) before building an `NSPrintOperation` sheet attached
+to the foreground window or app sheet. Background owners settle as `denied`,
+concurrent requests fail without disturbing an active sheet, and owner loss
+cancels the sheet and settles once as `cancelled`. Print outcomes preserve the
+mounted editor, live draft, selection, and pane focus. See
+[Print a PDF on macOS (AppKit)](../files-services.md#print-a-pdf-on-macos-appkit).
+
 AppKit renders the direct screen media fields and advertises the compiled
 `gofastr.media/v1` adapter through the component handshake. A component
 card activates its registered event. Opening a card checkpoints a dirty
@@ -133,10 +169,84 @@ sheet. The preview runs its screen's Go actions. Closing it returns to
 the mounted pane and restores focus. A media refresh uses the original
 screen instance and updates the media section in place.
 
-Image previews use bounded JPEG data, and file previews use metadata
-and up to 16 KiB of plain text. AppKit renders these from the screen
-snapshot. Quick Look integration and audio playback remain outside the
-AppKit preview support.
+Image previews use bounded JPEG data, plain-text previews show up to 16 KiB
+of selectable UTF-8, and PDF previews (`pdf-preview/v1`) wait for an explicit
+**Preview PDF** click before parsing and rasterizing one in-memory page at a
+time with `PDFKit` off the main thread from `FilePreview.PDF` (shared bounds:
+up to 1 MiB, source pages up to 16,384 pt per edge, logical target up to
+768 pt per edge, output bitmaps up to 2,048 px per edge, 10-second page
+deadline; plus an AppKit-specific 1,000-page cap). At most one PDF preview
+per renderer/window stays active at a time, cancelling and clearing any prior
+viewer before starting a new one. Static bitmaps avoid running PDF JavaScript
+or interactive annotations/links, keyboard page navigation acts only when
+focus is inside the viewer, encrypted or password-locked PDFs are refused
+with an unavailable notice, and closing the preview sheet or owning window
+cancels in-flight work and clears retained bitmaps while keeping the source
+editor's draft, selection, and focus. Quick Look integration and audio
+playback remain outside the AppKit preview support.
+
+The AppKit renderer also registers a menu-bar item (`NSStatusItem`) through
+an injectable `MacStatusBarHost` seam (backed by `NSStatusBar.system` in
+production builds) using the app's plain title as its button title, tooltip
+and accessibility label, and removes it on renderer stop, main window close
+and teardown. `GofastrMacRenderer.stop()` disables menu dispatch immediately
+and waits for the backend to stop. When called from a worker, it queues
+AppKit cleanup on the main thread so a host can wait for the worker.
+**Show** deminiaturizes or unhides the main window, activates
+the app and focuses the frontmost window or active sheet/modal without
+discarding focus or drafts. Screen actions reflect the active front pane in
+the main window (the detail column when open, otherwise the content column),
+disable and refuse dispatch whenever the renderer is busy or a sheet,
+modal alert or leave prompt owns the window, re-validate route, pane identity
+and eligibility before activation and dispatch so stale menu clicks are
+refused, and reconcile in-progress text edits before dispatch. **Close**
+reconciles text edits before activating the window and routing through
+`performClose` / `windowShouldClose` so unsaved-draft leave prompts are honored.
+Both paths preserve untouched and disabled fields' wire values.
+
+### Secondary windows on AppKit
+
+The application menu follows the main window. Refreshing a background
+window does not replace the foreground window's menu. The single status
+item continues to target the primary window.
+
+AppKit negotiates `secondary-windows/v1` in `hello` and downgrades cleanly by
+omitting `secondary-windows/v1` if an older Go runtime rejects it. A screen
+action with a registered literal `Action.WindowRoute` opens a top-level
+`NSWindow` with its own `nativeui` connection, navigation stack, draft editing
+buffer, busy state, modal sheets, file panels, and focus (`NSWindow.title` and
+`initialFirstResponder`). Up to 8 secondary windows may be open at once;
+invoking the same route brings the existing window forward (deminiaturizing it
+if minimized) without creating a duplicate connection. Reaching the cap or
+opening an unregistered route reports an error without leaking a window or
+connection.
+
+Closing a secondary window with unsaved edits prompts only that window's leave
+dialog (`Keep Draft`, `Keep Editing`, or `Discard Changes`), sends
+`disconnect` for its connection on close, and leaves the primary window and
+other secondary windows running. Closing the primary window (or quitting the
+app) checks dirty secondary windows before checking the primary window. Each
+leave decision applies to the form revision it approved. After each decision,
+AppKit checks every window for new edits or work in progress because a leave
+sheet only blocks input in its own window. Keep Editing or a busy window
+cancels the close and leaves all windows and connections open. Discards begin
+after all windows approve. AppKit uses the recoverable discard choice when
+the runtime advertises `recoverableCloseDiscard` in its `hello` reply. A
+single discard can use the original choice on an older connection. When
+several editors would discard and any of their connections lacks the flag,
+AppKit cancels the close before clearing any draft. If a recoverable draft
+clear fails, AppKit cancels the close and re-checkpoints every editor whose
+discard was attempted.
+A failed recovery write leaves the text open and reports that the draft could
+not be restored.
+The Go menu's Back shortcut (`Cmd-[`) targets whichever window is currently key.
+
+Calling `stop()` on the primary renderer disconnects every window that
+negotiated `secondary-windows/v1` before stopping the backend. A worker can
+finish shutdown while the main thread waits. The backend tracks connections
+as `hello` replies arrive, before AppKit processes them. Shutdown waits for
+pending commands and window disconnects, then disconnects the remaining IDs.
+Only AppKit cleanup waits for the main thread.
 
 ## Windows: Win32 controls
 
@@ -239,7 +349,7 @@ the window thread, in the order they were made.
 ### Secondary windows on Win32
 
 Use a screen action with `WindowRoute` to open a registered literal route.
-The action takes no Go handler. Win32 shows it after negotiating
+The action takes no Go handler. Win32 and AppKit show it after negotiating
 `secondary-windows/v1`. Other renderers omit the action.
 
 ```go
@@ -275,19 +385,21 @@ row after refresh. See the [Go contract](component-contracts.md#list-reordering)
 
 ### Keyboard shortcuts for screen actions
 
-The Win32, Windows GPU and Linux GTK 4 renderers run named screen actions from an
-optional `nativeui.Action.Shortcut`. Notes binds Ctrl+S to its Done action.
+The AppKit, Win32, Windows GPU, and Linux GTK 4 renderers run named screen actions from an
+optional `nativeui.Action.Shortcut`. Notes binds `Ctrl+S` to its Done action.
 
 ```go
 nativeui.Action{ID: "save", Label: "Done", Primary: true, Commit: true, Shortcut: "Ctrl+S"}
 ```
 
 Use `Ctrl+S` or `Ctrl+Shift+S` with one uppercase ASCII letter in place
-of S. Either form reserves A, C, H, I, J, M, V, X, Y and Z for editing
-and control input. Screen validation rejects unsupported spelling and
-duplicate chords within one screen. Different screens can reuse a chord.
-Renderers without shortcut support ignore the field and still show the
-action.
+of S. On macOS AppKit, `Ctrl+` maps to Command (`⌘`) and `Ctrl+Shift+` maps to
+Command+Shift (`⇧⌘`); macOS also reserves `Cmd+Q`, `Cmd+Shift+Q`, and `Cmd+W`
+alongside standard host menu bindings. Either form reserves A, C, H, I, J, M,
+V, X, Y and Z for editing and control input. Screen validation rejects
+unsupported spelling and duplicate chords within one screen. Different screens
+can reuse a chord. Renderers without shortcut support ignore the field and
+still show the action.
 
 The foreground window handles a fresh key press for its one visible
 pane. In a split view, focus must be in the pane that owns the action.
@@ -296,9 +408,14 @@ and popup controls take precedence. Invoking a shortcut uses the same
 action handler, form values and pending-action guards as the button.
 Bindings live inside the app window.
 
+On AppKit, the main menu shows the top screen's shortcuts. Pressing
+one of those chords still follows pane focus and ignores key repeat.
+Explicitly choosing an enabled menu entry invokes the top screen's
+action regardless of pane focus.
+
 ### Opt-in collection grids
 
-Win32, Windows GPU and Linux GTK 4 advertise `grid/v1`. Set
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `grid/v1`. Set
 `List.Grid = &nativeui.GridLayout{Columns: 4}` to draw the list as tiles.
 Columns is a maximum of 1 to 6. Tiles follow row order and reflow into fewer
 columns in narrow panes. Each response can contain up to 128 tiles. Every tile
@@ -312,7 +429,11 @@ and skip disabled tiles. Home and End focus the first and last enabled
 tiles. Enter opens a tile that has a destination. With collection selection,
 Space toggles the focused tile and **Open** activates its destination.
 Resizing or reading the same collection again keeps focus and selection on
-the same IDs while those tiles remain available.
+the same IDs while those tiles remain available. On AppKit, a changed search
+or filter starts with the new query’s selection and focus. Loading another
+page keeps both by ID. Back restores selection and focus when it returns to a
+retained grid. Back within a tile's details leaves the content grid's current
+selection and focus alone.
 
 UI Automation sees each tile as a separate button, or a check box when the
 list has a selection, named by its title and detail text. Neither renderer
@@ -564,7 +685,12 @@ manager is there so `wmctrl -c` can ask the window to close; xdotool's
   answers, the `EventSource` replacement) is in `render/internal/webhost`.
 - GPU: `render/desktop` nodes drawn from `render/nativeframe` frames, so
   the Ebitengine renderer draws the same app with the same navigation,
-  drafts, sheets and presentations as the Win32 window.
+  drafts, sheets and presentations as the Win32 window. On macOS, the GPU
+  window also advertises `clipboard/v1` (`read`, `write`) and `open-url/v1`
+  (`open`) for explicit screen actions in the foreground. A worker reads and
+  writes the pasteboard's UTF-8 plain-text representation and runs URL handoffs
+  via `/usr/bin/open -- <url>` with a timeout. Closing the window cancels
+  pending work before the draft check.
 
 ## CLI
 

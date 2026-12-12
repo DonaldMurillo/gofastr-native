@@ -248,6 +248,15 @@ func TestUIKitStreamExportSettlesWhenItsProtectedOwnerLocks(t *testing.T) {
 			if reply := f.send(forged); reply.Error == nil {
 				t.Fatal("locked owner accepted file content")
 			}
+			for _, outcome := range []FileResult{
+				{Status: EffectCompleted, Bookmark: &files.Bookmark{ID: "unexpected"}},
+				{Status: EffectCompleted, Bookmarks: []files.Bookmark{{ID: "unexpected"}}},
+				{Status: EffectCompleted, GrantStatus: files.BookmarkActive},
+			} {
+				if reply := f.send(f.result("terminal", outcome)); reply.Error == nil || reply.Error.Code != "invalid_request" {
+					t.Fatalf("locked owner accepted bookmark metadata: %+v", reply)
+				}
+			}
 			assertTerminal := func(reply Reply) {
 				t.Helper()
 				if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != scenario.announcement ||

@@ -26,14 +26,31 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.AndroidDocumentScan && (a.Renderer != "native" || !strings.HasPrefix(platform, "android") || a.CameraUsage == "") {
 		return errors.New("--android-document-scan requires native Android with camera access enabled")
 	}
+	if a.AndroidBackgroundAudio && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--android-background-audio requires Android and --renderer native")
+	}
 	if a.ARCoreAAR != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--arcore-aar requires Android and --renderer native")
 	}
 	if a.BluetoothLE && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--bluetooth-le requires Android and --renderer native")
 	}
+	if a.AndroidNFC && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--android-nfc requires Android and --renderer native")
+	}
+	if a.Contacts && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--contacts requires Android and --renderer native")
+	}
 	if a.NetworkStatus && platform != "android-emu" {
 		return errors.New("--network-status requires Android")
+	}
+	if a.AndroidGeofences {
+		if a.Renderer != "native" || !strings.HasPrefix(platform, "android") {
+			return errors.New("--android-geofences requires Android and --renderer native")
+		}
+		if !a.Location || strings.TrimSpace(a.LocationUsage) == "" {
+			return errors.New("--android-geofences requires --location and nonempty --location-usage")
+		}
 	}
 	if a.Location || a.LocationUsage != "" {
 		iosPlatform := platform == "ios-sim" || platform == "ios-device"
