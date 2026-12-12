@@ -82,11 +82,16 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     var onRowAction: ((MacRow, MacRowAction) -> Void)?
     var onFieldChange: ((String, String) -> Void)?
     var canSelectRows: (() -> Bool)?
+    var onOpenTableRow: ((String) -> Void)?
+    var onTableSelectionChange: (([String]) -> Void)?
+    var canInteractTable: (() -> Bool)?
+    let dataTable = MacTableController()
     let media = MacMediaView()
     private var mediaHeight: NSLayoutConstraint?
 
     private var rows: [MacRow] = []
     private var selectedIDs: [String] = []
+    private weak var currentSession: MacSession?
     private var instance: String?
     private var selecting = false
     private let heading = NSTextField(labelWithString: "")
@@ -179,7 +184,11 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         footerRow.alignment = .leading
         footerRow.spacing = 6
         footerRow.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        stack = NSStackView(views: [titles, headerRow, scroll, textScroll, formSlot, media, footerRow])
+        dataTable.canInteract = { [weak self] in self?.canInteractTable?() != false }
+        dataTable.onOpenRow = { [weak self] destination in self?.onOpenTableRow?(destination) }
+        dataTable.onSelectionChange = { [weak self] ids in self?.onTableSelectionChange?(ids) }
+        dataTable.view.isHidden = true
+        stack = NSStackView(views: [titles, headerRow, scroll, dataTable.view, textScroll, formSlot, media, footerRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -187,7 +196,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         message.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         root.addSubview(message)
-        for view in [scroll, textScroll, formSlot, media] {
+        for view in [scroll, dataTable.view, textScroll, formSlot, media] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             view.setContentHuggingPriority(.defaultLow, for: .vertical)
         }
@@ -209,11 +218,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     /// Shows a centered message instead of a screen.
     func placeholder(_ text: String) {
         loadViewIfNeeded()
+        currentSession = nil
         screen = nil
         instance = nil
         clearNote()
         rows = []
         table.reloadData()
+        dataTable.reset()
+        dataTable.view.isHidden = true
         removeForm()
         media.show(nil)
         stack.isHidden = true
@@ -223,6 +235,12 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
 
     func show(_ session: MacSession) {
         loadViewIfNeeded()
+        if let previous = currentSession, previous !== session, let tableState = dataTable.captureState() {
+            previous.tableState = tableState
+        }
+        let restoredTableState = currentSession === session ? nil : session.tableState
+        session.tableState = nil
+        currentSession = session
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
         let sameForm = instance == session.instance && form != nil
@@ -239,6 +257,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         prompt.isHidden = prompt.stringValue.isEmpty
 
         if let list = screen.list {
+            dataTable.reset()
+            dataTable.view.isHidden = true
             removeForm()
             rows = list.rows
             header.stringValue = list.header ?? ""
@@ -276,6 +296,20 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         loadMore.isHidden = true
         footer.superview?.isHidden = note.isHidden
         scroll.isHidden = true
+        if let tableSpec = screen.table {
+            removeForm()
+            textScroll.isHidden = true
+            message.isHidden = true
+            dataTable.view.isHidden = false
+            view.layoutSubtreeIfNeeded()
+            dataTable.show(tableSpec, route: screen.route, restoredState: restoredTableState)
+            if let key = tableSpec.selection?.key, !key.isEmpty {
+                session.values[key] = macSelectionValue(dataTable.selectedRowIDs)
+            }
+            return
+        }
+        dataTable.reset()
+        dataTable.view.isHidden = true
         textScroll.isHidden = (screen.text ?? "").isEmpty || screen.form != nil
         (textScroll.documentView as? NSTextView)?.string = screen.text ?? ""
         if let spec = screen.form {
@@ -310,7 +344,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         media.show(session.screen)
         mediaHeight?.isActive = false
         let screen = session.screen
-        if !media.isHidden && (screen.list != nil || screen.form != nil || screen.text?.isEmpty == false) {
+        if !media.isHidden && (screen.list != nil || screen.table != nil || screen.form != nil || screen.text?.isEmpty == false) {
             let height = media.heightAnchor.constraint(equalToConstant: 168)
             height.priority = .defaultHigh
             height.isActive = true
@@ -346,6 +380,9 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     var selectedRows: [MacRow] {
         table.selectedRowIndexes.filter { rows.indices.contains($0) }.map { rows[$0] }
     }
+
+    /// The selected row ID for a shared sortable table, if any.
+    var selectedTableRowIDs: [String] { dataTable.selectedRowIDs }
 
     /// Stops a second Load More while the next page is read.
     func pagingStarted() { loadMore.isEnabled = false }

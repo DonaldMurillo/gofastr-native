@@ -18,6 +18,12 @@ This repository holds two Go modules, tagged separately:
   pasteboard's UTF-8 plain-text type or run `/usr/bin/open -- <url>` off the
   UI thread. A window close request cancels pending work before checking
   for unsaved drafts.
+- Native macOS AppKit renders shared sortable tables (`Screen.Table`) and
+  advertises `table/v1`. Sortable column headers cycle ascending and descending
+  order locally for case-sensitive text and signed 64-bit integer columns,
+  preserve sort order, single-row selection, scroll position and focus across
+  same-route refreshes, and open declared row destinations on Return or
+  double-click.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

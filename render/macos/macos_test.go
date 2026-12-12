@@ -216,7 +216,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + tableChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -232,6 +232,7 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+try checkTables(in: filesTemp)
 try checkPrintAdapter()
 let printResults = try checkPrintWiring(in: filesTemp)
 print(String(decoding: printResults, as: UTF8.self))
@@ -261,6 +262,7 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		}
 		files = append(files, path)
 	}
+	writeTableFixtures(t, dir)
 	main := filepath.Join(dir, "main.swift")
 	if err := os.WriteFile(main, []byte(checkProgram), 0o600); err != nil {
 		t.Fatal(err)
