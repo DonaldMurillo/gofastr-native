@@ -124,32 +124,46 @@ private final class Checks {
         try restart()
         _ = try call(["operation": "cleanup"])
 
-        // Replay the verified manifest on either side of the atomic rename.
+        // Block only the final save, after the rename has committed the download.
+        manager.afterPromoteForTest = {
+            try! files.createDirectory(at: temporary, withIntermediateDirectories: false)
+        }
         let completedID = try call(request("digest", "checkpoint"))["id"] as! String
-        let completed = try wait(completedID, "completed")
-        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        precondition(completed["sha256"] as? String == sha)
-        var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as! Object
-        var records = saved["records"] as! [Object]
-        var info = records[0]["info"] as! Object
-        info["state"] = "committing"
-        records[0]["info"] = info
-        saved["records"] = records
-        let pending = try JSONSerialization.data(withJSONObject: saved)
         let part = root.appendingPathComponent("staging/" + completedID + ".part")
-        for staged in [false, true] {
-            if staged {
-                try old.write(to: target)
-                try new.write(to: part)
-            }
-            try pending.write(to: manifest)
-            try restart()
-            let recovered = try wait(completedID, "completed")
-            precondition(recovered["bytesTransferred"] as? Int == 3 && recovered["totalBytes"] as? Int == 3)
-            precondition(recovered["sha256"] as? String == sha && recovered["error"] == nil)
+        func checkVerified(_ info: Object, _ state: String) {
+            let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            precondition(info["id"] as? String == completedID && info["state"] as? String == state)
+            precondition(info["bytesTransferred"] as? Int == 3 && info["totalBytes"] as? Int == 3)
+            precondition(info["sha256"] as? String == sha && info["error"] == nil)
+        }
+        func checkManifest(_ data: Data, _ state: String) throws {
+            let saved = try JSONSerialization.jsonObject(with: data) as! Object
+            let records = saved["records"] as! [Object]
+            precondition(records.count == 1)
+            checkVerified(records[0]["info"] as! Object, state)
+        }
+        func checkDestination() throws {
             let contents = try Data(contentsOf: target)
             precondition(contents == new && !files.fileExists(atPath: part.path))
         }
+        checkVerified(try wait(completedID, "completed"), "completed")
+        try checkDestination()
+        let pending = try Data(contentsOf: manifest)
+        try checkManifest(pending, "committing")
+        try files.removeItem(at: temporary)
+        try restart()
+        let status = ["operation": "status", "transferId": completedID]
+        checkVerified(try call(status), "completed")
+        try checkManifest(Data(contentsOf: manifest), "completed")
+        try checkDestination()
+
+        // Replay the same checkpoint before rename, then with a mismatched destination.
+        try old.write(to: target)
+        try new.write(to: part)
+        try pending.write(to: manifest)
+        try restart()
+        checkVerified(try call(status), "completed")
+        try checkDestination()
         try old.write(to: target)
         try pending.write(to: manifest)
         try restart()

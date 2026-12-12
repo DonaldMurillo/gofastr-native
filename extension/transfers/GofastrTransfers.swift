@@ -494,6 +494,9 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private let configuration: () -> URLSessionConfiguration
     private var records: [String: Checkpoint] = [:]
     private var runs: [String: TransferRun] = [:]
+    #if !canImport(UIKit)
+    var afterPromoteForTest: (() -> Void)?
+    #endif
 
     static func serialQueue() -> OperationQueue {
         let queue = OperationQueue()
@@ -792,6 +795,9 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
                 records[record.id] = record
                 try save()
                 try storage.promote(record, verified: file)
+                #if !canImport(UIKit)
+                afterPromoteForTest?()
+                #endif
             } else {
                 guard task.countOfBytesSent == record.info.totalBytes, let sha = run.uploadDigest else {
                     try stop(record, .paused)
