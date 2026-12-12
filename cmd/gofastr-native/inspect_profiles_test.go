@@ -12,6 +12,19 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func TestInspectLinuxPortalProfile(t *testing.T) {
+	profiles := inspectProfiles()
+	index := slices.IndexFunc(profiles, func(profile inspectProfile) bool { return profile.Name == "linux-gpu-portal" })
+	if index == -1 {
+		t.Fatal("missing linux-gpu-portal inspect profile")
+	}
+	profile := profiles[index]
+	if profile.Renderer != "gpu" || profile.Caps["files/v1"] != "available" ||
+		!slices.Equal(profile.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation}) {
+		t.Fatalf("Linux portal profile = %+v", profile)
+	}
+}
+
 // Keep the synthetic profiles aligned with the actual Hello declarations.
 // Dynamic declarations contribute a name. Their values depend on the build
 // and environment described by the profile.
@@ -175,10 +188,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 
 	appkit := read("render/macos/GofastrMac.swift")
 	appkitOperations := make(map[string][]string)
-	for _, match := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(block(appkit, "var operations = [", "let hello:"), -1) {
+	appkitHelloOperations := block(appkit, "var operations = [", "let hello:")
+	for _, match := range regexp.MustCompile(`"([a-z-]+/v1)"(?:: |\] = )\[([^\]]+)\]`).FindAllStringSubmatch(appkitHelloOperations, -1) {
 		for _, operation := range quoted.FindAllStringSubmatch(match[2], -1) {
 			appkitOperations[match[1]] = append(appkitOperations[match[1]], operation[1])
 		}
+	}
+	// The AppKit profile describes the generated host with its batch finalizer.
+	for _, match := range regexp.MustCompile(`operations\["([a-z-]+/v1)"\]\?\.append\("([a-z-]+)"\)`).FindAllStringSubmatch(appkitHelloOperations, -1) {
+		appkitOperations[match[1]] = append(appkitOperations[match[1]], match[2])
 	}
 	declarations := map[string]map[string]string{
 		"android": android, "uikit": ios, "webview": webview, "android-webview": androidWebView,
@@ -224,11 +242,46 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		declarations[renderer] = facts
 	}
 	declarations["windows-gpu"] = maps.Clone(declarations["gpu"])
+	declarations["linux-gpu-portal"] = maps.Clone(declarations["gpu"])
+	declarations["linux-gpu-portal"][string(nativeui.CapabilityFiles)] = "available"
 	windowsGPU := block(read("render/desktop/screens.go"), `if runtime.GOOS == "windows" {`, "}")
 	for _, match := range regexp.MustCompile(`renderer\.Capabilities\[nativeui\.(Capability\w+)\]\s*=\s*nativeui\.Support(\w+)`).FindAllStringSubmatch(windowsGPU, -1) {
 		declarations["windows-gpu"][constants[match[1]]] = strings.ToLower(match[2])
 	}
-	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsOperations}
+	gtkServices := block(read("render/linux/services_policy.go"), "func (m *serviceManager) desktopServices()", "\n}")
+	gtkServicesBlock := block(gtkServices, "nativeframe.DesktopServices{", "\n\t}")
+	gtkOperations := map[string][]string{string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation}}
+	gtkFieldToOp := map[string][2]string{
+		"ReadClipboard":       {"clipboard/v1", "read"},
+		"ReadClipboardAsync":  {"clipboard/v1", "read"},
+		"WriteClipboard":      {"clipboard/v1", "write"},
+		"ReadClipboardImage":  {"clipboard/v1", "read-image"},
+		"WriteClipboardImage": {"clipboard/v1", "write-image"},
+		"OpenURL":             {"open-url/v1", "open"},
+		"OpenURLAsync":        {"open-url/v1", "open"},
+		"ShareText":           {"sharing/v1", "text"},
+		"ShareFiles":          {"sharing/v1", "files"},
+		"PrintPDF":            {"print/v1", "pdf"},
+		"NetworkStatus":       {"network/v1", "status"},
+	}
+	recordGTKOperation := func(field string) {
+		if field == "CancelPending" {
+			return // Lifecycle callback, with no negotiated operation.
+		}
+		mapping, ok := gtkFieldToOp[field]
+		if !ok {
+			t.Fatalf("unmapped GTK DesktopServices field %q", field)
+		}
+		gtkOperations[mapping[0]] = append(gtkOperations[mapping[0]], mapping[1])
+	}
+	// Clipboard reads are installed conditionally for supported displays.
+	for _, match := range regexp.MustCompile(`\bservices\.(\w+)\s*=`).FindAllStringSubmatch(gtkServices, -1) {
+		recordGTKOperation(match[1])
+	}
+	for _, match := range regexp.MustCompile(`\b(\w+):`).FindAllStringSubmatch(gtkServicesBlock, -1) {
+		recordGTKOperation(match[1])
+	}
+	desktopOperations := map[string]map[string][]string{"win32": windowsOperations, "windows-gpu": windowsOperations, "gtk": gtkOperations}
 	for renderer, operations := range desktopOperations {
 		for capability := range operations {
 			declarations[renderer][capability] = "available"

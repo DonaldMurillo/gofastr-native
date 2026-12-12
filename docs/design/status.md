@@ -210,6 +210,389 @@ Android SDK and generated Go bindings. Android emulator runtime,
 physical-device Contacts picker and `READ_CONTACTS` permission prompt, and
 TalkBack checks are **NOT RUN**.
 
+## Reusable camera controls component (Android)
+
+`extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
+`zoom`, `torch`, `focus`, and `exposure` controls, optional keyed navigation
+actions, and a native Android Camera2 adapter (`GofastrCamera.java`,
+`CameraControlState.java`, adapter API 2) without changing core packages.
+Capability discovery checks `FEATURE_CAMERA_ANY` without opening camera
+hardware or prompting for permissions and advertises `zoom`, `torch`, `focus`,
+and `exposure`. The preview requires an exact match for the requested lens
+facing. On API 30+ it uses `CONTROL_ZOOM_RATIO`, falling back to centered
+`SCALER_CROP_REGION` on API 24–29. Point focus maps through the preview
+texture and stream crop. Locked focus issues a one-shot trigger and reports
+the result. Failed, aborted, or rejected triggers report a focus failure
+while the preview keeps running. Cameras without flash report the torch as
+unavailable. Exposure rounds and clamps EV compensation to hardware steps. Teardown
+turns off the torch and releases Camera2 resources. A pending open keeps
+its worker until Camera2 delivers the device or an error. Retired opens
+cannot update the replacement preview. See [camera controls](../camera-controls.md).
+
+Go tests cover `extensiontest.Check`, `extensionlint`, config/wire bounds, and
+`nativeui` capability/operation negotiation. Controlled JVM tests verify
+clamping, crop-region math, metering coordinates, EV step rounding, flash
+availability, permission denial/grant, and teardown. Tests run the Camera2
+adapter with controlled callbacks to cover replacement-session races, exact
+lens selection, focus request sequences, and failed focus starts.
+`GofastrCamera.java` and `CameraControlState.java` compiled against the
+Android SDK and adapter API 2 via both `go test` and
+`gofastr-native extension check --pkg ./extension/camera --java`.
+Android emulator runtime execution, physical-device Camera2 preview and
+zoom/torch/focus/exposure hardware verification, and TalkBack checks are
+**NOT RUN**.
+
+## Health data service extension (`extension/health`)
+
+`extension/health` provides the opt-in compiled `gofastr.health/v1` service
+extension (adapter API 2) with per-type authorization (`status`, `authorize`),
+bounded reads (`read`, <= 31 days, 1..64 records), and validated writes
+(`write`) for `steps`, `heart-rate`, `weight`, and `sleep`, backed by a
+zero-dependency native Android 14+ (API 34+) Health Connect adapter
+(`GofastrHealth.java` and `HealthConnectPolicy.java`). The Android renderer
+passes foreground action admission to the adapter before authorization.
+The Android build requires an app-owned privacy policy activity and generates
+the protected Health Connect alias. Capability discovery reports `unavailable`
+on Android < 14 or when `HealthConnectManager` is absent. See
+[health data service extension](../health.md).
+
+Go tests verify extension contract registration (`extensiontest.Check` and
+`extensionlint`), request and result validation across all four operations and
+invalid bounds, and end-to-end `nativeui.NewWithExtensions` command admission.
+JVM tests cover scope mapping, permission denial and revocation, write
+settlement after pause, filtering heart-rate samples to the requested window,
+heart-rate read dispatch across provider pages and its 16-page limit, and
+builder inputs for weight and heart rate. Android SDK checks compile the adapter
+and the app-owned activity and link the generated manifest.
+Android emulator runs, Health Connect runtime, physical devices, TalkBack,
+and VoiceOver are **NOT RUN**.
+
+## Android USB and serial accessories extension
+
+Apps can opt into `extension/usb` (`gofastr.usb/v1`, adapter API 2) through
+`nativeui.NewWithExtensions`. The
+Android `UsbManager` adapter (`GofastrUSB.java` and `USBPolicy.java`) checks
+`FEATURE_USB_HOST` without prompting during discovery and exposes `discover`,
+`open`, `write`, `read`, and `close`. Attached devices and open sessions use
+opaque process-scoped identifiers (`usb-` and `usbs-`) rather than raw USB
+serial numbers or system device paths, with bounded filters (1 to 8), devices
+(up to 16), concurrent sessions (up to 4), bulk transfers (1 to 4096 bytes),
+and timeouts (1 to 5000 ms, default 2000 ms). Opening requires a current
+foreground action. Permission replies are tied to one request and device.
+Pause closes established sessions. If pause cancels an open while Android is
+opening the device, the worker closes any returned connection and skips the
+interface claim. A grant received while paused waits for the requesting Activity
+to resume. See
+[USB and serial accessories](../usb-accessories.md).
+
+Go tests verify the extension contract (`extensiontest.Check`,
+`extensionlint.Static`), request/result validation bounds, unknown and
+forbidden field rejection, and end-to-end `nativeui` admission through
+`nativeuitest`. Controlled JVM tests cover the policy, permission replies and
+receiver cleanup, detach delivery across rebinding, pause and resume, and
+stale extension dispatch. Both adapter sources compile against the Android SDK
+(`javac --release 11`) and pass `extension check --pkg ./extension/usb --java`.
+Android emulator runs, physical USB OTG / serial accessory transfers, OS
+permission dialogs, physical detach events, and TalkBack checks are **NOT RUN**.
+
+## Android nearby peer discovery extension
+
+`extension/nearby` adds an opt-in compiled service extension
+(`gofastr.nearby/v1`, adapter API 2) for bounded foreground local-network
+DNS-SD / mDNS peer discovery (`discover`), announcement (`advertise`), and
+explicit teardown (`stop-advertise`) backed by Android `NsdManager` (API 24+,
+using `registerServiceInfoCallback` on API 34+ with a serialized
+`resolveService` fallback on API 24 through 33). Capability discovery checks
+`NsdManager` availability without starting network discovery or advertising.
+Peers use opaque process-scoped `peer-...` identifiers without exposing raw
+MAC addresses or unvalidated hostnames, TXT attributes are bounded and
+sanitized. Explicit actions on the current foreground screen own discovery and
+advertising. Screen departure and foreground loss trigger teardown. An
+advertisement stop reports success after Android confirms unregistration.
+If Android reports an asynchronous unregistration failure, the stop fails and
+the adapter releases the unusable listener so later screens can advertise. See
+[nearby peer discovery](../nearby-peers.md).
+
+Go tests verify `extensiontest.Check`, `extensionlint`, request and result
+bounds, cross-operation field rejection, duplicate peer rejection, and
+end-to-end `nativeui.NewWithExtensions` admission. JVM checks exercise the
+policy and Android adapter with controlled callbacks, including stale dialog
+cancellation, screen departure, late registration, unregistration retry,
+recovery after Android removes a teardown listener, and service loss before
+teardown. `GofastrNearby.java` and `NearbyPolicy.java`
+compile against the Android SDK (`android.jar`) and renderer via `javac --release 11` and pass
+`gofastr-native extension check --pkg ./extension/nearby --java`. Android
+emulator runtime checks, physical-device Wi-Fi/LAN mDNS discovery and
+advertising between two devices, and TalkBack and VoiceOver checks are **NOT RUN**.
+
+## Android watch companion extension (`gofastr.watch/v1`)
+
+`extension/watch` provides an opt-in, zero-dependency compiled service
+extension (`gofastr.watch/v1`, adapter API 2) for bounded watch companion
+status, monotonic state-snapshot persistence, foreground messaging, and an
+at-least-once 32-entry FIFO inbound inbox (`status`, `update-state`,
+`send-message`, `next-message`, `acknowledge`). On Android, `GofastrWatch.java`
+uses API 26+ `CompanionDeviceManager` for capability discovery without
+prompting and persists state and inbox entries in app-private
+`SharedPreferences`. An app transport must identify a watch before the adapter
+reports pairing. Each send requires a live foreground screen action, and loss
+of that authority cancels the send once. See
+[watch companion](../watch-companion.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, all five
+operations, encoded request boundaries, payload/state/token/ID bounds, cross-operation field rejection, and
+end-to-end `nativeui.NewWithExtensions` admission through `nativeuitest`.
+Controlled JVM tests compile and run unmodified `WatchCompanionPolicy.java`
+for status, monotonic state persistence and restart reload, stale-revision
+rejection, reachable vs unreachable sends, timeout and single-settlement
+guards, inbox peek/acknowledge/32-entry FIFO eviction, fixed transport failure
+messages, and pause/owner-loss/dispose cancellation. A JVM test runs the adapter
+with controlled Android classes to verify foreground action loss and unconfirmed
+pairing for non-watch associations. Unmodified `GofastrWatch.java` and
+`WatchCompanionPolicy.java` compile with `javac --release 11` against the real
+Android SDK and bundled renderer, and `gofastr-native extension check --pkg ./extension/watch --java`
+passes. Android emulator watch service runs, physical Wear OS and watchOS,
+watchOS simulator, Wear Data Layer transport delivery, TalkBack, and VoiceOver
+checks are **NOT RUN**.
+
+## Car templates service extension (`gofastr.car/v1`)
+
+`extension/car` provides a compiled service extension (`gofastr.car/v1`, adapter
+API 2) for CarPlay and Android Auto distraction-optimized templates (`list`,
+`grid`, `message`, `pane`), a 5-deep navigation stack (`status`, `set-root`,
+`push`, `pop`, `pop-to-root`, `update`), session- and render-scoped callbacks,
+top-template action-ID allowlist verification, opaque session/event IDs, and a
+32-entry FIFO event inbox (`next-event`, `acknowledge`). On Android, `GofastrCar.java` and
+`CarTemplatePolicy.java` compile against standard Android SDK API 24+ with zero
+external dependencies and expose `GofastrCar.CarHostBridge` so host apps can
+bind Android Auto's Car App Library without adding Play or Jetpack dependencies
+to core. Startup discovery reads the configured bridge and `UiModeManager` to
+report capability support and operation names in one snapshot. It never starts
+a session or prompts. See [car templates](../car-templates.md).
+
+Go tests cover all eight operations, all four template kinds, distraction
+bounds, unknown/forbidden fields, opaque IDs, `extensiontest.Check`,
+`extensionlint.Static`, and end-to-end `nativeui.NewWithExtensions` admission
+via `nativeuitest`. A JVM suite runs
+`CarTemplatePolicy.java` covering template validation, 5-deep stack limits,
+lifecycle transitions, stale/unknown action-ID filtering, 32-entry FIFO inbox
+eviction, and synchronous host disconnect and pop during stack changes. A JVM
+test of the generated Android catalog covers stale callbacks with reused IDs,
+bridge replacement, and exactly one terminal result when teardown supersedes
+an in-flight request. The test checks that `status` passes the capability gate
+outside car UI mode when projection drops before the host disconnect callback.
+Go validates the returned disconnected snapshot. The catalog test also
+connects projection during startup discovery. Go accepts the in-progress
+handshake and a fresh handshake with all eight car operations.
+`GofastrCar.java` and `CarTemplatePolicy.java` compile
+against `android.jar` (`javac --release 11`)
+and pass `gofastr-native extension check --pkg ./extension/car --java`.
+Android Auto Desktop Head Unit (DHU), CarPlay Simulator, physical head-unit
+hardware, and voice/rotary accessibility checks are **NOT RUN**.
+
+## Wallet payments service extension (`gofastr.wallet/v1`)
+
+`extension/wallet` adds an opt-in compiled service extension
+(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows. There is
+**no iOS / Apple Pay adapter yet** (the manifest declares Android only; iOS and
+WebView settle as `unsupported`). On Android, `WalletPolicy.java` and
+`GofastrWallet.java` compile with zero external dependencies against Android SDK
+API 24+ and provide a **provider seam** (`GofastrWallet.installProvider(config, provider)`)
+where the host app supplies the Google Play Services Wallet (`PaymentsClient`)
+integration once before the activity starts (and must not swap it while a
+payment is in flight).
+
+Merchant, gateway, gateway parameters, and `test`/`production` environment are
+fixed at registration time (`wallet.Config` in Go, `WalletPolicy.ProviderConfig`
+on Android), not in runtime requests, and Android refuses a provider whose
+`environment()` does not match `config.environment`. Wallet `pay` requires an
+explicit foreground user action in both Go (`RequiresExplicitAction` on
+`extension.Definition`, refusing continuations and file-drop replies) and
+Android (`Services.run` passes `admittedAction && foreground` and screen
+`owner` to `Extensions.ServiceFactory.perform`, settling unadmitted or
+non-foreground `pay` requests as `cancelled`). Both Go and Java validate active
+ISO 4217 currency codes with exact minor-unit exponents (`0`, `2`, `3`), format
+decimal price strings deterministically (`FormatMinorAmount` /
+`WalletPolicy.formatDecimalAmount`), validate ISO 3166-1 alpha-2 country codes,
+and require line items to sum to `AmountMinor`. Both reject totals and line
+items that Google Pay cannot represent exactly. Android gives the provider
+a total price string with zero or two fractional digits. An in-flight
+payment can complete after a host pause or stop. A finishing or destroyed
+host, loss of the initiating screen, disposal, or timeout ends the request.
+Completing a wallet sheet returns an opaque token for backend authorization
+and capture. `Last4` is card data and apps should not persist it. See
+[wallet payments](../wallet-payments.md).
+
+Go tests cover request validation, registration, action admission, and
+redaction. The JVM tests run the wallet policy and adapter against fake
+providers. The adapter test runs the `Services.java` dispatch block in a
+fixture with its own lifecycle methods. It checks the renderer's lifecycle
+wiring in source. A separate test compiles the wallet adapter against an
+installed Android SDK. Package-level CI logs do not report individual test
+outcomes.
+Android emulator runs, live Google Pay test-environment payment sheet runs,
+Apple Pay and iOS runs, physical-device checks, and TalkBack checks are
+**NOT RUN**.
+
+## Resumable file transfers extension
+
+`extension/transfers` (`gofastr.transfers/v1`) provides an opt-in compiled
+service extension (adapter API 2) for bounded, resumable in-process downloads
+and uploads without modifying `nativeui` or core renderer packages. Apps select
+`transfers.Definition()` explicitly and issue `enqueue`, `status`, `pause`,
+`resume`, `cancel`, and `cleanup` requests bounded to 8 tracked transfers,
+64 MiB per transfer, `https://`-only credential-free URLs, app-private relative
+paths, and at most 8 custom headers filtered through a 13-header
+forbidden-header denylist. On native Android, `GofastrTransfers.java` shares
+one process-wide `TransferPolicy` per canonical storage root on two in-process
+daemon worker threads while the app process is alive (not a foreground service
+or system background job); work stops if the process is killed and pauses on
+finishing teardown. A replacement waits for the old workers to exit before
+opening the same storage root. Downloads stage into app-private `.part` files.
+The adapter sends a saved strong `ETag` or qualifying `Last-Modified` as
+`If-Range` only to the response URL that supplied it. A `206 Partial Content`
+body must fill its declared range and reach a known total before promotion.
+Downloads verify optional SHA-256 digests before atomic promotion and strip all
+caller-supplied headers across cross-origin redirects. Uploads
+restart cleanly from byte 0 on retry/resume because plain `PUT` has no server
+offset-query protocol. `Authorization` headers are never persisted across
+restarts (authenticated transfers must be re-enqueued after restart), while
+non-`Authorization` headers and URLs are persisted in app-private
+`checkpoints.dat`. `ConnectivityManager` metering is checked at start;
+unmetered-only transfers remain `paused` until an explicit `resume` on an
+eligible network. The manifest declares `INTERNET` and `ACCESS_NETWORK_STATE`.
+See [resumable transfers](../resumable-transfers.md).
+
+CI-runnable Go and JDK checks verify `extensiontest.Check`,
+`extensionlint.Static`, request/result validation, `nativeuitest` admission and
+settlement, unmodified `TransferPolicy.java` (`TestAndroidTransferPolicyJVM`,
+including short `206` bodies, changed redirect targets, byte-0 upload restart,
+cross-origin header stripping, symlink confinement, and real-executor
+stale-generation fence tests), and unmodified `GofastrTransfers.java` against
+minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`, including a
+replacement waiting for workers during finishing teardown). Compilation
+against Android SDK 36 passed locally (`TestAndroidTransfersCompileAgainstSDK`
+and `gofastr-native extension check --pkg ./extension/transfers --java`). The
+per-test SDK compilation result in CI is unverified. Android
+emulator runtime execution, physical-device transfers, real HTTPS servers,
+hardware network transitions, activity recreation on a device, and TalkBack
+checks are **NOT RUN**.
+
+## Android geocoding service extension
+
+`extension/geocoding` provides the opt-in `gofastr.geocoding/v1` compiled
+service extension for bounded `forward` and `reverse` geocoding using the
+platform `android.location.Geocoder` without external dependencies or location
+permissions. Forward query text and reverse coordinates are sent to the
+platform geocoder backend (normally off-device over the network), so apps must
+cover this in their privacy disclosures. Discovery checks `Geocoder.isPresent()`
+without network access and reports `available` with `forward` and `reverse`, or
+`unavailable` on devices without a geocoder backend. Lookups use API 33+
+`Geocoder.GeocodeListener` on Android 13+ and `ExtensionHost.execute` on API
+24–32, enforcing bounded queries and fields, finite coordinates, single active
+lookup, single settlement, deadline timeouts, and late-callback suppression.
+Pause, owner loss, and disposal settle the task as `cancelled` and discard late
+replies. On API 24–32, the worker skips lookups that settle while queued.
+`Geocoder` provides no way to recall a dispatched request. See
+[geocoding](../geocoding.md).
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
+result bounds, coordinate and bounding-box validation, cross-operation field
+rejection, zero-place completion, and `nativeuitest` admission. Executable JVM
+checks in the Go test suite exercise unmodified `GeocodingPolicy.java` and
+`GofastrGeocoding.java` across discovery, unavailable providers, request-key
+validation, forward/reverse normalization, truncation, errors, timeouts,
+single-settlement guards, stale-callback token fencing, and
+pause/stop/destroy/activity-switch teardown. The adapter fixture also verifies
+zero platform calls for API 24–32 lookups that settle before their workers run.
+Unmodified `GofastrGeocoding.java` and `GeocodingPolicy.java` compiled locally
+against Android SDK 36 and JDK 17 via `javac --release 11` and
+`gofastr-native extension check --pkg ./extension/geocoding --java`. The root
+CI log reports the package result and omits the individual SDK compile test
+result. Android emulator runs, physical-device geocoding network/provider runs,
+and TalkBack checks are **NOT RUN**.
+
+## Android offline map tile packs
+
+`extension/offlinemaps` (`gofastr.offlinemaps/v1`) provides a compiled service
+extension (adapter API 2) for bounded offline raster map tile-pack storage on
+native Android (`download`, `list`, `status`, `delete`, `clear`). Packs are
+storage only for now: no renderer (including `extension/maps`) reads stored
+packs yet. Go validation and `OfflineMapsPolicy.java` enforce opaque pack IDs
+(`^mappack-[0-9a-f]{32}$`), strict credential-free HTTPS `{z}/{x}/{y}`
+templates (no URL userinfo; query keys and IP/private hosts match
+`extension/maps`), required attribution, deterministic Slippy Map tile counts
+(`<= 512` tiles per pack, zoom `0..18`), per-tile (`<= 256 KiB`) and per-pack
+(`<= 32 MiB`) byte budgets, at most 8 stored packs, PNG/JPEG/WebP magic-byte
+checks, unmetered-by-default network gating, atomic `.tmp` staging serialized
+with cancellation (staging cleanup runs when the worker next checks
+cancellation, up to socket timeouts), deletion without following links, and
+orphan `.tmp` sweeping on `clear`, including dangling symlinks.
+`GofastrOfflineMaps.java` shares one process-wide `OfflineMapsPolicy` per
+canonical app-private storage root, requires a resumed
+hosting activity to start `download` (adapter API 2 does not pass Go's
+explicit-action flag, so continuations or deferred replies while resumed are
+not refused at the adapter boundary), and ties each lifecycle callback to its
+operation. Parsing, I/O and platform failures return fixed messages without
+OS paths or tile coordinates. The adapter uses `ExtensionHost` and standard
+Android API 24+ APIs. See [offline maps](../offline-maps.md).
+
+Go tests cover manifest/lint contracts (`extensiontest.Check`,
+`extensionlint.Static`), Slippy Map `TileCount` bounds, template/bounds/result
+validation, all five request/result shapes, and `nativeui.NewWithExtensions`
+admission through `nativeuitest`. CI-runnable JDK fixtures run unmodified
+`OfflineMapsPolicy.java` (`TestAndroidOfflineMapsPolicyJVM`, including HTTPS/
+no-redirect/200-only/size/cancel fetch guards, busy refusal, post-last-tile
+cancel, commit-time `MAX_PACKS` recheck, metadata integrity, fixed I/O and
+dependency error messages, and traversal refusal) and unmodified
+`GofastrOfflineMaps.java` (`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
+including process-wide policy sharing, resumed-activity gating, metered/offline
+checks, operation-scoped pause/stop/destroy callbacks with delayed removal,
+fixed messages for malformed bounds and executor rejection, and cleanup of
+live and dangling symlinks). Local runs with Android SDK platform
+`android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
+(`javac --release 11`) and `gofastr-native extension check --pkg
+./extension/offlinemaps --java`. The package-level CI log omits individual
+test outcomes. Android emulator runtime, physical-device
+offline map pack downloads over real tile servers, hardware metered/unmetered
+transitions, and TalkBack checks are **NOT RUN**.
+
+## Android media library extension (`gofastr.medialibrary/v1`)
+
+Native Android apps can compile in `extension/medialibrary`
+([media library](../media-library.md)), an adapter API 2 service extension with
+zero external Go or Android dependencies. It exposes `access-status`,
+`list-albums`, `browse-album`, `thumbnail`, `pick-media`, and `release` over
+standard Android API 24+ `ContentResolver` / `MediaStore` APIs, including
+Android 14+ partial library access (`READ_MEDIA_VISUAL_USER_SELECTED`), without
+modifying core `nativeui` or renderer packages. Raw OS paths and `content://`
+URIs never cross the wire: album and item IDs use process-scoped HMAC-SHA256
+opaque tokens shared process-wide across activity recreation, exported
+thumbnails are bounded to 36 KiB / 512 px within `extension.MaxServiceResult`,
+and I/O errors settle with fixed path-free messages. Operations require a
+resumed hosting activity tracked through
+`Application.ActivityLifecycleCallbacks` (adapter API 2 `ServiceFactory.perform`
+does not receive Go's explicit-action flag, and `ExtensionHost.choose` delivers
+a single `Uri` per picker launch). iOS and WebView omit the adapter and settle
+as `unsupported`.
+
+Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
+result validation/mutation guards, and `nativeui.NewWithExtensions` admission
+through `nativeuitest`. CI-runnable standard-JDK fixtures verify unmodified
+`MediaLibraryPolicy.java` and `GofastrMediaLibrary.java` (albums, pagination,
+opaque ID isolation, API 24 thumbnail encoding, independent photo and video
+prompts after a partial grant, permission narrowing, selected-row removal and
+activity finish at final delivery, visibility check timeouts before and during
+a provider query, off-thread cancellation and shared worker availability,
+sticky pause cancellation, worker-only provider queries, picker failure and
+cancellation, cursor and cumulative staging limits, and process-wide policy
+sharing).
+Unmodified Java sources
+compiled against local `android-36` `android.jar` (`--release 11`, **SKIPPED in CI** when no Android
+SDK is installed) and passed `gofastr-native extension check --pkg
+./extension/medialibrary --java`. Android emulator runtime, physical-device
+`MediaStore` / scoped storage permissions, and TalkBack checks are **NOT RUN**.
+
 ## Terminal `nativeui` renderer (`render/tui`)
 
 `render/tui` renders Go-authored `nativeui` screens in a terminal on top of
@@ -546,11 +929,105 @@ The window, following the GNOME HIG:
   `XDG_DATA_HOME` is unset or relative.
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
-announcements, sheets and presentations. Alerts and the leave prompt use
-`GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
+announcements, sheets, presentations, live updates, `clipboard/v1`
+(`write`, plus `read` on Wayland), `open-url/v1` (`open`), `files/v1`
+(with `stream` when a GTK file chooser is available),
+`number-field/v1`, `secure-text-field/v1`, `slider/v1`, `progress/v1`,
+`sectioned-list/v1`, `list-reorder/v1`, `table/v1`, `grid/v1`, and
+`rich-text/v1` (with legacy `hello` downgrade in `render/nativeframe` when an
+older Go runtime rejects the newer optional capabilities). Alerts and the leave
+prompt use `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
 their own window (see below).
+
+### Clipboard and external URLs
+
+`render/linux` implements `nativeframe.ServiceSurface` to advertise
+`clipboard/v1` and `open-url/v1` (`open`) on the main window and modal
+sheets. The synthetic `inspect --profile gtk` profile models the Wayland
+operation set. X11 offers clipboard writes and URL handoffs:
+
+- `clipboard/v1` `write` validates text (valid UTF-8, no NUL bytes, at
+  most 64 KiB) before touching `GdkClipboard`, leaving the clipboard
+  untouched on invalid input and clearing it via
+  `gdk_clipboard_set_content(clipboard, NULL)` on an empty write.
+- On Wayland, `clipboard/v1` `read` takes a GDK text stream and reads at most 64 KiB
+  plus one byte, with a five-second deadline and cancellation on window or
+  sheet close and shutdown. Clipboard reads and URL opens require an
+  explicit screen action.
+- `open-url/v1` `open` validates absolute `http://` and `https://` URLs
+  with `device/links.Open.Validate()` before invoking a launcher. It
+  prefers optional GTK 4.10+ `GtkUriLauncher` symbols looked up via
+  `dlsym` with a 10 s deadline, and falls back to bounded `xdg-open <url>` execution (no
+  shell, 10 s timeout, cancelled on owner close and shutdown) when
+  `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
+
+Window and sheet close cancel a pending handoff or settle the outcome the
+launcher has already reported. If the current draft is invalid, the
+continuation uses the admitted values and the leave prompt can still keep
+or discard the current draft.
+
+Portable Go tests in `render/linux` and `render/nativeframe` cover the
+`gtk` `hello` handshake, clipboard write/read bounds and error mapping,
+external URL validation, `GtkUriLauncher` and `xdg-open` selection and
+fallback, and draft preservation across main windows and modal sheets.
+Close tests cover invalid drafts with the launcher still pending or after
+it reports success, failure, or cancellation. Each result settles once.
+Native GIO stream tests cover the byte limit, timeout, and owner cancellation.
+A parser test runs the installed `xdg-open` with a stub browser. `inspect`
+profile tests verify the synthetic `gtk` profile matches `render/linux`.
+`go vet` and `render/linux` test builds passed for `linux/amd64` and
+`linux/arm64` with `CGO_ENABLED=0`.
+
+NOT RUN for Linux GTK 4 clipboard and external URLs:
+
+- Live Linux Wayland and X11 GTK 4 desktop runs (copy/paste clipboard
+  interoperability across applications, `GtkUriLauncher` portal/browser
+  handoff, and `xdg-open` browser launch).
+- Orca screen-reader checks for service status announcements and modal
+  sheet focus restoration.
+
+### Tables, collection grids and read-only rich text (GTK 4)
+
+`render/linux` draws `table/v1`, `grid/v1` and `rich-text/v1` through purego
+GTK 4 widgets (zero cgo) in both main panes and modal sheets:
+
+- Sortable tables use a `GtkGrid` header bar with focusable sortable
+  `GtkButton`s (`↑`/`↓` indicators and accessible sort-direction names) above a
+  scrolled row list with single-row `GtkToggleButton` selection and Open
+  buttons for navigable rows. Disabled rows are insensitive and refused; sort
+  order and selection survive same-route refreshes and Back, and reset on route
+  changes. Selection and sort updates keep keyboard focus on the same row or
+  its Open button. Enter on a selected row opens its detail when declared.
+- Collection grids use a responsive `GtkFlowBox` inside a scrolled viewport
+  with plain-text title, subtitle and badge labels, optional list query
+  controls, multi-select `GtkToggleButton`s bounded by `SelectionMax`, and Open
+  buttons for navigable tiles. Selecting past the limit leaves the existing
+  selection intact and resets the rejected toggle. Selection and refresh keep
+  focus on the same tile or its Open button while the control remains available,
+  including when a refresh changes the column count. Refresh also keeps focus
+  in the search field when it has focus.
+- Read-only rich text renders flat `TextSpan` runs in a selectable `GtkLabel`
+  via `gtk_label_set_markup` after escaping XML/Pango characters so literal
+  markup never injects tags and URLs are never auto-linked; text is cleared
+  when absent or on teardown.
+
+Portable unit tests in `render/linux/collections_test.go` and
+`render/nativeframe/hello_downgrade_test.go` cover table sorting (UTF-8 text,
+prefix ordering, signed `int64` numeric comparison with text fallback, stable
+tie-breaks in both directions), header cycling, disabled/busy/modal gating,
+grid column calculation, `SelectionMax`, stale-index safety, Pango markup
+escaping, real Gallery routes (`/gallery/table`, `/lists/grid`,
+`/gallery/rich-text`) through `nativeframe.Controller`, and legacy `hello`
+downgrade. Synthetic inspect profiles match the renderer declaration, and
+`GOOS=linux CGO_ENABLED=0` `go vet` and test binary compilation passed for both
+`amd64` and `arm64`. The GTK 4.18.6 keyboard regression test under Xvfb on
+Linux `amd64` covers Space selection in a table and a searchable grid, a grid
+selection rejected at the limit, focus after sort or refresh including a grid
+column change, and Enter and keypad Enter opening the selected table row.
+Interactive desktop runs on Wayland and X11, Orca screen-reader checks, and
+GTK runtime on Linux `arm64` are **NOT RUN**.
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
@@ -980,13 +1457,110 @@ draws it. Load More is a button under the list, not a row in it. The
 runtime's warning shows as it comes ("behavior: …"). There is no
 master-detail in a wide window.
 
+### Streamed files (`files/v1`)
+
+`render/linux` implements bounded (`Pick`, `Export`) and streamed (`StreamPick`,
+`StreamExport`) file operations through `render/internal/hostfiles` and
+`internal/filebridge`, using `purego` without cgo:
+
+- The renderer requires GTK 4.12 or later. It binds the portal-capable
+  `GtkFileDialog` and falls back to `GtkFileChooserNative` when the
+  `GtkFileDialog` symbols are absent. If neither binding is available,
+  `files/v1` and its `stream` operation are omitted from `hello`.
+- Dialogs and the modal cancellable copy dialog attach to the active owning
+  `GtkWindow` (main window or open modal sheet). `Pick`/`StreamPick` maps
+  lowercase `Extensions` to a `GtkFileFilter`; `Export`/`StreamExport` sets
+  the suggested filename and writes atomically through a sibling temporary
+  file before rename.
+- Open checks `os.Lstat` and `O_NOFOLLOW | O_NONBLOCK` on Unix, refusing
+  symlinks, non-regular files and oversized inputs before streaming; raw OS
+  paths never cross command JSON or errors.
+- A main window close or sheet dismissal cancels the active chooser or copy
+  and settles the file result before checking for unsaved drafts. Both Save
+  paths preserve the destination if cancellation wins before the final rename.
+  Teardown releases the chooser references and joins the file workers. A late
+  chooser callback cannot deliver an answer to a later window.
+- `render/nativeframe` retries `hello` without `operations` only when the app
+  rejects the command during decoding.
+
+Portable tests in `render/linux`, `render/nativeframe`,
+`render/internal/hostfiles` and `nativeui` cover file transfers and controller
+close requests. Handshake tests cover legacy rejection and replies lost or
+malformed after admission. A Linux test replaces the GTK bindings with test
+functions and checks reference release and callbacks delivered after teardown.
+`cmd/gofastr-native` checks the `gtk` synthetic profile against the renderer
+declaration. Linux vet and test builds use `CGO_ENABLED=0`.
+
+NOT RUN for Linux GTK 4 streamed files:
+
+- Live Linux GTK 4 desktop runs (Wayland and X11, including XDG Desktop Portal
+  Open and Save dialogs).
+- Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
+  lacks the `GtkFileDialog` symbols.
+- Orca screen-reader checks on the file dialogs and copy progress dialog.
+
+### Number, secure-text, slider, and progress controls
+
+`render/linux` advertises `number-field/v1`, `secure-text-field/v1`,
+`slider/v1`, and `progress/v1` via purego GTK 4 bindings with zero cgo:
+
+- `number-field/v1` renders as a `GtkEntry` with a decimal-capable input
+  purpose, including for ranges such as `[0, 1]`. Only a range fixed to one
+  non-negative whole number requests a digits-only keyboard. Number fields
+  support disabled and read-only states, inline errors, and live drafts.
+- `secure-text-field/v1` uses `GtkPasswordEntry` with private input hints
+  and a Show/Hide toggle. The entry buffer contains only mask characters.
+  Show draws the plaintext without exposing it through AT-SPI or the
+  clipboard. Returning to edit re-masks the value. Navigation, window
+  hide or deactivation, action submission, and reset also re-mask it.
+  Disabled and read-only fields cannot be revealed. Leaving the screen or
+  closing the window clears the field. `render/nativeframe` keeps secure
+  values out of checkpoints and drafts.
+- `slider/v1` renders as a horizontal `GtkScale` (`gtk_scale_new_with_range`)
+  paired with a formatted value readout label, deterministically clamping and
+  snapping to exact step increments (ties toward Max), respecting disabled,
+  busy, and modal gating, and emitting exact wire value strings.
+- `progress/v1` renders `Screen.Progress` above the pane content as a
+  non-focusable `GtkProgressBar` with a plain-text label and accessible name,
+  clamped to `[0.0, 1.0]` for determinate progress, pulsing on a GTK timer for
+  indeterminate progress, updating in place without rebuilding the pane, and
+  hidden cleanly when absent.
+
+Portable Go unit and controller tests in `render/linux` and
+`render/nativeframe` verify input-purpose selection, slider clamping/snapping/
+formatting/gating, progress clamping/indeterminate/clearing, secure-field
+visibility/re-masking state transitions, Gallery `/gallery/number`,
+`/gallery/secure-text`, `/gallery/slider`, and `/gallery/progress` screens
+(including on-disk verification that secrets never leak into drafts or
+checkpoints), custom read-only screens, and legacy `hello` downgrade.
+Synthetic `inspect` profiles match renderer declarations and open all four
+Gallery control screens under `gtk`. Cross-compiled `GOOS=linux CGO_ENABLED=0`
+`go vet` and `go test -c` pass.
+
+The GTK 4.14 regression test ran under Xvfb with an isolated AT-SPI bus.
+It checked the password role, text queries and events, native copy and cut,
+Unicode editing, focus, and clearing. The AT-SPI test reproduced plaintext
+queries on the previous renderer.
+
+NOT RUN for Linux GTK 4 form and status controls:
+
+- Interactive Linux desktop runs on Wayland and X11.
+- Input-method (IBus/Fcitx) composition and on-screen keyboard input.
+- Orca screen-reader accessibility checks.
+
 ### Sectioned lists
 
-Win32 and Windows GPU advertise `sectioned-list/v1`. Win32 uses native
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `sectioned-list/v1`. AppKit renders
+non-selectable `NSTableView` group headers, omits empty sections, and preserves
+selection and keyboard focus by stable row ID across section reorders and
+cross-section moves. Win32 uses native
 list-view groups. Windows GPU exposes read-only heading nodes and scrolls
-the keyed row controls with their headers. Both keep selection and focus on
-the same row when sections reorder. Win32 offers row actions in a context
-menu. Windows GPU offers them next to the row. See the
+the keyed row controls with their headers. Linux GTK 4 uses
+`GtkListView` section headers with the heading accessible role and keeps
+only rows in the selection model. It omits empty sections and exposes
+per-row action menus (`Actions for <title>`). These desktop renderers keep selection and
+focus aligned with row identity when sections reorder. AppKit and Win32 offer row actions in a
+context menu; Windows GPU and Linux GTK 4 offer them next to the row. See the
 [sectioned list contract](component-contracts.md#sectioned-lists) and the
 Gallery's **Sectioned list**.
 
@@ -995,13 +1569,75 @@ navigation and row menus. Portable GPU tests check heading roles, row actions,
 keyboard boundaries, and selection and focus after a reorder. Windows GPU
 reports the selected row through UI Automation's ItemStatus property. A
 provider test checks that the status clears when the row is deselected.
-Controller tests cover pending opens, duplicate destinations, modal guards,
-and an unsaved detail that stays open when a row action moves its row.
-The all-profile inspection opens the Gallery demo under Win32, Windows GPU,
-WebView, and Android WebView.
+Portable Linux GTK 4 tests cover section grouping, empty-section omission,
+flat-list fallback, multi-select and Load More index mapping across sections,
+row-action dispatch and modal/busy gating against Gallery `/lists/sections`,
+and `CGO_ENABLED=0` Linux `amd64`
+and `arm64` cross-compilation (`go vet` and `go test -c`). Controller tests
+cover pending opens, duplicate destinations, modal guards, legacy `hello`
+downgrade, and an unsaved detail that stays open when a row action moves its
+row.
+Compiled AppKit checks decode Go-marshaled Gallery sectioned lists and verify
+section header ordering, empty-section omission, empty-list display,
+non-selectable headers, selection and focus preservation across section
+reorders and cross-section moves, and pruning of removed or disabled IDs.
+The all-profile inspection opens the Gallery demo under AppKit, Win32, Windows
+GPU, Linux GTK 4, WebView, and Android WebView. With GTK 4.18 under
+Xvfb, the native selection model selected only the two rows in a range
+that crossed a section header.
 
-Interactive Gallery runs, end-to-end UI Automation, and screen readers are
-**NOT RUN** for sectioned lists.
+Interactive Gallery runs, end-to-end UI Automation, live Linux GTK 4 desktop
+runs on Wayland or X11, Orca, VoiceOver, Intel Mac runtime checks, and other screen readers are **NOT RUN** for
+sectioned lists.
+
+### Application menus and keyboard shortcuts
+
+`render/linux` projects `Screen.AppMenu` into a `GtkPopoverMenuBar` backed by
+GIO `GMenu` / `GMenuItem` and a window `GSimpleAction` (`win.menu`), bound
+through `purego` with no cgo. Each `MenuGroup` becomes a submenu in declared
+order with literal underscores escaped and optional GTK accelerator hints
+derived from declared `Action.Shortcut` chords. The menu bar hides when
+`Screen.AppMenu` is empty and disables entries while a pending command, modal
+sheet, presentation or alert/leave dialog owns the window. Each action target
+carries its menu model's generation. The window rejects retired targets even
+when a replacement screen reuses the action ID. GTK releases the model with
+the menu bar when the window closes.
+
+Focus-scoped `Action.Shortcut` dispatch runs through `GtkEventControllerKey` in
+the bubble phase on both the main window and modal sheet windows. Screen
+shortcuts wait while the focused editor has preedit text or the window has
+a mapped popover. Find focuses the search entry when the screen leaves
+`Ctrl+F` unclaimed. Standard text-editing chords
+(`Ctrl+A`, `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Z`, `Ctrl+Y` and control
+editing keys) are never hijacked in editable text entries or views, and
+shortcuts dispatch only to the active owning pane (content, detail or modal
+sheet) while no busy command, presentation or modal dialog blocks input.
+
+Portable unit tests in `render/linux/menu_test.go` verify wire JSON keys
+(`appMenu`, `actionId`, `shortcut`), `Screen.AppMenu` projection and filtering,
+GTK 4 accelerator conversion and GDK key-event matching, text-editing chord
+preservation, modal/busy/stale-screen guards, and end-to-end
+`nativeframe.Controller` dispatch. Cross-compilation and `go vet` passed with
+`GOOS=linux CGO_ENABLED=0` for both `amd64` and `arm64`.
+
+The opt-in GTK test activates current and retired targets through the window's
+GAction group across navigation between screens that share an action ID. It
+uses `xdotool` to send X11 key events to a searchable main window and sheet,
+checking `Ctrl+F` ownership and suppression during GTK preedit or while a
+popover is mapped. It also closes a window with a populated menu. GTK treats
+critical errors as fatal during the test.
+It passed under Xvfb with GTK 4.18.6 on linux/amd64.
+
+```sh
+GOWORK=off GOFASTR_GTK_MENU_TEST=1 dbus-run-session -- xvfb-run -a \
+    go test ./render/linux -run '^TestGTKMenuShortcuts$'
+```
+
+NOT RUN for Linux GTK 4 application menus and keyboard shortcuts:
+
+- Live Linux GTK 4 desktop menu-bar tracking and popover interaction.
+- Physical keyboard and input-method (IBus/Fcitx) shortcut dispatch on Linux.
+- Orca screen-reader checks of the menu bar and shortcut announcements.
 
 ### Live updates
 
@@ -1050,7 +1686,7 @@ checked that a pending action blocked a second shortcut. Physical
 keyboard input, alternate layouts, a real IME and shortcut accessibility
 with UI Automation or a screen reader are NOT RUN.
 
-Win32 and Windows GPU advertise `progress/v1` for `nativeui.Screen.Progress`.
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `progress/v1` for `nativeui.Screen.Progress`.
 The read-only bar has a task label and an integer range from zero to `Max`.
 Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
@@ -1537,14 +2173,21 @@ fail without the fix:
 
 ### Sortable tables
 
-Win32 and Windows GPU advertise `table/v1` for the shared screen contract.
-Win32 uses a report list view and focusable header buttons. Windows GPU uses
-the virtual table and exposes sort buttons and single-row selection through
-its UI Automation provider. The active header shows an arrow and its
-accessible name spells out the direction. Tab reaches the sortable headers
-and the row list. Enter on a selected row opens its detail when declared.
-See the [table contract](component-contracts.md#sortable-tables) and the
-Gallery's **Sortable table**.
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `table/v1` for the shared screen
+contract. AppKit uses a native `NSScrollView` and `NSTableView` with
+`NSTableHeaderView`, horizontal and vertical scrolling, `↑` / `↓` header
+indicators with accessible direction labels and help text, single-row
+selection, Return/Enter and double-click row activation, and same-route
+preservation of sort order, selection, scroll position and focus. Win32 uses a
+report list view and focusable header buttons. Windows GPU uses the virtual
+table and exposes sort buttons and single-row selection through its UI
+Automation provider. Linux GTK 4 uses purego GTK 4 header
+buttons and a scrolled row list (live Linux desktop and Orca checks are
+**NOT RUN**). The active header shows an arrow and its accessible name
+spells out the direction. Tab reaches the sortable headers and the row list on
+Windows. Enter on a selected row opens its detail when declared. See the
+[table contract](component-contracts.md#sortable-tables) and the Gallery's
+**Sortable table**.
 
 Screen readers get a list, not a table, from Windows GPU. Its UI
 Automation provider publishes the table as a list with one list item per
@@ -1569,9 +2212,26 @@ callbacks; they run only on Windows, and CI has no Windows job. Both Windows
 Gallery CLI builds succeeded. Interactive Gallery runs, external UI
 Automation clients and screen-reader checks are **NOT RUN**.
 
+On macOS, executable AppKit tests in `render/macos` decode real Go-marshaled
+`nativeui.Screen{Table: ...}` replies (including Gallery's `/gallery/table`),
+verify case-sensitive UTF-8 text and signed 64-bit integer sorting with
+source-order tie-breaking in both directions, non-sortable header refusal,
+single-row selection syncing and refresh pruning, disabled-row refusal,
+Return/Enter, VoiceOver press and programmatic row activation, empty-state text,
+accessible header labels and help, scroll and focus preservation across
+same-route refreshes, sort/selection/scroll preservation across Back in the
+detail column and app sheets, route-change and fresh-open resets, busy and modal
+sheet gating, and keeping an open detail editor's draft intact when a root table
+sorts or refreshes. `gofastr-native inspect` profiles match renderer declarations
+and open `/gallery/table` under `appkit`, `win32`, `windows-gpu`, `gtk`, `webview`,
+and `android-webview` while refusing it on other profiles. Interactive macOS AppKit Gallery runs,
+double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks are
+**NOT RUN**.
+
 ### Numeric form fields
 
-Win32 and Windows GPU advertise `number-field/v1`. Both use a single-line
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `number-field/v1`.
+Both Windows renderers use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. Win32 associates the error
 with the edit's accessible description. Windows GPU exposes it through the
@@ -1594,9 +2254,11 @@ under them.
 
 ### Read-only rich text
 
-Win32 and Windows GPU advertise `rich-text/v1` and wrap literal text with
-optional bold spans. In the Gallery, **Controls → Rich text → Switch hours**
-reloads the notice in place. See the [rich text contract](component-contracts.md#read-only-rich-text).
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1` and wrap literal text
+with optional bold spans (live Linux GTK 4 desktop and Orca checks are **NOT RUN**). In the Gallery, **Controls → Rich text → Switch
+hours** reloads the notice in place. See the
+[rich text contract](component-contracts.md#read-only-rich-text) and
+[AppKit status](#macos-native-renderer-appkit).
 
 The Windows CLI built both Gallery executables. The Win32 fixture checked
 wrapping, bold ranges after a line break and a supplementary character,
@@ -1616,7 +2278,8 @@ Manual checks, screen-reader speech, and end-to-end GPU UI Automation are
 
 ### Secure text fields
 
-Win32 and Windows GPU advertise `secure-text-field/v1`. Both mask the input
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `secure-text-field/v1`.
+Both Windows renderers mask the input
 and block copy, cut and reveal. The field starts empty on each open, and a
 successful action clears the submitted value. Drafts recover ordinary
 fields on the same form. See the [field contract](component-contracts.md#secure-text-fields)
@@ -1638,7 +2301,7 @@ checks and an end-to-end GPU UI Automation client check are **NOT RUN**.
 
 ### Sliders
 
-Win32, Windows GPU, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `slider/v1` for [stepped integer sliders](component-contracts.md#sliders).
 The Gallery has a gain slider and a disabled reference. Win32 uses a native
 trackbar with a UI Automation provider that reports the range in app units.
 Windows GPU uses its existing slider and exposes the same value and step
@@ -1649,7 +2312,7 @@ keyboard messages and used a UI Automation client to read the label, bounds,
 step, and value and to set the gain. The GPU fixture exercised keyboard input
 and the RangeValue provider without opening a window. Both restored a draft
 and saved the current value through the Gallery action. Shared tests checked
-validation and refusal of fallback support. The Win32, Windows GPU, and WebView
+validation and refusal of fallback support. The AppKit, Win32, Windows GPU, Linux GTK 4, and WebView
 synthetic profiles open the slider; other profiles refuse it.
 Foreground keyboard and pointer interaction, end-to-end GPU UI Automation,
 and screen-reader speech are **NOT RUN**.
@@ -1697,22 +2360,41 @@ are **NOT RUN**.
 
 ### List reordering
 
-Win32 and Windows GPU advertise `list-reorder/v1`. An opted-in ordinary
-list sends adjacent moves through a registered Go action. It keeps the
-moved row selected by ID and restores focus to that row. An open detail
-keeps its draft. While an action or presentation runs, a leave question
-is open, a sheet covers the list or the screen is blocked, the list offers
-no moves and refuses them. See the Gallery's **Lists → Reorder a list**.
+AppKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
+ordinary list sends adjacent moves (`moveBefore` / `moveAfter`) through a
+registered Go action. It keeps the moved row selected by ID and restores
+focus to that row without stealing focus from search or filter inputs. An
+open detail keeps its draft. While an action or presentation runs, a leave
+question is open, a sheet covers the list or the screen is blocked, the list
+offers no moves and refuses them. Linux GTK 4 renders per-row accessible Move
+up and Move down buttons (`Move <title> up` / `Move <title> down`), disables
+invalid boundary and disabled-row moves, and cleanly downgrades `hello` when
+connecting to an older Go runtime that does not recognize `list-reorder/v1`.
+See the Gallery's **Lists → Reorder a list**.
 
 Both Windows CLI builds succeeded. Portable tests covered boundary,
 disabled, stale and unavailable moves, moves while other work is pending
-and the move announcement, and verified that the original detail session
-kept its edits. Win32 tests checked button text, disabled state, Enter
-activation and row focus. Portable GPU window tests drove keyboard and accessibility actions,
-checked the button and row semantics, and verified stable row identity
-and focus return after a move. Manual keyboard and pointer
-checks, external UI Automation clients and screen-reader speech are
-**NOT RUN**.
+and the move announcement, legacy `hello` downgrade, and verified that the
+original detail session kept its edits. Win32 tests checked button text,
+disabled state, Enter activation and row focus. Portable GPU window tests
+drove keyboard and accessibility actions, checked the button and row
+semantics, and verified stable row identity and focus return after a move.
+Portable Linux GTK 4 tests verified per-row `moveBefore`/`moveAfter` targets,
+boundary and disabled-row gating, busy/modal gating, dispatch through
+`nativeframe.Controller` against Gallery `/lists/reorder`, focus target
+tracking, and `CGO_ENABLED=0` Linux `amd64` and `arm64` cross-compilation.
+With GTK 4.18 under Xvfb, a regression test checked that focus restoration
+does not use the borrowed widget after a model splice and that the
+deferred scroll resolves the moved row's position after a second refresh.
+Compiled AppKit checks decode Go-marshaled
+Gallery reorder lists, verify Move Up / Move Down button states and VoiceOver
+labels, boundary and disabled-neighbor disabling, Option+Up / Option+Down
+shortcuts, busy and modal gating, focus return to the moved row after refresh,
+and dispatch the emitted `row`/`moveBefore`/`moveAfter` payloads back into the
+Go Gallery reorder handler. Manual keyboard and pointer checks, interactive
+macOS AppKit Gallery runs, VoiceOver checks, Intel Mac runtime checks, external UI Automation clients, live
+Linux GTK 4 desktop runs on Wayland or X11, Orca, and screen-reader speech
+are **NOT RUN**.
 
 ### Live updates
 
@@ -1807,10 +2489,13 @@ context menu. Text screens are read-only text views.
 
 Every screen is opened through the runtime's command protocol as the
 `appkit` renderer, so forms get the same editor and draft policy as on
-iOS. Field kinds text, multiline, toggle, select, date and time are drawn
-as Mac controls, with labels in a trailing-aligned column; a document
-form (a note) shows its title and text full width and its other fields in
-a disclosure section. Edits are checkpointed to Go 250 ms after typing
+iOS. Field kinds text, multiline, toggle, select, date, time, number
+(`number-field/v1`), secure-text (`secure-text-field/v1`) and slider
+(`slider/v1`) are drawn as Mac controls, with labels in a trailing-aligned
+column; a document form (a note) shows its title and text full width and its
+other fields in a disclosure section. `Screen.Progress` (`progress/v1`) draws a
+horizontal `NSProgressIndicator` with its label and status/percentage text
+above the pane's content. Edits are checkpointed to Go 250 ms after typing
 stops. Leaving a form with unsaved changes (choosing another row or tab,
 Back, closing the window, quitting) asks with the form's own Keep Draft,
 Keep Editing and Discard words, as a window sheet; a form without a draft
@@ -1827,11 +2512,13 @@ after typing stops; the field keeps its text and focus while the list
 reloads. Select and switch filters are sections of a Filter menu in the
 toolbar, with the current choice checked; other filter kinds are not
 offered. A search or filter change starts from the first page, and Load
-More under the list reads the next one. A list that takes a selection
-allows several rows (Cmd-click, Shift-click) up to its maximum: one row
-opens beside the list, several are counted in the detail column, and the
-list's actions get the selected row IDs. The selection is kept by ID
-across reloads. A `sheet` navigation opens a window sheet with its own
+More under the list reads the next one. A content table that takes a
+selection allows several rows (Cmd-click, Shift-click) up to its maximum:
+one row opens beside the list, several are counted in the detail column,
+and the list's actions get the selected row IDs. The selection is kept by
+ID across reloads. Ordinary detail and sheet lists highlight one row for
+navigation, and their actions carry the full selection supplied by Go.
+A `sheet` navigation opens a window sheet with its own
 stack, Back, and buttons at the bottom: the primary action is the default
 button, a form gets Cancel and a screen without actions Close, and Escape
 cancels (asking first when a form has unsaved changes). Pop goes back in
@@ -1846,22 +2533,54 @@ reloads while the menu is open cannot send them to another row. Cancel on
 a sheet asks about each form in it with unsaved changes, bringing a lower
 one to the top first.
 
-The generated AppKit host advertises bounded documents and single-file
-streams under `files/v1`. Actions open an Open or Save As panel on the
-initiating window or app sheet. File I/O runs off the UI thread and paths
-stay inside the host. Small documents retain the 1 MiB ceiling, while
-streams use bounded chunks and enforce the application's import limit.
-An import yields a process-owned Go handle. Save As keeps the draft open
-and replaces the destination after the streamed copy closes successfully.
-The owning window or app sheet holds the cancellable copy sheet. See
-[typed file services](../files-services.md).
+The generated AppKit host advertises bounded documents, single-file streams
+(`stream`), pane drops (`drop`) and multi-file imports (`multi-import`) under `files/v1`. A custom
+AppKit host can omit the batch finalizer to omit `multi-import`. Actions
+open an Open or Save As panel on the initiating window or app sheet. Screens that declare
+`Screen.FileDropAction` accept a single local file drop on the active
+front pane or app sheet after negotiating both `stream` and `drop`.
+Hover checks the pasteboard and pane eligibility. Busy state, covering
+sheets, standalone application-modal windows, and stale screen or revision
+targets block admission. After a drop, a worker resolves file references
+and rejects directories, symlinks, Finder aliases, pipes and sockets,
+disallowed extensions, and oversized files. The worker checks the opened
+descriptor again before streaming, and paths stay inside the host.
+Small documents retain
+the 1 MiB ceiling, while streams use bounded chunks and enforce the
+application's import limits. A single-file import yields a process-owned Go
+handle, and `FileRequest.MultiPick` streams up to 32 selected files in picker
+order under per-file and combined byte limits, rejecting invalid or over-limit
+selections whole and releasing all snapshots on cancellation, error or owner
+loss. Save As keeps the draft open and replaces the destination after the
+streamed copy closes successfully. The owning window or app sheet holds the
+cancellable copy sheet. See [typed file services](../files-services.md).
 
-AppKit advertises text clipboard `read` and `write` under `clipboard/v1`,
-and HTTP(S) handoff `open` under `open-url/v1`. A Go action admitted for
-the active window or app sheet can read up to 64 KiB of UTF-8 text, write
-text, clear with an empty write, or hand a validated link to macOS.
-The typed result reports the observed OS outcome. An outcome-only
-continuation leaves the live editor and focus in place. See
+AppKit advertises `table/v1` for shared sortable tables (`Screen.Table`), drawn
+with a native `NSScrollView` and `NSTableView` (`NSTableHeaderView`, horizontal
+and vertical scrolling, `↑` / `↓` header indicators, and accessible sort labels
+and help). Local sorting matches `nativeui` for case-sensitive UTF-8 text and
+signed 64-bit integer columns with stable source-order tie-breaking. Single-row
+selection syncs into declared screen action values, Return/Enter or double-click
+opens an enabled row's destination, disabled rows refuse selection and
+activation, and empty tables show the table's empty message (`"No rows."` by
+default). Sort order, selected row ID (pruning removed or disabled rows), scroll
+position and keyboard focus survive same-route refreshes; sort order, selected
+row ID and scroll position also survive Back navigation in the detail column and
+app sheets, and reset on route changes or fresh opens; interactions are gated
+while requests or modal sheets are active. Interactive macOS AppKit Gallery
+runs, double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks
+for sortable tables are **NOT RUN**.
+
+AppKit advertises `read`, `write`, `read-image`, and `write-image` under
+`clipboard/v1`, and HTTP(S) handoff `open` under `open-url/v1`. A Go action
+admitted for the active window or app sheet can read up to 64 KiB of UTF-8
+text, write text, clear with an empty write, read or copy bounded PNG images
+(up to 1 MiB and 2048 pixels per side, PNG-only via `public.png`, returning
+`unsupported` for TIFF or other non-PNG formats, with
+`NSPasteboard.data(forType: .png)` loading the pasteboard item before checking
+the 1 MiB bound and foreground window enforcement), or hand a
+validated link to macOS. The typed result reports the observed OS outcome. An
+outcome-only continuation leaves the live editor and focus in place. See
 [AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
 
 AppKit advertises `text` and `files` under `sharing/v1`. A Go-admitted action
@@ -1876,6 +2595,38 @@ Outcome-only responses leave the draft, selection and focus in place.
 See [AppKit text sharing](device-services.md#appkit-text-sharing) and
 [AppKit file sharing](device-services.md#appkit-file-sharing).
 
+AppKit advertises `print/v1` with the `pdf` operation. A non-committing Go
+action admitted for the foreground window or app sheet can submit a bounded
+in-memory PDF (up to 1 MiB, 64 pages, and 16,384 points per edge) through
+PDFKit and a window-modal `NSPrintOperation` sheet. The adapter validates the
+operation, `application/pdf` media type, canonical leaf filename, base64
+payload, `%PDF-` header, and in-memory `PDFDocument` before constructing print
+UI, refusing encrypted, locked, zero-page, malformed, and out-of-bounds
+documents cleanly as failed without echoing raw PDF bytes. Background windows
+return `denied`, concurrent requests fail without disturbing an active print
+sheet, and owner loss cancels the active sheet and settles once as `cancelled`.
+Outcomes leave the live editor draft, selection, and pane focus in place. See
+[Print a PDF on macOS (AppKit)](../files-services.md#print-a-pdf-on-macos-appkit).
+
+AppKit advertises `sectioned-list/v1` and `list-reorder/v1`. Sectioned lists
+render non-selectable `NSTableView` group headers in declared order, omit empty
+sections, display the list's empty message when every section is empty, and
+keep row selection and keyboard focus on the same stable row ID across section
+reorders and cross-section moves while pruning removed or disabled IDs. A
+same-list refresh keeps this selection when another row's detail is open.
+Reorderable lists show accessible Move Up and Move Down row buttons (with
+VoiceOver labels naming the row and direction), matching context-menu items,
+and Option+Up / Option+Down keyboard shortcuts. Moves disable at boundaries and
+beside disabled rows, respect busy and modal/sheet guards, submit `row` with
+`moveBefore` or `moveAfter`, and return focus to the moved row after refresh.
+Context-menu moves expire when the list instance or the displayed move changes.
+Compiled AppKit tests cover real Go-marshaled Gallery sectioned and reorderable
+list screens and round-trip reorder payloads through the Go Gallery handler.
+They also exercise a mounted list with another row's detail open and activate
+menu items retained through changes to adjacent rows and the list instance.
+Interactive macOS AppKit Gallery runs, VoiceOver checks, and Intel Mac runtime
+checks are **NOT RUN**.
+
 An attachment card or linked thumbnail opens its registered Go screen
 in a sheet owned by the main window or the initiating app sheet. A
 dirty editor checkpoints before the open. If typing advances while the
@@ -1884,18 +2635,69 @@ Closing the preview preserves the source editor, its text selection,
 and the selected list row. Actions on the preview use the regular Go
 command flow. A media refresh updates the source pane without opening
 its editor again. File previews present bounded JPEG data, up to 16 KiB
-of selectable plain text, or file metadata with an unavailable message.
-Quick Look and playback remain unavailable. Image clipboard,
-drag and drop, application-defined menus and key equivalents,
-multiple windows, and a menu-bar item remain under
-[#120](https://github.com/DonaldMurillo/gofastr-native/issues/120).
+of selectable plain text, explicit **Preview PDF** in-memory PDF pages
+(`pdf-preview/v1` via `PDFKit` off the main thread into static bitmaps, at
+most one active PDF preview per renderer/window, with **Previous page** /
+**Next page** controls, `Page N of M`, viewer-scoped keyboard navigation, and
+cancellation on dismissal), or file metadata with an unavailable message.
+Quick Look and playback remain unavailable.
+
+AppKit advertises `secondary-windows/v1` and downgrades cleanly against older
+Go runtimes that reject it. A screen action with a literal `Action.WindowRoute`
+(such as Gallery's **Open draft in new window** button) opens a secondary
+top-level `NSWindow` with its own `nativeui` connection, navigation stack,
+draft buffer, sheets, file panels, busy state, title, and initial first
+responder, capped at 8 open secondary windows. Re-invoking the same route
+restores and focuses the existing secondary window. Closing a secondary window
+prompts only that window's unsaved edits, sends `disconnect` for its
+connection, and leaves other windows untouched. Closing the primary window or
+quitting checks dirty secondary windows before the primary window and checks
+all windows again after each leave decision. New edits need a leave decision.
+Discard takes effect after all windows approve. Keep Editing or a busy window
+cancels the close, preserves the edits and draft of any window that chose
+Discard, and leaves every window and connection open. A failed draft clear
+also cancels the close. AppKit re-checkpoints all attempted discards and
+reports any recovery write that fails. Runtimes that advertise
+`recoverableCloseDiscard` preserve the original conflict baseline during
+that recovery. Older runtimes use the original choice when closing or
+quitting would discard a single draft. If several drafts would be discarded
+together, the close is cancelled before any draft is cleared.
+
+AppKit synchronizes the current main window's `Screen.AppMenu` groups into
+`NSApp.mainMenu` alongside the standard App, Edit, Go and Window menus, and
+maps `nativeui.Action.Shortcut` (`Ctrl+` / `Ctrl+Shift+`) to Command and
+Command+Shift key equivalents for the focused pane or active app sheet.
+Main-menu fallback uses the same focus and key-repeat rules as the window.
+Explicit selection of an enabled menu entry invokes the top screen's action.
+Standard text-editing shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+A`, `Cmd+Z`,
+`Cmd+Shift+Z`) and App/Window shortcuts (`Cmd+Q`, `Cmd+W`, `Cmd+H`, `Cmd+M`)
+are preserved. Triggering an enabled menu item or shortcut routes through the
+same action handler, live unsaved form values, list selection, and
+pending-action guards as the action button. Menu items and shortcuts are
+blocked while busy, under a sheet, modal presentation, or leave prompt, during
+IME marked-text composition, when the window is not foreground, or after
+screen replacement and window close.
+
+AppKit registers a native menu-bar item (`NSStatusItem`) named for the app
+with **Show**, the active front pane's Go screen actions (`NotificationAreaMenu`
+when declared, otherwise `Screen.Actions` with primary actions first, honoring
+`disabled` and capped at 32 entries), and **Close**. Screen actions disable and
+refuse dispatch while busy or while a sheet or modal alert owns the window,
+re-validate screen route, pane identity and eligibility before activation and
+dispatch, and reconcile in-progress text edits. **Show** restores miniaturized
+or hidden windows and focuses the active sheet or modal window. **Close**
+reconciles the same edits and follows the window's normal unsaved-draft
+prompts. Both paths preserve untouched and disabled fields' wire values.
+Stop disables menu dispatch immediately and removes the item on the main
+thread. Window close and teardown also remove the item.
 
 Differences from iOS and gaps: search and the Filter menu exist only for
 the list in the content column, not for a list in the detail column or a
-sheet. A search or filter change keeps the selected rows that are still
-listed (iOS clears the selection). An option list is not scrolled, so a
-presentation with many options grows tall, and a chosen radio button
-cannot be cleared. Legacy share effects and `protection` remain unavailable.
+sheet. A search or filter change in an ordinary content table keeps the
+selected rows that are still listed (iOS clears the selection). An option
+list is not scrolled, so a presentation with many options grows tall, and
+a chosen radio button cannot be cleared. Legacy share effects and
+`protection` remain unavailable.
 
 Checked on an Apple silicon Mac (macOS 27) with `examples/notes/notesnative`
 in dark mode, driven through the accessibility API:
@@ -1960,6 +2762,30 @@ opened as an image, and a PDF showed its metadata and unavailable message.
 Closing the previews kept the selected note, unsaved body and editor focus.
 Physical keyboard and VoiceOver acceptance are NOT RUN.
 
+The AppKit PDF preview Swift fixture (`render/macos/pdf_test.go`) ran locally
+on Apple silicon (macOS 27.2.1) and runs in the `macOS desktop` CI job
+(`macos-26-arm64`). It compiles against the macOS SDK and exercises real
+`PDFKit` rasterization for minimal single-page, multi-page, and rotated PDFs,
+explicit **Preview PDF** activation (zero parses or bitmaps on display alone),
+window/renderer-scoped single active PDF coordination across multiple PDF
+previews on one screen (including cancelling an in-flight render when
+activating another viewer), **Previous page** / **Next page** controls,
+boundary disabling, focus handoff, viewer-scoped keyboard navigation (not
+stealing keys from an `NSDatePicker` or table outside the viewer), and
+`Page N of M` labels inside owned preview sheets. It verifies clean
+unavailable notices for corrupt, non-PDF, empty, zero-page,
+encrypted/password-locked, oversized-byte, and oversized-page inputs, and
+confirms in-flight render cancellation, timeout handling, zero retained
+preview state after dismissal of the preview sheet or owning window, and
+preservation of source editor drafts, selections, and focus. The stalled
+worker fixtures check that repeated switches replace the waiting payload,
+that timeout and owner loss release it before the running render resumes,
+and that only the latest waiting request reaches the decoder. Cross-platform
+Go tests (including Linux CI) verify `MacPDFBounds` against the shared Go
+policy in `render/internal/winhost` and `device/files.MaxBytes`, as well as
+`pdf-preview/v1` alignment with the `appkit` inspect profile. Live
+interactive PDF sheet viewing, VoiceOver, and Intel Mac checks are NOT RUN.
+
 Typing that lands while a leave request is on its way keeps the form open
 ("You kept typing, so this form stayed open."), and typing after a leave
 was approved, while the next screen opens, is checkpointed into the
@@ -1990,18 +2816,66 @@ native CLI built and signed Gallery. A fixture linked to that Go framework
 exported 2,097,152 bytes and matched the saved file's SHA-256 to Gallery's
 Go import continuation.
 
-NOT RUN for streams: manual Open and Save As, keyboard and VoiceOver,
+For multi-file import, the AppKit executable fixture on Apple silicon with
+macOS 27.2.1 and the macOS 27.2 SDK exercised `multi-import` advertisement
+alongside `stream`, multi-selection `NSOpenPanel` configuration on an owning
+app sheet, ordered copying (including empty files within the combined budget),
+path-free `file-result` payloads, whole-batch rejection for over-count, empty,
+per-file, combined-total, missing, disallowed-extension, directory, symlink
+and FIFO selections, copy cancellation, owner-sheet revocation during Open,
+during copy, and after copy before settlement, and preservation of the unsaved
+form draft, first responder and text selection. Go end-to-end tests through
+`macfilebind` and `nativeui.Runtime` verified ordered snapshot bytes after
+removing originals, scratch cleanup after handle close, limit cleanup and
+pre-settlement revocation. The legacy Swift initializer advertises `stream`
+and `drop` without `multi-import`. Go negotiates that same hello and checks
+all three file operations.
+
+NOT RUN for streams and multi-file import: live interactive `NSOpenPanel`
+multi-selection by hand, manual Open and Save As, keyboard and VoiceOver,
 cloud and sandboxed file providers, and macOS 14 or Intel runtime
 acceptance. See [the remaining stream work](../files-services.md#stream-a-file).
+
+For single-file drag and drop, the AppKit executable fixture and real
+`nativeui.NewRuntime` + `macfilebind` round-trip test ran on Apple silicon
+with macOS 27.2.1 and the macOS 27.2 SDK. They verified `files/v1`
+`["stream", "drop"]` negotiation, legacy runtime downgrade to `["stream"]`,
+disabled drops when the hello reply omits the contract, end-to-end chunked
+streaming of an 80 KiB regular file into Go with matching SHA-256 and metadata, refusal of multi-file, mixed, non-file URL, directory,
+symlink, Finder alias, FIFO, disallowed-extension, oversized, busy,
+sheet-blocked, alert-blocked, background-pane, and stale-revision drops,
+highlight clearing, and cancellation on progress Cancel, sheet dismissal,
+and window close while preserving unsaved drafts. They also verified that
+AppKit stays responsive during a deliberately stalled metadata lookup,
+that a standalone application-modal window blocks drop registration and
+admission, and that Stop releases each outstanding ticket once before
+backend shutdown during both admission and copying. The checks left zero
+temporary files behind.
+NOT RUN for AppKit drag and drop: interactive Finder drag-and-drop runs,
+VoiceOver checks, and Intel Mac runtime checks.
 
 The clipboard and link executable fixture ran on Apple silicon with macOS
 27.2.1 and the macOS 27.2 SDK. It used an isolated AppKit pasteboard and
 a controlled URL handler. It checked text bounds, clear and read outcomes,
 handoff acceptance and rejection, window and sheet ownership, lost result
 acknowledgement, and retention of the live draft and first responder. The
-normal native CLI built and ad-hoc signed Notesnative. NOT RUN for this slice:
-interactive general-pasteboard and browser handoff, macOS pasteboard permission
-prompts, keyboard and accessibility verification, and other hardware or OS versions.
+image clipboard executable fixture used a private `NSPasteboard.withUniqueName()`
+pasteboard and checked exact PNG `write-image` to `read-image` round trips,
+2048-pixel boundary images, trailing-byte trimming after `IEND`, direct PNG
+reads when `public.tiff` is also present, `unsupported` reads for empty,
+text-only, TIFF-only (valid and corrupt), JPEG-only, file-URL, and custom-UTI
+pasteboards, oversized and corrupt PNG failures, strict base64 and invalid
+`write-image` rejections that leave the existing pasteboard untouched,
+unsaved draft/selection/focus retention across a lost acknowledgement,
+non-foreground `denied` rejection, and dismissed-sheet `cancelled` owner loss.
+Go tests checked AppKit admission, unadvertised refusal, and stripping of binary
+image bytes from raw action replies, traces, errors, retained action records on
+admitted and refused writes, and chained `service-result` replies and replays.
+The normal native CLI built and ad-hoc signed Notesnative (for the text
+clipboard slice). NOT RUN for clipboard and links: live cross-app
+general-pasteboard copy/paste by hand, interactive browser handoff, macOS
+pasteboard permission prompts, keyboard and VoiceOver verification, and Intel
+Mac or other OS versions.
 
 The text sharing fixtures on Apple silicon with macOS 27.2.1 and the macOS
 27.2 SDK exercised admission, pane and sheet ownership, provider callbacks,
@@ -2025,6 +2899,133 @@ selection and first responder.
 NOT RUN for sharing: live interactive `NSSharingServicePicker` / AirDrop / Mail
 chooser and provider interaction, recipient delivery, keyboard-only use,
 VoiceOver, Intel and other macOS versions.
+
+AppKit app-menu and shortcut fixtures ran on Apple silicon macOS through
+`GOWORK=off go test -count=1 ./render/macos/...`. They checked Go wire
+decoding, `NSMenu` group/item construction and ordering alongside standard
+App/Edit/Go/Window menus, `Command` and `Command+Shift` key equivalent
+mapping, preservation of standard Edit shortcuts (`Cmd+C`, `Cmd+V`, `Cmd+X`,
+`Cmd+A`, `Cmd+Z`, `Cmd+Shift+Z`) while a text editor is first responder,
+suppression during marked-text IME composition in both multiline and
+single-line text inputs, live unsaved draft and multi-selection submission,
+split-view focus routing and active-sheet ownership, application dispatch
+of an installed detail shortcut with sidebar focus, main-menu routing of a
+shared chord to the focused pane, key-repeat suppression, explicit selection
+with sidebar focus, and guards for busy commands, modal presentations, leave
+prompts and background state. The fixtures also checked deferred rebuilds
+during menu tracking and target/item cleanup across navigation, in-place
+screen replacement and window close.
+NOT RUN for AppKit menus and shortcuts: live interactive macOS menu-bar
+tracking, physical keyboard and IME input, VoiceOver, and Intel Mac checks.
+
+Local AppKit PDF printing fixtures on Apple silicon with macOS 27.2.1 and the
+macOS 27.2 SDK exercised `print/v1` `pdf` negotiation, request and `PDFKit`
+document validation (operation, `application/pdf` media type, canonical leaf
+filename, strict base64 and 1 MiB ceiling, `%PDF-` header, encrypted/locked,
+zero-page, page-count and page-dimension bounds), real `NSPrintOperation`
+construction (job title, print/progress panel flags, fit pagination, in-memory
+`PDFDocument`), and the `didRun` bridge's distinction between confirmed
+cancellation and submission failure. The Go test decoded both outcomes from
+the renderer's `service-result` commands. The fixtures also exercised
+completion, non-foreground `denied` rejection, concurrent busy
+rejection, window and sheet ownership, owner-loss cancellation on sheet
+dismissal, `windowWillClose` and `stop()` cleanup, byte-identical result retry
+after acknowledgement loss, and retention of the live draft, selection and
+focus. Go tests also checked `appkit` runtime admission, retained-byte clearing,
+continuation restrictions, and `inspect` profile alignment.
+NOT RUN for AppKit PDF printing: interactive system print dialog interaction,
+physical printer output, Save-to-PDF workflow, keyboard-only dialog navigation,
+VoiceOver, and Intel or other macOS versions.
+
+AppKit advertises `number-field/v1`, `secure-text-field/v1`, `slider/v1`, and
+`progress/v1`. Executable Swift checks in `render/macos` decode real
+Go-marshaled Gallery screens (`/gallery/number`, `/gallery/secure-text`,
+`/gallery/slider`, and `/gallery/progress`) and exercise raw numeric edits,
+disabled controls, and validation errors. AppKit checks examine the active
+secure input and editor for masked accessibility values and disabled Copy
+and Cut. They submit byte-distinct, canonically equivalent edits and check
+the exact UTF-8 bytes in the action. They also push a screen while a newer
+secure edit is present, then check that Back restores the ordinary edit and
+submits no hidden secure text. Secure input stays out of checkpoints and
+completions, and accepted actions clear the submitted input. Tests exercise
+slider min/max/step snapping and clamping, disabled and busy gating, live action
+submission, determinate (0%, partial, 100%, clamped) and indeterminate progress
+states, in-place refresh updates, and animation cleanup on unmount. Synthetic
+`gofastr-native inspect` checks confirm the `appkit` profile matches renderer
+declarations and opens all four Gallery demos.
+NOT RUN for AppKit form and status controls: interactive macOS AppKit Gallery
+runs, VoiceOver checks, and Intel Mac runtime checks.
+
+AppKit also advertises `grid/v1` and `rich-text/v1`. Opt-in collection grids
+(`List.Grid`, `GofastrMacGrid.swift`) lay out up to 128 equal-width tiles in
+row-major order inside a scrollable container, clamping columns (1–6) to pane
+width on resize, with title/subtitle/badge content, header/footer and empty
+states, single and multi selection synced into screen action values, removed
+and disabled ID pruning on refresh, arrow-key and Home/End focus movement
+skipping disabled tiles, click/Return activation, accessible tile labels and
+descriptions, stable-ID selection and focus across same-query refreshes,
+reflows and Back navigation, and busy/modal interaction gating.
+Read-only rich text (`Screen.RichText`, `GofastrMacRichText.swift`) decodes
+literal UTF-8 spans safely (skipping malformed entries), applies bold system
+font runs across coalesced UTF-16 ranges without interpreting HTML or Markdown,
+mounts a read-only selectable `NSTextView` with automatic link and data detection
+disabled, skips redundant re-binds on unchanged spans, and restores clamped
+selection across in-place refreshes.
+Checked on Apple silicon macOS in `TestRendererCompilesAndDecides`,
+`TestAppKitGalleryGridAndRichTextNegotiation`, and
+`TestAppKitGridCollectionRuntime`. The fixtures cover Go-marshaled Gallery
+grid and rich-text screens, empty grid rows encoded as an empty array and
+as null, canonical search and filter changes with overlapping IDs, paging,
+push and Back, and runtime rejection of grid swipe actions. The action
+payload checks cover a grid query change followed by Back in the detail
+stack and ordinary detail and sheet lists with two Go-preselected IDs.
+NOT RUN for AppKit collection grids and rich text: interactive macOS AppKit
+Gallery runs, VoiceOver checks, and Intel Mac runtime checks.
+
+The menu-bar status item executable fixture ran on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK using an injected `MacStatusBarHost` so automated
+runs do not touch the live macOS menu bar. It checked title, tooltip and
+accessibility-label setup, blank/control-character rejection, clean removal on
+stop, window close and `deinit`, menu synchronization across navigation and
+screen replacement, `NotificationAreaMenu` and `Screen.Actions` projection
+(primary ordering, `disabled`, invalid labels and the 32-entry cap), window
+restore and active-sheet focus, busy, sheet and modal-alert gating, and
+stale-click rejection across route changes and transient busy states while
+a menu is open. It checked that status actions and **Close** collect live
+text edits and preserve empty enabled and disabled toggles. **Close** skips
+draft prompts on a clean form and follows the main-window and sheet prompts
+for unsaved drafts. It also checked that a worker can stop the backend while
+the main thread waits, with menu clicks refused before AppKit cleanup runs.
+NOT RUN for the menu-bar item: interactive macOS menu-bar UI runs against the
+live system status bar, VoiceOver checks, and Intel Mac runtime checks.
+
+The secondary-window fixtures compiled the real AppKit renderer sources and ran
+both on Apple silicon with macOS 27.2.1 (macOS 27.2 SDK) and in the `macOS
+desktop` CI job on `macos-26-arm64`. They exercise literal route validation,
+legacy `hello` capability downgrade, independent secondary `NSWindow` sessions
+against both controlled fixtures and a live `nativeui.NewRuntime` running
+Gallery with `behavior.NewFileDraftStore`, same-route reuse, unique per-window
+`NSToolbar` isolation across simultaneous secondary windows and toolbar
+refreshes, independent busy state, sheet and file-panel ownership, attached
+sheet-parent window ownership resolution, per-window unsaved-edit leave prompts
+and draft recovery, bounded window-cap enforcement and slot release on
+`windowWillClose`, primary-window close sequencing and `shouldTerminate()`
+behavior across dirty (Keep Editing and Discard via `MacWindowHooks.replyTerminate`)
+and busy secondary windows, `disconnect` cleanup across all connections, and
+weak-reference deallocation without retain cycles. The Apple silicon fixtures
+also check that cancellation after an earlier Discard keeps both editors dirty,
+preserves the stored draft, and leaves all runtime connections and sessions
+open. The live runtime fixture then fails the second of two draft clears
+after unlink and checks that quit is cancelled, both editors stay dirty,
+and both drafts are recoverable from the file store. A successful retry
+clears both drafts. The fixtures also check that primary-window close handles
+new edits and work started while the primary leave prompt is open. On Apple
+silicon, the legacy AppKit fixture checks Discard Changes for a dirty primary
+window on close and quit with both accepted and downgraded secondary-window
+hellos.
+NOT RUN for secondary windows: interactive multi-window macOS UI runs,
+interactive Cmd-Q termination runs, VoiceOver and keyboard-only checks, and
+Intel Mac runtime checks.
 
 NOT RUN: VoiceOver itself, light mode, keyboard-only use (Tab, arrows,
 Return), typing through the keyboard and input methods (the check set
@@ -2460,8 +3461,26 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   service protocol as Win32. GPU screen tests with simulated handlers
   checked read, clear, handoff, rejection of an invalid URL and retention
   of the open draft. Live clipboard access, browser handoff, hardware
-  acceptance and screen-reader checks for these actions: NOT RUN. The
-  macOS and Linux GPU hosts leave these typed operations unavailable.
+  acceptance and screen-reader checks for these actions: NOT RUN. On Linux,
+  the GPU window advertises bounded UTF-8 `clipboard/v1` (`read`, `write`)
+  and `open-url/v1` (`open`) when host display tools resolve (see
+  [Linux GPU window](#linux-gpu-window)), while PNG clipboard images and
+  sharing remain unavailable.
+- On macOS, the GPU window advertises `clipboard/v1` (`read` and `write`, with
+  empty writes clearing the clipboard) and `open-url/v1` (`open`) for direct
+  screen actions. Requests check active, key and visible window ownership.
+  Clipboard workers use the original UTF-8 plain-text pasteboard type with a
+  64 KiB read ceiling. URL workers invoke `/usr/bin/open -- <url>` with a
+  timeout. A window close request cancels pending work and runs the draft
+  check after settlement. Go tests checked operation negotiation, explicit
+  action admission, foreground checks, URL validation and argument separation,
+  text size and validity, redaction, cancellation and draft retention. Tests
+  on macOS used a private pasteboard to reject RTF-only and EPS-only data and
+  verify that text with RTF or EPS headers is published as plain text. An
+  empty write clears the pasteboard through AppKit. The test checks that
+  the clear removes every item and subsequent reads return no text.
+  Interactive macOS GPU window launch, general pasteboard access, browser
+  handoff, and VoiceOver checks for these services: **NOT RUN**.
 - On Windows, the GPU window also advertises `network/v1` (`status`) through
   the same Network List Manager adapter as Win32; portable GPU screen tests
   checked discovery, connected, disconnected, failure, draft preservation, and
@@ -2547,7 +3566,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   and re-imported 2 MiB on Windows with a matching SHA-256. The native Android
   Gallery APK built for ARM64 and x86-64. Android runtime acceptance was NOT RUN.
   Interactive Windows GPU folder picker dialogs and screen-reader checks were
-  NOT RUN. The macOS and Linux GPU hosts report file requests as unavailable.
+  NOT RUN.
+  The macOS GPU host reports file requests as unavailable. The Linux GPU host
+  uses XDG Desktop Portal (`org.freedesktop.portal.FileChooser`) when available
+  on the session bus (see [Linux GPU window](#linux-gpu-window)).
 - The Windows GPU host advertises `files/v1` operation `drop`.
   `Screen.FileDropAction` names a declared non-commit action that returns
   `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
@@ -2987,7 +4009,79 @@ far longer than a frame; a scripted one may not be.
 NOT RUN: a Linux desktop, Wayland (XWayland included), a GPU driver
 (only Mesa's software OpenGL), linux/amd64 (it builds and vets, but
 only arm64 ran), a real input method (IBus or Fcitx over XIM), Orca,
-`wl-copy` and `xsel`, and a display scale other than 1.
+`wl-copy` and `xsel`, a display scale other than 1, and live XDG Desktop
+Portal interactive file chooser runs under Wayland or X11.
+
+### File chooser over XDG Desktop Portal
+
+The Linux GPU host implements `files/v1` (bounded Open and Save, single-file
+`stream`, and `multi-import`) over `org.freedesktop.portal.FileChooser` in pure
+Go using `github.com/godbus/dbus/v5` with `CGO_ENABLED=0`. Startup discovery
+has a two-second budget and uses an existing local Unix session bus. A running
+or activatable portal frontend must return a `FileChooser` version of at
+least 1 before the renderer advertises `files/v1`. The version lookup does not
+open a dialog. The `linux-gpu-portal` inspect profile models a positive probe.
+Each dialog runs off the UI thread, subscribes to
+`org.freedesktop.portal.Request.Response` before calling `OpenFile` or
+`SaveFile`, sanitizes `SaveFile` `current_name`, maps extension and MIME
+filters to `a(sa(us))`, and decodes local `file://` URIs without exposing host
+paths to Go app code. The decoder rejects UNC-style paths. The host enforces
+at most one unsettled multi-import ticket per window and calls
+`org.freedesktop.portal.Request.Close` when the window tears down or a transfer
+ticket is cancelled. Window teardown also cancels any in-progress D-Bus
+handshake. A legacy runtime that rejects the
+operation map still receives the bounded file capability. Linux imports
+open the selected path in nonblocking mode and check that the opened file
+is regular before reading. A FIFO without a writer cannot stall teardown.
+
+Portable unit tests (`files_portal_test.go`) check prompt-free availability
+discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
+response handling, mismatched portal request paths, strict `file://` URI
+decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
+bounded, streamed, and multi-file transfers through `screens` and `hostfiles`.
+Linux socket tests stall D-Bus authentication and `Hello` to check startup
+and window shutdown. They also verify `Request.Close` on an established
+connection after cancellation. A Linux window shutdown test selects a FIFO
+with no writer and checks that the bounded import fails and teardown returns.
+Linux `amd64` and `arm64` passed `CGO_ENABLED=0` `go vet` and `go test -c`.
+Linux `amd64` ran the portal and file transfer tests. Live XDG Desktop Portal
+dialogs on Wayland and X11, Orca screen-reader checks, and Linux `arm64`
+runtime checks were **NOT RUN**.
+
+The Linux GPU host also implements typed `clipboard/v1` (`read`, `write`)
+and `open-url/v1` (`open`) services through `nativeframe.Controller`.
+Discovery checks `WAYLAND_DISPLAY` (`wl-paste`, `wl-copy`), `DISPLAY`
+(`xclip`, `xsel`), and `gio` without prompting, advertising only
+operations whose backing tools resolve. Helpers run asynchronously with
+a minimal allowlisted environment (`PATH`, `HOME`, `DISPLAY`, `XAUTHORITY`,
+`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`,
+and `XDG_CURRENT_DESKTOP`),
+foreground window checks at start (plus delivery-time foreground and
+cancellation checks on clipboard reads), 64 KiB UTF-8 NUL-free bounds,
+validated HTTP(S) URLs passed as one argument to `gio open`, bounded timeouts,
+cancellation plus worker join on window close (`runWindow`), and cancellation
+on standalone `Controller.Shutdown`.
+URL handoff completes when `gio open` reports success. The five-second
+deadline covers dispatch.
+The shared `nativeui` runtime refuses `clipboard/v1` `read` and
+`open-url/v1` `open` from continuations and file-drop replies.
+
+Portable Go tests cover Wayland, X11, partial-tool, and headless
+discovery and advertisement; start-of-request and delivery-time
+foreground and cancellation gating; 64 KiB + 1 truncation, NUL, invalid
+UTF-8, non-HTTP(S) URL rejection, exact URL argument passing, environment
+sanitization, zero secret or URL leakage in errors, `runWindow` close
+cancellation and worker join, `Controller.Shutdown` cancellation, and
+`nativeui` explicit-action admission. The Linux integration test with
+installed GIO verifies that the configured handler receives the exact URL,
+the service reports completion once, and the handler stays open past the
+five-second dispatch deadline.
+`GOOS=linux CGO_ENABLED=0` vet and
+test-binary compilation passed. Interactive Linux GPU window runs, live
+Wayland/X11 clipboard round-trips (`wl-copy`/`wl-paste`/`xclip`/`xsel`),
+live browser handoff, and Orca screen-reader checks are
+**NOT RUN**.
 
 Known gaps on Linux: no dark title bar; copy and paste need one of the
 command-line clipboard tools; no packaging beyond the binary.

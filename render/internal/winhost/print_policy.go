@@ -12,8 +12,11 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
+// PrintPageLimit is the maximum PDF page count accepted by desktop print hosts.
+const PrintPageLimit = 64
+
 const (
-	printPageLimit         = 64
+	printPageLimit         = PrintPageLimit
 	printPDFTimeout        = 10 * time.Second
 	printPageNumbers       = 0x00000002          // PD_PAGENUMS
 	printDialogCancel      = 0                   // PD_RESULT_CANCEL

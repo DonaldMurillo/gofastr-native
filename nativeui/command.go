@@ -51,6 +51,10 @@ type Command struct {
 	// FileDrop marks an action started by an incoming drop. The selected
 	// path stays with the renderer and the file uses the stream continuation.
 	FileDrop bool `json:"fileDrop,omitempty"`
+
+	// ServiceClosing allows GTK to settle an observed desktop service result
+	// with the admitted values when invalid editor values would block close.
+	ServiceClosing bool `json:"serviceClosing,omitempty"`
 }
 
 // EditorState is the renderer-facing result of shared Go editor policy.
@@ -114,6 +118,10 @@ type Reply struct {
 	MediaControlsUpdate  *mediaControlsUpdate `json:"mediaControlsUpdate,omitempty"`
 	MediaControlsWatch   *MediaControlsWatch  `json:"mediaControlsWatch,omitempty"`
 	MotionWatch          *MotionWatch         `json:"motionWatch,omitempty"`
+
+	// RecoverableCloseDiscard confirms that leave(discard-on-close) retains
+	// the restored editor baseline for a recovery checkpoint.
+	RecoverableCloseDiscard bool `json:"recoverableCloseDiscard,omitempty"`
 }
 
 // NetworkWatch tells the renderer whether Go wants a foreground observation.

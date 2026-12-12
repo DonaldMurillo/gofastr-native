@@ -1,0 +1,14 @@
+{
+  "name": "gofastr.nearby/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.nearby/v1"],
+  "android": {
+    "factory": "GofastrNearby",
+    "sources": ["GofastrNearby.java", "NearbyPolicy.java"],
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.ACCESS_NETWORK_STATE"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+{"name":"gofastr.camera/v1","api":2,"kind":"component","capabilities":["gofastr.camera/v1"],"android":{"factory":"GofastrCamera","sources":["GofastrCamera.java","CameraControlState.java"],"permissions":["android.permission.CAMERA"]}}

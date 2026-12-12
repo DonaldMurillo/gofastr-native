@@ -13,6 +13,7 @@ package linux
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
@@ -30,19 +31,42 @@ const RendererName = "gtk"
 
 // renderer lists the capabilities this renderer provides. The runtime
 // refuses to open a screen that requires anything else. Forms are
-// editable, and the controller keeps their drafts and asks before leaving
-// unsaved changes, so the window offers the editor and drafts. Sheets
-// are modal windows and presentations modal dialogs. The controller
-// watches a live list's data and reads it again when it changes.
+// editable, including number, secure-text and slider fields, and the
+// controller keeps their drafts and asks before leaving unsaved changes,
+// so the window offers the editor and drafts. Sheets are modal windows
+// and presentations modal dialogs. Screens can show progress bars, and
+// the controller watches a live list's data and reads it again when it
+// changes.
 var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabilities: map[nativeui.Capability]nativeui.Support{
-	nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
-	nativeui.CapabilityEditor:       nativeui.SupportAvailable,
-	nativeui.CapabilityDrafts:       nativeui.SupportAvailable,
-	nativeui.CapabilityAnnouncement: nativeui.SupportAvailable,
-	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
-	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
-	nativeui.CapabilityLive:         nativeui.SupportAvailable,
+	nativeui.CapabilityNavigation:      nativeui.SupportAvailable,
+	nativeui.CapabilityEditor:          nativeui.SupportAvailable,
+	nativeui.CapabilityDrafts:          nativeui.SupportAvailable,
+	nativeui.CapabilityAnnouncement:    nativeui.SupportAvailable,
+	nativeui.CapabilityPresentation:    nativeui.SupportAvailable,
+	nativeui.CapabilitySheets:          nativeui.SupportAvailable,
+	nativeui.CapabilityFiles:           nativeui.SupportAvailable,
+	nativeui.CapabilityLive:            nativeui.SupportAvailable,
+	nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
+	nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,
+	nativeui.CapabilitySlider:          nativeui.SupportAvailable,
+	nativeui.CapabilityProgress:        nativeui.SupportAvailable,
+	nativeui.CapabilityGrid:            nativeui.SupportAvailable,
+	nativeui.CapabilityRichText:        nativeui.SupportAvailable,
+	nativeui.CapabilityTable:           nativeui.SupportAvailable,
+	nativeui.CapabilitySectionedList:   nativeui.SupportAvailable,
+	nativeui.CapabilityListReorder:     nativeui.SupportAvailable,
 }}
+
+// rendererFor returns the renderer declaration with files/v1 included only
+// when a native file chooser binding is available.
+func rendererFor(filesAvailable bool) nativeframe.Renderer {
+	r := renderer
+	r.Capabilities = maps.Clone(renderer.Capabilities)
+	if !filesAvailable {
+		delete(r.Capabilities, nativeui.CapabilityFiles)
+	}
+	return r
+}
 
 // Icons map nativeui icons to symbolic icon names from the freedesktop
 // naming specification, as the Adwaita icon theme draws them.
@@ -62,8 +86,10 @@ var Icons = map[nativeui.Icon]string{
 
 // Icon names the window uses for its own buttons.
 const (
-	IconBack = "go-previous-symbolic"
-	IconMore = "view-more-symbolic"
+	IconBack     = "go-previous-symbolic"
+	IconMore     = "view-more-symbolic"
+	IconMoveUp   = "go-up-symbolic"
+	IconMoveDown = "go-down-symbolic"
 )
 
 // DataDir is the app's private data directory, $XDG_DATA_HOME/<id>, or

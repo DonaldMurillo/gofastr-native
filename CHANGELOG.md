@@ -82,6 +82,243 @@ This repository holds two Go modules, tagged separately:
   selection (`phone`, `email`, `postal`, `organization`) and bounded in-app
   multi-contact selection (up to 50 contacts) on pre-Android 17 devices while
   keeping the default permission-free single-contact picker path intact.
+- The macOS GPU renderer (`render/desktop`) advertises `clipboard/v1` (`read`
+  and `write`, including clearing with empty text) and `open-url/v1` (`open`)
+  for explicit screen actions. Foreground operations use the system
+  pasteboard's UTF-8 plain-text type or run `/usr/bin/open -- <url>` off the
+  UI thread. A window close request cancels pending work before checking
+  for unsaved drafts.
+- Native macOS AppKit renders shared sortable tables (`Screen.Table`) and
+  advertises `table/v1`. Sortable column headers cycle ascending and descending
+  order locally for case-sensitive text and signed 64-bit integer columns,
+  preserve sort order, single-row selection, scroll position and focus across
+  same-route refreshes, and open declared row destinations on Return or
+  double-click.
+- macOS AppKit (`render/macos`) advertises and renders `number-field/v1`,
+  `secure-text-field/v1`, `slider/v1`, and `progress/v1` for shared form and
+  status screens. Secure text stays masked, preserves the exact UTF-8 bytes
+  for explicit actions, and stays out of drafts and checkpoints. The renderer
+  clears submitted text when an action accepts it and clears any remaining
+  secure input when the form is removed.
+  See [AppKit controls](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit (`render/macos`) advertises `grid/v1` and `rich-text/v1`. Opt-in
+  collection grids (`List.Grid`) render up to 128 equal-width tiles in
+  row-major order with responsive column clamping, single/multi selection
+  synced to screen actions, keyboard navigation, and stable-ID selection and
+  focus across same-query refreshes, reflows, and Back navigation. Read-only
+  rich text (`Screen.RichText`) renders literal UTF-8 spans with bold system
+  font runs in a selectable `NSTextView` with automatic link detection disabled
+  and clamped selection preserved across in-place refreshes. See
+  [desktop renderers](docs/design/desktop-renderers.md#macos-appkit) and
+  [component contracts](docs/design/component-contracts.md#read-only-rich-text).
+- macOS AppKit (`render/macos`) advertises `sectioned-list/v1` and
+  `list-reorder/v1`. Sectioned lists group rows under non-selectable
+  `NSTableView` group headers in declared order, omit empty section headers,
+  show the list's empty message when all sections are empty, and preserve
+  selection and keyboard focus by stable row ID across section reorders and
+  cross-section moves, even with a different row's detail open. Reorderable
+  lists provide accessible **Move Up** and **Move Down** controls,
+  context-menu items, and Option+Up / Option+Down shortcuts that submit `row`
+  with `moveBefore` or `moveAfter` and return focus to the moved row.
+  A context-menu move expires if the list instance or the
+  displayed move changes. See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- The macOS AppKit renderer (`render/macos`) now installs a native menu-bar
+  item (`NSStatusItem`) named for the app, offering **Show**, the active front
+  pane's eligible Go screen actions (honoring `Screen.NotificationAreaMenu` when
+  declared or projecting `Screen.Actions` with primary actions first, respecting
+  `disabled` and capped at 32 entries), and **Close**. Screen actions are
+  disabled and refused while busy or while a sheet or modal alert owns the
+  window, re-validate route, pane identity and eligibility before dispatch, and
+  reconcile live text edits while preserving untouched and disabled field
+  values. **Close** uses the same reconciliation and follows the normal
+  unsaved-draft prompts. Stop disables menu dispatch immediately and removes
+  the status item on the main thread, including when called from a worker.
+  Window close and teardown also remove the item.
+  See [macOS AppKit](docs/design/desktop-renderers.md#macos-appkit).
+- The macOS AppKit renderer (`render/macos`) advertises `drop` alongside
+  `stream` under `files/v1` when the file stream bridge is configured.
+  Screens that declare `Screen.FileDropAction` accept a single local file
+  on the front pane or app sheet after both operations are negotiated.
+  Hover checks the drag payload and pane eligibility, and the cancellable
+  copy validates and streams the file off the UI thread. Application-modal
+  windows block admission, and stopping the renderer releases outstanding
+  transfer tickets. See [typed file services](docs/files-services.md#stream-a-file)
+  and [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit (`render/macos`) now advertises `secondary-windows/v1` (downgrading
+  cleanly against older Go runtimes that reject it) and supports opening
+  declared literal `Action.WindowRoute` targets in independent secondary
+  `NSWindow` sessions (up to 8 open secondary windows, focusing and reusing an
+  existing window for the same route). Each secondary window owns its own
+  `nativeui` connection, navigation stack, draft editing state, sheets, file
+  panels, busy state, and unsaved-edit leave prompts. Closing the primary
+  window or quitting checks all windows before closing any. A cancellation
+  leaves every window and connection open. See
+  [secondary windows on AppKit](docs/design/desktop-renderers.md#secondary-windows-on-appkit).
+- `extension/camera` adds the compiled `gofastr.camera/v1` reusable camera
+  controls component with bounded `zoom`, `torch`, `focus`, and `exposure`
+  controls and a native Android Camera2 adapter (`GofastrCamera.java` and
+  `CameraControlState.java`, API 24+ with `CONTROL_ZOOM_RATIO` on API 30+ and
+  `SCALER_CROP_REGION` fallback on API 24–29). See
+  [camera controls](docs/camera-controls.md).
+- Added the compiled `extension/health` service extension (`gofastr.health/v1`,
+  adapter API 2) with per-type authorization (`status`, `authorize`), bounded
+  time-window queries (`read`, up to 31 days and 64 records), and validated
+  record writes (`write`) for `steps`, `heart-rate`, `weight`, and `sleep`,
+  backed by a zero-dependency Android 14+ Health Connect adapter
+  (`GofastrHealth.java` and `HealthConnectPolicy.java`). Android extension
+  manifests now also validate `android.permission.health.*` permissions. See
+  [health data service extension](docs/health.md).
+- Opt-in compiled service extension `extension/usb` (`gofastr.usb/v1`, adapter
+  API 2) for bounded foreground USB and serial accessory discovery and bulk
+  IN/OUT I/O on native Android via `UsbManager` (`GofastrUSB.java` and
+  `USBPolicy.java`). Discovery matches 1 to 8 unique filters without requesting
+  permission, assigns opaque process-scoped `usb-` device and `usbs-` session
+  IDs without exposing raw USB serial numbers or device paths, caps open
+  sessions at 4 and transfers at 4096 bytes / 5000 ms. Opening requires a
+  current foreground action and uses a protected, request-specific permission
+  callback. Pause closes established sessions and defers newly granted opens
+  until the requesting Activity resumes. See
+  [USB and serial accessories](docs/usb-accessories.md).
+- Added the compiled `extension/nearby` (`gofastr.nearby/v1`) bounded
+  local-network peer discovery and advertisement service extension with a
+  native Android `NsdManager` (DNS-SD / mDNS) adapter (`GofastrNearby.java` and
+  `NearbyPolicy.java`). Supports foreground-only `discover` (1 to 15 s, up to
+  32 opaque `peer-...` IDs, bounded TXT attributes), `advertise` (opaque
+  `adv-...` registration ID with OS-deduplicated name), and `stop-advertise`,
+  with automatic teardown on pause, stop, owner loss, or disposal. See
+  [nearby peer discovery](docs/nearby-peers.md).
+- Added the `extension/watch` (`gofastr.watch/v1`) compiled service extension
+  with a zero-dependency native Android adapter (`GofastrWatch.java` and
+  `WatchCompanionPolicy.java`). Apps opt in through
+  `nativeui.NewWithExtensions` for no-prompt companion `status`, monotonic
+  app-owned `update-state` persistence, bounded foreground `send-message`, and
+  an at-least-once 32-entry FIFO inbound inbox (`next-message` and
+  `acknowledge`), with an injectable transport seam for Wear OS Data Layer
+  bridges. See [watch companion](docs/watch-companion.md).
+- Added the `extension/car` (`gofastr.car/v1`, adapter API 2) compiled service
+  extension for CarPlay and Android Auto distraction-optimized templates
+  (`list`, `grid`, `message`, `pane`), 5-deep stack management (`status`,
+  `set-root`, `push`, `pop`, `pop-to-root`, `update`), action-ID allowlist
+  enforcement, and a 32-entry FIFO session/action inbox (`next-event`,
+  `acknowledge`). Includes a zero-dependency native Android adapter
+  (`GofastrCar.java`, `CarTemplatePolicy.java`) compiling against standard
+  Android SDK API 24+ with an injectable `CarHostBridge` seam for Car App
+  Library integration. Android Auto DHU, CarPlay Simulator, physical head-unit
+  hardware, and voice/rotary accessibility checks are NOT RUN. See
+  [car templates](docs/car-templates.md).
+- Added the `extension/wallet` (`gofastr.wallet/v1`) compiled service extension
+  for bounded wallet payment flows (`can-pay` no-UI readiness and `pay`
+  explicit foreground payment sheet) with registration-time merchant, gateway,
+  and `test`/`production` environment configuration (`wallet.Config` /
+  `WalletPolicy.ProviderConfig`), explicit foreground user-action admission in
+  Go (`extension.Definition.RequiresExplicitAction`) and Android
+  (`Extensions.ServiceFactory`), ISO 4217 currency/minor-unit exponent
+  validation, exact Google Pay price formatting, ISO 3166-1 alpha-2 country
+  validation, line-item total checks, fixed non-sensitive errors, and
+  redaction helpers. Android apps supply a Google Pay provider through
+  `GofastrWallet.installProvider(config, provider)`. An in-flight payment can
+  complete after host pause or stop. A finishing or destroyed host, loss of
+  the initiating screen, or disposal cancels the payment. iOS and WebView
+  settle wallet requests as `unsupported`. Completing a wallet sheet returns
+  a token for backend authorization and capture. See
+  [wallet payments](docs/wallet-payments.md).
+- Opt-in compiled service extension `extension/transfers` (`gofastr.transfers/v1`,
+  adapter API 2) adds bounded, resumable in-process file downloads and uploads
+  (`enqueue`, `status`, `pause`, `resume`, `cancel`, and `cleanup`) with a
+  process-wide native Android adapter running on bounded worker threads while
+  the app process is alive (not a foreground service or system background job).
+  Downloads send `If-Range` only to the URL that supplied the strong validator.
+  A partial response must fill its declared range and reach a known total before
+  atomic promotion. Downloads verify optional SHA-256 checksums and strip all
+  caller-supplied headers on cross-origin redirects. Upload retries start at
+  byte 0 because plain `PUT` has no server offset-query protocol. Enforces
+  at most 8 tracked transfers, 64 MiB per transfer, `https://`-only
+  credential-free URLs, a 13-header forbidden-header denylist, and start-time
+  metered-network checks via `ConnectivityManager`. See
+  [resumable transfers](docs/resumable-transfers.md).
+- Added the `extension/geocoding` compiled service extension
+  (`gofastr.geocoding/v1`) for bounded forward and reverse geocoding with a
+  zero-dependency native Android `android.location.Geocoder` adapter
+  (`GofastrGeocoding.java` and `GeocodingPolicy.java`, API 33+ async
+  `GeocodeListener` with API 24–32 background-executor fallback). Discovery
+  checks `Geocoder.isPresent()` without network lookups and declares only
+  `android.permission.INTERNET` (no location permissions; forward queries and
+  reverse coordinates are sent to the platform geocoder backend). On API 24–32,
+  lookups that settle while queued are skipped. See
+  [geocoding](docs/geocoding.md).
+- Added the `extension/offlinemaps` (`gofastr.offlinemaps/v1`) compiled service
+  extension with a zero-dependency native Android API 24+ adapter for bounded
+  offline raster map tile-pack storage (`download`, `list`, `status`, `delete`,
+  and `clear`; storage only for now — no renderer reads packs yet). Enforces
+  opaque pack IDs, strict HTTPS `{z}/{x}/{y}` templates without URL userinfo,
+  required attribution, Slippy Map tile-count limits (up to 512 tiles and 32 MiB
+  per pack, 256 KiB per tile, 8 packs), PNG/JPEG/WebP magic-byte validation,
+  metered-network gating, a resumed-activity download gate, process-wide policy
+  locking per storage root, path-free I/O error messages, and atomic `.tmp`
+  staging cleanup. See [offline maps](docs/offline-maps.md).
+- Native Android apps can compile in `extension/medialibrary`
+  (`gofastr.medialibrary/v1`, adapter API 2) for bounded read-only
+  `MediaStore` album and paginated item inspection, bounded thumbnail export
+  (up to 36 KiB / 512 px), scoped system-picker staging (`pick-media` /
+  `release`), and runtime permission status (`access-status`, including
+  Android 14+ partial access) using process-scoped opaque IDs without exposing
+  OS paths or `content://` URIs. iOS and WebView settle as `unsupported`. See
+  [media library](docs/media-library.md).
+- The Linux GTK 4 renderer (`render/linux`) advertises `clipboard/v1`
+  (`write`, plus `read` on Wayland) over `GdkClipboard` and `open-url/v1`
+  (`open`) over GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback,
+  on both the main window and modal sheets. See
+  [desktop renderers](docs/design/desktop-renderers.md#linux-gtk-4).
+- The Linux renderer (`render/linux`) supports bounded and streamed file Open
+  and Save (`files/v1`, operation `stream`) on GTK 4.12 or later via `purego`
+  without cgo. It uses the portal-capable `GtkFileDialog` and falls back to
+  `GtkFileChooserNative` when the `GtkFileDialog` symbols are missing. The
+  active window or modal sheet owns the dialogs. The renderer refuses symlinks
+  and non-regular files, writes exports atomically, cancels when the owner
+  closes, and supports legacy `hello` negotiation. See
+  [typed file services](docs/files-services.md#stream-a-file).
+- Linux GTK 4 (`render/linux`) now supports `number-field/v1`, `secure-text-field/v1`,
+  `slider/v1`, and `progress/v1` through purego GTK 4 bindings with zero cgo,
+  including input-purpose hints, masked password entries with accessible
+  Show/Hide re-masking and buffer clearing, step-snapped sliders with value
+  readouts and busy/modal gating, determinate/indeterminate progress bars,
+  legacy `hello` capability downgrade in `render/nativeframe`, and aligned
+  `gtk` inspect profiles.
+- Linux GTK 4 (`render/linux`) supports `Screen.AppMenu` via `GtkPopoverMenuBar`
+  over GIO `GMenu`/`GSimpleAction` and focus-scoped `Action.Shortcut` dispatch
+  via `GtkEventControllerKey` (purego, zero cgo), preserving standard
+  text-editing shortcuts in editable fields and honoring busy and modal
+  sheet/presentation/dialog gating.
+- Linux GPU (`render/desktop`) now advertises bounded UTF-8 `clipboard/v1`
+  (`read`, `write`) and `open-url/v1` (`open`) when host display tools
+  (`wl-paste`/`wl-copy`, `xclip`/`xsel`, `gio`) resolve without prompting,
+  enforcing explicit-action admission for clipboard reads and URL opens,
+  foreground and cancellation gating, sanitized helper environments, a single
+  URL argument, worker cancellation and join on window close, and cancellation
+  on standalone `Controller.Shutdown`.
+- Linux GTK 4 (`render/linux`, purego without cgo) now advertises and renders
+  sortable tables (`table/v1`), responsive collection grids (`grid/v1`), and
+  read-only rich text (`rich-text/v1` with escaped Pango markup and no
+  auto-linking) in main panes and modal sheets, with legacy `hello` capability
+  downgrade in `render/nativeframe` and aligned `gtk` inspect profiles.
+- Native Linux GTK 4 (`render/linux`, purego without cgo) now advertises
+  `sectioned-list/v1` and `list-reorder/v1` with automatic legacy `hello`
+  downgrade in `render/nativeframe`. Sectioned lists render non-activatable,
+  non-selectable, non-focusable section headings with per-row action menus
+  while preserving flat-row index mapping across activation, multi-select,
+  search, filters, and Load More. Reorderable lists provide accessible per-row
+  Move up and Move down controls with boundary, disabled-row, busy, and modal
+  gating and focus restoration after refresh.
+- Linux GPU (`render/desktop`) now implements `files/v1` bounded Open and Save,
+  single-file `stream`, and `multi-import` through XDG Desktop Portal
+  (`org.freedesktop.portal.FileChooser`) in pure Go. Startup advertises
+  `files/v1` after a bounded, prompt-free FileChooser version check.
+  The `linux-gpu-portal` inspect profile models a desktop with a FileChooser
+  backend. Active portal requests run off the UI thread,
+  subscribe to `org.freedesktop.portal.Request.Response` before opening,
+  strictly decode local `file://` URIs without exposing host paths to Go app
+  code, and close via `org.freedesktop.portal.Request.Close` on window teardown
+  or transfer cancellation.
 - `render/tui` renders Go-authored `nativeui` screens in the terminal through
   the versioned `nativeui` command contract (`renderer: "tui"`) using the `tui`
   module's retained view tree and widgets, supporting tabs, stack and
@@ -378,12 +615,37 @@ This repository holds two Go modules, tagged separately:
 - AppKit also supports single-file Open and Save As streams. The owning
   window or sheet shows a cancellable copy. Imports return a private Go
   handle, and Save As replaces the destination after the full copy succeeds.
+- AppKit supports `files/v1` multi-file import with the `multi-import`
+  operation when the host supplies the batch finalizer. Use `files.MultiPick`
+  for up to 32 files with per-file and total byte limits. The owning window or
+  sheet hosts the multi-selection Open panel and cancellable copy sheet,
+  rejects over-limit or invalid selections whole, and delivers ordered opaque
+  snapshots in `FileResult.Handles` after every file copies cleanly while
+  keeping unsaved drafts and focus in place.
+  Owner loss before settlement revokes both single-file and multi-file stream
+  imports.
 - AppKit draws attachment cards, JPEG images and file previews in owned
   sheets. It advertises `gofastr.media/v1` for registered card actions.
   See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit advertises `pdf-preview/v1` and renders bounded in-memory PDF
+  attachments (`FilePreview.PDF`, up to 1 MiB) after an explicit
+  **Preview PDF** action, allowing at most one active PDF preview per
+  renderer/window and using `PDFKit` off the main thread. Each page
+  rasterizes into a static bitmap capped at 2,048 pixels per edge with
+  **Previous page** / **Next page** controls, a `Page N of M` status label,
+  viewer-scoped keyboard navigation, and cancellation on viewer switch or
+  sheet/window dismissal. Encrypted, password-locked, empty, zero-page,
+  corrupt, or out-of-bounds PDFs show an unavailable notice.
+  See [PDF previews on macOS](docs/files-services.md#pdf-previews-on-macos).
 - AppKit screens can read, write, and clear clipboard text and hand off
   HTTP(S) links through explicit actions. See
   [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
+- AppKit screens can explicitly read and copy bounded PNG clipboard images
+  (up to 1 MiB and 2048 pixels per side) through `clipboard/v1` operations
+  `read-image` and `write-image`. Reads are PNG-only (`public.png`) and return
+  `unsupported` for TIFF or other non-PNG formats. See
+  [clipboard images](docs/design/device-services.md#reading-and-copying-clipboard-images)
+  and [AppKit clipboard and external links](docs/design/device-services.md#appkit-clipboard-and-external-links).
 - AppKit advertises `sharing/v1` `text` and `files`. An explicit action can
   open the system sharing chooser with plain text (up to 64 KiB), up to four
   bounded documents (1 MiB combined), or both, with an optional subject,
@@ -392,6 +654,23 @@ This repository holds two Go modules, tagged separately:
   failure, timeout or owner loss. Shares from continuations are refused. See
   [AppKit text sharing](docs/design/device-services.md#appkit-text-sharing) and
   [AppKit file sharing](docs/design/device-services.md#appkit-file-sharing).
+- AppKit synchronizes `Screen.AppMenu` groups into `NSApp.mainMenu` alongside
+  the standard App, Edit, Go and Window menus and binds
+  `nativeui.Action.Shortcut` to macOS Command / Command+Shift key equivalents
+  on the focused pane or active sheet, preserving standard text-editing
+  shortcuts. Main-menu key equivalents follow pane focus, and an explicit
+  menu selection acts on the top screen. Busy commands, modal prompts, IME
+  composition, navigation, and window close guard action dispatch. See
+  [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- AppKit advertises `print/v1` with the `pdf` operation. A non-committing
+  explicit action can print a bounded in-memory PDF (up to 1 MiB, 64 pages,
+  and 16,384 points per edge) through an AppKit modal print sheet owned by the
+  foreground window or app sheet. Encrypted, locked, zero-page, malformed, and
+  oversized PDFs are rejected before constructing print UI. The print bridge
+  reports confirmed cancellations and submission failures separately. Owner
+  loss dismisses the active print sheet and settles once as cancelled while
+  preserving the live draft and focus. See
+  [Print a PDF on macOS (AppKit)](docs/files-services.md#print-a-pdf-on-macos-appkit).
 - `render/windows` draws `nativeui` screens with Win32 controls:
   a navigation pane for tabs, icon buttons and a More options menu for
   actions, a virtual list beside the open row's screen in a wide window,
@@ -451,7 +730,8 @@ This repository holds two Go modules, tagged separately:
   The continuation receives ordered opaque snapshots in `FileResult.Handles`
   after every selected file copies successfully.
 - `nativeui.Action.Shortcut` binds Ctrl+letter or Ctrl+Shift+letter to
-  a named action in the focused pane or sheet on Windows Win32 and GPU.
+  a named action in the focused pane or sheet on Windows Win32 and GPU, and
+  maps to Command+letter or Command+Shift+letter on macOS AppKit.
   Notes uses Ctrl+S for Done. See [keyboard shortcuts for screen
   actions](docs/design/desktop-renderers.md#keyboard-shortcuts-for-screen-actions).
 - `render/linux` draws `nativeui` screens with GTK 4, reached through
