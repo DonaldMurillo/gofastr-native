@@ -762,7 +762,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	opened := 0
 	webviewScreens := map[string]inspectScreen{}
 	for _, result := range report.Results {
-		var number, secureText, slider, progress, reorder, table, richText, grid, sections inspectScreen
+		var number, secureText, slider, progress, reorder, table, richText, grid, sections, matrix inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				webviewScreens[screen.Pattern] = screen
@@ -773,6 +773,8 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 				}
 			}
 			switch screen.Pattern {
+			case "/device/capabilities":
+				matrix = screen
 			case "/gallery/number":
 				number = screen
 			case "/gallery/secure-text":
@@ -794,6 +796,9 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/lists/sections" {
 				sections = screen
 			}
+		}
+		if matrix.Status != "ok" || matrix.Outline == nil || matrix.Outline.Content != "list" || !matrix.Outline.Search {
+			t.Errorf("%s did not open the searchable capability matrix: %+v", result.Profile, matrix)
 		}
 		if inspectSupportsSharedControls(result.Profile) {
 			if number.Status != "ok" || number.Outline == nil || number.Outline.Fields["number"] != 2 {
