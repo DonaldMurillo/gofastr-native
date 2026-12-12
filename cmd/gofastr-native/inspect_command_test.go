@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var number, secureText, slider, progress, reorder, table, richText, grid inspectScreen
+		var number, secureText, slider, progress, reorder, table, richText, grid, sections inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -791,6 +791,9 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 			if screen.Pattern == "/lists/grid" {
 				grid = screen
 			}
+			if screen.Pattern == "/lists/sections" {
+				sections = screen
+			}
 		}
 		if result.Profile == "appkit" || result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if number.Status != "ok" || number.Outline == nil || number.Outline.Fields["number"] != 2 {
@@ -819,9 +822,19 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 				t.Errorf("%s did not refuse the Gallery progress screen: %+v", result.Profile, progress)
 			}
 		}
-		if result.Profile == "win32" || result.Profile == "windows-gpu" {
+		if result.Profile == "appkit" || result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if reorder.Status != "ok" || reorder.Outline == nil {
 				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
+			}
+			if sections.Status != "ok" || sections.Outline == nil {
+				t.Errorf("%s did not open the Gallery sectioned list: %+v", result.Profile, sections)
+			}
+		} else {
+			if reorder.Status != "refused" || reorder.Capability != "list-reorder/v1" {
+				t.Errorf("%s did not refuse the Gallery reorder list: %+v", result.Profile, reorder)
+			}
+			if sections.Status != "refused" || sections.Capability != "sectioned-list/v1" {
+				t.Errorf("%s did not refuse the Gallery sectioned list: %+v", result.Profile, sections)
 			}
 		}
 		if result.Profile == "appkit" || result.Profile == "win32" || result.Profile == "windows-gpu" {
@@ -900,6 +913,17 @@ func TestInspectRichTextProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		if available := profile.Caps["rich-text/v1"] == "available"; available != (profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu") {
 			t.Errorf("%s: unexpected rich text support", profile.Name)
+		}
+	}
+}
+
+func TestInspectAppKitListCapabilities(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		expected := profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		for _, capability := range []string{"sectioned-list/v1", "list-reorder/v1"} {
+			if available := profile.Caps[capability] == "available"; available != expected {
+				t.Errorf("%s: unexpected %s support (%q)", profile.Name, capability, profile.Caps[capability])
+			}
 		}
 	}
 }
