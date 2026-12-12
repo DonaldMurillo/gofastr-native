@@ -84,7 +84,7 @@ The root has four tabs.
 | `/gallery/slider` | Gain from -12 to 12 dB in 3 dB steps, a disabled zero reference, and draft recovery | editor, slider (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
 | `/gallery/document` | Document form style | editor |
 | `/gallery/draft` | Draft restore; Finish clears the draft | editor, drafts (fallback allowed) |
-| `/gallery/unknown` | Simulate a lost save confirmation. **Reset demo** releases the retry block. | editor, presentation |
+| `/gallery/unknown` | Simulate a lost save confirmation. **Reset demo** returns to Controls. | editor, presentation, navigation |
 | `/lists/browse` | 60 rows with search, a parity filter, refresh and paging by 20; row 7 is disabled | none |
 | `/lists/grid` | Fruit tiles with selection and Reverse order; use the arrow keys on desktop, and resize or rotate to reflow columns | grid when advertised (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView), ordinary list otherwise |
 | `/lists/rows/{id}` | Row detail; out-of-range IDs return `not_found` | none |
@@ -120,8 +120,8 @@ hardware, OS and permissions. The exported `gallery.Matrix` text report keeps
 its original set of capabilities and order.
 
 In **Controls → Simulated unknown save**, **Save** opens an alert and writes
-nothing. Another save is blocked until you choose **Reset demo**. The alert
-simulates the loss so you can leave the screen safely. Real commits with an
+nothing. **Reset demo** is the only choice. It returns you to Controls,
+where you can reopen the demo for a fresh attempt. Real commits with an
 unknown outcome still block retries and navigation.
 
 In **Controls → Sortable table**, click a sortable column header on AppKit, or

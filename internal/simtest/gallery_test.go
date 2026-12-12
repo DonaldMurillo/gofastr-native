@@ -75,6 +75,11 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 		}
 	}
 
+	// Start on Controls before tab restoration can select another demo.
+	run("unknown save", screen(gallery.Root), chromedp.Click(chromedp.CSS(`[data-gfw-row="unknown"] a`)),
+		clickMobileAction("Save"), bodyHas("The save outcome is unknown"), clickMobileAction("Reset demo"),
+		presentationClosed(), waitForPath(gallery.Root, 10*time.Second), bodyHas("Demo reset. Nothing was saved."))
+
 	// Every tab and every row destination opens.
 	app, err := gallery.New()
 	if err != nil {
@@ -97,8 +102,6 @@ func runGallery(t *testing.T, platform mobileui.Platform) {
 	run("validation", screen("/gallery/fields"), setMobileField(`[name="name"]`, " "), chromedp.Click(chromedp.CSS(`[data-gfw-header-menu] summary`)), clickMobileAction("Validate"),
 		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-field-error="name"]').innerText === "Required."`, chromedp.WithPollingTimeout(10*time.Second)))
 	run("save fields", setMobileField(`[name="name"]`, "Ada"), clickMobileAction("Save"), bodyHas("Saved in memory."))
-	run("unknown save", screen("/gallery/unknown"), clickMobileAction("Save"), bodyHas("The save outcome is unknown"),
-		clickMobileAction("Reset demo"), presentationClosed(), bodyHas("Demo reset. Nothing was saved."))
 	run("protected refuses", chromedp.Navigate(origin+"/device/protected"), bodyHas("privacy/v1"))
 	run("number field saves", screen("/gallery/number"), setMobileField(`[name="offset"]`, "2.5"), clickMobileAction("Save"), bodyHas("Offset saved in memory."))
 	run("progress advances", screen("/gallery/progress"), bodyHas("0 of 4 (0%)"), clickMobileAction("Advance"), bodyHas("1 of 4 (25%)"))
