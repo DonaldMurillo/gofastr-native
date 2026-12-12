@@ -57,6 +57,16 @@ This repository holds two Go modules, tagged separately:
   search, filters, and Load More. Reorderable lists provide accessible per-row
   Move up and Move down controls with boundary, disabled-row, busy, and modal
   gating and focus restoration after refresh.
+- Linux GPU (`render/desktop`) now implements `files/v1` bounded Open and Save,
+  single-file `stream`, and `multi-import` through XDG Desktop Portal
+  (`org.freedesktop.portal.FileChooser`) in pure Go. Startup advertises
+  `files/v1` after a bounded, prompt-free FileChooser version check.
+  The `linux-gpu-portal` inspect profile models a desktop with a FileChooser
+  backend. Active portal requests run off the UI thread,
+  subscribe to `org.freedesktop.portal.Request.Response` before opening,
+  strictly decode local `file://` URIs without exposing host paths to Go app
+  code, and close via `org.freedesktop.portal.Request.Close` on window teardown
+  or transfer cancellation.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
