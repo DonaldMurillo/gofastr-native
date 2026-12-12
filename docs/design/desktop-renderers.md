@@ -112,11 +112,16 @@ outcome-only results. Export leaves the editor and draft open. See
 [typed file services](../files-services.md#stream-a-file).
 
 Use `nativeui.ServiceRequest.Clipboard` and `.OpenURL` from a registered
-AppKit action. The renderer advertises `clipboard/v1` with `read` and `write`,
-and `open-url/v1` with `open`. An empty clipboard write clears the system
-pasteboard. The adapter starts the OS operation after Go admits it for the
-current window or app sheet. It submits the result with the live editor
-buffer and retains the editor and its selection for an outcome-only
+AppKit action. The renderer advertises `clipboard/v1` with `read`, `write`,
+`read-image`, and `write-image`, and `open-url/v1` with `open`. An empty text
+clipboard write clears the system pasteboard; image writes validate bounded
+PNGs (up to 1 MiB and 2048 pixels per side) before clearing `NSPasteboard`,
+and image reads are PNG-only (`public.png`), returning `unsupported` for TIFF
+or other non-PNG formats (`NSPasteboard.data(forType: .png)` loads the
+pasteboard item before checking the 1 MiB bound). The adapter starts the OS
+operation after Go admits it for the current window or app sheet (requiring a
+foreground window for image clipboard access). It submits the result with the
+live editor buffer and retains the editor and its selection for an outcome-only
 continuation. AppKit's Edit menu still routes Cut, Copy and Paste to the
 first responder. See [typed device services](device-services.md#appkit-clipboard-and-external-links).
 

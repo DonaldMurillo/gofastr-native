@@ -640,10 +640,12 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	return reply
 }
 
-// Give the host the print document, orientation request or AppKit share only
-// after complete admits it.
+// Give the host the print document, orientation request, clipboard image or
+// AppKit share only after complete admits it.
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
-	if request != nil && (request.Print != nil || request.Orientation != nil || renderer == "appkit" && request.Share != nil) {
+	if request != nil && (request.Print != nil || request.Orientation != nil ||
+		request.Clipboard != nil && request.Clipboard.Image != nil ||
+		renderer == "appkit" && request.Share != nil) {
 		return nil
 	}
 	return cloneService(request)
