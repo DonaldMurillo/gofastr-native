@@ -70,6 +70,8 @@ seconds. `git commit --no-verify` skips it.
    Allowed licenses: MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC and
    Unicode-3.0. Anything else fails until someone reviews it.
 
+   The Go tests have a 30-minute timeout per package because compiling the
+   full UIKit Swift suite on macOS can exceed Go's default 10 minutes.
    `-skip-tests` skips `go test` and `node --test` for a quick pass. Run the
    full check at least once on the release commit.
 4. Open the PR and merge it once CI passes.

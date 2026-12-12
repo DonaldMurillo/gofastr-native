@@ -22,7 +22,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Presentation and selection behaviors](presentation-behaviors.md)
 - [Editor behavior](editor-behavior.md): checkpoints and drafts with the `behavior` package.
 - [Image previews](image-previews.md)
-- [iOS maps](maps.md): compiled MapKit pins and optional user location.
+- [Maps](maps.md): MapKit on iOS, Android raster maps and routes, and WebView tiles.
 - [iOS AR service](ios-ar.md): ARKit availability and single-anchor placement from Go.
 - [iOS AR scenes](arkit.md): compiled ARKit plane detection and placed objects.
 - [Component gallery](component-gallery.md): every screen contract, one at a time.
@@ -34,22 +34,30 @@ own guide in [`tui/README.md`](../tui/README.md).
 ## Device services
 
 - [Calendar events](calendar-events.md)
-
+- [Contacts](contacts-services.md)
+- [Authentication](authentication.md): Sign in with Apple and OAuth.
+- [In-app purchases and subscriptions](iap.md)
+- [iOS web links](ios-web-links.md)
+- [Network status](network-status.md)
+- [NFC](nfc.md): foreground NDEF reads on Android.
+- [Motion sensors](motion.md)
+- [Push notifications](push.md)
+- [Speech](speech.md)
+- [Video playback](video.md): foreground Android playback and seeking.
 - [Device features](device-features.md): share-in, secure storage, widgets, Android device snapshots.
 - [Device and battery snapshots](deviceinfo.md)
-- [Background refresh](background-refresh.md): periodic work while the iOS or Android app is closed.
+- [Background refresh](background-refresh.md): periodic work and named Android jobs.
 - [Files](files-services.md)
 - [Photos](photos-services.md)
-- [Media library](media-library.md): compiled `gofastr.medialibrary/v1` read-only Android `MediaStore` album/item inspection, bounded thumbnail export, and scoped picker staging.
 - [Barcode scanner](scanner.md): `scanner/v1` live camera and selected-image scanning on iOS, Android and compatible WebViews.
 - [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
 - [Secure storage](secure-storage.md)
 - [Passkeys](passkeys.md): WebAuthn passkey creation and sign-in (`passkeys/v1`) on Android 14+.
-- [Location](location.md): opt-in iOS permission, current position and bounded foreground updates.
+- [Location](location.md): foreground position and tracking, plus Android geofences.
 - [Share-in](share-in.md)
 - [Store review](store-review.md): explicit foreground OS/store review handoff (`store-review/v1`).
 - [Widgets](widgets.md)
-- [Video capture](capture.md): Android camera recording and WHIP streaming with GPS and camera direction, on the native and WebView renderers. Covers segmented and loop recording, impact locks and the dash cam example.
+- [Video capture](capture.md): UIKit foreground recording, Android recording and WHIP streaming, and the dash cam example.
 - [iOS physical-device acceptance](ios-device-acceptance.md): what a simulator cannot check.
 
 ## Extensions and plugins
@@ -62,6 +70,20 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Extension tooling](extension-tooling.md): `extension init`, `extension check` and test helpers.
 - [Rendering extensions](rendering-extensions.md): how component extensions render and update.
 - [Compiled extensions](compiled-extensions.md): how file extensions acquire documents, with the photo library as the example.
+
+### Optional Android adapters
+
+- [Camera controls](camera-controls.md): preview, zoom, torch, focus and exposure.
+- [Health Connect](health.md): scoped health data access.
+- [USB and serial accessories](usb-accessories.md)
+- [Nearby peer discovery](nearby-peers.md): DNS-SD discovery and advertising.
+- [Watch companion](watch-companion.md): state and messages through an app-supplied transport.
+- [Car templates](car-templates.md): template stacks and host integration.
+- [Wallet payments](wallet-payments.md): provider setup and payment tokens.
+- [Resumable transfers](resumable-transfers.md): in-process downloads and uploads.
+- [Geocoding](geocoding.md): forward and reverse lookups.
+- [Offline maps](offline-maps.md): tile-pack storage, not rendering.
+- [Media library](media-library.md): read-only albums, thumbnails and scoped picks.
 
 ## Design notes
 

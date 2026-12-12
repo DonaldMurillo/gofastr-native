@@ -325,7 +325,7 @@ The Windows GPU renderer also offers multi-file import and bounded folder
 import (`folder-import`) via `IFileOpenDialog` (`FOS_PICKFOLDERS`) when COM
 file dialogs are available, copying bounded snapshots off the UI thread and
 preserving unsaved form drafts; see
-[import multiple files on Windows](../files-services.md#import-multiple-files-on-windows).
+[import multiple files](../files-services.md#import-multiple-files).
 When a Windows OCR recognizer is installed for a profile language, `win32`
 also advertises `ocr/v1` with `recognize`, runs recognition off the UI
 thread with a cancellable status-bar control, and preserves drafts,
