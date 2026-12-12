@@ -183,6 +183,10 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: multi-file import requires streamed files")
 	}
+	if contract.OperationSupport(CapabilityFiles, FileBookmarkOperation) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: document bookmarks require streamed files")
+	}
 	if contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportUnavailable &&
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: document scanning requires streamed files")
