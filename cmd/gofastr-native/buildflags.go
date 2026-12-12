@@ -50,7 +50,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 	return &buildFlags{
 		fs:                  fs,
 		networkStatus:       fs.Bool("network-status", false, "enable Android network status queries"),
-		bluetoothLE:         fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery on native Android 12+"),
+		bluetoothLE:         fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
 		androidNFC:          fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading on native Android"),
 		location:            fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:       fs.String("location-usage", "", "location purpose text; required on iOS and with --android-geofences, optional on Android"),
