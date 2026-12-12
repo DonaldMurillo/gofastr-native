@@ -31,6 +31,16 @@ type runtimeService struct {
 	values     map[string]string
 }
 
+// Keep binary writes and file reads behind complete. A legacy clipboard
+// handler could interpret an unknown read operation as an empty text write.
+func withholdClipboard(request *ServiceRequest) bool {
+	if request == nil || request.Clipboard == nil {
+		return false
+	}
+	clip := request.Clipboard
+	return clip.Image != nil || clip.Files != nil || clip.Operation == sharing.ClipboardReadFiles
+}
+
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
 	definition := record.response.Service
 	if definition == nil && record.serviceID == "" {
@@ -275,9 +285,13 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to use the clipboard.")
 			return
 		}
-		// Legacy hosts support text writes without advertising the operation.
-		if (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) &&
-			session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {
+		support := session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation)
+		if clipboard.Operation == sharing.ClipboardReadFiles || clipboard.Operation == sharing.ClipboardWriteFiles {
+			if support != SupportAvailable {
+				reply.Error = commandFailure("unsupported", "This window cannot transfer clipboard files.")
+				return
+			}
+		} else if (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) && support == SupportUnavailable {
 			message := "This window cannot read the clipboard."
 			switch clipboard.Operation {
 			case sharing.ClipboardReadImage:
@@ -374,7 +388,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
 	if definition.Print != nil || definition.SavePhoto != nil || definition.Passkey != nil ||
-		definition.Clipboard != nil && definition.Clipboard.Image != nil ||
+		withholdClipboard(definition) ||
 		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
 		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil

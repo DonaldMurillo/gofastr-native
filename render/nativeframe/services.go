@@ -5,6 +5,7 @@ import (
 	"maps"
 
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
@@ -29,6 +30,8 @@ type DesktopServices struct {
 	WriteClipboardAsync func(ctx context.Context, text string, answer func(nativeui.ServiceResult))
 	ReadClipboardImage  func() nativeui.ServiceResult
 	WriteClipboardImage func(image sharing.ClipboardImage) nativeui.ServiceResult
+	ReadClipboardFiles  func() nativeui.ServiceResult
+	WriteClipboardFiles func(documents []files.Document) nativeui.ServiceResult
 	OpenURL             func(url string) bool
 	// OpenURLAsync hands off a validated URL and answers once on the controller's thread.
 	OpenURLAsync func(ctx context.Context, url string, answer func(nativeui.ServiceResult))
@@ -79,6 +82,12 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 	if services.WriteClipboardImage != nil {
 		add(nativeui.CapabilityClipboard, sharing.ClipboardWriteImage)
+	}
+	if services.ReadClipboardFiles != nil {
+		add(nativeui.CapabilityClipboard, sharing.ClipboardReadFiles)
+	}
+	if services.WriteClipboardFiles != nil {
+		add(nativeui.CapabilityClipboard, sharing.ClipboardWriteFiles)
 	}
 	if services.OpenURL != nil || services.OpenURLAsync != nil {
 		add(nativeui.CapabilityOpenURL, links.OpenOperation)
@@ -229,6 +238,16 @@ func (services DesktopServices) clipboard(request sharing.Clipboard) nativeui.Se
 	case sharing.ClipboardWriteImage:
 		if services.WriteClipboardImage != nil {
 			outcome := services.WriteClipboardImage(*request.Image)
+			outcome.Clipboard = nil
+			return outcome
+		}
+	case sharing.ClipboardReadFiles:
+		if services.ReadClipboardFiles != nil {
+			return clipboardReadResult(request, services.ReadClipboardFiles(), "The clipboard returned invalid files.")
+		}
+	case sharing.ClipboardWriteFiles:
+		if services.WriteClipboardFiles != nil {
+			outcome := services.WriteClipboardFiles(request.Files)
 			outcome.Clipboard = nil
 			return outcome
 		}

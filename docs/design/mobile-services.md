@@ -25,6 +25,10 @@ A share-sheet completion does not establish recipient delivery. The mobile
 renderers implement clipboard writes. Native Android and Windows also read
 clipboard text through the
 [typed device service](device-services.md#reading-clipboard-text).
+The shared contract also supports
+[PNG images](device-services.md#reading-and-copying-clipboard-images) and
+[clipboard files](device-services.md#reading-and-copying-clipboard-files).
+Only the Windows hosts currently advertise file operations.
 No background recording or remote sync is promised.
 
 Recording defaults to at most 60 seconds/1 MiB in the service contract. Notes

@@ -1600,6 +1600,14 @@ func TestClipboardAndOpenURLRequireExplicitAction(t *testing.T) {
 			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Text: "replacement"}},
 		},
 		{
+			name:    "clipboard-read-files",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadFiles}},
+		},
+		{
+			name:    "clipboard-write-files",
+			chained: &ServiceRequest{ID: "chained", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWriteFiles, Files: clipboardDocuments()}},
+		},
+		{
 			name:    "open-url",
 			chained: &ServiceRequest{ID: "chained", OpenURL: &links.Open{URL: "https://example.org/help"}},
 		},

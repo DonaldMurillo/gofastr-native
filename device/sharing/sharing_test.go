@@ -2,6 +2,7 @@ package sharing
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestClipboardWireFormat(t *testing.T) {
 	} {
 		var request Clipboard
 		if err := json.Unmarshal([]byte(test.wire), &request); err != nil || request.Validate() != nil ||
-			request != (Clipboard{Operation: test.operation, Text: test.text}) {
+			!reflect.DeepEqual(request, Clipboard{Operation: test.operation, Text: test.text}) {
 			t.Fatalf("invalid clipboard request for %s: %+v, %v", test.wire, request, err)
 		}
 	}

@@ -2,6 +2,7 @@ package winhost
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 			t.Errorf("first share reported %q", status)
 		}
 	})
-	canceledFiles, err := os.MkdirTemp(t.TempDir(), "canceled-")
+	canceledFiles, _, err := stageShareFiles(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 	first.observe(nativeui.EffectCancelled)
 	first.finish(nativeui.EffectCancelled)
 	checkReleased(first)
-	if _, err := os.Stat(canceledFiles); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(canceledFiles.root.Name(), canceledFiles.name)); !os.IsNotExist(err) {
 		t.Fatalf("cancelled share kept staged files: %v", err)
 	}
 	seen := 0
@@ -124,7 +125,7 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 			t.Errorf("destroyed owner reported %q", status)
 		}
 	})
-	preparingFiles, err := os.MkdirTemp(t.TempDir(), "preparing-")
+	preparingFiles, _, err := stageShareFiles(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestShareRevokesDelegateOnRepeatAndOwnerDestruction(t *testing.T) {
 	}
 	alive = false
 	checkReleased(second)
-	if _, err := os.Stat(preparingFiles); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(preparingFiles.root.Name(), preparingFiles.name)); !os.IsNotExist(err) {
 		t.Fatalf("destroyed owner kept pending files: %v", err)
 	}
 	second.finish(nativeui.EffectFailed)
