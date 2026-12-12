@@ -58,6 +58,13 @@ This repository holds two Go modules, tagged separately:
   See [sectioned lists](docs/design/component-contracts.md#sectioned-lists),
   [list reordering](docs/design/component-contracts.md#list-reordering), and
   [native Android](docs/android.md#renderer-and-services).
+- Native Android supports opaque persistent document bookmarks under `files/v1`
+  (`bookmarks`, requiring `stream`) using Storage Access Framework read-only
+  persistable URI grants (`PickBookmark`, `ReopenBookmark`, `ListBookmarks`, and
+  `ForgetBookmark`). Bookmarked documents reopen as bounded streamed snapshots
+  across app restarts with explicit `revoked` and `expired` grant reporting,
+  capped at 32 entries without exposing raw `content://` URIs to Go. See
+  [persistent document bookmarks](docs/files-services.md#persistent-document-bookmarks).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

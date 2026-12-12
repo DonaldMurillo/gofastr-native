@@ -244,8 +244,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     caps.put(MotionSensors.CAPABILITY, "available");
                     operations.put(MotionSensors.CAPABILITY, motionSensors);
                 }
-                if (services.supportsFileStreams()) operations.put("files/v1", services.supportsDocumentScan()
-                    ? Arrays.asList("stream", "scan-document") : Collections.singletonList("stream"));
+                if (services.supportsFileStreams()) {
+                    List<String> fileOps = new ArrayList<>();
+                    fileOps.add("stream");
+                    if (services.supportsDocumentScan()) fileOps.add("scan-document");
+                    if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);
+                    operations.put("files/v1", fileOps);
+                }
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
                 connection = reply.getString("connection");
@@ -501,6 +506,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject advertised = new JSONObject(capabilities);
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
+        boolean droppedBookmarks = false;
         try {
             for (;;) {
                 JSONObject result = command(JSON.object("kind", "hello", "hello", hello));
@@ -508,6 +514,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (error == null) return result;
                 String message = error.optString("message");
                 // Older Go runtimes reject unknown capabilities before opening a connection.
+                if (!droppedBookmarks && "nativeui: invalid operation for capability \"files/v1\"".equals(message) &&
+                        omitBookmarks(hello, operations)) {
+                    droppedBookmarks = true;
+                    continue;
+                }
                 if ("nativeui: invalid capability \"motion/v1\"".equals(message) && advertised.has(MotionSensors.CAPABILITY)) {
                     omitMotion(hello);
                     continue;
@@ -549,6 +560,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("lifecycle/v1");
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
+                    if (!droppedBookmarks && omitBookmarks(hello, operations)) droppedBookmarks = true;
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -587,6 +599,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (!message.equals("nativeui: invalid capability \"" + capability + "\"")) return false;
         hello.getJSONObject("operations").remove(capability);
         return hello.getJSONObject("capabilities").remove(capability) != null;
+    }
+    private static boolean omitBookmarks(JSONObject hello, Map<String,List<String>> operations) throws Exception {
+        List<String> fileOps = operations.get("files/v1");
+        if (fileOps == null || !fileOps.contains("bookmarks")) return false;
+        List<String> kept = new ArrayList<>();
+        for (String op : fileOps) {
+            if (!"bookmarks".equals(op)) kept.add(op);
+        }
+        hello.getJSONObject("operations").put("files/v1", new JSONArray(kept));
+        return true;
     }
     private static void omitMotion(JSONObject hello) throws Exception {
         hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);

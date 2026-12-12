@@ -69,6 +69,9 @@ independent one-shot or periodic Go handlers. Declare their names with
 - Files use Android's Storage Access Framework. Only the selected URI is read.
   Small documents stay within 1 MiB. [Streamed files](files-services.md#stream-a-file)
   use bounded binary chunks with a separate application-set import limit.
+  [Persistent document bookmarks](#document-bookmarks) (`files/v1` `bookmarks`)
+  retain read-only persistable URI grants behind opaque IDs so a document can be
+  reopened after an app restart with explicit revocation and expiry reporting.
   Exports write to the destination the user chooses. The adapter requires no
   broad storage permission and keeps provider URIs inside the Android host.
 - The photo library owns its Java acquisition adapter. Library selection uses a
@@ -821,6 +824,39 @@ For local routing tests with the demo's placeholder hosts, install its APK on
 an isolated Android 12+ emulator and run
 `python3 scripts/android_links_smoke.py --serial <emulator-serial>`. This uses
 the user's supported-links selection, not live domain verification.
+
+## Document bookmarks
+
+Native Android advertises `bookmarks` alongside `stream` under `files/v1` when
+streamed file transfers are wired and `ACTION_OPEN_DOCUMENT` resolves. The
+manifest declares an `ACTION_OPEN_DOCUMENT` `<queries>` entry for Android 11+
+package visibility and adds no external storage permission.
+
+`DocumentBookmarks.java` uses standard Storage Access Framework APIs
+(`ACTION_OPEN_DOCUMENT`, `CATEGORY_OPENABLE`,
+`FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_PERSISTABLE_URI_PERMISSION`,
+`takePersistableUriPermission`, `getPersistedUriPermissions`, and
+`releasePersistableUriPermission`) with zero external dependencies on API 24+.
+Mappings from opaque `bm-<32 hex>` IDs to provider URIs and canonical leaf
+metadata live in app-private storage (capped at 32 entries and 256 KiB) and
+never cross into Go replies or error messages. The picker publishes the grant
+and bookmark only while the originating screen still owns the request.
+
+Reopening a bookmark checks the live persisted read grant before opening the
+provider stream, then copies bounded bytes off the UI thread through
+`StreamFiles.Bridge`. Pause, screen departure, cancellation, or Activity
+disposal aborts the in-flight stream and releases the bridge transfer. Revoked
+grants report `denied` with `grantStatus: "revoked"`, deleted or missing
+documents report `failed` with `grantStatus: "expired"`, and stale entries are
+pruned without opening a partial snapshot. Pruning or forgetting a bookmark
+releases its read grant once no bookmark refers to the same URI. Older Go
+runtimes that reject the `bookmarks` operation fall back to `files/v1` `stream`
+during `hello`.
+
+Verification covers Go contract and runtime tests, controlled JVM SAF fixture
+tests against unmodified `DocumentBookmarks.java`, and Android SDK compilation
+with generated Go bindings. Android emulator runs, physical-device restart and
+SAF grant revocation checks, and TalkBack checks are **NOT RUN**.
 
 ## Build compatibility
 

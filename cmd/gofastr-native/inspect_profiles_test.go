@@ -156,6 +156,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if len(androidCalendar) != 3 {
 		t.Fatal("could not find the Android calendar operation declaration")
 	}
+	bookmarkOp := regexp.MustCompile(`static final String OPERATION = "([a-z-]+)"`).FindStringSubmatch(read("render/android/DocumentBookmarks.java"))
+	if len(bookmarkOp) != 2 || !strings.Contains(activity, `fileOps.add("stream");`) || !strings.Contains(activity, `if (services.supportsDocumentBookmarks()) fileOps.add(DocumentBookmarks.OPERATION);`) {
+		t.Fatal("could not find the Android files/v1 bookmarks operation declaration")
+	}
+	androidFilesOps := []string{"stream", bookmarkOp[1]}
 	var providerOps []string
 	for _, match := range quoted.FindAllStringSubmatch(androidCalendar[1], -1) {
 		providerOps = append(providerOps, match[1])
@@ -264,6 +269,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[videoCapability[1]]; !slices.Equal(modes, videoOps) {
 					t.Errorf("video operations are %v in the profile and %v in the renderer", modes, videoOps)
+				}
+				if modes := profile.Operations["files/v1"]; !slices.Equal(modes, androidFilesOps) {
+					t.Errorf("files/v1 operations are %v in the profile and %v in the renderer", modes, androidFilesOps)
 				}
 			}
 			if profile.Name == "uikit" {

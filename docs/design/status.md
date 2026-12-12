@@ -106,6 +106,37 @@ Android renderer compiles against the Android SDK and generated Go bindings.
 Android emulator runtime checks, physical-device keyboard/IME/slider
 interaction, and TalkBack accessibility acceptance: **NOT RUN**.
 
+## Android persistent document bookmarks
+
+Native Android advertises `bookmarks` alongside `stream` under `files/v1` for
+opaque persistent Storage Access Framework document bookmarks (`device/files`,
+`nativeui`, and `render/android/DocumentBookmarks.java`). Explicit
+non-committing screen actions can pick a document with a read-only persistable
+URI grant, list stored bookmarks with live grant status without reading file
+bytes, reopen a bookmarked document after an app restart as a bounded streamed
+snapshot (`FileResult.Handle`), and forget a bookmark. Forgetting or pruning
+the last bookmark for a URI releases its OS read grant. Host storage caps
+bookmarks at 32 entries and 256 KiB, and keeps raw `content://` URIs inside the
+Android adapter. Revoked grants and deleted documents report `revoked` or
+`expired` without opening a partial stream. See
+[persistent document bookmarks](../files-services.md#persistent-document-bookmarks)
+and [Android document bookmarks](../android.md#document-bookmarks).
+
+Go tests cover contract bounds, protocol negotiation, renderer and operation
+gating, non-committing action enforcement, continuation refusal, `filebridge`
+reopen streaming, revocation and expiry reporting, forget, and restart
+persistence. Controlled JVM fixture tests compile unmodified
+`DocumentBookmarks.java` against stubbed SAF/ContentResolver APIs and verify
+pick-restart-reopen byte equality, grant revocation, deleted documents,
+oversized rejection, preservation of bookmarks after failed store updates,
+shared grant cleanup, picker owner loss before and after the provider result,
+pause/dispose teardown, `admittedAction && foreground` gating, and legacy
+`hello` downgrade. The native Android renderer compiles against the
+Android SDK and generated Go bindings. The Android services smoke test was
+**NOT RUN** because the installed emulator rejected a launch option.
+Physical-device restart, SAF grant revocation on hardware, and TalkBack checks
+are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
