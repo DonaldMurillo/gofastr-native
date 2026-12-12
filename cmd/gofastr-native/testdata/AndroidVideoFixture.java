@@ -17,7 +17,7 @@ public final class AndroidVideoFixture {
     private static final List<String> emittedEvents = new ArrayList<>();
 
     public static void main(String[] args) throws Exception {
-        File appDir = new File(args[0]);
+        File appDir = new File(args[0]).getCanonicalFile();
         File eventsOut = new File(args[1]);
         boolean symlinkTested = "symlink".equals(args[2]);
         JSONObject localConfig = new JSONObject(args[3]);

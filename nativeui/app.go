@@ -231,6 +231,36 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: orientation requires a non-committing action")
 		}
 	}
+	if result.Service != nil && result.Service.NFC != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: NFC tag reading requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.Passkey != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: passkey requests require a non-committing action")
+		}
+	}
+	if hasWidgetActions(result.Service) {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: widget actions require a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.BluetoothLE != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: Bluetooth LE requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.MediaControls != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: media controls require a non-committing action")
+		}
+	}
 	if result.Files != nil && result.Files.isBookmark() {
 		definition, err := availableAction(screen, action, request.Values)
 		if err != nil || definition.Commit {
@@ -324,9 +354,41 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
 		}
-		if result.Service.Notification != nil && result.Service.Notification.Route != "" {
-			if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
+		if result.Service.MediaControls != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: media controls require an explicit action that preserves the screen and editor")
+		}
+		if result.Service.BluetoothLE != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: Bluetooth LE requires an explicit action that preserves the screen and editor")
+		}
+		if hasWidgetActions(result.Service) && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: widget actions require an action that preserves the editor")
+		}
+		if result.Service.Widget != nil && result.Service.Widget.Snapshot != nil {
+			if _, err := app.Resolve(result.Service.Widget.Snapshot.Route); err != nil {
 				return Response{}, err
+			}
+			for _, action := range result.Service.Widget.Snapshot.Actions {
+				if _, err := app.Resolve(action.Route); err != nil {
+					return Response{}, err
+				}
+			}
+		}
+		if result.Service.NFC != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: NFC tag reading requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.Passkey != nil && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: passkey requests cannot commit or clear editor state")
+		}
+		if result.Service.Notification != nil {
+			if result.Service.Notification.Route != "" {
+				if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
+					return Response{}, err
+				}
+			}
+			for _, action := range result.Service.Notification.Actions {
+				if _, err := app.Resolve(action.Route); err != nil {
+					return Response{}, err
+				}
 			}
 		}
 		response.Service = cloneService(result.Service)

@@ -4,6 +4,7 @@ import java.util.*;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 // Synthetic Android environment for executable provider and activity-result checks.
 class AndroidContactsPicker {
@@ -12,6 +13,46 @@ class AndroidContactsPicker {
     static final Uri PHONE_ROW = new Uri("content://synthetic.contacts/data/42");
 
     static class Build { static class VERSION { static int SDK_INT = 34; } }
+    static class Manifest { static class permission { static final String READ_CONTACTS = "android.permission.READ_CONTACTS"; } }
+    static class OperationCanceledException extends RuntimeException {}
+    static class CancellationSignal {
+        private volatile boolean cancelled;
+        void cancel() { cancelled = true; }
+        void throwIfCanceled() { if (cancelled) throw new OperationCanceledException(); }
+    }
+    static class Button { void setEnabled(boolean enabled) {} void setText(CharSequence text) {} }
+    static class ListView { void setItemChecked(int pos, boolean checked) {} }
+    static class AlertDialog {
+        static final int BUTTON_POSITIVE = -1;
+        ListView getListView() { return new ListView(); }
+        Button getButton(int which) { return new Button(); }
+        void show() {}
+        void dismiss() {}
+        interface OnMultiChoiceClickListener { void onClick(Object dialog, int which, boolean isChecked); }
+        interface OnClickListener { void onClick(Object dialog, int which); }
+        interface OnCancelListener { void onCancel(Object dialog); }
+        static class Builder {
+            Builder(Context c) {}
+            Builder setTitle(CharSequence t) { return this; }
+            Builder setMultiChoiceItems(CharSequence[] items, boolean[] checked, OnMultiChoiceClickListener l) { return this; }
+            Builder setPositiveButton(CharSequence t, OnClickListener l) { return this; }
+            Builder setNegativeButton(CharSequence t, OnClickListener l) { return this; }
+            Builder setOnCancelListener(OnCancelListener l) { return this; }
+            AlertDialog create() { return new AlertDialog(); }
+        }
+    }
+    static class ContactsContract {
+        static final String AUTHORITY = "com.android.contacts";
+        static class Contacts {
+            static final Uri CONTENT_URI = new Uri("content://com.android.contacts/contacts");
+            static final Uri CONTENT_LOOKUP_URI = Uri.withAppendedPath(CONTENT_URI, "lookup");
+            static final String _ID = "_id";
+            static Uri getLookupUri(long id, String key) {
+                return Uri.withAppendedPath(Uri.withAppendedPath(CONTENT_LOOKUP_URI, key), Long.toString(id));
+            }
+            static boolean isEnterpriseContactId(long id) { return id >= 1_000_000_000; }
+        }
+    }
     static class Process {
         static int myPid() { return 123; }
         static int myUid() { return 456; }
@@ -19,7 +60,12 @@ class AndroidContactsPicker {
     static class Uri {
         final java.net.URI value;
         Uri(String value) { this.value = java.net.URI.create(value); }
+        static Uri withAppendedPath(Uri uri, String path) { return new Uri(uri.value + "/" + path); }
         String getScheme() { return value.getScheme(); }
+        String getEncodedAuthority() { return value.getRawAuthority(); }
+        String getEncodedPath() { return value.getRawPath(); }
+        String getEncodedQuery() { return value.getRawQuery(); }
+        String getEncodedFragment() { return value.getRawFragment(); }
         List<String> getPathSegments() { return List.of(value.getPath().substring(1).split("/")); }
         String getLastPathSegment() { return getPathSegments().get(getPathSegments().size() - 1); }
     }
@@ -33,16 +79,29 @@ class AndroidContactsPicker {
         Intent(String action) { this(action, null); }
         Intent(String action, Uri data) { this.action = action; this.data = data; }
         Intent setType(String type) { this.type = type; return this; }
+        Intent setClassName(String pkg, String cls) { throw new AssertionError("unexpected expanded picker"); }
         Intent putExtra(String key, Object value) { extras.put(key, value); return this; }
         Intent putStringArrayListExtra(String key, ArrayList<String> list) { return putExtra(key, list); }
         Object resolveActivity(PackageManager pm) { return pm.resolveActivity(this, PackageManager.MATCH_DEFAULT_ONLY); }
         Uri getData() { return data; }
     }
     static class ActivityNotFoundException extends RuntimeException {}
+    static class ResolveInfo {
+        static class ActivityInfo {
+            boolean exported;
+            String packageName, name;
+        }
+        ActivityInfo activityInfo;
+    }
     static class PackageManager {
         static final int MATCH_DEFAULT_ONLY = 1, MATCH_SYSTEM_ONLY = 2, PERMISSION_GRANTED = 0;
         boolean session;
         final Set<Object> legacy = new HashSet<>();
+        Object resolveContentProvider(String authority, int flags) { return null; }
+        boolean isPermissionRevokedByPolicy(String permission, String pkg) { return false; }
+        List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
+            throw new AssertionError("unexpected expanded picker lookup");
+        }
         Object resolveActivity(Intent intent, int flags) {
             if (SESSION.equals(intent.action)) {
                 check(flags == (MATCH_DEFAULT_ONLY | MATCH_SYSTEM_ONLY), "session discovery must match the system picker");
@@ -57,6 +116,8 @@ class AndroidContactsPicker {
         final PackageManager pm = new PackageManager();
         final ContentResolver resolver = new ContentResolver();
         Uri granted;
+        String getPackageName() { return "dev.gofastr.test"; }
+        int checkSelfPermission(String permission) { return -1; }
         PackageManager getPackageManager() { return pm; }
         Object getResources() { return null; }
         ContentResolver getContentResolver() { return resolver; }
@@ -71,6 +132,8 @@ class AndroidContactsPicker {
         int code, launches;
         Intent intent;
         RuntimeException sessionLaunchError;
+        void requestPermissions(String[] permissions, int code) {}
+        void runOnUiThread(Runnable r) { r.run(); }
         void startActivityForResult(Intent intent, int code) {
             if (SESSION.equals(intent.action) && sessionLaunchError != null) throw sessionLaunchError;
             this.intent = intent;
@@ -82,6 +145,7 @@ class AndroidContactsPicker {
         Uri expected;
         ContentProviderClient provider;
         int acquired;
+        ContentProviderClient acquireUnstableContentProviderClient(String authority) { return provider; }
         ContentProviderClient acquireUnstableContentProviderClient(Uri uri) {
             check(uri == expected, "queried a different URI from the one granted by the picker");
             acquired++;
@@ -94,6 +158,9 @@ class AndroidContactsPicker {
         Cursor cursor;
         boolean closed, nullCursor, badColumns;
         ContentProviderClient(List<Map<String, Object>> rows) { this.rows = rows; }
+        Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort, CancellationSignal signal) {
+            return query(uri, projection, selection, args, sort);
+        }
         Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
             check(selection == null && args == null && sort == null, "picker URI already scopes the query");
             if (error != null) throw error;
@@ -105,6 +172,7 @@ class AndroidContactsPicker {
         public void close() { closed = true; }
     }
     static class Cursor implements AutoCloseable {
+        static final int FIELD_TYPE_INTEGER = 1;
         final List<Map<String, Object>> rows;
         final List<String> columns;
         boolean closed, badColumns;
@@ -119,10 +187,15 @@ class AndroidContactsPicker {
         }
         String getString(int column) { return (String) get(column); }
         boolean isNull(int column) { return get(column) == null; }
+        int getType(int column) { return get(column) instanceof Number ? FIELD_TYPE_INTEGER : 0; }
         int getInt(int column) { return (int) get(column); }
+        long getLong(int column) { return ((Number) get(column)).longValue(); }
         public void close() { closed = true; }
     }
-    static class Data { static final String MIMETYPE = "mimetype", DATA1 = "data1", DATA2 = "data2", DATA3 = "data3"; }
+    static class Data {
+        static final Uri CONTENT_URI = new Uri("content://com.android.contacts/data");
+        static final String CONTACT_ID = "contact_id", MIMETYPE = "mimetype", DATA1 = "data1", DATA2 = "data2", DATA3 = "data3";
+    }
     static class Phone {
         static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/phone_v2", DISPLAY_NAME = DISPLAY_NAME_PRIMARY;
         static final Uri CONTENT_URI = new Uri("content://synthetic.contacts/data/phones");
@@ -138,7 +211,9 @@ class AndroidContactsPicker {
         static final String FORMATTED_ADDRESS = Data.DATA1, DISPLAY_NAME = DISPLAY_NAME_PRIMARY;
     }
     static class Organization { static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/organization"; }
-    static class StructuredName { static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/name"; }
+    static class StructuredName {
+        static final String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/name", GIVEN_NAME = Data.DATA2, FAMILY_NAME = Data.DATA3;
+    }
     static class JSONObject {
         final Map<String, Object> fields;
         JSONObject() { this(Map.of()); }

@@ -37,17 +37,26 @@ public final class MainActivity extends GofastrActivity {
     @Override protected String urlScheme() { return "{{.URLScheme}}"; }
 {{if .OAuthRedirect.URI}}    @Override protected String oauthRedirectURI() { return "{{.OAuthRedirect.URI}}"; }
 {{end -}}
+{{if .AndroidPasskeysRPIDs}}    @Override protected java.util.List<String> passkeyRPIDs() {
+        return java.util.Arrays.asList({{range $i, $rp := .AndroidPasskeysRPIDs}}{{if $i}}, {{end}}"{{$rp}}"{{end}});
+    }
+{{end -}}
 {{if .AppLinkHosts}}    @Override protected java.util.List<String> appLinkHosts() {
         return java.util.Arrays.asList({{range $i, $host := .AppLinkHosts}}{{if $i}}, {{end}}"{{$host}}"{{end}});
     }
 {{end}}    @Override protected boolean cameraEnabled() { return {{if .CameraUsage}}true{{else}}false{{end}}; }
 {{if .AndroidDocumentScan}}    @Override protected boolean documentScanEnabled() { return true; }
 {{end -}}
+{{if .AndroidBackgroundAudio}}    @Override protected boolean backgroundAudioEnabled() { return true; }
+{{end -}}
     @Override protected boolean microphoneEnabled() { return {{if .MicrophoneUsage}}true{{else}}false{{end}}; }
     @Override protected boolean incomingSharesEnabled() { return {{.ReceiveShares}}; }
     @Override protected boolean locationEnabled() { return {{if .Location}}true{{else}}false{{end}}; }
+    @Override protected boolean geofencesEnabled() { return {{if .AndroidGeofences}}true{{else}}false{{end}}; }
     @Override protected boolean bluetoothLEEnabled() { return {{.BluetoothLE}}; }
+    @Override protected boolean nfcEnabled() { return {{.AndroidNFC}}; }
     @Override protected boolean calendarProviderEnabled() { return {{if .Calendar}}true{{else}}false{{end}}; }
+    @Override protected boolean contactsProviderEnabled() { return {{if .Contacts}}true{{else}}false{{end}}; }
     @Override protected boolean secureStorageEnabled() { return {{.SecureStorage}}; }
     @Override protected boolean networkStatusEnabled() { return {{.NetworkStatus}}; }
     @Override protected boolean biometricsEnabled() { return {{if .BiometricUsage}}true{{else}}false{{end}}; }
@@ -56,8 +65,9 @@ public final class MainActivity extends GofastrActivity {
 {{if .AndroidBackgroundJobs}}    @Override protected java.util.Map<String, Integer> backgroundJobIDs() { return NamedBackgroundService.JOB_IDS; }
 {{end}}
 {{if .PlayBillingConfig}}    @Override protected dev.gofastr.nativeui.IAP createIAP(java.util.function.BooleanSupplier foreground) {
-        return dev.gofastr.nativeui.PlayBilling.create(this, foreground, "{{.PlayBilling.LicenseKey}}",
-                java.util.Arrays.asList({{range $i, $id := .PlayBilling.Products}}{{if $i}}, {{end}}"{{$id}}"{{end}}));
+        return dev.gofastr.nativeui.PlayBilling.create(this, "{{.PlayBilling.LicenseKey}}",
+                java.util.Arrays.asList({{range $i, $id := .PlayBilling.Products}}{{if $i}}, {{end}}"{{$id}}"{{end}}),
+                java.util.Arrays.asList({{range $i, $id := .PlayBilling.Subscriptions}}{{if $i}}, {{end}}"{{$id}}"{{end}}));
     }
 {{end}}
 }

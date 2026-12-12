@@ -82,4 +82,81 @@ func TestRequestsAndObservedStates(t *testing.T) {
 	if err != nil || string(encoded) != `{"published":false}` {
 		t.Fatalf("false state omitted: %s %v", encoded, err)
 	}
+	plainJSON, err := json.Marshal(Snapshot{Title: "Notes", Route: "/notes"})
+	if err != nil || strings.Contains(string(plainJSON), `"actions"`) {
+		t.Fatalf("plain snapshot emitted actions field: %s %v", plainJSON, err)
+	}
+}
+
+func TestSnapshotActionsValidation(t *testing.T) {
+	valid := Snapshot{
+		Title: "Recent notes",
+		Text:  "Updated by the app",
+		Route: "/notes",
+		Actions: []Action{
+			{ID: "new-note", Label: "New note", Route: "/notes/new"},
+			{ID: "open:inbox", Label: "Inbox", Route: "/inbox?filter=unread"},
+			{ID: "search_1", Label: "Search", Route: "/notes?view=search"},
+		},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid 3-action snapshot rejected: %v", err)
+	}
+	for count := 0; count <= MaxActions; count++ {
+		s := valid
+		s.Actions = append([]Action(nil), valid.Actions[:count]...)
+		if err := s.Validate(); err != nil {
+			t.Fatalf("%d actions rejected: %v", count, err)
+		}
+	}
+	// Action IDs and Item IDs occupy separate namespaces.
+	sameIDAsItem := valid
+	sameIDAsItem.Items = []Item{{ID: "new-note", Title: "Shopping"}}
+	if err := sameIDAsItem.Validate(); err != nil {
+		t.Fatalf("item and action sharing ID rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*Snapshot){
+		"too many actions": func(s *Snapshot) {
+			s.Actions = append(s.Actions, Action{ID: "fourth", Label: "Fourth", Route: "/fourth"})
+		},
+		"empty action id":     func(s *Snapshot) { s.Actions[0].ID = "" },
+		"large action id":     func(s *Snapshot) { s.Actions[0].ID = strings.Repeat("a", 65) },
+		"invalid action id":   func(s *Snapshot) { s.Actions[0].ID = "bad/id" },
+		"duplicate action id": func(s *Snapshot) { s.Actions[1].ID = s.Actions[0].ID },
+		"empty label":         func(s *Snapshot) { s.Actions[0].Label = "" },
+		"blank label":         func(s *Snapshot) { s.Actions[0].Label = "   " },
+		"large unicode label": func(s *Snapshot) { s.Actions[0].Label = strings.Repeat("é", 33) },
+		"control in label":    func(s *Snapshot) { s.Actions[0].Label = "New\nNote" },
+		"invalid UTF-8 label": func(s *Snapshot) { s.Actions[0].Label = string([]byte{0xff}) },
+		"empty route":         func(s *Snapshot) { s.Actions[0].Route = "" },
+		"https route":         func(s *Snapshot) { s.Actions[0].Route = "https://example.com/notes" },
+		"javascript route":    func(s *Snapshot) { s.Actions[0].Route = "javascript:alert(1)" },
+		"scheme route":        func(s *Snapshot) { s.Actions[0].Route = "notes-demo:/notes" },
+		"authority route":     func(s *Snapshot) { s.Actions[0].Route = "//example.com/notes" },
+		"fragment route":      func(s *Snapshot) { s.Actions[0].Route = "/notes#section" },
+		"dotdot route":        func(s *Snapshot) { s.Actions[0].Route = "/notes/../private" },
+		"encoded traversal":   func(s *Snapshot) { s.Actions[0].Route = "/notes/%2e%2e/private" },
+		"encoded slash":       func(s *Snapshot) { s.Actions[0].Route = "/notes%2fprivate" },
+		"backslash route":     func(s *Snapshot) { s.Actions[0].Route = `/notes\private` },
+		"whitespace route":    func(s *Snapshot) { s.Actions[0].Route = "/notes?q=two words" },
+		"large route":         func(s *Snapshot) { s.Actions[0].Route = "/" + strings.Repeat("x", 2048) },
+		"actions push JSON over 16 KiB": func(s *Snapshot) {
+			s.Text = strings.Repeat("<", 2048)
+			s.Items = []Item{{ID: "one", Title: strings.Repeat("<", 200), Subtitle: strings.Repeat("<", 512)}}
+			s.Actions = []Action{
+				{ID: "a1", Label: strings.Repeat("<", 64), Route: "/" + strings.Repeat("a", 2047)},
+				{ID: "a2", Label: strings.Repeat("<", 64), Route: "/" + strings.Repeat("b", 2047)},
+				{ID: "a3", Label: strings.Repeat("<", 64), Route: "/" + strings.Repeat("c", 2047)},
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshot := valid
+			snapshot.Actions = append([]Action(nil), valid.Actions...)
+			mutate(&snapshot)
+			if err := snapshot.Validate(); err == nil {
+				t.Fatal("accepted invalid snapshot action")
+			}
+		})
+	}
 }

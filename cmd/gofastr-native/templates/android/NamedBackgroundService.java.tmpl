@@ -25,6 +25,10 @@ public final class NamedBackgroundService extends NamedBackgroundJobs {
         return new Work() {
             public void execute() throws Exception { run.execute(); }
             public void cancel() { run.cancel(); }
+            public void setProgressListener(ProgressListener listener) {
+                run.setProgressSink(listener == null ? null : listener::onProgress);
+            }
+            public String lastErrorCode() { return run.lastErrorCode(); }
         };
     }
 }

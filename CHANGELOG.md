@@ -12,6 +12,76 @@ This repository holds two Go modules, tagged separately:
 
 #### Added
 
+- Shared `device/passkeys` contract (`passkeys/v1`, operations `create` and
+  `sign-in`) and opt-in native Android 14+ `android.credentials.CredentialManager`
+  adapter enabled with `--android-passkeys-rp-id`. Challenges and WebAuthn
+  verification stay with the Go app, Java enforces the build-time relying party
+  ID(s), requests require an explicit non-committing screen action, and
+  sensitive request and response payloads are stripped from traces, error
+  messages, and post-settlement replay records. See [passkeys](docs/passkeys.md).
+- Native Android apps can subscribe to foreground audio output route changes
+  and audio focus interruptions through `nativeui.AppEvents`
+  (`SubscribeAudioRoute` and `SubscribeAudioInterruptions`) using
+  `audio/v1` operations `observe-route` and `observe-interruptions`. Route
+  observation samples the selected media outputs on Android 13+ without
+  requesting focus. Interruption observation requests permanent media audio
+  focus while subscribed and resumed, which can stop other apps' playback.
+  Subscribe only during active playback and handle duck and unduck in the
+  subscriber. Check support for the `audio.Record` operation before offering
+  voice-note recording, which still requires `--microphone-usage`.
+  See [audio route and interruption observation](docs/android.md#audio-route-and-interruption-observation).
+- `device/location`, `nativeui`, and opt-in native Android builds
+  (`--location --location-usage "..." --android-geofences`) support bounded
+  geofence registration, removal, listing, and entry/exit transition delivery
+  (`register-geofence`, `remove-geofence`, `list-geofences`, and
+  `observe-geofences` under `location/v1`) through `LocationManager` proximity
+  alerts and a non-exported `GeofenceReceiver`. The adapter declares foreground
+  `ACCESS_COARSE_LOCATION` and `ACCESS_FINE_LOCATION` without
+  `ACCESS_BACKGROUND_LOCATION`. On Android 10 and later, proximity alerts
+  should not be expected to fire while the app is in the background or closed.
+  `GeofenceReceiver` re-arms stored regions on `BOOT_COMPLETED` and
+  `MY_PACKAGE_REPLACED` when fine location is granted. Queued transitions
+  expire after 24 hours and are pruned when the app next runs cleanup. See
+  [geofences](docs/location.md#geofences).
+- Native Android builds with `--widgets --url-scheme` advertise
+  `widget-actions/v1` alongside `widgets/v1` so a `widgets.Snapshot` can include
+  up to three interactive `widgets.Action` buttons (`MaxActions = 3`), each
+  bound to an immutable `PendingIntent`. On cold and warm launch, Android
+  resolves the token against the current snapshot before handing the registered
+  local route to Go. Clearing or replacing the snapshot invalidates its tokens.
+  Plain snapshots without actions continue to require only `widgets/v1`.
+  Interactive widget actions are not yet implemented on iOS, desktop, or
+  WebView. See [home-screen widgets](docs/widgets.md).
+- Native Android apps built with `--bluetooth-le` can run bounded foreground
+  Bluetooth LE GATT operations (`connect`, `disconnect`, `read`, `write`, and
+  `read-notifications`) alongside `scan` under `device/bluetoothle` and
+  `bluetooth-le/v1` on Android 12 or later. GATT sessions use opaque
+  process-scoped IDs (`bles-...`), enforce 512-byte characteristic limits,
+  bound notification windows to 15 seconds / 32 events with automatic CCCD
+  cleanup, and declare `BLUETOOTH_CONNECT` only when `--bluetooth-le` is
+  enabled. See [Bluetooth LE discovery and GATT](docs/android.md#bluetooth-le-discovery).
+- Shared bounded background audio and OS media controls contract
+  (`device/mediacontrols`, capability `media-controls/v1` with `publish`,
+  `clear`, and `observe-controls` operations) plus an opt-in native Android
+  adapter (`--android-background-audio`) backed by standard Android SDK
+  `MediaSession`, `Notification.MediaStyle`, and a non-exported
+  `mediaPlayback` foreground service. Remote transport commands flow through
+  `nativeui.AppEvents.SubscribeMediaControls()` across background playback
+  while keeping `audio/v1` unchanged. See
+  [background audio and media controls](docs/android.md#background-audio-and-media-controls).
+- Native Android Google Play Billing (`iap/v1`) now supports auto-renewable
+  subscriptions (`BillingClient.ProductType.SUBS`) alongside non-consumable
+  one-time products, including catalog lookup (`autoRenewable`), checkout with
+  validated base-plan `offerToken`, merged `INAPP` + `SUBS` `entitlements`,
+  client-local `subscriptionStatus` (`subscribed` with `autoRenews`),
+  idempotent `finish` acknowledgment across `INAPP` and `SUBS`, and optional
+  `subscriptions` entries in `--play-billing-config`. See
+  [in-app purchases](docs/iap.md#android-google-play-billing).
+- Native Android builds can opt into expanded [contact selection](docs/contacts-services.md#android)
+  with `--contacts` (`READ_CONTACTS`) to support multi-field single-contact
+  selection (`phone`, `email`, `postal`, `organization`) and bounded in-app
+  multi-contact selection (up to 50 contacts) on pre-Android 17 devices while
+  keeping the default permission-free single-contact picker path intact.
 - Native Android 10+ (API 29+) screens can save one bounded JPEG or PNG image
   (at most 1 MiB and 2048 pixels per edge) into the device photo library
   through `photos/v1` operation `save` (`device/photos.SaveRequest` and
@@ -450,7 +520,9 @@ This repository holds two Go modules, tagged separately:
   can restore pending reminders after a restart. See
   [local reminders](docs/webview-hosting.md#local-reminders).
 - Native Android advertises `repeating-notifications/v1` for local reminders
-  with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`.
+  with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`,
+  and `notification-actions/v1` for up to three explicit notification action
+  buttons (`notifications.Action`) that open registered local routes.
   See [local reminders](docs/android.md#local-reminders).
 - Native Android screens can use `device/keepawake.Request` with the
   `keep-awake/v1` `set` operation. The display override ends when the
@@ -462,9 +534,9 @@ This repository holds two Go modules, tagged separately:
 - Native Android apps can opt into `oauth-web-login/v1` with
   `--android-oauth-redirect-uri`. Custom Tabs return a validated authorization
   code and state to the Go continuation. See [native sign-in](docs/authentication.md).
-- Native Android apps can subscribe to [foreground accelerometer and gyroscope
-  samples](docs/motion.md) through `nativeui.AppEvents` and check each sensor's
-  availability under `motion/v1`.
+- Native Android apps can subscribe to [foreground accelerometer, gyroscope,
+  compass, and barometer samples](docs/motion.md) through `nativeui.AppEvents`
+  and check each sensor's availability independently under `motion/v1`.
 - Native Android apps can set and reset [app window brightness](docs/android.md#app-window-brightness).
   The override ends when the initiating screen leaves or the app loses focus.
 - Android 17 supports choosing names or multiple contacts with phone, email,
@@ -477,9 +549,18 @@ This repository holds two Go modules, tagged separately:
   and pass `--play-billing-config` and `--play-billing-libraries` when building.
   See [in-app purchases](docs/iap.md).
 - Native Android apps can opt in to named one-shot and periodic jobs with
-  independent schedule status and cancellation. Jobs can require a network
-  connection, an unmetered connection, or charging. See
+  independent schedule status, cancellation, persisted lifecycle phase, bounded
+  progress (`jobs.UpdateProgress`), run metadata (`LastRunAtMillis`,
+  `AttemptCount`), sanitized error codes (`jobs.WithErrorCode`), and honest
+  boot-persistence reporting (`Persisted`), with process-restart and reboot
+  reconciliation. Jobs can require a network connection, an unmetered
+  connection, or charging. See
   [named background jobs](docs/background-refresh.md#named-jobs-on-android).
+- Native Android apps built with `--android-nfc` can use `device/nfc` and
+  `nfc/v1` (`read-ndef`) for bounded foreground NFC NDEF tag reading via
+  `NfcAdapter.enableReaderMode` and `android.nfc.tech.Ndef`. Tags return an
+  opaque process-scoped token and decoded NDEF records within a 16 KiB combined
+  payload cap. See [NFC NDEF tag reading](docs/nfc.md).
 - Native Android apps built with `--bluetooth-le` can use
   `device/bluetoothle` and `bluetooth-le/v1` to scan on Android 12 or later.
   With Nearby devices permission, a foreground scan filters up to eight service

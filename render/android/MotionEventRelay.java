@@ -11,14 +11,16 @@ final class MotionEventRelay {
     private final String connection;
     private final AppEventRelay.Call call;
     private final Executor main, control, waits;
-    private final Stream accelerometer, gyroscope;
+    private final Stream accelerometer, gyroscope, compass, barometer;
     private boolean ready, waiting;
     private volatile long epoch;
     private long generation;
 
     MotionEventRelay(String connection, AppEventRelay.Call call, Executor main, Executor control, Executor waits,
                      Function<Consumer<JSONObject>, Runnable> observeAcceleration,
-                     Function<Consumer<JSONObject>, Runnable> observeAngularVelocity) {
+                     Function<Consumer<JSONObject>, Runnable> observeAngularVelocity,
+                     Function<Consumer<JSONObject>, Runnable> observeHeading,
+                     Function<Consumer<JSONObject>, Runnable> observePressure) {
         this.connection = connection;
         this.call = call;
         this.main = main;
@@ -26,6 +28,8 @@ final class MotionEventRelay {
         this.waits = waits;
         accelerometer = new Stream("acceleration", observeAcceleration);
         gyroscope = new Stream("angularVelocity", observeAngularVelocity);
+        compass = new Stream("heading", observeHeading);
+        barometer = new Stream("pressure", observePressure);
     }
 
     void foreground() {
@@ -39,6 +43,8 @@ final class MotionEventRelay {
         generation = 0;
         accelerometer.update(0);
         gyroscope.update(0);
+        compass.update(0);
+        barometer.update(0);
     }
 
     private void poll() {
@@ -64,6 +70,8 @@ final class MotionEventRelay {
             generation = demand.optLong("generation");
             accelerometer.update(demand.optLong("accelerometer"));
             gyroscope.update(demand.optLong("gyroscope"));
+            compass.update(demand.optLong("compass"));
+            barometer.update(demand.optLong("barometer"));
         }
         poll();
     }

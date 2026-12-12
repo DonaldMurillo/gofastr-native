@@ -6,14 +6,16 @@ import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 class PlayBillingGuards {
-    private static final String PRODUCT = "demo.unlock", OTHER = "demo.other", PACKAGE = "dev.test.billing";
+    private static final String PRODUCT = "demo.unlock", SUB = "demo.monthly", OTHER = "demo.other", PACKAGE = "dev.test.billing";
     private static final String RECEIPT = "{\"productId\":\"demo.unlock\"}";
     private final String packageName = PACKAGE;
     private final PublicKey key;
-    private final Set<String> allowed = Set.of(PRODUCT);
+    private final Set<String> nonConsumables = Set.of(PRODUCT);
+    private final Set<String> subscriptionIDs = Set.of(SUB);
     private final Flow flow = new Flow();
 
     PlayBillingGuards(PublicKey key) { this.key = key; }
@@ -26,24 +28,30 @@ class PlayBillingGuards {
         List<JSONObject> replies = new ArrayList<>();
         perform(JSON.object("operation", "products", "productIds", new JSONArray(OTHER)), replies::add);
         check(flow.calls == 0 && "completed".equals(replies.remove(0).optString("status")), "unlisted product lookup reached Play");
-        perform(JSON.object("operation", "products", "productIds", new JSONArray(PRODUCT, OTHER)), replies::add);
-        check(flow.calls == 1 && flow.ids.equals(List.of(PRODUCT)), "unlisted catalog ID reached Play");
-        perform(JSON.object("operation", "purchase", "productId", OTHER), replies::add);
+        perform(JSON.object("operation", "products", "productIds", new JSONArray(PRODUCT, SUB, OTHER)), replies::add);
+        check(flow.calls == 1 && flow.ids.equals(List.of(PRODUCT, SUB)), "unlisted catalog ID reached Play");
+        perform(JSON.object("operation", "purchase", "productId", OTHER), () -> true, replies::add);
         check(flow.calls == 1 && "unsupported".equals(replies.remove(0).optString("status")), "unlisted checkout reached Play");
+        perform(JSON.object("operation", "subscriptionStatus", "productId", OTHER), replies::add);
+        check(flow.calls == 1 && "completed".equals(replies.remove(0).optString("status")), "unlisted subscriptionStatus reached Play");
+        perform(JSON.object("operation", "subscriptionStatus", "productId", SUB), replies::add);
+        check(flow.calls == 2 && SUB.equals(flow.product) && replies.isEmpty(), "listed subscriptionStatus was refused");
         for (String id : List.of("123", "play_" + "a".repeat(63), "play_" + "z".repeat(64))) {
             perform(JSON.object("operation", "finish", "transactionId", id), replies::add);
-            check(flow.calls == 1 && "unsupported".equals(replies.remove(0).optString("status")), "invalid acknowledgement reached Play");
+            check(flow.calls == 2 && "unsupported".equals(replies.remove(0).optString("status")), "invalid acknowledgement reached Play");
         }
         perform(JSON.object("operation", "finish", "transactionId", "play_" + "a".repeat(64)), replies::add);
-        check(flow.calls == 2 && replies.isEmpty(), "valid acknowledgement ID was refused");
+        check(flow.calls == 3 && replies.isEmpty(), "valid acknowledgement ID was refused");
     }
 
     private void records(String signature, String invalidSignature) {
         Purchase.Product item = new Purchase.Product(PRODUCT, 1, false);
         Purchase valid = new Purchase(PACKAGE, signature, item);
-        check(purchases(Code.OK, List.of(valid)).get(0).state == State.PURCHASED, "valid signed purchase was refused");
-        check(purchases(Code.OK, List.of(new Purchase(PACKAGE, signature, new Purchase.Product(OTHER, 1, false)))).isEmpty(),
+        check(purchases(Code.OK, List.of(valid), ProductType.NON_CONSUMABLE).get(0).state == State.PURCHASED, "valid signed purchase was refused");
+        check(purchases(Code.OK, List.of(new Purchase(PACKAGE, signature, new Purchase.Product(OTHER, 1, false))), ProductType.NON_CONSUMABLE).isEmpty(),
             "unlisted purchase reached the result");
+        check(purchases(Code.OK, List.of(valid), ProductType.AUTO_RENEWABLE).isEmpty(),
+            "one-time catalog product was returned as a subscription");
         for (Purchase record : List.of(
                 new Purchase(PACKAGE, "", item),
                 new Purchase(PACKAGE, "bad signature", item),
@@ -52,9 +60,29 @@ class PlayBillingGuards {
                 new Purchase(PACKAGE, signature, item, item),
                 new Purchase(PACKAGE, signature, new Purchase.Product(PRODUCT, 2, false)),
                 new Purchase(PACKAGE, signature, new Purchase.Product(PRODUCT, 1, true)))) {
-            List<Owned> outcomes = purchases(Code.OK, List.of(record));
+            List<Owned> outcomes = purchases(Code.OK, List.of(record), ProductType.NON_CONSUMABLE);
             check(!outcomes.isEmpty() && outcomes.stream().allMatch(owned -> owned.state == State.INVALID),
-                "invalid purchase was accepted");
+                "invalid INAPP purchase was accepted");
+        }
+
+        Purchase.Product subRenew = new Purchase.Product(SUB, 1, true);
+        Purchase.Product subNonRenew = new Purchase.Product(SUB, 1, false);
+        Owned validSubRenew = purchases(Code.OK, List.of(new Purchase(PACKAGE, signature, subRenew)), ProductType.AUTO_RENEWABLE).get(0);
+        check(validSubRenew.state == State.PURCHASED && validSubRenew.autoRenewing && validSubRenew.type == ProductType.AUTO_RENEWABLE,
+            "valid renewing SUBS purchase was refused");
+        Owned validSubNonRenew = purchases(Code.OK, List.of(new Purchase(PACKAGE, signature, subNonRenew)), ProductType.AUTO_RENEWABLE).get(0);
+        check(validSubNonRenew.state == State.PURCHASED && !validSubNonRenew.autoRenewing && validSubNonRenew.type == ProductType.AUTO_RENEWABLE,
+            "valid non-renewing SUBS purchase was refused");
+        for (Purchase record : List.of(
+                new Purchase(PACKAGE, "", subRenew),
+                new Purchase(PACKAGE, "bad signature", subRenew),
+                new Purchase(PACKAGE, invalidSignature, subRenew),
+                new Purchase("dev.test.other", signature, subRenew),
+                new Purchase(PACKAGE, signature, subRenew, subRenew),
+                new Purchase(PACKAGE, signature, new Purchase.Product(SUB, 2, true)))) {
+            List<Owned> outcomes = purchases(Code.OK, List.of(record), ProductType.AUTO_RENEWABLE);
+            check(!outcomes.isEmpty() && outcomes.stream().allMatch(owned -> owned.state == State.INVALID),
+                "invalid SUBS purchase was accepted");
         }
     }
 
@@ -80,10 +108,15 @@ class PlayBillingGuards {
 
     enum Code { OK }
     enum State { PENDING, PURCHASED, INVALID }
+    enum ProductType { NON_CONSUMABLE, AUTO_RENEWABLE }
 
     static class Owned {
         final State state;
-        Owned(String product, State state, String id, String token, long time, boolean acknowledged) { this.state = state; }
+        final ProductType type;
+        final boolean autoRenewing;
+        Owned(String product, ProductType type, State state, String id, String token, long time, boolean acknowledged, boolean autoRenewing) {
+            this.type = type; this.state = state; this.autoRenewing = autoRenewing;
+        }
     }
 
     static class Purchase {
@@ -115,9 +148,11 @@ class PlayBillingGuards {
     static class Flow {
         int calls;
         List<String> ids;
-        void run(String op, List<String> ids, String product, String transaction, Consumer<Object> reply) {
+        String product;
+        void run(String op, List<String> ids, String product, String transaction, BooleanSupplier ownsAction, Consumer<Object> reply) {
             calls++;
             this.ids = ids;
+            this.product = product;
         }
     }
 

@@ -359,7 +359,7 @@ func TestAndroidStoreReviewConnectLegacyHelloFallback(t *testing.T) {
 import java.util.*;
 
 class StoreReviewHelloChecks {
-`+androidHelloCapabilities+`
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }

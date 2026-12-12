@@ -135,7 +135,7 @@ import java.util.*;
 import java.util.function.Consumer;
 
 public class DocumentScanHostChecks {
-`+androidHelloCapabilities+`
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(String json) {}

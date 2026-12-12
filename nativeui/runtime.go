@@ -16,7 +16,10 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -265,9 +268,55 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					contract.Operations[CapabilityDeviceInfo] = operations
 				}
 			}
+			if operations := contract.Operations[CapabilityAudio]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == audio.ObserveRoute || operation == audio.ObserveInterruptions
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityAudio)
+					if contract.Capabilities[CapabilityAudio] == SupportAvailable {
+						contract.Capabilities[CapabilityAudio] = SupportUnavailable
+					}
+				} else {
+					contract.Operations[CapabilityAudio] = operations
+				}
+			}
+			if operations := contract.Operations[CapabilityLocation]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == string(location.ObserveGeofences) ||
+						(!android && (operation == string(location.RegisterGeofence) ||
+							operation == string(location.RemoveGeofence) ||
+							operation == string(location.ListGeofences)))
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityLocation)
+				} else {
+					contract.Operations[CapabilityLocation] = operations
+				}
+			}
+			if operations := contract.Operations[CapabilityMediaControls]; len(operations) > 0 {
+				operations = slices.DeleteFunc(operations, func(operation string) bool {
+					return operation == mediacontrols.ObserveControls || !android
+				})
+				if len(operations) == 0 {
+					delete(contract.Operations, CapabilityMediaControls)
+				} else {
+					contract.Operations[CapabilityMediaControls] = operations
+				}
+			}
 		}
 		reply.ThermalEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable
+		reply.AudioEvents = reply.AppEvents && android &&
+			(contract.OperationSupport(CapabilityAudio, audio.ObserveRoute) == SupportAvailable ||
+				contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable)
+		reply.GeofenceEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable
+		reply.MediaControlEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
+		reply.MediaControlsUpdates = reply.MediaControlEvents &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Publish)) == SupportAvailable &&
+			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Clear)) == SupportAvailable
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		reply.RecoverableCloseDiscard = true
@@ -290,10 +339,15 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	switch command.Kind {
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
-		"thermal-interest", "thermal-change", "locale-interest", "locale-change", "events-close":
+		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
+		"audio-visibility", "audio-route-interest", "audio-route-change",
+		"audio-interruption-interest", "audio-interruption-change",
+		"geofence-interest", "geofence-event", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)
+	case "media-controls-interest", "media-controls-event", "media-controls-result":
+		return runtime.options.Events.handleMediaControls(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)
 	scratch := traceFrom(runtime, ctx)
@@ -697,11 +751,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 }
 
 // Give the host the print document, photo save payload, orientation request,
-// AppKit share or clipboard image only after complete admits it.
+// passkey request, clipboard image or AppKit share only after complete admits it.
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
-	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil ||
-		renderer == "appkit" && request.Share != nil ||
-		request.Clipboard != nil && request.Clipboard.Image != nil) {
+	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil || request.Passkey != nil ||
+		request.Clipboard != nil && request.Clipboard.Image != nil ||
+		renderer == "appkit" && request.Share != nil) {
 		return nil
 	}
 	return cloneService(request)

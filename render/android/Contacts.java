@@ -1,38 +1,52 @@
 package dev.gofastr.nativeui;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import android.os.Process;
+import android.provider.ContactsContract;
 import android.provider.ContactsContract.Data;
 import android.provider.ContactsContract.CommonDataKinds.Email;
 import android.provider.ContactsContract.CommonDataKinds.Organization;
 import android.provider.ContactsContract.CommonDataKinds.Phone;
 import android.provider.ContactsContract.CommonDataKinds.StructuredName;
 import android.provider.ContactsContract.CommonDataKinds.StructuredPostal;
+import android.widget.Button;
+import android.widget.ListView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static android.provider.ContactsContract.Contacts.DISPLAY_NAME_PRIMARY;
 import static android.provider.ContactsContract.Contacts.LOOKUP_KEY;
 
-/** Permission-free contact selection. Only the URI granted by the picker is read. */
+/** Permission-free contact selection, plus opt-in READ_CONTACTS provider flows. */
 final class Contacts {
     // Android 17 ContactsPickerSessionContract strings. The intent protocol can
     // be used without raising the minimum compile SDK.
@@ -43,33 +57,102 @@ final class Contacts {
     private static final int MAX_CONTACTS = 50;
     private static final int MAX_VALUES = 20;
     private static final int MAX_ROWS = MAX_CONTACTS * MAX_VALUES * 4;
+    private static final int MAX_PROVIDER_SCAN_ROWS = MAX_CONTACTS * (MAX_VALUES * 4 + 4);
+    private static final int MAX_PICKER_CANDIDATES = 500;
+    private static final Pattern CONTACT_ITEM_PATH =
+        Pattern.compile("/contacts/(?:[1-9][0-9]{0,18}|lookup/[^/]+(?:/[1-9][0-9]{0,18})?)");
+    private static final String[] CONTACT_PROJECTION = {ContactsContract.Contacts._ID, LOOKUP_KEY, DISPLAY_NAME_PRIMARY};
     private static final int MAX_TEXT = 512;
     private static final int MAX_POSTAL = 2048;
     // Leave room in the 8 MiB command envelope for JSON metadata.
     private static final int MAX_SELECTION_BYTES = 7 << 20;
     private static final AtomicInteger nextCode = new AtomicInteger(4096);
 
+    private static final Object OPAQUE_LOCK = new Object();
+    private static final Map<String, String> OPAQUE_IDS = new LinkedHashMap<String, String>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > 2048;
+        }
+    };
+    private static final AtomicInteger NEXT_OPAQUE_ID = new AtomicInteger(1);
+
+    interface MultiPicker {
+        Runnable show(Activity host, List<ContactSummary> candidates, int limit,
+                Consumer<List<ContactSummary>> onConfirm, Runnable onCancel);
+    }
+
+    static final class ContactSummary {
+        final long contactId;
+        final String lookupKey;
+        final String displayName;
+
+        ContactSummary(long contactId, String lookupKey, String displayName) {
+            this.contactId = contactId;
+            this.lookupKey = lookupKey;
+            this.displayName = displayName;
+        }
+    }
+
+    private enum Mode { SESSION, LEGACY, PROVIDER_SINGLE, PROVIDER_MULTIPLE }
+    private enum Phase { READY, PERMISSION, PICKER, LOADING, CHOOSING, READING }
+
+    private final Object lock = new Object();
     private final Activity host;
     private final Executor worker;
+    private final boolean providerEnabled;
+    private final MultiPicker multiPicker;
+    private boolean foreground = true;
     private Pick pending;
 
     Contacts(Activity host, Executor worker) {
+        this(host, worker, false, Contacts::showDefaultMultiPicker);
+    }
+
+    Contacts(Activity host, Executor worker, boolean providerEnabled) {
+        this(host, worker, providerEnabled, Contacts::showDefaultMultiPicker);
+    }
+
+    Contacts(Activity host, Executor worker, boolean providerEnabled, MultiPicker multiPicker) {
         this.host = host;
         this.worker = worker;
+        this.providerEnabled = providerEnabled;
+        this.multiPicker = multiPicker == null ? Contacts::showDefaultMultiPicker : multiPicker;
     }
 
     static List<String> modes(Context context) {
+        return modes(context, false);
+    }
+
+    static List<String> modes(Context context, boolean providerEnabled) {
         boolean session = supportsSession(context, new Intent(PICK_SESSION));
+        boolean provider = providerEnabled && hasContactsProvider(context);
+        boolean providerSingle = provider && !session && contactPicker(context) != null;
         List<String> modes = new ArrayList<>();
         for (Field field : new Field[]{Field.PHONE, Field.EMAIL, Field.POSTAL}) {
-            if (session || legacyPicker(context, field) != null) modes.add("single-" + field.name);
+            if (session || providerSingle || legacyPicker(context, field) != null) modes.add("single-" + field.name);
         }
         if (session) modes.add("session");
+        if (provider) {
+            modes.add("multiple");
+            modes.add(Field.PHONE.name);
+            modes.add(Field.EMAIL.name);
+            modes.add(Field.POSTAL.name);
+            modes.add(Field.ORGANIZATION.name);
+        }
         return modes;
     }
 
     static boolean supportsSinglePhone(Context context) {
         return supportsSession(context, new Intent(PICK_SESSION)) || legacyPicker(context, Field.PHONE) != null;
+    }
+
+    private static boolean hasContactsProvider(Context context) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            return pm != null && pm.resolveContentProvider(ContactsContract.AUTHORITY, 0) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private static boolean supportsSession(Context context, Intent intent) {
@@ -86,6 +169,19 @@ final class Contacts {
             default: return null;
         }
         return intent.resolveActivity(context.getPackageManager()) == null ? null : intent;
+    }
+
+    private static Intent contactPicker(Context context) {
+        Intent intent = new Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI);
+        for (ResolveInfo match : context.getPackageManager().queryIntentActivities(
+                intent, PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY)) {
+            // The framework package supplies cross-profile forwarding activities.
+            if (match.activityInfo != null && match.activityInfo.exported
+                    && !"android".equals(match.activityInfo.packageName)) {
+                return intent.setClassName(match.activityInfo.packageName, match.activityInfo.name);
+            }
+        }
+        return null;
     }
 
     private enum Field {
@@ -119,16 +215,38 @@ final class Contacts {
                 : Email.getTypeLabel(context.getResources(), type, customLabel);
             return JSON.object("label", text(label == null ? "" : label.toString(), MAX_TEXT), "value", value);
         }
+
+        Object boundedValue(Context context, Cursor cursor, int index) {
+            String value = boundText(cursor.getString(index), this == POSTAL ? MAX_POSTAL : MAX_TEXT, this == POSTAL);
+            if (value.trim().isEmpty()) return null;
+            if (this == POSTAL || this == ORGANIZATION) return value;
+
+            int type = cursor.isNull(index + 1) ? 0 : cursor.getInt(index + 1);
+            String customLabel = cursor.getString(index + 2);
+            CharSequence label = this == PHONE
+                ? Phone.getTypeLabel(context.getResources(), type, customLabel)
+                : Email.getTypeLabel(context.getResources(), type, customLabel);
+            return JSON.object("label", boundText(label == null ? "" : label.toString(), MAX_TEXT, false), "value", value);
+        }
     }
 
     private static final class Pick {
         final int code = nextCode.getAndIncrement();
         final Consumer<JSONObject> settle;
+        final Object owner;
         final Map<String, Field> requested = new LinkedHashMap<>();
         final boolean multiple;
+        Mode mode;
+        Phase phase = Phase.READY;
         Field legacy;
+        CancellationSignal signal;
+        Runnable dismissDialog;
+        List<ContactSummary> candidates;
+        volatile boolean cancelled;
+        boolean settled;
 
-        Pick(JSONObject request, Consumer<JSONObject> settle) {
+        Pick(JSONObject request, Object owner, Consumer<JSONObject> settle) {
+            this.owner = owner;
             this.settle = settle;
             multiple = request.optBoolean("multiple");
             JSONArray fields = JSON.array(request, "fields");
@@ -149,57 +267,666 @@ final class Contacts {
     }
 
     void start(JSONObject request, Consumer<JSONObject> settle) {
+        start(request, true, null, settle);
+    }
+
+    void start(JSONObject request, boolean admitted, Object owner, Consumer<JSONObject> settle) {
+        if (!admitted) {
+            settle.accept(JSON.object("status", "cancelled", "message", "Contact selection requires a foreground screen action."));
+            return;
+        }
+        Pick pick;
         try {
-            Pick pick = new Pick(request, settle);
+            pick = new Pick(request, owner, settle);
+        } catch (RuntimeException e) {
+            settle.accept(failed());
+            return;
+        }
+        synchronized (lock) {
+            if (pending != null) {
+                settle.accept(failed());
+                return;
+            }
+            foreground = true;
+        }
+        try {
             Intent session = pick.sessionIntent();
-            if (supportsSession(host, session) && launch(session, pick)) return;
+            if (supportsSession(host, session) && launch(session, pick, Mode.SESSION)) return;
 
             if (!pick.multiple && pick.requested.size() == 1) {
                 pick.legacy = pick.requested.values().iterator().next();
                 Intent legacy = legacyPicker(host, pick.legacy);
-                if (legacy != null && launch(legacy, pick)) return;
+                if (legacy != null && launch(legacy, pick, Mode.LEGACY)) return;
+                pick.legacy = null;
             }
-            settle.accept(JSON.object("status", "unsupported", "message", "No picker supports this contact request."));
+            if (!providerEnabled) {
+                settle.accept(unsupported("No picker supports this contact request."));
+                return;
+            }
+            if (!hasContactsProvider(host)) {
+                settle.accept(unsupported("No contacts provider is available."));
+                return;
+            }
+            if (!pick.multiple && contactPicker(host) == null) {
+                settle.accept(unsupported("No picker supports this contact request."));
+                return;
+            }
+            startProviderPick(pick);
         } catch (SecurityException e) {
+            clearIfPending(pick);
             settle.accept(denied());
         } catch (RuntimeException e) {
+            clearIfPending(pick);
             settle.accept(failed());
         }
     }
 
-    private boolean launch(Intent intent, Pick pick) {
-        pending = pick;
+    private void startProviderPick(Pick pick) {
+        if (host.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            synchronized (lock) {
+                pending = pick;
+                pick.phase = Phase.READY;
+            }
+            launchProviderPick(pick);
+            return;
+        }
+        if (isPermissionRevoked(Manifest.permission.READ_CONTACTS)) {
+            pick.settle.accept(denied());
+            return;
+        }
+        synchronized (lock) {
+            pending = pick;
+            pick.phase = Phase.PERMISSION;
+        }
         try {
-            host.startActivityForResult(intent, pick.code);
-            return true;
-        } catch (ActivityNotFoundException e) {
-            pending = null;
-            return false;
+            host.requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, pick.code);
         } catch (RuntimeException e) {
-            pending = null;
+            clearIfPending(pick);
             throw e;
         }
     }
 
-    boolean activityResult(int code, int status, Intent data) {
-        Pick pick = pending;
-        if (pick == null || pick.code != code) return false;
-        pending = null;
-        if (status != Activity.RESULT_OK) {
-            pick.settle.accept(JSON.object("status", "cancelled"));
-        } else {
+    private boolean isPermissionRevoked(String permission) {
+        try {
+            PackageManager pm = host.getPackageManager();
+            return pm != null && pm.isPermissionRevokedByPolicy(permission, host.getPackageName());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void launchProviderPick(Pick pick) {
+        synchronized (lock) {
+            if (pending != pick || pick.cancelled || pick.settled) return;
+        }
+        if (!pick.multiple) {
             try {
-                Uri uri = data == null ? null : data.getData();
-                worker.execute(() -> pick.settle.accept(readResult(pick, uri)));
+                Intent picker = contactPicker(host);
+                if (picker == null || !launch(picker, pick, Mode.PROVIDER_SINGLE)) {
+                    finish(pick, unsupported("No picker supports this contact request."));
+                }
+            } catch (SecurityException e) {
+                finish(pick, denied());
             } catch (RuntimeException e) {
-                pick.settle.accept(failed());
+                finish(pick, failed());
             }
+            return;
+        }
+        CancellationSignal signal = new CancellationSignal();
+        synchronized (lock) {
+            if (pending != pick || pick.cancelled || pick.settled) return;
+            pick.mode = Mode.PROVIDER_MULTIPLE;
+            pick.phase = Phase.LOADING;
+            pick.signal = signal;
+        }
+        try {
+            worker.execute(() -> loadProviderCandidates(pick, signal));
+        } catch (RuntimeException e) {
+            finish(pick, failed());
+        }
+    }
+
+    private boolean launch(Intent intent, Pick pick, Mode mode) {
+        synchronized (lock) {
+            pending = pick;
+            pick.mode = mode;
+            pick.phase = Phase.PICKER;
+        }
+        try {
+            host.startActivityForResult(intent, pick.code);
+            return true;
+        } catch (RuntimeException e) {
+            // The provider path settles launch failures. The other paths can fall back.
+            if (mode != Mode.PROVIDER_SINGLE) clearIfPending(pick);
+            if (e instanceof ActivityNotFoundException) return false;
+            throw e;
+        }
+    }
+
+    boolean permissionsResult(int code, int[] grants) {
+        Pick pick;
+        boolean activeForeground;
+        synchronized (lock) {
+            pick = pending;
+            if (pick == null || pick.code != code || pick.phase != Phase.PERMISSION) return false;
+            activeForeground = foreground;
+            if (grants != null && grants.length == 1 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+                pick.phase = Phase.READY;
+            }
+        }
+        if (grants == null || grants.length != 1) {
+            finish(pick, JSON.object("status", "cancelled", "message", "Contacts permission request was interrupted."));
+            return true;
+        }
+        if (grants[0] != PackageManager.PERMISSION_GRANTED
+                || host.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            finish(pick, denied());
+            return true;
+        }
+        if (activeForeground) {
+            launchProviderPick(pick);
         }
         return true;
     }
 
+    boolean activityResult(int code, int status, Intent data) {
+        Pick pick;
+        CancellationSignal signal = null;
+        synchronized (lock) {
+            pick = pending;
+            if (pick == null || pick.code != code || pick.phase != Phase.PICKER) return false;
+            if (status == Activity.RESULT_OK) {
+                pick.phase = Phase.READING;
+                if (pick.mode == Mode.PROVIDER_SINGLE) {
+                    signal = new CancellationSignal();
+                    pick.signal = signal;
+                }
+            }
+        }
+        if (status != Activity.RESULT_OK) {
+            finish(pick, JSON.object("status", "cancelled"));
+            return true;
+        }
+        try {
+            Uri uri = data == null ? null : data.getData();
+            CancellationSignal activeSignal = signal;
+            worker.execute(() -> {
+                JSONObject outcome = pick.mode == Mode.PROVIDER_SINGLE
+                    ? readProviderSingle(pick, uri, activeSignal)
+                    : readResult(pick, uri);
+                finish(pick, outcome);
+            });
+        } catch (RuntimeException e) {
+            finish(pick, failed());
+        }
+        return true;
+    }
+
+    void resume() {
+        Pick toLaunch = null;
+        Pick toPresent = null;
+        List<ContactSummary> candidates = null;
+        synchronized (lock) {
+            foreground = true;
+            if (pending != null && !pending.cancelled && !pending.settled) {
+                if (pending.phase == Phase.READY) {
+                    toLaunch = pending;
+                } else if (pending.phase == Phase.CHOOSING && pending.dismissDialog == null && pending.candidates != null) {
+                    toPresent = pending;
+                    candidates = pending.candidates;
+                }
+            }
+        }
+        if (toLaunch != null) launchProviderPick(toLaunch);
+        if (toPresent != null) showMultiPicker(toPresent, candidates);
+    }
+
+    void pause() {
+        Pick toCancel = null;
+        synchronized (lock) {
+            foreground = false;
+            if (pending != null && pending.phase != Phase.PICKER && pending.phase != Phase.PERMISSION) {
+                toCancel = pending;
+            }
+        }
+        if (toCancel != null) finish(toCancel, JSON.object("status", "cancelled"));
+    }
+
+    void stopped() {
+        Pick toCancel = null;
+        synchronized (lock) {
+            foreground = false;
+            if (pending != null && pending.phase != Phase.PICKER && pending.phase != Phase.PERMISSION) {
+                toCancel = pending;
+            }
+        }
+        if (toCancel != null) finish(toCancel, JSON.object("status", "cancelled"));
+    }
+
+    void ownerLost(Object owner) {
+        if (owner == null) return;
+        Pick toCancel = null;
+        synchronized (lock) {
+            if (pending != null && pending.owner == owner) {
+                toCancel = pending;
+            }
+        }
+        if (toCancel != null) finish(toCancel, JSON.object("status", "cancelled"));
+    }
+
+    boolean cancel() {
+        Pick toCancel;
+        synchronized (lock) {
+            toCancel = pending;
+        }
+        if (toCancel == null) return false;
+        finish(toCancel, JSON.object("status", "cancelled"));
+        return true;
+    }
+
     void dispose() {
-        pending = null;
+        CancellationSignal signal = null;
+        Runnable dismiss = null;
+        synchronized (lock) {
+            if (pending != null) {
+                pending.cancelled = true;
+                pending.settled = true;
+                signal = pending.signal;
+                pending.signal = null;
+                dismiss = pending.dismissDialog;
+                pending.dismissDialog = null;
+                pending.candidates = null;
+                pending = null;
+            }
+        }
+        if (signal != null) signal.cancel();
+        if (dismiss != null) dismiss.run();
+    }
+
+    private void clearIfPending(Pick pick) {
+        synchronized (lock) {
+            if (pending == pick) pending = null;
+        }
+    }
+
+    private void finish(Pick pick, JSONObject outcome) {
+        CancellationSignal signal;
+        Runnable dismiss;
+        synchronized (lock) {
+            if (pending != pick || pick.settled) return;
+            pick.settled = true;
+            pick.cancelled = true;
+            pending = null;
+            signal = pick.signal;
+            pick.signal = null;
+            dismiss = pick.dismissDialog;
+            pick.dismissDialog = null;
+            pick.candidates = null;
+        }
+        if (signal != null) signal.cancel();
+        if (dismiss != null) {
+            try { dismiss.run(); } catch (RuntimeException ignored) {}
+        }
+        pick.settle.accept(outcome);
+    }
+
+    private void loadProviderCandidates(Pick pick, CancellationSignal signal) {
+        List<ContactSummary> candidates = new ArrayList<>();
+        try {
+            signal.throwIfCanceled();
+            try (ContentProviderClient provider = host.getContentResolver()
+                    .acquireUnstableContentProviderClient(ContactsContract.AUTHORITY)) {
+                if (provider == null) {
+                    finish(pick, unsupported("No contacts provider is available."));
+                    return;
+                }
+                Set<Long> seen = new HashSet<>();
+                try (Cursor cursor = provider.query(ContactsContract.Contacts.CONTENT_URI, CONTACT_PROJECTION,
+                        null, null, DISPLAY_NAME_PRIMARY + " COLLATE NOCASE ASC", signal)) {
+                    checkColumns(cursor, CONTACT_PROJECTION);
+                    for (int rows = 0; rows < MAX_PICKER_CANDIDATES && cursor.moveToNext(); rows++) {
+                        signal.throwIfCanceled();
+                        ContactSummary summary = readContactSummary(cursor);
+                        if (summary != null && seen.add(summary.contactId)) candidates.add(summary);
+                    }
+                }
+            }
+        } catch (OperationCanceledException e) {
+            finish(pick, JSON.object("status", "cancelled"));
+            return;
+        } catch (SecurityException e) {
+            finish(pick, denied());
+            return;
+        } catch (UnsupportedOperationException e) {
+            finish(pick, unsupported("The contacts provider cannot share this selection."));
+            return;
+        } catch (Exception e) {
+            finish(pick, failed());
+            return;
+        }
+        if (candidates.isEmpty()) {
+            finish(pick, JSON.object("status", "cancelled", "message", "No contacts are available to select."));
+            return;
+        }
+        try {
+            host.runOnUiThread(() -> presentMultiPicker(pick, candidates));
+        } catch (RuntimeException e) {
+            finish(pick, failed());
+        }
+    }
+
+    private void presentMultiPicker(Pick pick, List<ContactSummary> candidates) {
+        boolean showNow;
+        synchronized (lock) {
+            if (pending != pick || pick.cancelled || pick.settled || pick.phase != Phase.LOADING) return;
+            pick.signal = null;
+            pick.phase = Phase.CHOOSING;
+            pick.candidates = candidates;
+            showNow = foreground;
+        }
+        if (showNow) showMultiPicker(pick, candidates);
+    }
+
+    private void showMultiPicker(Pick pick, List<ContactSummary> candidates) {
+        synchronized (lock) {
+            if (pending != pick || pick.cancelled || pick.settled || pick.phase != Phase.CHOOSING || pick.dismissDialog != null) {
+                return;
+            }
+        }
+        try {
+            Runnable dismiss = multiPicker.show(host, candidates, MAX_CONTACTS,
+                chosen -> confirmMultiPicker(pick, chosen),
+                () -> finish(pick, JSON.object("status", "cancelled")));
+            boolean stale;
+            synchronized (lock) {
+                stale = pending != pick || pick.cancelled || pick.settled || pick.phase != Phase.CHOOSING;
+                if (!stale) pick.dismissDialog = dismiss;
+            }
+            if (stale && dismiss != null) {
+                try { dismiss.run(); } catch (RuntimeException ignored) {}
+            }
+        } catch (RuntimeException e) {
+            finish(pick, failed());
+        }
+    }
+
+    private void confirmMultiPicker(Pick pick, List<ContactSummary> chosen) {
+        List<ContactSummary> bounded = new ArrayList<>();
+        if (chosen != null) {
+            Set<Long> seen = new HashSet<>();
+            for (ContactSummary summary : chosen) {
+                if (summary == null || summary.contactId <= 0 || !seen.add(summary.contactId)) continue;
+                bounded.add(summary);
+                if (bounded.size() == MAX_CONTACTS) break;
+            }
+        }
+        if (bounded.isEmpty()) {
+            finish(pick, JSON.object("status", "cancelled"));
+            return;
+        }
+        CancellationSignal signal = new CancellationSignal();
+        synchronized (lock) {
+            if (pending != pick || pick.cancelled || pick.settled || pick.phase != Phase.CHOOSING) return;
+            pick.dismissDialog = null;
+            pick.candidates = null;
+            pick.phase = Phase.READING;
+            pick.signal = signal;
+        }
+        try {
+            worker.execute(() -> finish(pick, readProviderMultiple(pick, bounded, signal)));
+        } catch (RuntimeException e) {
+            finish(pick, failed());
+        }
+    }
+
+    private static Runnable showDefaultMultiPicker(Activity host, List<ContactSummary> candidates, int limit,
+            Consumer<List<ContactSummary>> onConfirm, Runnable onCancel) {
+        CharSequence[] labels = new CharSequence[candidates.size()];
+        for (int i = 0; i < candidates.size(); i++) {
+            String name = candidates.get(i).displayName;
+            labels[i] = name.isEmpty() ? "Unnamed contact" : name;
+        }
+        boolean[] checked = new boolean[candidates.size()];
+        int[] selectedCount = {0};
+        boolean[] done = {false};
+        AlertDialog dialog = new AlertDialog.Builder(host)
+            .setTitle("Choose contacts (up to " + limit + ")")
+            .setMultiChoiceItems(labels, checked, (dialogInterface, which, isChecked) -> {
+                AlertDialog active = (AlertDialog) dialogInterface;
+                if (isChecked) {
+                    if (selectedCount[0] >= limit) {
+                        checked[which] = false;
+                        ListView list = active.getListView();
+                        if (list != null) list.setItemChecked(which, false);
+                    } else {
+                        checked[which] = true;
+                        selectedCount[0]++;
+                    }
+                } else {
+                    checked[which] = false;
+                    if (selectedCount[0] > 0) selectedCount[0]--;
+                }
+                Button positive = active.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (positive != null) {
+                    positive.setEnabled(selectedCount[0] > 0);
+                    positive.setText(selectedCount[0] > 0 ? "Select (" + selectedCount[0] + ")" : "Select");
+                }
+            })
+            .setPositiveButton("Select", (dialogInterface, which) -> {
+                if (done[0]) return;
+                done[0] = true;
+                List<ContactSummary> chosen = new ArrayList<>();
+                for (int i = 0; i < checked.length && chosen.size() < limit; i++) {
+                    if (checked[i]) chosen.add(candidates.get(i));
+                }
+                if (chosen.isEmpty()) onCancel.run();
+                else onConfirm.accept(chosen);
+            })
+            .setNegativeButton("Cancel", (dialogInterface, which) -> {
+                if (done[0]) return;
+                done[0] = true;
+                onCancel.run();
+            })
+            .setOnCancelListener(dialogInterface -> {
+                if (done[0]) return;
+                done[0] = true;
+                onCancel.run();
+            })
+            .create();
+        dialog.show();
+        Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (positive != null) positive.setEnabled(false);
+        return () -> {
+            done[0] = true;
+            dialog.dismiss();
+        };
+    }
+
+    private JSONObject readProviderSingle(Pick pick, Uri uri, CancellationSignal signal) {
+        try {
+            if (!isLocalContactItem(uri)) return failed();
+            if (host.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                return denied();
+            }
+            signal.throwIfCanceled();
+            try (ContentProviderClient provider = host.getContentResolver()
+                    .acquireUnstableContentProviderClient(ContactsContract.AUTHORITY)) {
+                if (provider == null) return unsupported("The selected contacts provider is unavailable.");
+                ContactSummary selected = readContactItem(provider, uri, signal);
+                if (selected == null) return failed();
+                JSONObject selection = readProviderData(host, provider, Collections.singletonList(selected), pick.requested, signal);
+                return JSON.object("status", "completed", "contacts", selection);
+            }
+        } catch (OperationCanceledException e) {
+            return JSON.object("status", "cancelled");
+        } catch (SecurityException e) {
+            return denied();
+        } catch (UnsupportedOperationException e) {
+            return unsupported("The contacts provider cannot share this selection.");
+        } catch (Exception e) {
+            // Provider exceptions may contain contact values or private URIs.
+            return failed();
+        }
+    }
+
+    private JSONObject readProviderMultiple(Pick pick, List<ContactSummary> selected, CancellationSignal signal) {
+        try {
+            signal.throwIfCanceled();
+            try (ContentProviderClient provider = host.getContentResolver()
+                    .acquireUnstableContentProviderClient(ContactsContract.AUTHORITY)) {
+                if (provider == null) return unsupported("The selected contacts provider is unavailable.");
+                List<ContactSummary> confirmed = new ArrayList<>();
+                for (ContactSummary summary : selected) {
+                    signal.throwIfCanceled();
+                    Uri lookupUri = ContactsContract.Contacts.getLookupUri(summary.contactId, summary.lookupKey);
+                    if (!isLocalContactItem(lookupUri)) continue;
+                    ContactSummary current = readContactItem(provider, lookupUri, signal);
+                    if (current != null) confirmed.add(current);
+                }
+                if (confirmed.isEmpty()) {
+                    return JSON.object("status", "cancelled", "message", "The selected contacts are no longer available.");
+                }
+                JSONObject selection = readProviderData(host, provider, confirmed, pick.requested, signal);
+                return JSON.object("status", "completed", "contacts", selection);
+            }
+        } catch (OperationCanceledException e) {
+            return JSON.object("status", "cancelled");
+        } catch (SecurityException e) {
+            return denied();
+        } catch (UnsupportedOperationException e) {
+            return unsupported("The contacts provider cannot share this selection.");
+        } catch (Exception e) {
+            return failed();
+        }
+    }
+
+    private static boolean isLocalContactItem(Uri uri) {
+        return uri != null && "content".equals(uri.getScheme())
+            && ContactsContract.AUTHORITY.equals(uri.getEncodedAuthority())
+            && uri.getEncodedQuery() == null && uri.getEncodedFragment() == null
+            && uri.getEncodedPath() != null && CONTACT_ITEM_PATH.matcher(uri.getEncodedPath()).matches();
+    }
+
+    private static ContactSummary readContactSummary(Cursor cursor) {
+        if (cursor.getType(0) != Cursor.FIELD_TYPE_INTEGER) return null;
+        long id = cursor.getLong(0);
+        String lookupKey = cursor.getString(1);
+        if (id <= 0 || ContactsContract.Contacts.isEnterpriseContactId(id)
+                || lookupKey == null || lookupKey.isEmpty()) return null;
+        return new ContactSummary(id, lookupKey, boundText(cursor.getString(2), MAX_TEXT, false));
+    }
+
+    private static ContactSummary readContactItem(ContentProviderClient provider, Uri uri, CancellationSignal signal)
+            throws Exception {
+        try (Cursor cursor = provider.query(uri, CONTACT_PROJECTION, null, null, null, signal)) {
+            checkColumns(cursor, CONTACT_PROJECTION);
+            if (!cursor.moveToNext()) return null;
+            ContactSummary summary = readContactSummary(cursor);
+            if (summary == null || cursor.moveToNext()) return null;
+            Uri rowUri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_URI, Long.toString(summary.contactId));
+            Uri lookupUri = ContactsContract.Contacts.getLookupUri(summary.contactId, summary.lookupKey);
+            Uri lookupWithoutId = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_LOOKUP_URI, summary.lookupKey);
+            return uri.equals(rowUri) || uri.equals(lookupUri) || uri.equals(lookupWithoutId) ? summary : null;
+        }
+    }
+
+    private static JSONObject readProviderData(Context context, ContentProviderClient provider,
+            List<ContactSummary> selected, Map<String, Field> requested, CancellationSignal signal) throws Exception {
+        if (selected.isEmpty() || selected.size() > MAX_CONTACTS) throw new IOException("Invalid contact count");
+        Map<Long, JSONObject> contacts = new LinkedHashMap<>();
+        Map<Long, Set<String>> dedup = new HashMap<>();
+        Map<Long, String> lookupKeys = new HashMap<>();
+        StringJoiner identities = new StringJoiner(" OR ", "(", ")");
+        List<String> args = new ArrayList<>();
+        for (ContactSummary summary : selected) {
+            contacts.put(summary.contactId, contact(opaqueContactId("lookup:" + summary.lookupKey), summary.displayName));
+            dedup.put(summary.contactId, new HashSet<>());
+            lookupKeys.put(summary.contactId, summary.lookupKey);
+            identities.add("(" + Data.CONTACT_ID + " = ? AND " + LOOKUP_KEY + " = ?)");
+            args.add(Long.toString(summary.contactId));
+            args.add(summary.lookupKey);
+        }
+        List<String> mimes = new ArrayList<>();
+        mimes.add(StructuredName.CONTENT_ITEM_TYPE);
+        mimes.addAll(requested.keySet());
+        String[] projection = requested.isEmpty()
+            ? new String[]{Data.CONTACT_ID, Data.MIMETYPE, StructuredName.GIVEN_NAME, StructuredName.FAMILY_NAME, LOOKUP_KEY}
+            : new String[]{Data.CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.DATA3, LOOKUP_KEY};
+        // Keep the identity in the query in case it changes after confirmation.
+        String where = identities + " AND "
+            + Data.MIMETYPE + " IN (" + placeholders(mimes.size()) + ")";
+        args.addAll(mimes);
+
+        Set<Long> named = new HashSet<>();
+        try (Cursor cursor = provider.query(Data.CONTENT_URI, projection, where, args.toArray(new String[0]), null, signal)) {
+            checkColumns(cursor, projection);
+            int rows = 0;
+            while (cursor.moveToNext()) {
+                signal.throwIfCanceled();
+                if (++rows > MAX_PROVIDER_SCAN_ROWS) break;
+                if (cursor.isNull(0)) continue;
+                long contactId = cursor.getLong(0);
+                JSONObject contact = contacts.get(contactId);
+                if (contact == null || !lookupKeys.get(contactId).equals(cursor.getString(projection.length - 1))) continue;
+                String mime = cursor.getString(1);
+                if (StructuredName.CONTENT_ITEM_TYPE.equals(mime)) {
+                    if (!named.contains(contactId)) {
+                        int givenIdx = requested.isEmpty() ? 2 : 3;
+                        int familyIdx = requested.isEmpty() ? 3 : 4;
+                        String given = boundText(cursor.getString(givenIdx), MAX_TEXT, false);
+                        String family = boundText(cursor.getString(familyIdx), MAX_TEXT, false);
+                        if (!given.isEmpty() || !family.isEmpty()) {
+                            contact.put("givenName", given);
+                            contact.put("familyName", family);
+                            named.add(contactId);
+                        }
+                    }
+                    continue;
+                }
+                Field field = requested.get(mime);
+                if (field == null) continue;
+                Object value = field.boundedValue(context, cursor, 2);
+                if (value == null) continue;
+                addBounded(contact, dedup.get(contactId), field, value);
+            }
+        }
+        JSONArray resultContacts = new JSONArray();
+        for (JSONObject item : contacts.values()) resultContacts.put(item);
+        JSONObject result = JSON.object("contacts", resultContacts);
+        if (result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_SELECTION_BYTES) {
+            throw new IOException("Contact selection too large");
+        }
+        return result;
+    }
+
+    private static String placeholders(int count) {
+        StringBuilder sb = new StringBuilder(count * 2 - 1);
+        for (int i = 0; i < count; i++) {
+            if (i > 0) sb.append(',');
+            sb.append('?');
+        }
+        return sb.toString();
+    }
+
+    private static void addBounded(JSONObject contact, Set<String> seen, Field field, Object value) throws Exception {
+        if (field == Field.ORGANIZATION) {
+            if (!contact.has(field.key)) contact.put(field.key, value);
+            return;
+        }
+        String key = field.key + "\u0000" + value.toString();
+        if (!seen.add(key)) return;
+        JSONArray values = contact.optJSONArray(field.key);
+        if (values == null) {
+            values = new JSONArray();
+            contact.put(field.key, values);
+        }
+        if (values.length() < MAX_VALUES) values.put(value);
+    }
+
+    private static String opaqueContactId(String key) {
+        synchronized (OPAQUE_LOCK) {
+            return OPAQUE_IDS.computeIfAbsent(key, ignored -> "contact-" + NEXT_OPAQUE_ID.getAndIncrement());
+        }
     }
 
     private JSONObject readResult(Pick pick, Uri uri) {
@@ -210,7 +937,7 @@ final class Contacts {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return denied();
 
             try (ContentProviderClient provider = host.getContentResolver().acquireUnstableContentProviderClient(uri)) {
-                if (provider == null) return JSON.object("status", "unsupported", "message", "The selected contacts provider is unavailable.");
+                if (provider == null) return unsupported("The selected contacts provider is unavailable.");
                 JSONObject selection = pick.legacy == null
                     ? readSession(host, provider, uri, pick)
                     : readLegacy(host, provider, uri, pick.legacy);
@@ -219,7 +946,7 @@ final class Contacts {
         } catch (SecurityException e) {
             return denied();
         } catch (UnsupportedOperationException e) {
-            return JSON.object("status", "unsupported", "message", "The contacts provider cannot share this selection.");
+            return unsupported("The contacts provider cannot share this selection.");
         } catch (Exception e) {
             // Provider exceptions may contain contact values or private URIs.
             return failed();
@@ -230,6 +957,10 @@ final class Contacts {
         // Keep the picker-supplied URI intact (including profile/authority).
         List<String> path = uri.getPathSegments();
         return path.size() == 2 && "sessions".equals(path.get(0));
+    }
+
+    private static JSONObject unsupported(String message) {
+        return JSON.object("status", "unsupported", "message", message);
     }
 
     private static JSONObject denied() {
@@ -254,6 +985,24 @@ final class Contacts {
             i += Character.charCount(cp);
         }
         return value;
+    }
+
+    private static String boundText(String raw, int maxBytes, boolean multiline) {
+        if (raw == null || raw.isEmpty()) return "";
+        String normalized = multiline ? raw.replace("\r\n", "\n").replace('\r', '\n') : raw;
+        StringBuilder out = new StringBuilder(Math.min(normalized.length(), maxBytes));
+        int bytes = 0;
+        for (int i = 0; i < normalized.length();) {
+            int cp = normalized.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE) continue;
+            if (Character.isISOControl(cp) && !(multiline && (cp == '\t' || cp == '\n'))) continue;
+            int cpBytes = cp <= 0x7F ? 1 : cp <= 0x7FF ? 2 : cp <= 0xFFFF ? 3 : 4;
+            if (bytes + cpBytes > maxBytes) break;
+            out.appendCodePoint(cp);
+            bytes += cpBytes;
+        }
+        return out.toString();
     }
 
     private static JSONObject readLegacy(Context context, ContentProviderClient provider, Uri uri, Field field)

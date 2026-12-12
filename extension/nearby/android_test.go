@@ -82,7 +82,7 @@ func TestAndroidNearbyForegroundScopeWiring(t *testing.T) {
 			"owner != current || current.retired || !orientationForeground(current)",
 			"if(current != frame) endForegroundScreen();",
 			"if (!topResumed) endForegroundScreen();",
-			"foreground=false;\n        endForegroundScreen();",
+			"foreground=false;\n        main.removeCallbacks(geofenceMaintenance);\n        endForegroundScreen();",
 			"destroyed=true; stopWatch();\n        statusBar.clearOverride();\n        endExtensionScope();",
 			"foregroundGeneration++;\n        statusBar.clearOverride();\n        endExtensionScope();",
 			"if (previous != null) previous.end();",

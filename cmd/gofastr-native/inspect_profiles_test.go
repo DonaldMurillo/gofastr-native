@@ -92,12 +92,26 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		}
 		android[bluetooth[1]] = ""
 	}
+	if strings.Contains(androidHello, "caps.put(NfcReader.CAPABILITY,") {
+		nfcCap := regexp.MustCompile(`CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/NfcReader.java"))
+		if len(nfcCap) != 2 {
+			t.Fatal("could not find the Android NFC capability declaration")
+		}
+		android[nfcCap[1]] = ""
+	}
 	delete(android, "network/v1") // Only declared with the network status opt-in.
 	oauth := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/OAuthLogin.java"))
 	if len(oauth) != 2 || !strings.Contains(androidHello, "caps.put(OAuthLogin.CAPABILITY,") {
 		t.Fatal("could not find the Android OAuth capability declaration")
 	}
 	android[oauth[1]] = "unavailable" // The default host has no OAuth redirect URI.
+	passkeys := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/Passkeys.java"))
+	if len(passkeys) != 2 ||
+		!strings.Contains(activity, "applyPasskeySupport(caps, operations);") ||
+		!strings.Contains(activity, `capabilities.put(Passkeys.CAPABILITY, passkeys ? "available" : "unavailable")`) {
+		t.Fatal("could not find the Android passkeys capability declaration")
+	}
+	android[passkeys[1]] = "unavailable" // The default host has no configured relying party ID.
 	orientationSource := read("render/android/ScreenOrientation.java")
 	orientation := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(orientationSource)
 	if len(orientation) != 2 || !strings.Contains(androidHello, `caps.put(ScreenOrientation.CAPABILITY, "available")`) ||
@@ -132,6 +146,13 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	for _, match := range quoted.FindAllStringSubmatch(block(statusBar, "String LIGHT_ICONS", ";"), -1) {
 		statusBarOps = append(statusBarOps, match[1])
 	}
+	audioObserver := read("render/android/AudioObserver.java")
+	audioRouteOp := regexp.MustCompile(`\bOBSERVE_ROUTE\s*=\s*"([a-z-]+)"`).FindStringSubmatch(audioObserver)
+	audioIntOp := regexp.MustCompile(`\bOBSERVE_INTERRUPTIONS\s*=\s*"([a-z-]+)"`).FindStringSubmatch(audioObserver)
+	if len(audioRouteOp) != 2 || len(audioIntOp) != 2 {
+		t.Fatal("could not find the Android audio observation operation declarations")
+	}
+	audioOps := []string{audioRouteOp[1], audioIntOp[1]}
 	photoLibrary := read("render/android/PhotoLibrary.java")
 	photoLibraryCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(photoLibrary)
 	photoLibrarySave := regexp.MustCompile(`static final String SAVE = "([a-z-]+)"`).FindStringSubmatch(photoLibrary)
@@ -352,6 +373,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations[statusBarCapability[1]]; !slices.Equal(modes, statusBarOps) {
 					t.Errorf("status-bar operations are %v in the profile and %v in the renderer", modes, statusBarOps)
+				}
+				if modes := profile.Operations["audio/v1"]; !slices.Equal(modes, audioOps) {
+					t.Errorf("audio operations are %v in the profile and %v in the renderer", modes, audioOps)
 				}
 				if modes := profile.Operations[photoLibraryCapability[1]]; !slices.Equal(modes, []string{photoLibrarySave[1]}) {
 					t.Errorf("photo-library operations are %v in the profile and %v in the renderer", modes, []string{photoLibrarySave[1]})

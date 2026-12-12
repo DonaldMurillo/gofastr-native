@@ -30,13 +30,18 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		}
 	}
 	if strings.Contains(hello, "NetworkStatus.") || strings.Contains(hello, "DeviceInfo.") ||
-		strings.Contains(hello, "DeviceLocale.") || strings.Count(hello, "ThermalStatus.") != 1 {
+		strings.Contains(hello, "DeviceLocale.") || strings.Count(hello, "ThermalStatus.") != 1 ||
+		strings.Contains(hello, "MotionSensors.observe") {
 		t.Fatal("capability discovery ran an observation provider")
 	}
 	for _, wiring := range []string{
 		`eventWaits = Executors.newFixedThreadPool(4);`,
 		`motionWaits = Executors.newSingleThreadExecutor();`,
+		`hasCompass = hasOperation(motion, MotionSensors.COMPASS);`,
+		`hasBarometer = hasOperation(motion, MotionSensors.BAROMETER);`,
 		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
+		`hasCompass ? sample -> MotionSensors.observeCompass(this, main, sample) : null`,
+		`hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null`,
 		`events.motionVisibility(foreground && focused);`,
 		`eventSource = reply.optBoolean("appEvents");`,
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
@@ -95,6 +100,32 @@ func TestAndroidAppEventWiring(t *testing.T) {
 	}
 }
 
+// The JVM hello fixtures compile the same activity negotiation code.
+// The passkey fixture provides the real Passkeys class.
+const androidConnectPeers = `
+    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
+    static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
+    static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
+    static class Grids { static final String CAPABILITY = "grid/v1"; }
+    static class VideoPlayer { static final String CAPABILITY = "video/v1"; }
+    static class RichText { static final String CAPABILITY = "rich-text/v1"; }
+    static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
+    static class NfcReader { static final String CAPABILITY = "nfc/v1"; }
+    static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
+    static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
+    static class BluetoothLE {
+        static final String CAPABILITY = "bluetooth-le/v1";
+        static final String GATT_CAPABILITY = "bluetooth-le-gatt/v1";
+        static final String SCAN = "scan";
+        static final String CONNECT = "connect";
+    }
+`
+
+const androidConnectCapabilities = androidConnectPeers + `
+    static class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
+`
+
 func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
@@ -105,7 +136,7 @@ func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
 import java.util.*;
 
 class AppEventHelloChecks {
-`+androidHelloCapabilities+`
+`+androidConnectCapabilities+`
     static class JSONObject extends LinkedHashMap<String,Object> {
         JSONObject() {}
         JSONObject(Map<String,?> values) { super(values); }
@@ -238,8 +269,13 @@ func runAndroidAppEventChecks(t *testing.T, class string, rendererSources []stri
 import java.util.ArrayDeque;
 public class Handler {
     public final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
+    public final ArrayDeque<Runnable> delayed = new ArrayDeque<>();
     public boolean post(Runnable task) { return tasks.add(task); }
-    public void removeCallbacks(Runnable task) { tasks.remove(task); }
+    public boolean postDelayed(Runnable task, long millis) {
+        if (millis <= 0) throw new AssertionError("expected a positive delay");
+        return delayed.add(task);
+    }
+    public void removeCallbacks(Runnable task) { tasks.remove(task); delayed.remove(task); }
     public void drain() { while (!tasks.isEmpty()) tasks.remove().run(); }
 }`,
 		"Log.java": `package android.util;
@@ -259,7 +295,7 @@ public class JSONObject {
     public String optString(String key) { return (String) fields.get(key); }
     public String getString(String key) { return optString(key); }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
-    public long optLong(String key) { return ((Number) fields.get(key)).longValue(); }
+    public long optLong(String key) { Object v = fields.get(key); return v instanceof Number ? ((Number) v).longValue() : 0L; }
     public double optDouble(String key) { return ((Number) fields.get(key)).doubleValue(); }
     public boolean equals(Object other) { return other instanceof JSONObject && fields.equals(((JSONObject)other).fields); }
     public String toString() { return fields.toString(); }

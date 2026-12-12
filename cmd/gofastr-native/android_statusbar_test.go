@@ -174,6 +174,7 @@ public class StatusBarActivityChecks extends Activity {
         void invalidate() {}
     }
     final class Events {
+        void audioVisibility(boolean visible) {}
         void motionVisibility(boolean visible) {}
         void close() {}
     }
@@ -181,6 +182,11 @@ public class StatusBarActivityChecks extends Activity {
         String run(String operation, long lease) { return "cancelled"; }
         void release() {}
     }
+    final class MainHandler {
+        void removeCallbacks(Runnable r) {}
+    }
+    final MainHandler main = new MainHandler();
+    final Runnable geofenceMaintenance = () -> {};
     final class PdfPreviewCoordinator {
         void closeActive() {}
     }

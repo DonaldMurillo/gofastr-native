@@ -25,6 +25,191 @@ real APNs delivery: **NOT RUN**.
 What the project covers today, what has been checked and on what, and what
 is left. Updated with the work; the dates are in the [implementation log](agent-notes.md).
 
+## Android NFC NDEF tag reading
+
+Native Android builds can opt into foreground read-only
+[NFC NDEF tag reading](../nfc.md) with `--android-nfc`. Capability discovery
+advertises `nfc/v1` and `read-ndef` only when the build opts in and NFC hardware
+is present, without prompting or requiring NFC to be enabled in system settings.
+Requests require an explicit, non-committing screen action and enforce bounded
+timeout, record count, per-record size, and a 16 KiB combined payload cap. Tag
+identifiers are opaque and scoped to the app process.
+
+Go checks cover `device/nfc` contract bounds, capability negotiation, operation
+discovery, `Requires`, admission, non-committing action guards, one-shot
+settlement outcomes, replay rejection, and oversized/invalid result rejection.
+Controlled JVM checks cover `NfcReader`, NDEF record decoding (UTF-8 and UTF-16
+Text, URI prefix table, absolute URI, MIME, external, unknown), malformed and
+oversized payload rejection, missing hardware, disabled NFC, tag I/O errors,
+`disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose, and
+legacy-hello fallback in `GofastrActivity.connect`. Late callbacks skip tag I/O if
+first delivered after retirement, even after a new request starts. Cancellation
+during connect closes the connection without reading NDEF. Both tag call boundaries,
+`connect()` and `getNdefMessage()`, are covered by JVM tests that pause the NFC
+callback and verify that neither call can start after cancellation settles. The
+native Android renderer compiled against the Android SDK and generated Go bindings.
+Physical Android NFC hardware, Android emulator runtime, and TalkBack checks are
+**NOT RUN**.
+
+## Android passkeys
+
+`device/passkeys` defines WebAuthn passkey creation (`create`) and sign-in
+(`sign-in`) under `passkeys/v1`. Native Android implements the adapter using
+the platform `android.credentials.CredentialManager` API on Android 14 (API 34)
+and newer with no external dependencies. The feature is opt-in via
+`--android-passkeys-rp-id` (one or more lowercase registrable domains, native
+renderer only): `passkeys/v1` and its operations are advertised only when at
+least one relying party ID is configured and the platform service is present
+without prompting, and `Passkeys.java` refuses any request whose `rp.id` or
+`rpId` does not match the build-time domain(s) before calling Credential
+Manager. Challenge issuance and WebAuthn verification remain strictly with the
+Go application. Sensitive `RequestJSON` and `ResponseJSON` payloads are
+withheld from unadmitted replies, traces, error messages, and post-settlement
+replay records. Credential Manager receives the original request in the full
+bundle for the selected provider. Its candidate query carries the subtype,
+validated relying party ID, and a fixed placeholder challenge for sign-in.
+See [passkeys](../passkeys.md).
+
+Go tests cover `device/passkeys` validation, `nativeui` request validation
+wiring, discovery, non-committing action and continuation guards, and
+sensitive-payload redaction across first replies and replays (`action`,
+`file-result`, `respond`, and `service-result`). SDK-free CLI tests cover
+`--android-passkeys-rp-id` flag validation, native activity template opt-in,
+and inspect-profile alignment. Controlled JVM tests cover the activity's hello
+after extension discovery, including absent configuration or Credential Manager,
+API-level gating, RP ID mismatch refusal, redaction in candidate queries and
+exact forwarding in full request bundles, error mapping, `CancellationSignal`
+teardown and stale-callback fencing, `Services` admission gating, and
+legacy-hello fallback. The native Android renderer compiled against the Android
+SDK and generated Go bindings. Android 14+ device/emulator Credential Manager
+UI, Digital Asset Links verification, and TalkBack checks are **NOT RUN**.
+
+## Android audio route and interruption observation
+
+Native Android's `observe-route` operation samples selected media outputs on
+API 33+ without requesting focus. It reports coarse output categories and
+detects switches between outputs that remain connected. The
+`observe-interruptions` operation requests permanent media audio focus while
+subscribed and resumed, which can stop other apps' playback. API 26+ delivers
+duck and unduck callbacks for the subscriber to handle. API 24-25 uses the
+legacy focus request. Apps discover both operations independently of opt-in
+voice-note recording under `audio/v1`. Pause stops the Android observers and
+revokes Go audio demand without changing app lifecycle. See
+[audio route and interruption observation](../android.md#audio-route-and-interruption-observation).
+
+Go checks cover payload validation, independent operation support, voice-note
+recording compatibility, and pause/resume without `onStop`. Subscribers added
+during the pause receive a fresh route after resume. JVM checks cover the
+selected-output switch, route deduplication, the explicit duck callback
+policy, the API 24 focus fallback, observer cleanup, and legacy Go bindings.
+The renderer compiled against Android SDK 36 and generated Go bindings.
+Android emulator service smoke, physical headset, Bluetooth, call interruption,
+and TalkBack checks are **NOT RUN**.
+
+## Android geofences
+
+`device/location`, `nativeui`, and opt-in native Android builds
+(`--location --location-usage "<purpose>" --android-geofences`) support bounded
+geofence registration, removal, listing, and entry/exit event delivery under
+`location/v1` (`register-geofence`, `remove-geofence`, `list-geofences`,
+`observe-geofences`). Builds without `--android-geofences` omit
+`GeofenceReceiver`. The Android adapter uses `LocationManager` proximity
+alerts with a non-exported `GeofenceReceiver` and enforces a 20-region cap.
+The manifest declares coarse and fine foreground location. Registration
+requires fine location. On Android 10 and later, proximity alerts should
+not be expected to fire while the app is in the background or closed.
+`GeofenceReceiver` re-arms stored regions on `BOOT_COMPLETED` and
+`MY_PACKAGE_REPLACED` when fine location permission is held and buffers
+delivered transitions in private storage (up to 64 events, 24-hour delivery
+cutoff). Startup, resume and hourly foreground cleanup prune expired
+transitions without a subscriber. Removing a region deletes its queued
+transitions in the same write. Builds that disable `--android-geofences` or
+`--location` clear stored regions and transitions and disarm the alerts on
+startup. See [geofences](../location.md#geofences).
+
+Go checks cover `device/location` geofence bounds and acceptance, `nativeui`
+operation discovery, non-committing action and continuation refusal, renderer
+gating, event delivery, cancel buffer drain, post-close subscription, malformed
+event rejection, and teardown. Controlled JVM checks cover `Geofences.java` and
+`GeofenceReceiver.java` discovery, register/list/remove, 20-region limit,
+fine-location denial, `SecurityException` mapping, rollback when a failed
+write changes live preferences, registration and queue removal in one write,
+24-hour disk cleanup without a subscriber, disabled-startup cleanup and retry,
+pause and resume during an in-flight drain, enter/exit delivery,
+`admittedAction && foreground` gating, `GofastrActivity` hello eligibility,
+relay lifecycle wiring across `GofastrActivity`, `Services`, and `AppEventRelay`, `Services.run`
+dispatch, and `GofastrActivity.connect` legacy-hello downgrade. The native
+Android renderer compiled against the Android SDK and generated Go bindings,
+and inspect profiles match renderer declarations. Android emulator runtime
+checks, physical-device GPS/geofence transition tests, reboot/package-replace
+runtime checks, Android 10+ background delivery tests, and TalkBack checks are
+**NOT RUN**.
+
+## Android background audio and OS media controls
+
+Native Android builds can opt into bounded background audio and lock-screen
+[media controls](../android.md#background-audio-and-media-controls) with
+`--android-background-audio`. Without the flag, `media-controls/v1` is
+`unavailable` and the manifest omits `FOREGROUND_SERVICE_MEDIA_PLAYBACK` and
+`MediaPlaybackService`. When enabled, Go screens publish or clear bounded Now
+Playing metadata and playback state through `device/mediacontrols` and receive
+filtered remote lock-screen, notification, and headset transport commands
+through `nativeui.AppEvents.SubscribeMediaControls()`. A completed background
+publication returns a session handle that can update or clear Now Playing
+and settle the Android outcome while the activity is hidden. The adapter uses
+standard Android SDK `MediaSession`, `Notification.MediaStyle`, and a
+non-exported `mediaPlayback` foreground service without external dependencies,
+preserving `audio/v1` voice-note recording and playback unchanged.
+
+Go checks cover `device/mediacontrols` request/event validation and acceptance,
+`nativeui` capability/operation negotiation, explicit non-committing screen
+action admission, continuation refusal, draft preservation, `AppEvents` demand
+and background control delivery, CLI/manifest flag gating, and permission
+deduplication. Controlled JVM fixtures compile unmodified `MediaControls.java`,
+`MediaPlaybackService.java`, and `GofastrActivity.connect` against stubbed
+Android APIs covering publish, updates, `AllowedActions` filtering, remote
+callbacks, negative seek rejection, paused notification removal, owner and
+session replacement, launch and promotion refusal, and hidden Pause and Stop
+settlement. They also cover legacy `hello` downgrade. The native Android
+renderer compiles against the Android SDK and generated Go bindings. Android
+emulator runs, physical-device lock-screen media controls, Bluetooth headset
+media-button handling, hardware background audio persistence, and TalkBack
+checks are **NOT RUN**.
+
+## Android expanded contact selection
+
+Native Android keeps the permission-free single-contact `ACTION_PICK` (and
+Android 17+ session picker) path intact by default with zero `READ_CONTACTS`
+declaration. Native Android builds can opt into `--contacts` to declare
+`READ_CONTACTS` and advertise `multiple`, `phone`, `email`, `postal`, and
+`organization` under `contacts/v1` when the system contacts provider is
+available, without prompting during capability discovery. Single-contact
+expanded requests launch a system `ACTION_PICK` activity and verify the
+local contact item URI against its provider row. Multi-contact
+requests scan up to 500 rows, allow up to 50 selections, and resolve each
+selected lookup URI again at confirmation. Contacts whose row ID or lookup
+key changed are skipped. Both flows scope `ContactsContract.Data` reads by
+verified row ID and lookup key and request only the chosen MIME types plus
+`StructuredName`. Both return opaque
+process-scoped contact IDs, enforce explicit foreground screen action admission
+(refusing continuations and file drops in Go), bound values/text/postal
+lengths, and clean up on pause, Back, owner loss, protected-screen lock, and
+disposal with zero logging of contact data.
+
+Go checks cover `device/contacts` bounds, `nativeui` multi-field/multi-contact
+settlement and continuation/file-drop refusal, CLI `--contacts` flag and
+manifest gating, and inspect profile alignment. CI-runnable JDK fixtures
+compile and run unmodified `Contacts.java` and `GofastrActivity.connect`
+against controlled Android stubs, covering default permission-free mode,
+opt-in discovery, permission grant/denial/policy-revocation, picker source and
+URI rejection, stale selection handling, skipped rows at the scan limit,
+field projection, lifecycle cleanup, and legacy `hello` downgrade. Local Android SDK compilation
+(`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, SKIPPED in CI when
+the Android SDK is absent) compiled the native Android renderer against the
+Android SDK and generated Go bindings. Android emulator runtime,
+physical-device Contacts picker and `READ_CONTACTS` permission prompt, and
+TalkBack checks are **NOT RUN**.
+
 ## Android photo-library save
 
 Native Android 10+ (API 29+) advertises `save` under `photos/v1` for explicit,
@@ -161,6 +346,7 @@ result and resume through `Services`, and `GofastrActivity.connect` legacy
 downgrade against stubbed Android APIs. The native Android renderer compiles
 against the Android SDK and generated Go bindings. Android emulator runtime,
 physical-device multi-file picker, and TalkBack checks are **NOT RUN**.
+
 ## Reusable camera controls component (Android)
 
 `extension/camera` adds the compiled `gofastr.camera/v1` component with bounded
@@ -678,19 +864,59 @@ The renderer compiles against the Android SDK and generated Go bindings.
 The Android 14 emulator exited before boot. Emulator and physical-device
 runtime checks and TalkBack acceptance: **NOT RUN**.
 
-## Android Bluetooth LE discovery
+## Android Bluetooth LE discovery and GATT
 
-Native Android builds can opt into a [foreground scan](../android.md#bluetooth-le-discovery)
-for advertised service UUIDs on Android 12 and later. Capability discovery
-does not request permission. Each scan has a duration and result limit, and
-device IDs are opaque and scoped to the app process.
+Native Android builds can opt into [foreground BLE discovery and bounded GATT operations](../android.md#bluetooth-le-discovery)
+(`scan`, `connect`, `disconnect`, `read`, `write`, and `read-notifications`) on
+Android 12 and later (`--bluetooth-le`). Capability discovery does not request
+permission. Device IDs (`ble-...`) and GATT session IDs (`bles-...`) are opaque
+and scoped to the app process; raw Bluetooth MAC addresses never cross the
+Go/Java boundary. Characteristics and notifications are capped at 512 bytes,
+notification windows at 15 seconds / 32 events, and concurrent GATT sessions at
+4. The renderer retires sessions when a read or write times out or is
+cancelled. Notification reads hold their session until the matching CCCD
+disable callback arrives, and close it if cleanup cannot be confirmed within
+5 seconds. Pause and screen changes cancel pending replies from the previous
+foreground session.
 
-Go checks cover capability negotiation, request and result validation, and
-one-shot outcomes. The controlled JVM provider checks filtered discovery,
-permission failure, cancellation, owner loss, and late callbacks. The renderer
-compiled against the Android SDK and generated Go bindings. Android emulator
-runtime and service smoke, real BLE accessory discovery, physical-device
-acceptance, and TalkBack checks are **NOT RUN**.
+Go checks cover per-operation capability negotiation, the explicit GATT
+capability, non-committing admission, request and result validation,
+and one-shot outcomes. Controlled JVM provider checks cover filtered discovery,
+API 31-32 and API 33+ GATT read/write/notify/indicate flows, `BLUETOOTH_SCAN`
+and `BLUETOOTH_CONNECT` permission denial/revocation, unexpected disconnect,
+timeout, cancellation, pause, owner loss, and disposal. Regressions also cover
+callbacks arriving during a retry, a provider busy during CCCD writes, BLE
+replies delivered after pause and resume on the same screen, and negotiation
+with a scan-only peer. The renderer compiled against the Android SDK and
+generated Go bindings. Android emulator runtime and service smoke, real BLE
+peripheral hardware tests, physical-device acceptance, and TalkBack checks are
+**NOT RUN**.
+
+## Android local reminder actions
+
+Native Android advertises `notification-actions/v1` alongside
+`notifications/v1`. A scheduled local reminder may include up to three
+`notifications.Action` buttons (matching Android's visible notification action
+button limit), each with a unique token ID, plain label, and registered local
+route. Actions persist across repeating deliveries and boot/update restores.
+Each action opens its route through `GofastrActivity`'s guarded navigation path.
+Android uses a distinct immutable `PendingIntent` for each button and checks a
+per-delivery token before dismissing the displayed notification. Native renderers
+without `notification-actions/v1` reject reminders with actions as `unsupported`.
+The Android WebView shell also rejects reminders with actions.
+See [local reminders](../android.md#local-reminders).
+
+Go checks cover `device/notifications` validation, `nativeui` capability
+gating, route registration, and settlement. Controlled JVM checks cover
+`ReminderReceiver` validation, persistence, cancellation, distinct
+`PendingIntent` request codes, cold-launch (`onCreate`) and warm (`onNewIntent`)
+action-route delivery, and `GofastrActivity.connect` legacy-hello fallback. They
+also verify that external body and action intents and taps from an older delivery
+cannot dismiss the current notification.
+The native Android renderer compiles against the Android SDK and generated Go
+bindings. Android emulator runtime/service smoke, physical Android device
+scheduling and action-button taps, reboot restore on hardware, and TalkBack
+checks are **NOT RUN**.
 
 ## Android repeating reminders
 
@@ -4416,6 +4642,23 @@ also use shared Go requests with Android and iOS adapters. The Go-only
 Its Android build also exercises [opening web URLs and receiving Android App
 Links](../android.md#opening-web-urls-and-receiving-android-app-links).
 
+[Interactive home-screen widget actions](../widgets.md#interactive-widget-actions-and-capability-gating)
+extend `widgets.Snapshot` with up to three bounded `widgets.Action` buttons
+(`MaxActions = 3`) gated on `widget-actions/v1` alongside `widgets/v1`. Plain
+snapshots without actions remain compatible with `widgets/v1` alone. Native
+Android (`--widgets --url-scheme`) renders up to three explicit-component
+`PendingIntent` buttons in `@layout/gofastr_widget` and hides unused slots.
+Cold and warm launches resolve each action token against the current snapshot
+before passing its route to Go. Clear and replacement retire the previous
+tokens. Older Go runtimes downgrade during `hello`. iOS supports plain widget
+snapshots (`widgets/v1`). Desktop renderers and WebView do not implement widgets
+or widget actions.
+Go tests, JDK 17 JVM fixtures running unmodified `HomeWidget.java` and
+extracted `GofastrActivity` launch and handshake logic, Android SDK compilation,
+and `aapt2` widget layout linking pass. Android emulator runs, physical-device
+home-screen widget pinning and cold-launch taps, and TalkBack checks are
+**NOT RUN**.
+
 [Device and battery snapshots](../deviceinfo.md) use typed `deviceinfo/v1`
 requests on native Android, UIKit, and trusted iOS and Android WebView hosts
 without permissions or opt-in flags. The devicefeatures demo displays both
@@ -4459,23 +4702,38 @@ persistence across reboot. Unforced timing, Doze, API 24 runtime behavior,
 physical devices and accessibility are NOT RUN. WebView is unsupported.
 
 [Named background jobs](../background-refresh.md#named-jobs-on-android) use a
-separate native Android opt-in. Go contract tests and a controlled JVM scheduler
-fixture cover independent status, replacement, cancellation, constraints,
-stale delivery, restored scheduler records and legacy refresh compatibility.
-The named JobService compiles against the Android SDK and generated Go
-bindings. Android runtime, reboot, timing and accessibility acceptance are
-NOT RUN for named jobs.
+separate native Android opt-in (`background-jobs/v1`) backed by `JobScheduler`
+and app-private per-job JSON status storage. `jobs.State` exposes persisted
+lifecycle phases (`idle`, `scheduled`, `running`, `succeeded`, `failed`,
+`cancelled`), bounded `Progress`, `LastRunAtMillis`, monotonic `AttemptCount`,
+fixed safe `LastErrorCode` tokens, and honest `Persisted` reporting, while
+staying compatible with legacy `{Name, Scheduled}` states. Go contract and
+`nativeui` tests cover validation, progress bounds, error-code sanitization, and
+`ServiceResult.BackgroundJob` settlement. Controlled JVM scheduler fixtures
+cover independent rescheduling, persisted progress updates, sibling-safe
+cancellation, error-code sanitization, failed writes and atomic replacements,
+and restart reconciliation for interrupted runs, schedule replacements, and
+cancellations. The fixtures also cover simulated reboot, loss of a persisted
+schedule, constraints, stale delivery, and legacy refresh compatibility.
+The named `JobService` compiles against the Android SDK and
+generated Go bindings. Android emulator runs, physical-device `JobScheduler`
+trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN** for named jobs.
 
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.
 Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
-products. It supports catalog lookup, checkout, owned-purchase queries and
-explicit acknowledgement after durable delivery. The fake billing client and
-Go contract tests pass. Windows builds against Android SDK 36 and generated Go
-bindings pass with and without the opt-in. Default Android and WebView report
-the service as unavailable. Configured Play storefront, emulator,
-physical-device and accessibility acceptance are **NOT RUN**. Android
-subscriptions and consumable purchases remain open in
+products and auto-renewable subscriptions (`INAPP` and `SUBS`). It supports
+catalog lookup, deterministic base-plan `offerToken` checkout, merged
+owned-purchase queries (`entitlements`), client-local `subscriptionStatus`
+(`subscribed` with `autoRenews`; server-side Play Developer API / RTDN is still
+required for `billingRetry`, `gracePeriod`, `expired`, and `revoked`), and
+explicit idempotent acknowledgement (`finish`) after durable delivery. The fake
+billing client, Billing Library stub tests, and Go contract tests cover checkout
+authorization through launch and one-time catalog operations with subscriptions
+unavailable. Default Android and WebView report the service as unavailable.
+Google Play Console test-storefront runs, emulator acceptance, physical-device
+subscription purchases, and TalkBack checks are **NOT RUN**. Consumable
+purchases and `consume` remain open in
 [#112](https://github.com/DonaldMurillo/gofastr-native/issues/112).
 
 [Network status](../network-status.md) and [device and battery snapshots](../deviceinfo.md)
@@ -4535,13 +4793,16 @@ bindings. Emulator service smoke, physical thermal behavior, and accessibility
 acceptance are **NOT RUN**. The emulator could not start because its installed
 version rejected a launch option.
 
-[Foreground motion sensors](../motion.md) provide typed accelerometer and
-gyroscope samples on native Android. Hardware discovery is independent for
-each sensor. Go and executable JVM checks with a fake sensor provider cover
-independent polling, a 50 ms delivery floor, last unsubscribe, pause, owner
-loss and late callbacks. The renderer compiles against the Android SDK and generated Go
-bindings. The Android 14 emulator exited before boot. Emulator services smoke,
-physical-device sensor and accessibility checks are **NOT RUN**.
+[Foreground motion sensors](../motion.md) provide typed accelerometer,
+gyroscope, compass (magnetic heading), and barometer (atmospheric pressure)
+samples on native Android. Hardware discovery is independent for each operation
+under `motion/v1` without prompting. Go and executable JVM checks with a fake
+sensor provider cover discovery, heading normalization, singular and
+gravity-free matrix rejection, pressure validation, independent polling, a
+50 ms delivery floor, last unsubscribe, pause, stop, destroy, owner loss and
+late callbacks. The renderer compiles against the Android SDK and generated Go
+bindings. Emulator services smoke, physical Android sensor hardware, and
+TalkBack accessibility checks are **NOT RUN**.
 
 [App orientation](../android.md#app-orientation) is available through a
 foreground screen action on native Android. Go and JVM tests cover discovery,
