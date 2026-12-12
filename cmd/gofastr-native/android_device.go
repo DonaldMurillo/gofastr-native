@@ -10,8 +10,9 @@ import (
 
 // adbDevice is one line of `adb devices`: a serial and its state.
 type adbDevice struct {
-	serial string
-	state  string // device, unauthorized, offline, "no permissions ...", ...
+	serial  string
+	state   string // device, unauthorized, offline, "no permissions ...", ...
+	network bool   // host:port or an mDNS service name
 	// virtual is set by markVirtualDevices for an emulator attached over
 	// TCP (adb connect), whose serial does not start with emulator-.
 	virtual bool
@@ -21,16 +22,18 @@ func (d adbDevice) ready() bool    { return d.state == "device" }
 func (d adbDevice) emulator() bool { return d.virtual || strings.HasPrefix(d.serial, "emulator-") }
 
 // markVirtualDevices asks each ready device whose serial does not already
-// say emulator- whether it is one. query runs adb; a failed query leaves
-// the device counted as a phone. A device that is not ready cannot be
-// asked, so an offline emulator attached with adb connect (a host:port
-// serial) stays unmarked; androidStateFix words its advice for either.
+// say emulator- whether it is one. A network device with a failed probe
+// could be an emulator, so it cannot qualify as a phone. Offline devices
+// cannot be queried. androidStateFix gives advice for either kind.
 func markVirtualDevices(devices []adbDevice, adb string, query func(name string, args ...string) (string, error)) {
 	for i, d := range devices {
 		if !d.ready() || d.emulator() {
 			continue
 		}
-		if out, err := query(adb, "-s", d.serial, "shell", devicekit.EmulatorProbe); err == nil && devicekit.LooksLikeEmulator(out) {
+		out, err := query(adb, "-s", d.serial, "shell", devicekit.EmulatorProbe)
+		if err != nil && d.network {
+			devices[i].state = "unverified"
+		} else if err == nil && devicekit.LooksLikeEmulator(out) {
 			devices[i].virtual = true
 		}
 	}
@@ -48,7 +51,7 @@ func (e *deviceLookupError) Unwrap() error { return e.err }
 func parseADBDeviceStates(out string) []adbDevice {
 	var devices []adbDevice
 	for _, d := range devicekit.ParseADBDevices(out) {
-		devices = append(devices, adbDevice{serial: d.ID, state: d.State})
+		devices = append(devices, adbDevice{serial: d.ID, state: d.State, network: d.Transport == devicekit.Network})
 	}
 	return devices
 }
@@ -61,6 +64,11 @@ func androidStateFix(d adbDevice) string {
 		return "the emulator is still booting or has stopped responding: wait for it to finish booting, or close it and start it again"
 	case d.state == "unauthorized":
 		return "unlock the phone and accept \"Allow USB debugging?\" (tick \"Always allow from this computer\"). No prompt: unplug and reconnect, or use Developer options > Revoke USB debugging authorizations, then reconnect"
+	case d.state == "unverified":
+		if !strings.Contains(d.serial, ":") {
+			return "could not verify that this is a phone. Toggle Wireless debugging and retry, or use USB debugging"
+		}
+		return "could not verify that this is a phone. Reconnect with " + shellJoin("adb", []string{"connect", d.serial}) + " and retry, or use USB debugging"
 	case d.state == "offline" && strings.Contains(d.serial, ":"):
 		return "the device attached with adb connect (an emulator, or a phone over Wi-Fi) is not answering: an emulator may still be booting; on a phone, toggle Wireless debugging. Then run " + shellJoin("adb", []string{"disconnect", d.serial}) + " and " + shellJoin("adb", []string{"connect", d.serial}) + " again"
 	case d.state == "offline":
@@ -93,7 +101,7 @@ func pickAndroidPhone(devices []adbDevice, want string) (string, error) {
 			}
 			return want, nil
 		}
-		return "", fmt.Errorf("no attached phone has the adb serial %q. %s", want, attachedSummary(devices))
+		return "", fmt.Errorf("no attached phone has the adb serial %q. %s. Reconnect the phone with USB debugging enabled or choose a phone from adb devices with --device <serial>", want, attachedSummary(devices))
 	}
 	var ready, waiting []adbDevice
 	for _, d := range devices {

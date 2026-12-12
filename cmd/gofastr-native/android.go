@@ -139,11 +139,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	sdk, err := findAndroidSDK(r.dryRun)
 	if err != nil {
-		platform := "android-emu"
-		if o.phone {
-			platform = "android-device"
-		}
-		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, platform)
+		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, o.androidPlatform())
 	}
 	a = a.forAndroid(sdk.api)
 	if a.PlayBillingConfig != "" && !r.dryRun && sdk.api < playBillingCompileSDK {
@@ -399,7 +395,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err := r.run("align the APK", sdk.tool("zipalign"), "-p", "-f", "4", unsigned, aligned); err != nil {
 		return "", err
 	}
-	ks, err := debugKeystore(r, sdk, work)
+	ks, err := debugKeystore(r, sdk, work, o.phone)
 	if err != nil {
 		return "", err
 	}
@@ -460,7 +456,11 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 // android-device) it returns only a physical device and never boots one.
 func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, error) {
 	r.tolerate("start the adb server", sdk.adb, "start-server")
-	listing, err := r.output("list attached devices", "", sdk.adb, "devices")
+	step := "list attached devices"
+	if phone {
+		step = "select an attached phone for android-device"
+	}
+	listing, err := r.output(step, "", sdk.adb, "devices")
 	if err != nil {
 		return "", err
 	}
@@ -618,9 +618,9 @@ func parseADBDevices(out string) []string {
 	return serials
 }
 
-// debugKeystore is the SDK's usual ~/.android/debug.keystore, or one
-// minted in the work dir the first time.
-func debugKeystore(r *runner, sdk androidSDK, work string) (string, error) {
+// debugKeystore prefers the SDK's ~/.android/debug.keystore, then the
+// existing build key. New keys are created only in the current work dir.
+func debugKeystore(r *runner, sdk androidSDK, work string, phone bool) (string, error) {
 	if home, err := os.UserHomeDir(); err == nil {
 		p := filepath.Join(home, ".android", "debug.keystore")
 		if _, err := os.Stat(p); err == nil {
@@ -630,6 +630,22 @@ func debugKeystore(r *runner, sdk androidSDK, work string) (string, error) {
 	p := filepath.Join(work, "debug.keystore")
 	if _, err := os.Stat(p); err == nil {
 		return p, nil
+	}
+	// Phone builds used to share the emulator output. Sign updates with
+	// that key in place when switching to the new default directory.
+	if phone {
+		mobile, err := filepath.Abs(filepath.Join("dist", "mobile"))
+		if err != nil {
+			return "", err
+		}
+		if work == filepath.Join(mobile, "android-device", "work") {
+			previous := filepath.Join(mobile, "android-emu", "work", "debug.keystore")
+			if _, err := os.Stat(previous); err == nil {
+				return previous, nil
+			} else if !os.IsNotExist(err) {
+				return "", err
+			}
+		}
 	}
 	err := r.run("create a debug signing key", sdk.keytool, "-genkeypair", "-keystore", p,
 		"-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey",
