@@ -321,6 +321,8 @@ var legacyDowngradableCapabilities = []nativeui.Capability{
 	nativeui.CapabilityTable,
 	nativeui.CapabilityGrid,
 	nativeui.CapabilityRichText,
+	nativeui.CapabilitySectionedList,
+	nativeui.CapabilityListReorder,
 }
 
 func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
@@ -544,6 +546,16 @@ func (c *Controller) pane(level, selected int) PaneView {
 			if c.reorderList(level) == s {
 				list.MoveUp = s.moveTarget(level, -1)
 				list.MoveDown = s.moveTarget(level, 1)
+				for _, row := range s.screen.List.Rows {
+					up := s.moveTargetFor(level, row.ID, -1)
+					down := s.moveTargetFor(level, row.ID, 1)
+					if up != nil || down != nil {
+						if list.RowMoves == nil {
+							list.RowMoves = make(map[string]RowMoveTargets)
+						}
+						list.RowMoves[row.ID] = RowMoveTargets{Up: up, Down: down}
+					}
+				}
 			}
 		}
 		// The query being typed shows instead of the opened one.

@@ -253,7 +253,10 @@ and its draft in place.
 Win32 uses standard buttons with accessible labels and the target row as
 their description. Windows GPU exposes the buttons with UI Automation's
 Invoke pattern and keeps the row's identity, selection and focus when its
-index changes. See the [Go contract](component-contracts.md#list-reordering).
+index changes. Linux GTK 4 places accessible Move up and Move down buttons
+(`Move <title> up` / `Move <title> down`) on each row, disables invalid
+boundary, disabled-row, busy, and modal moves, and returns focus to the moved
+row after refresh. See the [Go contract](component-contracts.md#list-reordering).
 
 ### Keyboard shortcuts for screen actions
 
@@ -333,7 +336,7 @@ dynamically and is not redistributed.
 | Actions | Icon buttons (freedesktop symbolic names), a `suggested-action` text button for a primary action without an icon, a menu button for the rest; focus-scoped `Action.Shortcut` chords via `GtkEventControllerKey` |
 | `AppMenu` | `GtkPopoverMenuBar` over GIO `GMenu` / `GSimpleAction` for the active pane, hidden when empty and disabled while a sheet, presentation, alert/leave dialog or pending command owns the window |
 | `Tabs` | `GtkStackSidebar` |
-| `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, and `GtkMultiSelection` with check buttons for multiple selection |
+| `List` | `GtkListView` over a `GtkStringList`; a `GtkSearchEntry` above it, a bar of `GtkDropDown` and toggle-button filters, a Load More button, `GtkMultiSelection` with check buttons for multiple selection, non-activatable/non-selectable/non-focusable section headings with per-row action menus (`sectioned-list/v1`), and per-row Move up / Move down buttons (`list-reorder/v1`) |
 | `Table` | A `GtkGrid` header bar with focusable sortable `GtkButton`s (`↑`/`↓`) over a scrolled row list with single-row `GtkToggleButton` selection and Open buttons for navigable rows |
 | `Grid` | A responsive `GtkFlowBox` inside a scrolled viewport showing plain-text title, subtitle and badge tiles, with `GtkToggleButton` multi-select up to `SelectionMax` and Open buttons for navigable tiles |
 | `RichText` | A read-only selectable `GtkLabel` rendered with safely escaped Pango markup (`<b>` for bold spans, literal display for all special characters, no auto-linking) |

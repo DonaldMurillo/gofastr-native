@@ -53,6 +53,8 @@ var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", Capabiliti
 	nativeui.CapabilityGrid:            nativeui.SupportAvailable,
 	nativeui.CapabilityRichText:        nativeui.SupportAvailable,
 	nativeui.CapabilityTable:           nativeui.SupportAvailable,
+	nativeui.CapabilitySectionedList:   nativeui.SupportAvailable,
+	nativeui.CapabilityListReorder:     nativeui.SupportAvailable,
 }}
 
 // rendererFor returns the renderer declaration with files/v1 included only
@@ -84,8 +86,10 @@ var Icons = map[nativeui.Icon]string{
 
 // Icon names the window uses for its own buttons.
 const (
-	IconBack = "go-previous-symbolic"
-	IconMore = "view-more-symbolic"
+	IconBack     = "go-previous-symbolic"
+	IconMore     = "view-more-symbolic"
+	IconMoveUp   = "go-up-symbolic"
+	IconMoveDown = "go-down-symbolic"
 )
 
 // DataDir is the app's private data directory, $XDG_DATA_HOME/<id>, or

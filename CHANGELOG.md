@@ -49,6 +49,14 @@ This repository holds two Go modules, tagged separately:
   read-only rich text (`rich-text/v1` with escaped Pango markup and no
   auto-linking) in main panes and modal sheets, with legacy `hello` capability
   downgrade in `render/nativeframe` and aligned `gtk` inspect profiles.
+- Native Linux GTK 4 (`render/linux`, purego without cgo) now advertises
+  `sectioned-list/v1` and `list-reorder/v1` with automatic legacy `hello`
+  downgrade in `render/nativeframe`. Sectioned lists render non-activatable,
+  non-selectable, non-focusable section headings with per-row action menus
+  while preserving flat-row index mapping across activation, multi-select,
+  search, filters, and Load More. Reorderable lists provide accessible per-row
+  Move up and Move down controls with boundary, disabled-row, busy, and modal
+  gating and focus restoration after refresh.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

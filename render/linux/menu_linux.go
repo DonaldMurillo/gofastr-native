@@ -89,7 +89,9 @@ func (w *window) activateAppMenu(target string) {
 	if !ok || generation != strconv.FormatUint(w.menuGeneration, 10) {
 		return
 	}
-	dispatchAppMenu(w.controller, w.appMenu, w.frame, actionID, w.menuState())
+	if dispatchAppMenu(w.controller, w.appMenu, w.frame, actionID, w.menuState()) {
+		w.remaskAll()
+	}
 }
 
 const preeditDataKey = "gofastr-native-preedit"
@@ -163,7 +165,8 @@ func isEditableFocus(p *pane, focus uintptr) bool {
 	if p == nil || focus == 0 {
 		return false
 	}
-	if p.list != nil && p.list.search != 0 && inside(focus, p.list.search) {
+	if p.list != nil && p.list.search != 0 && inside(focus, p.list.search) ||
+		p.grid != nil && p.grid.search != 0 && inside(focus, p.grid.search) {
 		return true
 	}
 	if p.form != nil {
@@ -186,7 +189,11 @@ func (w *window) handleKeyPressed(keyval, keycode, state uint32, paneIndex uintp
 	}
 	event := keyEvent{Keyval: keyval, Keycode: keycode, State: state}
 	focus := w.focusContextFor(owner, paneIndex)
-	return dispatchShortcut(w.controller, w.frame, event, focus, w.menuState())
+	if !dispatchShortcut(w.controller, w.frame, event, focus, w.menuState()) {
+		return false
+	}
+	w.remaskAll()
+	return true
 }
 
 // findShortcut implements the capture-phase Ctrl+F fallback. A declared

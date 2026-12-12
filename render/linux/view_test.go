@@ -375,9 +375,16 @@ func TestRendererAdvertises(t *testing.T) {
 		nativeui.CapabilityTable,
 		nativeui.CapabilityGrid,
 		nativeui.CapabilityRichText,
+		nativeui.CapabilitySectionedList,
+		nativeui.CapabilityListReorder,
 	} {
 		if renderer.Capabilities[capability] != nativeui.SupportAvailable {
 			t.Errorf("%s is not advertised", capability)
+		}
+	}
+	for _, icon := range []string{IconBack, IconMore, IconMoveUp, IconMoveDown} {
+		if !strings.HasSuffix(icon, "-symbolic") {
+			t.Errorf("window icon %q is not a symbolic icon", icon)
 		}
 	}
 }

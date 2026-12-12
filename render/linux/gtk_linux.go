@@ -299,6 +299,14 @@ var (
 	gtkSearchEntryNew                func() uintptr
 	gtkSearchEntrySetPlaceholderText func(entry uintptr, text string)
 	gtkStringListSplice              func(list uintptr, position, removals uint32, additions uintptr)
+	gtkStringObjectGetString         func(object uintptr) string
+	gtkSortListModelNew              func(model, sorter uintptr) uintptr
+	gtkSortListModelSetSectionSorter func(model, sorter uintptr)
+	gtkCustomSorterNew               func(compare, data, destroy uintptr) uintptr
+	gtkListViewSetHeaderFactory      func(view, factory uintptr)
+	gtkListHeaderGetChild            func(header uintptr) uintptr
+	gtkListHeaderGetItem             func(header uintptr) uintptr
+	gtkListHeaderSetChild            func(header, child uintptr)
 	gtkMultiSelectionNew             func(model uintptr) uintptr
 	gtkSelectionModelIsSelected      func(model uintptr, position uint32) bool
 	gtkSelectionModelSelectItem      func(model uintptr, position uint32, unselectRest bool) bool
@@ -318,6 +326,7 @@ var (
 	gtkButtonSetIconName             func(button uintptr, icon string)
 	gtkCallbackActionNew             func(callback, data, destroy uintptr) uintptr
 	gtkWindowGetType                 func() uintptr
+	gtkLabelGetType                  func() uintptr
 	gtkAccessibleRoleGetType         func() uintptr
 	gValueInit                       func(value *gValue, gtype uintptr) *gValue
 	gValueSetEnum                    func(value *gValue, v int32)
@@ -643,6 +652,14 @@ func loadGTK() error {
 		{&gtkSearchEntryNew, "gtk_search_entry_new"},
 		{&gtkSearchEntrySetPlaceholderText, "gtk_search_entry_set_placeholder_text"},
 		{&gtkStringListSplice, "gtk_string_list_splice"},
+		{&gtkStringObjectGetString, "gtk_string_object_get_string"},
+		{&gtkSortListModelNew, "gtk_sort_list_model_new"},
+		{&gtkSortListModelSetSectionSorter, "gtk_sort_list_model_set_section_sorter"},
+		{&gtkCustomSorterNew, "gtk_custom_sorter_new"},
+		{&gtkListViewSetHeaderFactory, "gtk_list_view_set_header_factory"},
+		{&gtkListHeaderGetChild, "gtk_list_header_get_child"},
+		{&gtkListHeaderGetItem, "gtk_list_header_get_item"},
+		{&gtkListHeaderSetChild, "gtk_list_header_set_child"},
 		{&gtkMultiSelectionNew, "gtk_multi_selection_new"},
 		{&gtkSelectionModelIsSelected, "gtk_selection_model_is_selected"},
 		{&gtkSelectionModelSelectItem, "gtk_selection_model_select_item"},
@@ -662,6 +679,7 @@ func loadGTK() error {
 		{&gtkButtonSetIconName, "gtk_button_set_icon_name"},
 		{&gtkCallbackActionNew, "gtk_callback_action_new"},
 		{&gtkWindowGetType, "gtk_window_get_type"},
+		{&gtkLabelGetType, "gtk_label_get_type"},
 		{&gtkAccessibleRoleGetType, "gtk_accessible_role_get_type"},
 		{&gValueInit, "g_value_init"},
 		{&gValueSetEnum, "g_value_set_enum"},
@@ -870,6 +888,29 @@ func newDialogWindow(role string) uintptr {
 	runtime.KeepAlive(names)
 	gValueUnset(&value)
 	return window
+}
+
+// newHeadingLabel makes a GtkLabel whose accessible role is "heading",
+// falling back to an ordinary label if GTK does not know the role.
+func newHeadingLabel() uintptr {
+	roleType := gtkAccessibleRoleGetType()
+	class := gTypeClassRef(roleType)
+	defer gTypeClassUnref(class)
+	nick := gEnumGetValueByNick(class, "heading")
+	if nick == nil {
+		return gtkLabelNew("")
+	}
+	var value gValue
+	gValueInit(&value, roleType)
+	gValueSetEnum(&value, nick.value)
+	names, first := cStrings([]string{"accessible-role"})
+	widget := gObjectNewWithProperties(gtkLabelGetType(), 1, first, &value)
+	runtime.KeepAlive(names)
+	gValueUnset(&value)
+	if widget == 0 {
+		return gtkLabelNew("")
+	}
+	return widget
 }
 
 // textIter has room for a GtkTextIter, which callers allocate: 14
