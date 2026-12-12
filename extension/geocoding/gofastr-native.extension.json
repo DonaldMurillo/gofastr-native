@@ -1,0 +1,11 @@
+{
+  "name": "gofastr.geocoding/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.geocoding/v1"],
+  "android": {
+    "factory": "GofastrGeocoding",
+    "sources": ["GofastrGeocoding.java", "GeocodingPolicy.java"],
+    "permissions": ["android.permission.INTERNET"]
+  }
+}

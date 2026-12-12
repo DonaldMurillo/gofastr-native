@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +31,15 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 		}
 		webViewSources, err := prepareAndroidWebViewSources(r, dir)
 		return append(sources, webViewSources...), err
+	}
+	if a.AndroidHealthRationaleClass() != "" {
+		path := filepath.Join(dir, "health", "HealthPermissionsRationaleActivity.java")
+		if err := r.do("copy Health Connect privacy policy activity", func() error {
+			return writeSource(path, a.healthRationaleJava)
+		}); err != nil {
+			return nil, err
+		}
+		sources = append(sources, path)
 	}
 	if a.BackgroundRefresh {
 		service := filepath.Join(filepath.Dir(activity), "BackgroundService.java")
@@ -216,8 +227,55 @@ func (a app) AndroidExtensionPermissions() []string {
 	return permissions
 }
 
+// AndroidUSBReceiverPermission protects the USB permission callback on API 24–32.
+func (a app) AndroidUSBReceiverPermission() string {
+	for _, definition := range a.Extensions {
+		if definition.manifest.Name == "gofastr.usb/v1" && definition.manifest.Android != nil {
+			return a.ID + ".GOFASTR_USB_PERMISSION"
+		}
+	}
+	return ""
+}
+
 func (a app) AndroidDeclaresCamera() bool {
 	return a.ARCoreAAR != "" || slices.Contains(a.AndroidExtensionPermissions(), "android.permission.CAMERA")
+}
+
+func configureAndroidHealthRationale(a app) ([]byte, error) {
+	hasHealthPermissions := slices.ContainsFunc(a.AndroidExtensionPermissions(), func(permission string) bool {
+		return strings.HasPrefix(permission, "android.permission.health.")
+	})
+	if a.HealthRationale == "" {
+		if hasHealthPermissions {
+			return nil, errors.New("Health Connect permissions require --android-health-rationale with the app's privacy policy activity")
+		}
+		return nil, nil
+	}
+	if !hasHealthPermissions {
+		return nil, errors.New("--android-health-rationale requires a compiled extension that declares Health Connect permissions")
+	}
+	file, err := os.Open(a.HealthRationale)
+	if err != nil {
+		return nil, fmt.Errorf("open --android-health-rationale: %w", err)
+	}
+	defer file.Close()
+	const maxSource = 512 * 1024
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("--android-health-rationale must point to a regular Java source file")
+	}
+	source, err := io.ReadAll(io.LimitReader(file, maxSource+1))
+	if err != nil || len(source) == 0 || len(source) > maxSource {
+		return nil, errors.New("--android-health-rationale must be a readable, nonempty Java source file of at most 512 KiB")
+	}
+	return source, nil
+}
+
+func (a app) AndroidHealthRationaleClass() string {
+	if len(a.healthRationaleJava) == 0 {
+		return ""
+	}
+	return "dev.gofastr.nativeui.HealthPermissionsRationaleActivity"
 }
 
 // discoverWebViewFeatures collects the browser features the WebView

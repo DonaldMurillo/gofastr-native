@@ -29,6 +29,7 @@ type buildFlags struct {
 	playBillingConfig, playBillingLibs                              *string
 	arcoreAAR                                                       *string
 	androidMapConfig                                                *string
+	healthRationale                                                 *string
 	androidDocumentScan                                             *bool
 	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
@@ -81,6 +82,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		playBillingLibs:     fs.String("play-billing-libraries", "", "directory filled by gofastr-native play-billing-libraries"),
 		arcoreAAR:           fs.String("arcore-aar", "", "local pinned ARCore AAR (enables AR on native Android)"),
 		androidMapConfig:    fs.String("android-map-config", "", "HTTPS raster tile provider JSON (enables maps on native Android)"),
+		healthRationale:     fs.String("android-health-rationale", "", "Java activity source that displays the app's Health Connect privacy policy"),
 		androidDocumentScan: fs.Bool("android-document-scan", false, "enable multi-page camera scans on native Android"),
 		dry:                 fs.Bool("dry-run", false, "print the steps only"),
 		debugTrace:          fs.Bool("debug-trace", false, "enable redacted tracing in instrumented debug native apps"),
@@ -132,6 +134,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-document-scan") {
 			fmt.Fprintln(stderr, "--android-document-scan applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-health-rationale") {
+			fmt.Fprintln(stderr, "--android-health-rationale applies only to build, run, and dev")
 			return 2
 		}
 		if f.given("play-billing-config") || f.given("play-billing-libraries") {
@@ -326,6 +332,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	for _, value := range []struct{ flag, dst *string }{
 		{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR},
 		{f.androidMapConfig, &a.AndroidMapConfig},
+		{f.healthRationale, &a.HealthRationale},
 		{f.playBillingConfig, &a.PlayBillingConfig}, {f.playBillingLibs, &a.PlayBillingLibs},
 	} {
 		if *value.flag != "" {

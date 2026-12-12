@@ -20,6 +20,9 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.AndroidMapConfig != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--android-map-config requires Android and --renderer native")
 	}
+	if a.HealthRationale != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--android-health-rationale requires Android and --renderer native")
+	}
 	if a.AndroidDocumentScan && (a.Renderer != "native" || !strings.HasPrefix(platform, "android") || a.CameraUsage == "") {
 		return errors.New("--android-document-scan requires native Android with camera access enabled")
 	}

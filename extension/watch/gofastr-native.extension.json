@@ -1,0 +1,10 @@
+{
+  "name": "gofastr.watch/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.watch/v1"],
+  "android": {
+    "factory": "GofastrWatch",
+    "sources": ["GofastrWatch.java", "WatchCompanionPolicy.java"]
+  }
+}
