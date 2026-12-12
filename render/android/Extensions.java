@@ -75,6 +75,21 @@ public final class Extensions {
                              Consumer<JSONObject> result) throws Exception {
             perform(host, request, result);
         }
+
+        /** The initiating screen is the owner. Compare it by identity in ownerLost. */
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Object owner,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, admittedAction, result);
+        }
+
+        /** Called when the host Activity pauses while this service has work in flight. */
+        default void onPause() {}
+        /** Called when the host Activity stops while this service has work in flight. */
+        default void onStop() {}
+        /** Called when an initiating screen frame is retired or replaced. */
+        default void ownerLost(Object owner) {}
+        /** Called when the host Activity is disposed. */
+        default void dispose() {}
     }
 
     /** A named service that can keep work running for the lifetime of the current screen. */

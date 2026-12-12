@@ -113,7 +113,8 @@ func TestAndroidHealthAuthorizationActionDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	dispatch := androidJavaSection(t, string(services), `else if(request.has("extension"))`, `else if(request.has("scan"))`)
-	if !strings.Contains(dispatch, "admittedAction && foreground && !disposed,taskCallback(") {
+	if !strings.Contains(dispatch, "boolean admitted = admittedAction && foreground && !disposed;") ||
+		!strings.Contains(dispatch, "activeExtension.perform(host, payload, admitted, owner, completion);") {
 		t.Fatal("compiled services must receive the foreground action decision")
 	}
 }
