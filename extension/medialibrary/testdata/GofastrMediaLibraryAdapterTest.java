@@ -46,9 +46,16 @@ public final class GofastrMediaLibraryAdapterTest {
                 case "PermissionGroups": testSeparatePermissionGroups(); break;
                 case "SelectedPermissionGroups": testSelectedPermissionGroups(); break;
                 case "NarrowingDuringReads": testNarrowingDuringStoreReads(); break;
-                case "QueuedSelectedAlbums": testQueuedSelectedResult("list-albums"); break;
-                case "QueuedSelectedItems": testQueuedSelectedResult("browse-album"); break;
-                case "QueuedSelectedThumbnail": testQueuedSelectedResult("thumbnail"); break;
+                case "QueuedSelectedAlbums": testQueuedSelectedResult("list-albums", false); break;
+                case "QueuedSelectedItems": testQueuedSelectedResult("browse-album", false); break;
+                case "QueuedSelectedThumbnail": testQueuedSelectedResult("thumbnail", false); break;
+                case "FinalSelectedAlbums": testQueuedSelectedResult("list-albums", true); break;
+                case "FinalSelectedItems": testQueuedSelectedResult("browse-album", true); break;
+                case "FinalSelectedThumbnail": testQueuedSelectedResult("thumbnail", true); break;
+                case "FinalSelectedVerificationTimeout": testFinalSelectedVerificationTimeout(); break;
+                case "FinishingQueuedAlbums": testFinishingQueuedResult("list-albums"); break;
+                case "FinishingQueuedItems": testFinishingQueuedResult("browse-album"); break;
+                case "FinishingQueuedThumbnail": testFinishingQueuedResult("thumbnail"); break;
                 case "PauseQueuedAlbums": testPauseQueuedResult("list-albums"); break;
                 case "PauseQueuedItems": testPauseQueuedResult("browse-album"); break;
                 case "PauseQueuedThumbnail": testPauseQueuedResult("thumbnail"); break;
@@ -648,7 +655,7 @@ public final class GofastrMediaLibraryAdapterTest {
         }
     }
 
-    private static void testQueuedSelectedResult(String operation) throws Exception {
+    private static void testQueuedSelectedResult(String operation, boolean finalDelivery) throws Exception {
         ContentResolver resolver = sampleResolver();
         Fixture fixture = new Fixture(resolver);
         fixture.selectPhotos();
@@ -661,6 +668,11 @@ public final class GofastrMediaLibraryAdapterTest {
         fixture.adapter.perform(fixture.host, request, results::add);
         assertTrue(!fixture.host.pendingPosts.isEmpty(), "worker queued a result");
         assertEq(0, results.size(), "worker has not published the result");
+        if (finalDelivery) {
+            fixture.host.pendingPosts.removeFirst().run();
+            assertEq(1, fixture.host.pendingPosts.size(), "verification queued final delivery");
+            assertEq(0, results.size(), "verification does not publish directly");
+        }
         resolver.imageRows.remove(0);
         fixture.host.drainPosts();
         fixture.host.deferPost = false;
@@ -673,6 +685,48 @@ public final class GofastrMediaLibraryAdapterTest {
         JSONObject refreshed = fixture.perform(albums("photo")).getJSONObject("result");
         assertEq("partial", refreshed.getString("access"), "photo access remains partial");
         assertEq(1, refreshed.getJSONArray("albums").getJSONObject(0).getInt("itemCount"), "surviving row remains visible");
+    }
+
+    private static void testFinishingQueuedResult(String operation) throws Exception {
+        Fixture fixture = new Fixture(sampleResolver());
+        fixture.selectPhotos();
+        String album = firstAlbum(fixture);
+        JSONObject request = selectedReadRequest(operation, album, firstItem(fixture, album));
+        List<JSONObject> results = new ArrayList<>();
+        fixture.host.deferPost = true;
+        fixture.adapter.perform(fixture.host, request, results::add);
+        fixture.host.pendingPosts.removeFirst().run();
+        assertEq(1, fixture.host.pendingPosts.size(), "verification queued final delivery");
+        assertEq(0, results.size(), "verification does not publish directly");
+
+        fixture.activity.finishing = true;
+        fixture.host.drainPosts();
+        assertEq(1, results.size(), "finishing owner settles once");
+        assertEq("cancelled", results.get(0).getString("status"), "finishing owner cancels " + operation);
+        assertTrue(!results.get(0).has("result"), "cancellation carries no media data");
+    }
+
+    private static void testFinalSelectedVerificationTimeout() throws Exception {
+        Fixture fixture = new Fixture(sampleResolver());
+        fixture.selectPhotos();
+        List<JSONObject> results = new ArrayList<>();
+        fixture.host.deferPost = true;
+        fixture.adapter.perform(fixture.host, albums("photo"), results::add);
+        fixture.host.pendingPosts.removeFirst().run();
+        fixture.host.runAsync = true;
+
+        fixture.host.drainPosts();
+        assertTrue(fixture.host.deferredWork != null, "final delivery scheduled a worker");
+        assertEq(1, results.size(), "timed-out read settles once");
+        assertEq("denied", results.get(0).getString("status"), "unverified rows are denied");
+        assertTrue(!results.get(0).has("result"), "timeout carries no media data");
+
+        fixture.host.deferredWork.run();
+        fixture.host.drainPosts();
+        assertEq(1, results.size(), "late verification cannot settle again");
+        fixture.host.runAsync = false;
+        fixture.host.deferPost = false;
+        assertEq("completed", fixture.perform(albums("photo")).getString("status"), "a fresh read can complete");
     }
 
     private static void testPauseQueuedResult(String operation) throws Exception {

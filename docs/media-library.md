@@ -64,19 +64,21 @@ for subsequent selections.
   prompts by media kind. A selected-photo grant leaves the first video
   request eligible to prompt. See [Android's selected-media permission
   guide](https://developer.android.com/about/versions/14/changes/partial-photo-video-access#handle-media-reselection).
-- **Selected media changes.** Background workers detect selected access and
-  recheck the rows that contributed to album counts, item pages, and
-  thumbnails. Thumbnails also check the row before and after loading. The
-  main-thread delivery checks the runtime grants again. If the grant narrows
-  or a recheck finds that a contributing row is no longer visible, the
-  operation discards the result, settles as `denied`, and clears cached library
-  handles. Refresh the album list before browsing again.
+- **Selected media changes.** Background workers detect selected access.
+  The delivery callback gives a worker up to 100 ms to recheck the selected
+  rows that contributed to album counts, item pages, and thumbnails.
+  Thumbnails also check the row before and after loading. The callback checks
+  runtime grants before publishing. If the grant narrows, a contributing row
+  disappears, or the worker cannot verify visibility in time, the operation
+  settles as `denied` and clears cached library handles. Refresh the album
+  list before browsing again.
 - **Lifecycle cancellation and recreation.** Active `MediaStore` queries and
   thumbnail loads cancel via `CancellationSignal` when the owning activity
   pauses, stops, or is destroyed. Queued results also cancel if the owner
-  pauses before delivery, even if it resumes before the callback runs. The
-  shared policy preserves opaque ID lookups and enforces one operation at a
-  time across activity recreation.
+  pauses before delivery, even if it resumes before the callback runs.
+  Delivery cancels if the owning activity is finishing, destroyed, or no
+  longer resumed. The shared policy preserves opaque ID lookups and enforces
+  one operation at a time across activity recreation.
 - **Privacy disclosure.** Album titles, media item metadata, exported
   thumbnails, and staged private files stay in-process on the device unless the
   Go application explicitly transmits them elsewhere.
@@ -103,9 +105,10 @@ for subsequent selections.
   - `TestAndroidGofastrMediaLibraryAdapterJVM` compiles and runs unmodified
     `GofastrMediaLibrary.java` and `MediaLibraryPolicy.java` against minimal
     Android stubs (capability/operation advertisement, permission prompting and
-    denial per media kind, queued album, item, and thumbnail results after a
-    selected row is removed or the owner pauses, worker-only provider queries,
-    resumed-activity gate, owner-specific pause/stop/destroy filtering,
+    denial per media kind, selected-row removal and activity finish at final
+    album, item, and thumbnail delivery, visibility check timeout, sticky
+    pause cancellation, worker-only provider queries, resumed-activity gate,
+    owner-specific pause/stop/destroy filtering,
     single-settlement delivery via `host.post`, process-wide policy sharing
     across activity recreation, and picker cancel recovery).
 - **Local Android SDK compile (`TestAndroidMediaLibraryCompileAgainstSDK` and
