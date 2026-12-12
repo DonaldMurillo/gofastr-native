@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/maps"
@@ -184,32 +183,7 @@ func prepareAndroidRenderer(r *runner, dir string) ([]string, error) {
 		}
 		sources = append(sources, dst)
 	}
-	foldTable := filepath.Join(dir, "renderer", "SimpleFoldTable.java")
-	if err := r.do("generate Android Unicode fold table", func() error {
-		return writeSource(foldTable, []byte(androidSimpleFoldTable()))
-	}); err != nil {
-		return nil, err
-	}
-	return append(sources, foldTable), nil
-}
-
-// Android releases ship different Unicode versions. Map each noncanonical
-// rune to the smallest member of its Go simple-fold cycle at build time.
-func androidSimpleFoldTable() string {
-	var from, to strings.Builder
-	for r := rune(0); r <= unicode.MaxRune; r++ {
-		lowest := r
-		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-			lowest = min(lowest, next)
-		}
-		if lowest != r {
-			fmt.Fprintf(&from, "%d,", r)
-			fmt.Fprintf(&to, "%d,", lowest)
-		}
-	}
-	return "package dev.gofastr.nativeui;\nfinal class SimpleFoldTable {\n" +
-		"    static final int[] FROM = {" + from.String() + "};\n" +
-		"    static final int[] TO = {" + to.String() + "};\n}\n"
+	return sources, nil
 }
 
 // androidBindPackages is the app package followed by every Go package a
