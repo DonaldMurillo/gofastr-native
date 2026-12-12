@@ -30,6 +30,7 @@ func TestHelloDowngradesUnknownOptionalCapabilities(t *testing.T) {
 	r.Capabilities[nativeui.CapabilityTable] = nativeui.SupportAvailable
 	r.Capabilities[nativeui.CapabilityGrid] = nativeui.SupportAvailable
 	r.Capabilities[nativeui.CapabilityRichText] = nativeui.SupportAvailable
+	r.Capabilities[nativeui.CapabilitySecondaryWindows] = nativeui.SupportAvailable
 
 	var helloCount int
 	app := App{
@@ -39,7 +40,7 @@ func TestHelloDowngradesUnknownOptionalCapabilities(t *testing.T) {
 			var cmd nativeui.Command
 			if err := json.Unmarshal([]byte(payload), &cmd); err == nil && cmd.Kind == "hello" && cmd.Hello != nil {
 				helloCount++
-				for _, cap := range []nativeui.Capability{nativeui.CapabilityTable, nativeui.CapabilityGrid, nativeui.CapabilityRichText} {
+				for _, cap := range []nativeui.Capability{nativeui.CapabilityTable, nativeui.CapabilityGrid, nativeui.CapabilityRichText, nativeui.CapabilitySecondaryWindows} {
 					if _, present := cmd.Hello.Capabilities[cap]; present {
 						raw, _ := json.Marshal(nativeui.Reply{
 							Version: nativeui.ProtocolVersion,
@@ -55,10 +56,10 @@ func TestHelloDowngradesUnknownOptionalCapabilities(t *testing.T) {
 	surface := &recorder{}
 	c := NewController(r, app, surface, inline)
 	c.Start(t.TempDir())
-	if !c.Started() || len(surface.alerts) != 0 || helloCount != 4 {
+	if !c.Started() || len(surface.alerts) != 0 || helloCount != 5 {
 		t.Fatalf("started=%v alerts=%v helloCount=%d", c.Started(), surface.alerts, helloCount)
 	}
-	for _, cap := range []nativeui.Capability{nativeui.CapabilityTable, nativeui.CapabilityGrid, nativeui.CapabilityRichText} {
+	for _, cap := range []nativeui.Capability{nativeui.CapabilityTable, nativeui.CapabilityGrid, nativeui.CapabilityRichText, nativeui.CapabilitySecondaryWindows} {
 		if _, present := c.renderer.Capabilities[cap]; present {
 			t.Errorf("controller retained downgraded capability %s", cap)
 		}
