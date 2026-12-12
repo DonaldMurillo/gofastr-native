@@ -63,7 +63,7 @@ package android.app;
 import android.content.Context;
 import android.content.Intent;
 public class PendingIntent {
-    public static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4;
+    public static final int FLAG_IMMUTABLE = 1, FLAG_UPDATE_CURRENT = 2, FLAG_NO_CREATE = 4, FLAG_MUTABLE = 8;
     private final java.util.Map<String,PendingIntent> alarms;
     private final String key;
     public final Intent intent;
@@ -119,6 +119,7 @@ public class StatusBarNotification {
 --- android/app/NotificationChannel.java
 package android.app;
 public class NotificationChannel {
+    public void setShowBadge(boolean value) {}
     private final int importance;
     public NotificationChannel(String id, String name, int importance) { this.importance = importance; }
     public int getImportance() { return importance; }
@@ -126,6 +127,16 @@ public class NotificationChannel {
 --- android/graphics/drawable/Icon.java
 package android.graphics.drawable;
 public class Icon {}
+--- android/app/RemoteInput.java
+package android.app;
+public class RemoteInput {
+    public static android.os.Bundle getResultsFromIntent(android.content.Intent intent) { return null; }
+    public static class Builder {
+        public Builder(String key) {}
+        public Builder setLabel(String text) { return this; }
+        public RemoteInput build() { return new RemoteInput(); }
+    }
+}
 --- android/app/Notification.java
 package android.app;
 import android.content.Context;
@@ -148,6 +159,7 @@ public class Notification {
             private final CharSequence title;
             private final PendingIntent intent;
             public Builder(Icon icon, CharSequence title, PendingIntent intent) { this.title = title; this.intent = intent; }
+            public Builder addRemoteInput(RemoteInput input) { return this; }
             public Action build() { return new Action(title, intent); }
         }
     }
@@ -160,6 +172,7 @@ public class Notification {
         public Builder setContentText(String text) { return this; }
         public Builder setStyle(BigTextStyle style) { return this; }
         public Builder setAutoCancel(boolean enabled) { return this; }
+        public Builder setNumber(int count) { return this; }
         public Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
         public Bundle getExtras() { return value.extras; }
         public Builder addAction(Action action) { value.actions.add(action); return this; }
@@ -325,12 +338,18 @@ public class SharedPreferences {
         public void apply() { commit(); }
     }
 }
+--- android/content/ComponentName.java
+package android.content;
+public class ComponentName {
+    public String getPackageName() { return ""; }
+}
 --- android/content/Intent.java
 package android.content;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
 public class Intent {
+    public ComponentName getComponent() { return null; }
     public org.json.JSONObject pickerResult;
     private String action = ACTION_BATTERY_CHANGED;
     private Uri data;
@@ -578,6 +597,7 @@ package android.os;
 import java.util.HashMap;
 import java.util.Map;
 public class Bundle {
+    public CharSequence getCharSequence(String key) { return getString(key); }
     public final Map<String,Object> values = new HashMap<>();
     public void putString(String key, String value) { values.put(key, value); }
     public String getString(String key) { return (String) values.get(key); }

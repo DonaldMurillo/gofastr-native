@@ -9,6 +9,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 )
 
 // LifecycleState describes whether any connected native renderer is active.
@@ -23,19 +24,20 @@ const (
 // Pass its address in RuntimeOptions.Events and call Close from the binding's
 // Stop. The zero value is ready to use.
 type AppEvents struct {
-	mu                sync.Mutex
-	closed            bool
-	sources           map[string]*appEventSource
-	lifecycle         latestEvent[LifecycleState]
-	network           latestEvent[network.Result]
-	battery           latestEvent[deviceinfo.Battery]
-	locale            latestEvent[deviceinfo.Locale]
-	thermal           latestEvent[deviceinfo.Thermal]
-	audioRoute        audioRouteStream
-	audioInterruption audioInterruptionStream
-	motion            motionEvents
-	geofences         geofenceEvents
-	mediaControls     mediaControlEvents
+	mu                  sync.Mutex
+	closed              bool
+	sources             map[string]*appEventSource
+	lifecycle           latestEvent[LifecycleState]
+	network             latestEvent[network.Result]
+	battery             latestEvent[deviceinfo.Battery]
+	locale              latestEvent[deviceinfo.Locale]
+	thermal             latestEvent[deviceinfo.Thermal]
+	audioRoute          audioRouteStream
+	audioInterruption   audioInterruptionStream
+	motion              motionEvents
+	geofences           eventQueue[location.GeofenceEvent]
+	notificationReplies eventQueue[notifications.Reply]
+	mediaControls       mediaControlEvents
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -110,6 +112,20 @@ func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) 
 	}
 }
 
+// SubscribeNotificationReplies receives inline replies, including those that
+// launch the app. Subscribe before connecting the renderer. A slow reader keeps
+// the latest 64 replies. Cancel discards pending replies and closes the channel.
+func (events *AppEvents) SubscribeNotificationReplies() (<-chan notifications.Reply, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := events.notificationReplies.subscribe(events.closed)
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		events.notificationReplies.cancel(ch)
+	}
+}
+
 // SubscribeGeofences receives validated entry and exit geofence transitions
 // from a supporting native Android renderer, including buffered transitions
 // drained while the app is in the foreground. Up to 64 events are buffered per
@@ -157,6 +173,7 @@ func (events *AppEvents) Close() {
 		events.audioInterruption.cancel(ch)
 	}
 	events.geofences.close()
+	events.notificationReplies.close()
 	events.mediaControls.close()
 	events.motion.close()
 	for _, source := range events.sources {
@@ -229,26 +246,26 @@ func (event *latestEvent[T]) clearPending() {
 	}
 }
 
-const maxGeofenceEventBuffer = 64
+const maxEventBuffer = 64
 
-type geofenceEvents struct {
-	subscribers map[chan location.GeofenceEvent]struct{}
+type eventQueue[T any] struct {
+	subscribers map[chan T]struct{}
 }
 
-func (stream *geofenceEvents) subscribe(closed bool) chan location.GeofenceEvent {
-	ch := make(chan location.GeofenceEvent, maxGeofenceEventBuffer)
+func (stream *eventQueue[T]) subscribe(closed bool) chan T {
+	ch := make(chan T, maxEventBuffer)
 	if closed {
 		close(ch)
 		return ch
 	}
 	if stream.subscribers == nil {
-		stream.subscribers = make(map[chan location.GeofenceEvent]struct{})
+		stream.subscribers = make(map[chan T]struct{})
 	}
 	stream.subscribers[ch] = struct{}{}
 	return ch
 }
 
-func (stream *geofenceEvents) offer(event location.GeofenceEvent) {
+func (stream *eventQueue[T]) offer(event T) {
 	for ch := range stream.subscribers {
 		select {
 		case ch <- event:
@@ -265,7 +282,7 @@ func (stream *geofenceEvents) offer(event location.GeofenceEvent) {
 	}
 }
 
-func (stream *geofenceEvents) cancel(ch chan location.GeofenceEvent) {
+func (stream *eventQueue[T]) cancel(ch chan T) {
 	if _, exists := stream.subscribers[ch]; !exists {
 		return
 	}
@@ -280,7 +297,7 @@ func (stream *geofenceEvents) cancel(ch chan location.GeofenceEvent) {
 	}
 }
 
-func (stream *geofenceEvents) close() {
+func (stream *eventQueue[T]) close() {
 	for ch := range stream.subscribers {
 		stream.cancel(ch)
 	}
@@ -491,6 +508,8 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 		return reply
 	}
 	switch command.Kind {
+	case "notification-reply":
+		events.notificationReplies.offer(*command.NotificationReply)
 	case "lifecycle":
 		if command.Lifecycle != Foreground && command.Lifecycle != Background {
 			reply.Error = commandFailure("invalid_request", "Invalid app lifecycle state.")

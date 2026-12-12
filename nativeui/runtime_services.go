@@ -14,6 +14,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/settings"
@@ -255,6 +256,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if notification := definition.Notification; notification != nil {
+		if notification.BadgeCount != nil && session.contract.OperationSupport(CapabilityNotifications, notifications.BadgeCount) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot set reminder badge counts.")
+			return
+		}
+		for _, action := range notification.Actions {
+			if action.Reply != nil && session.contract.OperationSupport(CapabilityNotifications, notifications.InlineReply) != SupportAvailable {
+				reply.Error = commandFailure("unsupported", "This window cannot receive inline replies.")
+				return
+			}
+		}
 		if notification.Repeat != "" && session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
 			return
