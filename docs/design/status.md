@@ -1895,6 +1895,14 @@ across section reorders and moves. It offers swipe rails and a row actions menu.
 [UIKit components](../../render/ios/docs/components.md), and the
 Gallery's **Sectioned list**.
 
+Gallery's **Device → Capability matrix** uses sections for the negotiated
+renderer, support counts and three groups of features. Legacy connections
+and renderers without section support get the same searchable rows in a
+flat list. **Controls → Simulated unknown save** uses a blocking alert with
+a single **Reset demo** choice. It returns to Controls so the next attempt
+opens a fresh screen instance. Real unknown commits retain their existing
+retry and navigation guards.
+
 The hidden Win32 fixture read the native group names and tested keyboard
 navigation and row menus. Portable GPU tests check heading roles, row actions,
 keyboard boundaries, and selection and focus after a reorder. Windows GPU

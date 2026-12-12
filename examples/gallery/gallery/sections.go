@@ -34,7 +34,7 @@ func sectionedRoute(called func(string)) nativeui.Route {
 		}
 		return nativeui.Screen{
 			Title:   "Sectioned list",
-			Prompt:  "Select up to two tasks. Reverse sections to see which tasks stay selected.",
+			Prompt:  "Select up to two tasks.",
 			Actions: []nativeui.Action{{ID: "reverse", Label: "Reverse sections", Icon: nativeui.IconRefresh}},
 			List:    &nativeui.List{Sections: sections, Selection: &nativeui.Selection{Key: "selected", Maximum: 2}},
 		}, nil
