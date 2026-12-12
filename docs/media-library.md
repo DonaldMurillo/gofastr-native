@@ -70,8 +70,11 @@ for subsequent selections.
   Thumbnails also check the row before and after loading. The callback checks
   runtime grants before publishing. If the grant narrows, a contributing row
   disappears, or the worker cannot verify visibility in time, the operation
-  settles as `denied` and clears cached library handles. Refresh the album
-  list before browsing again.
+  settles as `denied` and clears cached library handles. If a query times out
+  in flight, a separate thread signals cancellation to the provider. While
+  the query or cancellation is still running, delivery denies further
+  selected-row checks, limiting in-flight verification to one shared worker.
+  Refresh the album list before browsing again.
 - **Lifecycle cancellation and recreation.** Active `MediaStore` queries and
   thumbnail loads cancel via `CancellationSignal` when the owning activity
   pauses, stops, or is destroyed. Queued results also cancel if the owner
@@ -106,8 +109,9 @@ for subsequent selections.
     `GofastrMediaLibrary.java` and `MediaLibraryPolicy.java` against minimal
     Android stubs (capability/operation advertisement, permission prompting and
     denial per media kind, selected-row removal and activity finish at final
-    album, item, and thumbnail delivery, visibility check timeout, sticky
-    pause cancellation, worker-only provider queries, resumed-activity gate,
+    album, item, and thumbnail delivery, visibility check timeouts before and
+    during a provider query, shared worker availability, sticky pause
+    cancellation, worker-only provider queries, resumed-activity gate,
     owner-specific pause/stop/destroy filtering,
     single-settlement delivery via `host.post`, process-wide policy sharing
     across activity recreation, and picker cancel recovery).

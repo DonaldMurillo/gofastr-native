@@ -50,9 +50,11 @@ through `nativeuitest`. CI-runnable standard-JDK fixtures verify unmodified
 `MediaLibraryPolicy.java` and `GofastrMediaLibrary.java` (albums, pagination,
 opaque ID isolation, API 24 thumbnail encoding, independent photo and video
 prompts after a partial grant, permission narrowing, selected-row removal and
-activity finish at final delivery, visibility check timeout, sticky pause
-cancellation, worker-only provider queries, picker failure and cancellation,
-cursor and cumulative staging limits, and process-wide policy sharing).
+activity finish at final delivery, visibility check timeouts before and during
+a provider query, off-thread cancellation and shared worker availability,
+sticky pause cancellation, worker-only provider queries, picker failure and
+cancellation, cursor and cumulative staging limits, and process-wide policy
+sharing).
 Unmodified Java sources
 compiled against local `android-36` `android.jar` (`--release 11`, **SKIPPED in CI** when no Android
 SDK is installed) and passed `gofastr-native extension check --pkg

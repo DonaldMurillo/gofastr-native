@@ -17,6 +17,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -89,6 +91,13 @@ final class MediaLibraryPolicy {
     static final int MAX_NAME_BYTES = 128;
 
     private static final long ROW_VERIFICATION_TIMEOUT_MS = 100;
+    private static final AtomicBoolean ROW_VERIFICATION_RUNNING = new AtomicBoolean();
+    private static final AtomicBoolean ROW_VERIFICATION_CANCELLING = new AtomicBoolean();
+    private static final Executor ROW_VERIFICATION_CANCELLATIONS = Executors.newSingleThreadExecutor(work -> {
+        Thread worker = new Thread(work, "gofastr-media-verification-cancel");
+        worker.setDaemon(true);
+        return worker;
+    });
     private static final int COPY_BUFFER_BYTES = 64 * 1024;
     private static final int MAX_KNOWN_ALBUMS = 256;
     private static final int MAX_KNOWN_ITEMS = 512;
@@ -1807,8 +1816,23 @@ final class MediaLibraryPolicy {
         if (check == null) {
             return true;
         }
+        AtomicBoolean started = new AtomicBoolean();
         // Start the worker in the delivery turn so a result cannot age in the main queue.
-        FutureTask<Boolean> verification = new FutureTask<>(() -> !isInactive(handle) && check.getAsBoolean());
+        FutureTask<Boolean> verification = new FutureTask<>(() -> {
+            // A timed-out provider can keep running after its Future is cancelled.
+            if (!ROW_VERIFICATION_RUNNING.compareAndSet(false, true)) {
+                return false;
+            }
+            try {
+                if (ROW_VERIFICATION_CANCELLING.get() || isInactive(handle)) {
+                    return false;
+                }
+                started.set(true);
+                return !Thread.currentThread().isInterrupted() && check.getAsBoolean();
+            } finally {
+                ROW_VERIFICATION_RUNNING.set(false);
+            }
+        });
         try {
             handle.execute.accept(verification);
             return verification.get(ROW_VERIFICATION_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -1818,7 +1842,16 @@ final class MediaLibraryPolicy {
         } catch (ExecutionException | TimeoutException | RuntimeException error) {
             return false;
         } finally {
-            verification.cancel(true);
+            if (verification.cancel(true) && started.get() && ROW_VERIFICATION_CANCELLING.compareAndSet(false, true)) {
+                // CancellationSignal can block while the provider handles cancellation.
+                ROW_VERIFICATION_CANCELLATIONS.execute(() -> {
+                    try {
+                        handle.invokeCancelAction();
+                    } finally {
+                        ROW_VERIFICATION_CANCELLING.set(false);
+                    }
+                });
+            }
         }
     }
 

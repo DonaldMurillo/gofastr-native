@@ -22,9 +22,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -53,6 +56,7 @@ public final class GofastrMediaLibraryAdapterTest {
                 case "FinalSelectedItems": testQueuedSelectedResult("browse-album", true); break;
                 case "FinalSelectedThumbnail": testQueuedSelectedResult("thumbnail", true); break;
                 case "FinalSelectedVerificationTimeout": testFinalSelectedVerificationTimeout(); break;
+                case "InFlightVerificationTimeouts": testInFlightVerificationTimeouts(); break;
                 case "FinishingQueuedAlbums": testFinishingQueuedResult("list-albums"); break;
                 case "FinishingQueuedItems": testFinishingQueuedResult("browse-album"); break;
                 case "FinishingQueuedThumbnail": testFinishingQueuedResult("thumbnail"); break;
@@ -92,6 +96,7 @@ public final class GofastrMediaLibraryAdapterTest {
         boolean deferPicker;
         boolean rejectWork;
         boolean deferPost;
+        Consumer<Runnable> workerExecutor;
         List<String> lastPermissionRequest;
         Consumer<Uri> pendingPicker;
         final ArrayDeque<Runnable> pendingPosts = new ArrayDeque<>();
@@ -111,6 +116,10 @@ public final class GofastrMediaLibraryAdapterTest {
         public void execute(Runnable work) {
             if (rejectWork) {
                 throw new IllegalStateException("private executor details");
+            }
+            if (workerExecutor != null) {
+                workerExecutor.accept(work);
+                return;
             }
             Runnable background = () -> {
                 boolean previous = onWorker;
@@ -727,6 +736,89 @@ public final class GofastrMediaLibraryAdapterTest {
         fixture.host.runAsync = false;
         fixture.host.deferPost = false;
         assertEq("completed", fixture.perform(albums("photo")).getString("status"), "a fresh read can complete");
+    }
+
+    private static void testInFlightVerificationTimeouts() throws Exception {
+        int workerCount = 4;
+        CountDownLatch releaseProvider = new CountDownLatch(1);
+        CountDownLatch releaseCancellation = new CountDownLatch(1);
+        CountDownLatch cancellationStarted = new CountDownLatch(1);
+        AtomicReference<CountDownLatch> verificationStarted = new AtomicReference<>();
+        AtomicInteger providerCalls = new AtomicInteger();
+        ContentResolver resolver = new ContentResolver() {
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order,
+                    CancellationSignal signal) {
+                CountDownLatch started = verificationStarted.get();
+                if (started != null && projection.length == 1 && "_id".equals(projection[0])) {
+                    providerCalls.incrementAndGet();
+                    signal.setOnCancelListener(() -> {
+                        cancellationStarted.countDown();
+                        awaitRelease(releaseCancellation);
+                    });
+                    started.countDown();
+                    awaitRelease(releaseProvider);
+                }
+                return super.query(uri, projection, selection, args, order, signal);
+            }
+        };
+        resolver.imageRows.addAll(sampleResolver().imageRows);
+        Fixture fixture = new Fixture(resolver);
+        fixture.selectPhotos();
+        fixture.host.deferPost = true;
+        ExecutorService workers = Executors.newFixedThreadPool(workerCount);
+        ExecutorService delivery = Executors.newSingleThreadExecutor();
+        List<JSONObject> results = new ArrayList<>();
+        try {
+            for (int attempt = 0; attempt < workerCount; attempt++) {
+                fixture.adapter.perform(fixture.host, albums("photo"), results::add);
+                fixture.host.pendingPosts.removeFirst().run();
+
+                // Start the timeout with the provider blocked or the worker already returned.
+                CountDownLatch enteredOrReturned = new CountDownLatch(1);
+                verificationStarted.set(enteredOrReturned);
+                fixture.host.workerExecutor = work -> {
+                    workers.execute(() -> {
+                        try {
+                            work.run();
+                        } finally {
+                            enteredOrReturned.countDown();
+                        }
+                    });
+                    awaitRelease(enteredOrReturned);
+                };
+                delivery.submit(fixture.host::drainPosts).get(5, TimeUnit.SECONDS);
+                fixture.host.workerExecutor = null;
+                verificationStarted.set(null);
+
+                assertEq(attempt + 1, results.size(), "each timed-out read settles once");
+                JSONObject result = results.get(attempt);
+                assertEq("denied", result.getString("status"), "unverified rows are denied");
+                assertTrue(!result.has("result"), "timeout carries no media data");
+            }
+
+            CountDownLatch freshWork = new CountDownLatch(1);
+            workers.execute(freshWork::countDown);
+            assertTrue(freshWork.await(5, TimeUnit.SECONDS), "timed-out queries starved the shared workers");
+            assertTrue(cancellationStarted.await(5, TimeUnit.SECONDS), "the provider signal was cancelled");
+            assertEq(1, providerCalls.get(), "a blocked provider occupies at most one shared worker");
+        } finally {
+            releaseCancellation.countDown();
+            releaseProvider.countDown();
+            delivery.shutdownNow();
+            workers.shutdownNow();
+        }
+    }
+
+    private static void awaitRelease(CountDownLatch release) {
+        for (;;) {
+            try {
+                assertTrue(release.await(10, TimeUnit.SECONDS), "timed out waiting for the test to release a worker");
+                return;
+            } catch (InterruptedException ignored) {
+                // The provider can keep waiting after the caller interrupts its worker.
+            }
+        }
     }
 
     private static void testPauseQueuedResult(String operation) throws Exception {
