@@ -44,6 +44,27 @@ struct IOSCameraConfig: Decodable {
     let label: String?
     let actions: [Action]?
 
+    private enum CodingKeys: String, CodingKey {
+        case lens, zoom, torch, focus, exposure, allowZoom, allowTorch, allowFocus, allowExposure
+        case heightDp, label, actions
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        lens = try fields.decode(Lens.self, forKey: .lens)
+        zoom = try fields.decode(Double.self, forKey: .zoom)
+        torch = try fields.decode(Torch.self, forKey: .torch)
+        focus = try fields.decode(Focus.self, forKey: .focus)
+        exposure = try fields.decode(Exposure.self, forKey: .exposure)
+        allowZoom = try fields.decodeIfPresent(Bool.self, forKey: .allowZoom) ?? false
+        allowTorch = try fields.decodeIfPresent(Bool.self, forKey: .allowTorch) ?? false
+        allowFocus = try fields.decodeIfPresent(Bool.self, forKey: .allowFocus) ?? false
+        allowExposure = try fields.decodeIfPresent(Bool.self, forKey: .allowExposure) ?? false
+        heightDp = try fields.decode(Int.self, forKey: .heightDp)
+        label = try fields.decodeIfPresent(String.self, forKey: .label)
+        actions = try fields.decodeIfPresent([Action].self, forKey: .actions)
+    }
+
     private static func validText(_ text: String, limit: Int) -> Bool {
         text.utf8.count <= limit && !text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
@@ -106,21 +127,20 @@ struct IOSCameraLimits {
     func bias(_ value: Double) -> Double? { exposure?.bound(value) }
 }
 
-// One private file per run. Paths never form part of a component event.
-final class IOSCameraFile {
-    static let maxBytes = 1 << 20
-    private let url = FileManager.default.temporaryDirectory.appendingPathComponent("camera-\(UUID().uuidString).jpg")
+enum IOSCameraPhotoPriority {
+    case systemDefault, speed
 
-    func write(_ jpeg: Data) -> Bool {
-        guard (1...Self.maxBytes).contains(jpeg.count) else { return false }
-        do {
-            try jpeg.write(to: url, options: [.atomic, .completeFileProtection])
-            return true
-        } catch {
-            remove()
-            return false
-        }
+    init(exposureLocked: Bool) {
+        self = exposureLocked ? .speed : .systemDefault
     }
+}
 
-    func remove() { try? FileManager.default.removeItem(at: url) }
+struct IOSCameraStill {
+    static let maxBytes = 1 << 20
+    let jpeg: Data
+
+    init?(jpeg: Data) {
+        guard (1...Self.maxBytes).contains(jpeg.count) else { return nil }
+        self.jpeg = jpeg
+    }
 }

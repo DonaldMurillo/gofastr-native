@@ -7,6 +7,24 @@ enum CameraChecks {
         var config = try IOSCameraConfig.decode(payload)
         precondition(config.lens == .front && config.focus.mode == .point && config.torch == .auto)
         precondition(config.exposure.mode == .locked && config.actions?.map(\.key) == ["action.album"])
+        let flags: [(String, KeyPath<IOSCameraConfig, Bool>)] = [
+            ("allowZoom", \.allowZoom), ("allowTorch", \.allowTorch),
+            ("allowFocus", \.allowFocus), ("allowExposure", \.allowExposure)
+        ]
+        for (name, key) in flags {
+            let field = "\"\(name)\":true,"
+            precondition(payload.contains(field) && config[keyPath: key])
+            for replacement in ["", "\"\(name)\":null,", "\"\(name)\":false,"] {
+                let decoded = try IOSCameraConfig.decode(payload.replacingOccurrences(of: field, with: replacement))
+                for (other, path) in flags {
+                    precondition(decoded[keyPath: path] == (other != name))
+                }
+            }
+            for invalid in ["\"true\"", "1", "0", "[]", "{}"] {
+                let bad = payload.replacingOccurrences(of: field, with: "\"\(name)\":\(invalid),")
+                precondition((try? IOSCameraConfig.decode(bad)) == nil)
+            }
+        }
         for (field, invalid) in [
             ("front", "external"), ("\"zoom\":10", "\"zoom\":11"), ("\"auto\"", "\"flash\""),
             ("\"point\"", "\"locked\""), ("\"pointX\":0", "\"pointX\":-1"), (",\"pointY\":1", ""),
@@ -41,20 +59,21 @@ enum CameraChecks {
         precondition(frozen.zoom == 10 && frozen.exposure.compensationEV == -4 &&
                      frozen.torch == .auto && frozen.focus.pointX == 0)
 
+        precondition(IOSCameraPhotoPriority(exposureLocked: true) == .speed)
+        precondition(IOSCameraPhotoPriority(exposureLocked: false) == .systemDefault)
+
         let manager = FileManager.default
         func files() throws -> Set<String> {
             Set(try manager.contentsOfDirectory(atPath: manager.temporaryDirectory.path).filter { $0.hasPrefix("camera-") })
         }
         let before = try files()
-        let file = IOSCameraFile()
-        precondition(!file.write(Data()) && !file.write(Data(count: IOSCameraFile.maxBytes + 1)))
-        let rejected = try files()
-        precondition(rejected == before)
-        precondition(file.write(Data(count: IOSCameraFile.maxBytes)))
-        let created = try files().subtracting(before)
-        precondition(created.count == 1 && created.first?.hasSuffix(".jpg") == true)
-        file.remove()
-        file.remove()
+        let bytes = Data(count: 1 << 20)
+        let still = IOSCameraStill(jpeg: bytes)
+        precondition(still?.jpeg == bytes)
+        let during = try files()
+        precondition(during == before)
+        precondition(IOSCameraStill(jpeg: Data()) == nil)
+        precondition(IOSCameraStill(jpeg: Data(count: bytes.count + 1)) == nil)
         let after = try files()
         precondition(after == before)
     }

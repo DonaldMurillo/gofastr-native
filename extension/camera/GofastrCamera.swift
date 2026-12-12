@@ -328,10 +328,11 @@ private final class IOSCameraView: NSObject, MobileComponentExtensionView {
         guard let run, canCapture, !capturing, review.image == nil else { return }
         capturing = true
         render("Taking photo…")
-        run.capture(orientation: surface.orientation) { [weak self, weak run] image in
+        run.capture(orientation: surface.orientation) { [weak self, weak run] still in
             guard let self, let run, self.run === run, self.visible else { return }
             self.capturing = false
-            self.review.image = image.map { UIImage(cgImage: $0) }
+            let image = still.flatMap { UIImage(data: $0.jpeg) }
+            self.review.image = image
             self.review.isHidden = image == nil
             self.discard.isHidden = image == nil
             let message = image == nil ? "Could not take photo." : "Temporary photo taken. Leaving the preview discards it."
@@ -341,7 +342,6 @@ private final class IOSCameraView: NSObject, MobileComponentExtensionView {
     }
 
     private func clearStill() {
-        run?.discard()
         review.image = nil
         review.isHidden = true
         discard.isHidden = true
