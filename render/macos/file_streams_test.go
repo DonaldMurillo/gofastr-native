@@ -449,7 +449,7 @@ func checkFileStreams(in dir: URL, helloFile: URL) throws {
         owner = window
         answer = callback
     }
-    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel)
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: panel, statusBarHost: FakeStatusBarHost())
     renderer.start(directory: dir.path, title: "Stream Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer { host.orderOut(nil); renderer.stop() }

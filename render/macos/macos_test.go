@@ -42,10 +42,18 @@ func expect(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL: " + message); exit(1) }
 }
 
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--app-menu" {
+if CommandLine.arguments.count == 3, !CommandLine.arguments[1].hasPrefix("/") {
     _ = NSApplication.shared
-    try checkMenuLogic()
-    try checkMenuWiring(in: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+    let dir = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+    switch CommandLine.arguments[1] {
+    case "--app-menu":
+        try checkMenuLogic()
+        try checkMenuWiring(in: dir)
+    case "status-action": try checkStatusItemMenuSyncAndGating(in: dir)
+    case "status-close": try checkStatusItemCloseGuardsDrafts(in: dir)
+    case "status-stop": try checkStatusItemLifecycle(in: dir)
+    default: expect(false, "unknown renderer check")
+    }
     print("ok")
     exit(0)
 }
@@ -242,7 +250,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -258,6 +266,8 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+try checkStatusItemProjection()
+try checkStatusItemDynamicReplaceAndStale(in: filesTemp)
 let sectionedFixtureDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["GOFASTR_SECTIONED_FIXTURE_DIR"]!, isDirectory: true)
 try checkSectionedLists(in: sectionedFixtureDir)
 try checkListReordering(in: sectionedFixtureDir)
@@ -312,6 +322,14 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	args := append([]string{"--sdk", "macosx", "swiftc", "-target", targetTriple() + "-apple-macos14", "-o", exe}, append(files, main)...)
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
+	}
+	for _, check := range []string{"status-action", "status-close", "status-stop"} {
+		t.Run(check, func(t *testing.T) {
+			out, err := exec.CommandContext(ctx, exe, check, t.TempDir()).CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "ok" {
+				t.Fatalf("check: %v\n%s", err, out)
+			}
+		})
 	}
 	fixtureDir := filepath.Join(dir, "sectioned-fixtures")
 	if err := os.MkdirAll(fixtureDir, 0o700); err != nil {

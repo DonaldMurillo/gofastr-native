@@ -63,6 +63,14 @@ that the waiting payload's deallocator fires before opening the gate.
 - **Next time** — Refresh through the mounted renderer with a different detail open, and activate the original menu item after refreshing.
 - **Status** — Active.
 
+## 2026-12-11 - AppKit status-menu edits and shutdown
+- Scope: AppKit status-menu actions, Close and renderer stop.
+- Trigger: an unset toggle displays off, and a host can wait on shutdown from the main thread.
+- Approach: reconcile pending editable text against the last displayed or reported text. Let each switch, menu and picker report its own edits. Invalidate menu dispatch before queueing AppKit cleanup from a worker.
+- Evidence: `GOWORK=off go test ./render/macos -run 'TestRendererCompilesAndDecides/status'` checks action and leave payloads, clean Close, and worker shutdown with pending main-thread cleanup.
+- Next time: test both enabled and disabled empty controls at the wire boundary and hold the main thread during worker shutdown.
+- Status: active.
+
 ## 2026-12-10 - AppKit clipboard and URL settlement
 - Scope: AppKit typed clipboard and external links.
 - Trigger: an action reply can precede admission, and a service result acknowledgement can be lost after its OS call.

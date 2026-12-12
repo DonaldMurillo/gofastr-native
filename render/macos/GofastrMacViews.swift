@@ -592,6 +592,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     }
     func clearSecureFields(keys: [String]? = nil) { form?.clearSecureFields(keys: keys) }
     var formView: MacFormView? { form }
+    func takeLiveFormTextEdits() -> [String: String]? { form?.takeLiveTextEdits() }
 
     // MARK: Table
 

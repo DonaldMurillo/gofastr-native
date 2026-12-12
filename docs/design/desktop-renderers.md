@@ -97,6 +97,7 @@ selected item beside the list rather than pushed over it.
 | Attachments and previews | Native buttons for registered attachment and thumbnail destinations. An owned sheet renders bounded JPEGs, selectable plain-text source, explicit **Preview PDF** rasterized pages with Previous/Next controls (`pdf-preview/v1`, one active preview per window), and file metadata with an explicit fallback for unsupported previews. |
 | Sheets and confirmations | A `sheet` navigation is a window sheet (`beginSheet`) with its own stack and bottom buttons, the primary action as default. Presentations are `NSAlert` sheets; an option list is radio buttons or checkboxes. |
 | File actions | A screen action can request one file or multiple files through `NSOpenPanel`, or export through `NSSavePanel`. The panel and cancellable stream copy sheet attach to the window or app sheet that owns the action. |
+| Menu-bar item | An `NSStatusItem` titled and labeled with the app name offers **Show**, the active front pane's Go screen actions (using `NotificationAreaMenu` when declared or projecting `Screen.Actions` with primary actions first, respecting `disabled` and capped at 32), and **Close**. |
 
 Same-list refreshes preserve selection and keyboard focus by stable row ID
 when another row's detail is open. AppKit's Move Up and Move Down menu items
@@ -178,6 +179,25 @@ with an unavailable notice, and closing the preview sheet or owning window
 cancels in-flight work and clears retained bitmaps while keeping the source
 editor's draft, selection, and focus. Quick Look integration and audio
 playback remain outside the AppKit preview support.
+
+The AppKit renderer also registers a menu-bar item (`NSStatusItem`) through
+an injectable `MacStatusBarHost` seam (backed by `NSStatusBar.system` in
+production builds) using the app's plain title as its button title, tooltip
+and accessibility label, and removes it on renderer stop, main window close
+and teardown. `GofastrMacRenderer.stop()` disables menu dispatch immediately
+and waits for the backend to stop. When called from a worker, it queues
+AppKit cleanup on the main thread so a host can wait for the worker.
+**Show** deminiaturizes or unhides the main window, activates
+the app and focuses the frontmost window or active sheet/modal without
+discarding focus or drafts. Screen actions reflect the active front pane in
+the main window (the detail column when open, otherwise the content column),
+disable and refuse dispatch whenever the renderer is busy or a sheet,
+modal alert or leave prompt owns the window, re-validate route, pane identity
+and eligibility before activation and dispatch so stale menu clicks are
+refused, and reconcile in-progress text edits before dispatch. **Close**
+reconciles text edits before activating the window and routing through
+`performClose` / `windowShouldClose` so unsaved-draft leave prompts are honored.
+Both paths preserve untouched and disabled fields' wire values.
 
 ## Windows: Win32 controls
 

@@ -507,6 +507,7 @@ func checkMenuWiring(in dir: URL) throws {
     let renderer = GofastrMacRenderer(
         backend: backend,
         filePanel: MacFilePanel(),
+        statusBarHost: FakeStatusBarHost(),
         isForeground: { _ in foreground },
         terminateApp: { terminated += 1 }
     )
