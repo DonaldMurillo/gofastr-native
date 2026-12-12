@@ -248,11 +248,59 @@ The window, following the GNOME HIG:
   `XDG_DATA_HOME` is unset or relative.
 
 `hello` names the renderer `gtk` and offers navigation, editor, drafts,
-announcements, sheets and presentations. Alerts and the leave prompt use
+announcements, sheets, presentations, live updates, `clipboard/v1`
+(`write`, plus `read` on Wayland), and `open-url/v1` (`open`). Alerts and the leave prompt use
 `GtkAlertDialog`. Steps 1 and 2 showed a dimmed notice above the screen
 for what the window did not draw yet, and drew a `sheet` screen in place
 of the window's screen; step 3 removed the notices and opens sheets in
 their own window (see below).
+
+### Clipboard and external URLs
+
+`render/linux` implements `nativeframe.ServiceSurface` to advertise
+`clipboard/v1` and `open-url/v1` (`open`) on the main window and modal
+sheets. The synthetic `inspect --profile gtk` profile models the Wayland
+operation set. X11 offers clipboard writes and URL handoffs:
+
+- `clipboard/v1` `write` validates text (valid UTF-8, no NUL bytes, at
+  most 64 KiB) before touching `GdkClipboard`, leaving the clipboard
+  untouched on invalid input and clearing it via
+  `gdk_clipboard_set_content(clipboard, NULL)` on an empty write.
+- On Wayland, `clipboard/v1` `read` takes a GDK text stream and reads at most 64 KiB
+  plus one byte, with a five-second deadline and cancellation on window or
+  sheet close and shutdown. Clipboard reads and URL opens require an
+  explicit screen action.
+- `open-url/v1` `open` validates absolute `http://` and `https://` URLs
+  with `device/links.Open.Validate()` before invoking a launcher. It
+  prefers optional GTK 4.10+ `GtkUriLauncher` symbols looked up via
+  `dlsym` with a 10 s deadline, and falls back to bounded `xdg-open <url>` execution (no
+  shell, 10 s timeout, cancelled on owner close and shutdown) when
+  `GtkUriLauncher` is absent or reports `G_IO_ERROR_NOT_SUPPORTED`.
+
+Window and sheet close cancel a pending handoff or settle the outcome the
+launcher has already reported. If the current draft is invalid, the
+continuation uses the admitted values and the leave prompt can still keep
+or discard the current draft.
+
+Portable Go tests in `render/linux` and `render/nativeframe` cover the
+`gtk` `hello` handshake, clipboard write/read bounds and error mapping,
+external URL validation, `GtkUriLauncher` and `xdg-open` selection and
+fallback, and draft preservation across main windows and modal sheets.
+Close tests cover invalid drafts with the launcher still pending or after
+it reports success, failure, or cancellation. Each result settles once.
+Native GIO stream tests cover the byte limit, timeout, and owner cancellation.
+A parser test runs the installed `xdg-open` with a stub browser. `inspect`
+profile tests verify the synthetic `gtk` profile matches `render/linux`.
+`go vet` and `render/linux` test builds passed for `linux/amd64` and
+`linux/arm64` with `CGO_ENABLED=0`.
+
+NOT RUN for Linux GTK 4 clipboard and external URLs:
+
+- Live Linux Wayland and X11 GTK 4 desktop runs (copy/paste clipboard
+  interoperability across applications, `GtkUriLauncher` portal/browser
+  handoff, and `xdg-open` browser launch).
+- Orca screen-reader checks for service status announcements and modal
+  sheet focus restoration.
 
 Step 1 was checked in a Docker container, not on a Linux desktop: Debian trixie
 (linux/arm64) with GTK 4.18.6, the Adwaita icon theme and
