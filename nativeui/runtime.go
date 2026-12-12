@@ -237,6 +237,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 		reply.Connection = runtimeID()
+		reply.DraftNumbers = contract.Capabilities[CapabilityNumberField] == SupportAvailable
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		android := contract.Renderer == "android"
 		if !reply.AppEvents || !android {
@@ -382,9 +383,29 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Error = commandFailure("invalid_request", "Invalid field values.")
 		return reply
 	}
+	draftValues := command.Values
+	if len(command.DraftNumbers) != 0 {
+		var ok bool
+		draftValues, ok = commandValuesWithDraftNumbers(session.screen, command)
+		if !ok || connection.contract.Capabilities[CapabilityNumberField] != SupportAvailable {
+			reply.Error = commandFailure("invalid_request", "Invalid numeric draft fields.")
+			return reply
+		}
+		if _, _, err := runtime.app.resolve(session.screen.Route, draftValues); err != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid field values.")
+			return reply
+		}
+	}
 	session.revision = command.Revision
 	if session.editor != nil && command.Kind != "action" {
-		values := currentEditorValues(session, command.Values)
+		if command.Kind == "complete" {
+			record := session.actions[command.RequestID]
+			// An admitted save matches the normalized snapshot it submitted.
+			if record != nil && record.submitted != nil {
+				draftValues = command.Values
+			}
+		}
+		values := currentEditorValues(session, draftValues)
 		if failure := editorFieldChanges(session.screen, values); failure != nil {
 			reply.Error, reply.Editor = failure, runtime.editorState(session)
 			return reply
@@ -516,10 +537,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	var inputHash [sha256.Size]byte
 	actionValues := maps.Clone(command.Values)
 	omitSecureValues(session.screen, actionValues)
-	if len(actionValues) != len(command.Values) {
-		// Keep a fingerprint for duplicate submissions without retaining
-		// the submitted text in the action cache.
-		encoded, _ := json.Marshal(command.Values)
+	if len(actionValues) != len(command.Values) || len(command.DraftNumbers) != 0 {
+		// Compare the full submission on retries without caching secure input.
+		encoded, _ := json.Marshal(struct {
+			Values, DraftNumbers map[string]string
+		}{command.Values, command.DraftNumbers})
 		inputHash = sha256.Sum256(encoded)
 	}
 	if previous := session.actions[command.RequestID]; previous != nil {
@@ -568,6 +590,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	if err != nil {
 		if session.editor != nil {
 			fields := editorValues(session.screen, inputValues)
+			maps.Copy(fields, command.DraftNumbers)
 			_, unavailable := availableAction(session.screen, command.Action, inputValues)
 			if unavailable == nil && editorFieldChanges(session.screen, fields) == nil {
 				session.editor.Checkpoint(fields)
@@ -587,7 +610,11 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		record.dropRevision = &revision
 	}
 	if session.editor != nil {
-		session.editor.Checkpoint(editorValues(session.screen, values))
+		fields := editorValues(session.screen, values)
+		if !definition.Commit {
+			maps.Copy(fields, command.DraftNumbers)
+		}
+		session.editor.Checkpoint(fields)
 	}
 	if definition.Commit && session.editor != nil {
 		begin := session.editor.Begin(editorValues(session.screen, values))
@@ -929,6 +956,33 @@ func editorValues(screen Screen, values map[string]string) behavior.Values {
 		}
 	}
 	return fields
+}
+
+// commandValuesWithDraftNumbers builds the draft snapshot independently of the
+// values offered to handlers. Only submitted, editable number fields can differ.
+func commandValuesWithDraftNumbers(screen Screen, command Command) (map[string]string, bool) {
+	switch command.Kind {
+	case "action", "respond", "file-result", "service-result", "complete":
+	default:
+		return nil, false
+	}
+	if screen.Form == nil {
+		return nil, false
+	}
+	values := maps.Clone(command.Values)
+	matched := 0
+	for _, field := range screen.Form.Fields {
+		raw, supplied := command.DraftNumbers[field.Key]
+		if !supplied {
+			continue
+		}
+		if _, submitted := values[field.Key]; !submitted || field.Kind != "number" || field.Disabled || field.ReadOnly {
+			return nil, false
+		}
+		values[field.Key] = raw
+		matched++
+	}
+	return values, matched == len(command.DraftNumbers)
 }
 
 func currentEditorValues(session *runtimeSession, values map[string]string) behavior.Values {

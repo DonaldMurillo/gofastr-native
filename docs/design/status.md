@@ -759,7 +759,8 @@ Action refreshes and `Live` updates keep the pane's key and the focused control.
 The desktop controller pauses live updates while a form or sheet is open.
 UIKit renders determinate progress with `UIProgressView` (clamped `0.0...1.0`)
 and updates the bar in place across action refreshes while retaining unchanged
-toolbar buttons.
+toolbar buttons. A failed reopen keeps the displayed progress and pauses live
+reads until the screen becomes active again or an action refresh succeeds.
 The Win32 private-desktop fixture checked keyboard focus and read the bar's
 name, control type, current value, range and read-only state through Windows
 UI Automation at zero, after an action and at completion. The Win32 bar skips
@@ -768,7 +769,8 @@ The GPU fixture checked focus, element identity and the read-only range
 through the provider callbacks without opening a GPU window. Both Gallery
 CLI builds passed. UIKit Foundation checks decoded real Go-marshaled Gallery
 progress screens before and after Advance, and the UIKit controls compiled
-against the iOS Simulator SDK.
+against the iOS Simulator SDK. A Mac Catalyst test exercises repeated busy
+reopens at the Go runtime's session limit.
 Interactive Gallery runs, DirectX drawing, Windows UI Automation client
 queries against a running GPU window, screen reader checks, interactive iOS
 Simulator UI runs, physical iOS device runs, and VoiceOver acceptance are
@@ -1225,7 +1227,9 @@ UIKit, Win32 and Windows GPU advertise `number-field/v1`. All use a single-line
 edit and let Go validate on submit. The editor keeps the entered text as
 the person types, including partial decimals. UIKit selects `numbersAndPunctuation`
 when negative bounds are permitted, `numberPad` for non-negative integers, and
-`decimalPad` when non-negative decimals are allowed. Win32 associates the error
+`decimalPad` when non-negative decimals are allowed. UIKit normalizes the
+decimal separator for handlers and keeps the entered text in drafts after
+non-committing actions. Win32 associates the error
 with the edit's accessible description. Windows GPU exposes it through the
 edit's UI Automation HelpText. See the [numeric field contract](component-contracts.md#numeric-form-fields)
 and the Gallery's **Number field**.
@@ -1238,8 +1242,9 @@ On an isolated Windows desktop, a UI Automation client read the Win32
 labels, disabled zero, and validation description. It set values and
 invoked Save for the negative decimal, zero, and empty value.
 UIKit Foundation checks decoded the real Go-marshaled Gallery number screen
-and verified range keyboard selection; UIKit sources compiled and linked
-against the iOS Simulator SDK.
+and verified range keyboard selection. A Mac Catalyst test checks checkpoint,
+preview, completion, draft restoration, validation, and save with Go-backed
+file drafts. UIKit sources compiled and linked against the iOS Simulator SDK.
 Windows GPU end-to-end UI Automation, screen-reader speech, interactive iOS
 Simulator UI runs, physical iOS device runs, VoiceOver acceptance, and
 interactive checks on other renderers are **NOT RUN**.

@@ -165,6 +165,11 @@ exact string, including trailing zeros and partial edits such as `-1.`. The
 action rejects a partial value. The person can correct it or, for an optional
 field, clear it.
 
+UIKit sends a complete decimal in the current locale with a period for Go
+validation and dispatch. A checkpoint or a non-committing action keeps the
+entered separator in the draft. For example, Preview submits `1.5` to the
+handler and reopening the draft restores `1,5` in a comma-decimal locale.
+
 Number fields are available in forms. Collection filters use the existing
 field kinds. The legacy WebView page and POST path report numeric forms as
 unavailable. `RenderJSON` exposes the field and its requirement to definition
