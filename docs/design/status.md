@@ -5074,9 +5074,15 @@ cancellation, error-code sanitization, failed writes and atomic replacements,
 and restart reconciliation for interrupted runs, schedule replacements, and
 cancellations. The fixtures also cover simulated reboot, loss of a persisted
 schedule, constraints, stale delivery, and legacy refresh compatibility.
+Separate JVM processes reopen the adapter's status files after a worker exits
+mid-run. Go checks the reported states against the named job contract. The
+simulated scheduler restores persisted jobs after reboot, excludes cancelled
+and non-persisted jobs, and delivers the replacement one-shot. Late progress
+from one periodic attempt cannot overwrite the next attempt's progress.
 The named `JobService` compiles against the Android SDK and
-generated Go bindings. Android emulator runs, physical-device `JobScheduler`
-trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN** for named jobs.
+generated Go bindings. Android emulator runs, physical-device process restart,
+reboot, scheduler delivery, Doze and TalkBack checks are **NOT RUN** for named
+jobs.
 
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
 The storefront demo includes a local StoreKit catalog and simulator UI tests.

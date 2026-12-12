@@ -144,6 +144,8 @@ Set `Kind: jobs.OneShot` for one execution with a minimum delay of 0 to
 10,080 minutes. Set `Kind: jobs.Periodic` for an interval of 15 to 10,080
 minutes. A schedule replaces the previous schedule for that name, clears stale
 `LastErrorCode` and previous `Progress`, and leaves other named jobs untouched.
+There is no separate keep policy. If Android rejects the replacement, the
+previous schedule remains in effect. A status query never submits work.
 Use `NetworkConnected` or `NetworkUnmetered` to constrain when Android starts
 the job. Omit `Network` for any network state. `RequiresCharging` adds a
 charging constraint. These constraints apply to scheduling. The Go handler
@@ -217,7 +219,9 @@ and boot persistence of the live Android schedule:
   fields. `AttemptCount` and `LastRunAtMillis` carry over.
 - If a previous process exited while `Phase` was `running` and the job is still
   pending in `JobScheduler`, `Status` reconciles `Phase` to `scheduled` while
-  retaining `AttemptCount` and `LastRunAtMillis`.
+  retaining `Progress`, `AttemptCount` and `LastRunAtMillis`. The next attempt
+  starts with fresh progress. Late updates from an earlier attempt cannot
+  overwrite it, even when both runs belong to the same periodic schedule.
 - If a previous process exited while `Phase` was `running` and the job is no
   longer pending, `Status` reconciles `Phase` to `failed` with
   `LastErrorCode: "interrupted"`.
@@ -258,5 +262,29 @@ persistence. The opt-in adds `ACCESS_NETWORK_STATE` for network constraints.
 The Go runtime uses the same lease as the activity and original refresh.
 `background-jobs/v1` is available only with the native Android opt-in.
 
-Android emulator runs, physical-device `JobScheduler` trigger/Doze/reboot runs,
-and TalkBack checks for named background jobs are **NOT RUN**.
+### Checking restart and reboot
+
+With a JDK installed, run
+`GOWORK=off go test -count=1 -v ./render/android -run TestNamedJobsAcrossProcesses`.
+The test exits a JVM while a worker has partial progress and opens the same
+status files in fresh JVMs. A separate scheduler fixture keeps all pending
+jobs across process restart and only persisted jobs across simulated reboot.
+Go validates the resulting status for each name.
+
+For a physical check, use a build with at least three declared names.
+
+1. Schedule periodic work and two delayed one-shots. Check that all three
+   report `Persisted: true`. Replace one delay and cancel the other one-shot.
+   Confirm the periodic job still has the same ID and constraints in
+   `adb shell dumpsys jobscheduler`.
+2. Record status after the periodic handler reports progress. Background the
+   app and verify that its process exits without a force-stop. Reopen it and
+   compare the pending IDs, progress, attempt count and timestamp. Account for
+   any new attempts Android delivered in the meantime.
+3. Reboot, unlock and inspect pending jobs before submitting any new work.
+   Check that the cancelled name stays absent and that each surviving job
+   dispatches its own handler. A completed one-shot should retain its final
+   status without a pending schedule.
+
+Named-job emulator runs, physical-device process restart, reboot, scheduler
+delivery, Doze and TalkBack checks are **NOT RUN**.
