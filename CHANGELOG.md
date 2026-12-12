@@ -68,6 +68,13 @@ This repository holds two Go modules, tagged separately:
   enforcement, and cancellation cleanup on user cancel, backgrounding, owner
   loss, and disposal. See
   [typed file services](docs/files-services.md#import-multiple-files-on-uikit).
+- Native iOS UIKit screens can request a [store review handoff](docs/store-review.md)
+  through `device/storereview` and `store-review/v1` (`request`) from an
+  explicit, non-committing foreground screen action using `StoreKit`
+  (`SKStoreReviewController.requestReview(in:)`), with selective legacy `hello`
+  downgrade for older Go runtimes and explicit `unsupported` refusal in iOS
+  WebView hosts. `HandedOff: true` reports only OS handoff acceptance, not
+  prompt display or submission.
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

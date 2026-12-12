@@ -454,3 +454,20 @@ selection with requested fields only, through `contacts/v1`. The native and
 WebView hosts reuse the service runner. No Contacts authorization or
 `NSContactsUsageDescription` is needed for the system picker. Android does
 not advertise this capability. Native picker GUI acceptance: NOT RUN.
+
+## Store review handoff
+
+UIKit advertises [store review handoff](../../../docs/store-review.md)
+(`store-review/v1`, operation `request`) in `GofastrServiceRunner.nativeCapabilities()`
+and `MobileHost.connect`, with selective legacy `hello` downgrade when an older
+Go runtime rejects `store-review/v1`. WebView hosts (`nativeServices: false`)
+omit the capability and refuse requests as `unsupported`.
+
+`GofastrStoreReview.swift` invokes `SKStoreReviewController.requestReview(in: windowScene)`
+on the main thread only when an explicit admitted screen action is still in the
+same active foreground generation and the presenter has a `foregroundActive`
+`UIWindowScene`; otherwise it settles `cancelled` with zero StoreKit calls.
+A completed result carries `{ "handedOff": true }`, confirming only that iOS
+accepted the handoff — never that StoreKit displayed a prompt or that a review
+was submitted. Interactive iOS Simulator runs, physical iOS device / TestFlight /
+App Store review prompt presentation, and VoiceOver acceptance are **NOT RUN**.

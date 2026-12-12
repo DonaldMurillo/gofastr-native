@@ -131,9 +131,12 @@ final class MobileForegroundCoordinator {
 
     @discardableResult
     func show(_ model: MobileServiceRequest, identifier: String, from source: UIViewController,
+              admittedAction: Bool = false,
+              isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
-        let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true,
+        let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true,
+                                          admittedAction: admittedAction, isForegroundActive: isForegroundActive,
                                           queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
         return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,
                                          queue: serviceWireQueue, runner: runner, respond: respond), from: source, focus: focus)

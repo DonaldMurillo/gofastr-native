@@ -11,10 +11,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
     private let admittedAction: Bool
+    private let isForegroundActive: () -> Bool
     private let queue: DispatchQueue
     private lazy var clipboardAdapter = MobileClipboardAdapter(
         pasteboard: GofastrSystemPasteboard(),
-        isForeground: { [weak self] in self?.isForegroundActive ?? false }
+        isForeground: { [weak self] in self?.clipboardForegroundActive ?? false }
     )
     private var settlement = MobileServiceSettlement()
     private var completion: ((String) -> Void)?
@@ -45,6 +46,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false,
+         isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
          queue: DispatchQueue? = nil,
          clipboardAdapter: MobileClipboardAdapter? = nil) {
         self.presenter = presenter
@@ -52,6 +54,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.nativeServices = nativeServices
         self.admittedAction = admittedAction
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
+        self.isForegroundActive = isForegroundActive
         super.init()
         if let clipboardAdapter { self.clipboardAdapter = clipboardAdapter }
         MobileNotificationRouter.shared.install(openRoute)
@@ -61,6 +64,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         capabilities().merging([
             "open-url/v1": "available",
             "ar/v1": "available",
+            "store-review/v1": "available",
             "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
         ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
@@ -117,7 +121,9 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             DispatchQueue.main.async {
                 guard self.settlement.active == token else { return }
                 switch decoded {
-                case .failure(let error): self.finish(token, MobileServiceResult(status: "failed", message: error.localizedDescription))
+                case .failure(let error):
+                    let status = (error as? MobileServiceFailure) == .unsupported ? "unsupported" : "failed"
+                    self.finish(token, MobileServiceResult(status: status, message: error.localizedDescription))
                 case .success(let request): self.execute(request, token: token)
                 }
             }
@@ -151,8 +157,20 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
+            return
+        }
+        if let storeReview = request.storeReview {
+            MobileStoreReviewCoordinator.perform(
+                storeReview,
+                nativeServices: nativeServices,
+                admittedAction: admittedAction,
+                isForegroundActive: isForegroundActive(),
+                provider: GofastrStoreReviewProvider(presenter: presenter)
+            ) { [weak self] result in
+                self?.finish(token, result)
+            }
             return
         }
         if let ar = request.ar { performAR(ar, token: token); return }
@@ -339,7 +357,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
     }
 
-    private var isForegroundActive: Bool {
+    private var clipboardForegroundActive: Bool {
         guard let presenter, let window = presenter.viewIfLoaded?.window,
               presenter.presentedViewController == nil else { return false }
         if let scene = window.windowScene {
