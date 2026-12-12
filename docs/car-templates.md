@@ -2,8 +2,8 @@
 
 `extension/car` is a compiled service extension (`gofastr.car/v1`, adapter API 2)
 for CarPlay and Android Auto distraction-optimized templates, action allowlists,
-and bounded session-lifecycle observation. Core packages remain unchanged;
-applications opt in by registering `car.Definition()` with
+and bounded session-lifecycle observation. Applications opt in by registering
+`car.Definition()` with
 `nativeui.NewWithExtensions`.
 
 ## Registering and issuing operations
@@ -104,9 +104,10 @@ SDK API 24+ with zero external Play or Jetpack dependencies:
   superseded operation returns `failed`. Replacing, clearing, or tearing down
   the bridge retires its callbacks and stack. The installed service factory
   picks up a new bridge on its next call.
-- Capability discovery (`capabilities` and `supportedOperations`) never starts
-  a session or prompts. When a host bridge reports projection available, all
-  eight operations are advertised. Without projection, only `status` is
+- Startup discovery takes one snapshot of car capability support and operation
+  names for the Go handshake. Discovery never starts a session or prompts.
+  When a host bridge reports projection available, all eight operations are
+  advertised. Without projection, only `status` is
   advertised while `UiModeManager` reports `Configuration.UI_MODE_TYPE_CAR`
   or an active session awaits `onDisconnected`. Otherwise the capability is
   reported as `unavailable`.
@@ -131,7 +132,9 @@ Verified automatically:
   callbacks, synchronous disconnect, bridge replacement, and teardown during
   `perform`. When projection availability drops before the disconnect callback,
   the test checks that `status` passes the capability gate outside car UI mode.
-  Go validates the returned snapshot
+  Go validates the returned snapshot. The test also connects projection during
+  startup discovery and checks that Go accepts both the original snapshot and
+  a fresh one that advertises all eight operations
   (`cmd/gofastr-native/android_car_test.go`).
 - `GofastrCar.java` and `CarTemplatePolicy.java` compilation with
   `javac --release 11` against `android.jar` and adapter API 2, plus

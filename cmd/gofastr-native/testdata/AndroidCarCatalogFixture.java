@@ -18,6 +18,7 @@ public final class AndroidCarCatalogFixture {
 
     private static final class Bridge implements GofastrCar.CarHostBridge {
         boolean available = true;
+        Runnable duringDiscovery = () -> {};
         Runnable duringApply = () -> {};
         Runnable duringRelease = () -> {};
         List<CarTemplatePolicy.RenderedTemplate> rendered = Collections.emptyList();
@@ -26,7 +27,9 @@ public final class AndroidCarCatalogFixture {
 
         @Override
         public boolean isProjectionAvailable() {
-            return available;
+            boolean observed = available;
+            duringDiscovery.run();
+            return observed;
         }
 
         @Override
@@ -169,6 +172,21 @@ public final class AndroidCarCatalogFixture {
         System.out.println(during);
     }
 
+    private static void testProjectionConnectsDuringDiscovery() {
+        Bridge bridge = new Bridge();
+        bridge.available = false;
+        GofastrCar.installHostBridge(bridge);
+        // Projection becomes available just after the first read samples it.
+        bridge.duringDiscovery = () -> bridge.available = true;
+        for (int i = 0; i < 2; i++) {
+            Extensions.Discovery discovery = Extensions.discover(null);
+            String support = discovery.capabilities.get(CAPABILITY);
+            List<String> operations = discovery.operations
+                    .getOrDefault(CAPABILITY, Collections.emptyList());
+            System.out.println(support + " " + String.join(" ", operations));
+        }
+    }
+
     private static void testReplacement() throws Exception {
         Extensions.ServiceFactory installed = factory();
         GofastrCar.installHostBridge(new Bridge());
@@ -265,6 +283,7 @@ public final class AndroidCarCatalogFixture {
             case "stale": testStale(); break;
             case "disconnect": testDisconnectDuringApply(); break;
             case "projection-loss": testProjectionLossBeforeDisconnect(); break;
+            case "startup-discovery": testProjectionConnectsDuringDiscovery(); break;
             case "replacement": testReplacement(); break;
             case "in-flight-replacement": testReplacementDuringApply(); break;
             case "teardown": testTeardownDuringApply(); break;

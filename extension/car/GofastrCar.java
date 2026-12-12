@@ -150,11 +150,20 @@ public final class GofastrCar implements Extensions.ServiceFactory {
 
     @Override
     public Map<String, List<String>> supportedOperations(ExtensionHost host) {
+        return operationGroup(operations(host));
+    }
+
+    @Override
+    public Extensions.Discovery discover(ExtensionHost host) {
         List<String> ops = operations(host);
-        if (ops.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        return Collections.singletonMap(CarTemplatePolicy.CAPABILITY, ops);
+        return new Extensions.Discovery(
+                Collections.singletonMap(CarTemplatePolicy.CAPABILITY, ops.isEmpty() ? "unavailable" : "available"),
+                operationGroup(ops));
+    }
+
+    private static Map<String, List<String>> operationGroup(List<String> operations) {
+        return operations.isEmpty() ? Collections.emptyMap()
+                : Collections.singletonMap(CarTemplatePolicy.CAPABILITY, operations);
     }
 
     @Override

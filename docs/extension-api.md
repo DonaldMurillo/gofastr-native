@@ -150,6 +150,12 @@ starting with a letter and containing only letters, digits and hyphens. Keep
 permission checks in the service request flow. The default method reports no
 details.
 
+If availability and operation names depend on the same changing state,
+override `discover(host)` to return an `Extensions.Discovery` with both maps
+from one read of that state. The renderer sends those maps together in the
+startup handshake. The default implementation calls the existing methods.
+The renderer still checks live availability when it dispatches a service.
+
 `ExtensionHost` provides:
 
 | Method | Use |
