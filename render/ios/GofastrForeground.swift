@@ -8,9 +8,10 @@ protocol MobileForegroundTask: AnyObject {
 
 final class MobileForegroundCoordinator {
     private var active: MobileForegroundTask?
+    private weak var owner: UIViewController?
     private var focus: MobileForegroundFocus?
     private(set) var clipboardGeneration = 0
-    private let fileQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated)
+    private let fileExtensionQueue = DispatchQueue(label: "gofastr.native.file-extensions", qos: .userInitiated)
 
     private static let defaultServiceWireQueue = DispatchQueue(label: "gofastr.native.service-wire", qos: .userInitiated)
     private let serviceWireQueue: DispatchQueue
@@ -29,6 +30,18 @@ final class MobileForegroundCoordinator {
     func cancel() {
         guard let active else { return }
         finish(active.identifier, restoreFocus: false) {}
+    }
+
+    func cancel(ownedBy source: UIViewController) {
+        guard owner === source else { return }
+        if let task = active as? MobileFileTask, task.retireOwnerDuringPublication() {
+            // The worker retains its status callback through publication.
+            active = nil
+            owner = nil
+            focus = nil
+            return
+        }
+        cancel()
     }
 
     func suspendAR(preservePermissionPrompt: Bool) {
@@ -55,6 +68,21 @@ final class MobileForegroundCoordinator {
         return true
     }
 
+    func suspendFileStreams() {
+        (active as? MobileFileTask)?.suspendForBackground()
+    }
+
+    func cancelFileStream(ownedBy source: UIViewController) {
+        guard let task = active as? MobileFileTask, task.isStreamOwned(by: source) else { return }
+        task.cancelStream()
+    }
+
+    private func fileScratchDirectory() -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-file-streams", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return directory.path
+    }
+
     /// Prepares presentation of a foreground task: refuses while another task
     /// is active, for an empty identifier, or over a presented controller, and
     /// returns the retained focus to build the task with.
@@ -64,8 +92,9 @@ final class MobileForegroundCoordinator {
     }
 
     @discardableResult
-    private func present(_ task: MobileForegroundTask, focus: MobileForegroundFocus) -> Bool {
+    private func present(_ task: MobileForegroundTask, from source: UIViewController, focus: MobileForegroundFocus) -> Bool {
         self.focus = focus
+        owner = source
         active = task
         task.show()
         return true
@@ -76,21 +105,23 @@ final class MobileForegroundCoordinator {
               respond: @escaping (String, [String]) -> Void) -> Bool {
         guard ["alert", "confirmation", "menu", "dialog", "sheet"].contains(model.kind),
               let focus = begin(identifier, source: source) else { return false }
-        return present(MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, respond: respond), focus: focus)
+        return present(MobilePresentationTask(model, identifier: identifier, source: source, focus: focus, respond: respond), from: source, focus: focus)
     }
 
     @discardableResult
     func show(_ model: MobileFiles, identifier: String, from source: UIViewController,
+              fileStreams: GofastrIOSFileStreams? = nil,
               respond: @escaping (MobileFileResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         if let operation = model.operation {
-            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileQueue, respond: respond) else {
+            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileExtensionQueue, respond: respond) else {
                 respond(MobileFileResult(status: .unsupported))
                 return true
             }
-            return present(adapter, focus: focus)
+            return present(adapter, from: source, focus: focus)
         }
-        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus, queue: fileQueue, respond: respond), focus: focus)
+        return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus,
+                                      fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(), respond: respond), from: source, focus: focus)
     }
 
     func reject(_ identifier: String, message: String) {
@@ -105,13 +136,16 @@ final class MobileForegroundCoordinator {
         let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true, admittedAction: true,
                                           queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
         return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,
-                                         queue: serviceWireQueue, runner: runner, respond: respond), focus: focus)
+                                         queue: serviceWireQueue, runner: runner, respond: respond), from: source, focus: focus)
     }
 
     func finish(_ identifier: String, restoreFocus: Bool = true, preserveFocus: Bool = false, completion: @escaping () -> Void) {
         guard let task = active, task.identifier == identifier else { completion(); return }
         task.finish(restoreFocus: restoreFocus) { [weak self] in
-            if self?.active === task { self?.active = nil }
+            if self?.active === task {
+                self?.active = nil
+                self?.owner = nil
+            }
             if !preserveFocus { self?.focus = nil }
             completion()
         }

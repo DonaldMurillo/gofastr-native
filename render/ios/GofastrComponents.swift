@@ -701,6 +701,11 @@ struct MobileHelloNegotiation {
             message.contains("read-image") || message.contains("write-image") {
             return removeOperations(["read-image", "write-image"], for: "clipboard/v1")
         }
+        if message == #"nativeui: invalid operation for capability "files/v1""# ||
+            message == #"nativeui: invalid operations for capability "files/v1""# ||
+            message == "nativeui: multi-file import requires streamed files" {
+            return removeOperations(["multi-import"], for: "files/v1")
+        }
         let prefix = "nativeui: invalid capability \""
         let suffix = "\""
         guard message.hasPrefix(prefix), message.hasSuffix(suffix) else { return false }

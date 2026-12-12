@@ -7,6 +7,7 @@ public struct GofastrNativeBackend {
     let render: (String, String) throws -> String
     let dispatch: (String, String, String) throws -> String
     let command: ((String) throws -> String)?
+    let fileStreams: GofastrIOSFileStreams?
 
     public init(
         start: @escaping (String) throws -> Void,
@@ -14,7 +15,8 @@ public struct GofastrNativeBackend {
         root: @escaping () -> String,
         render: @escaping (String, String) throws -> String,
         dispatch: @escaping (String, String, String) throws -> String,
-        command: ((String) throws -> String)? = nil
+        command: ((String) throws -> String)? = nil,
+        fileStreams: GofastrIOSFileStreams? = nil
     ) {
         self.start = start
         self.stop = stop
@@ -22,6 +24,7 @@ public struct GofastrNativeBackend {
         self.render = render
         self.dispatch = dispatch
         self.command = command
+        self.fileStreams = fileStreams
     }
 }
 
@@ -193,6 +196,21 @@ struct MobilePendingRoute {
     }
 }
 
+extension MobileHelloNegotiation {
+    func connect(send: @escaping ([String: Any], @escaping (Result<MobileReply, Error>) -> Void) -> Void,
+                 completion: @escaping (Self, Result<MobileReply, Error>) -> Void) {
+        send(["kind": "hello", "hello": helloPayload()]) { result in
+            let next: Self?
+            switch result {
+            case .failure(let error): next = retry(transportError: error.localizedDescription)
+            case .success(let reply): next = retry(protocolError: reply.error?.message)
+            }
+            if let next { next.connect(send: send, completion: completion) }
+            else { completion(self, result) }
+        }
+    }
+}
+
 final class MobileHost {
     let queue = DispatchQueue(label: "gofastr.native.commands", qos: .userInitiated)
     let backend: GofastrNativeBackend
@@ -200,7 +218,12 @@ final class MobileHost {
     var navigationChanged: (() -> Void)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
-    var active = true
+    private(set) var filePresentationGeneration = 0
+    var active = true {
+        didSet {
+            if !active { filePresentationGeneration += 1 }
+        }
+    }
     private let commandSequencer = MobileCommandSequencer()
     private let workers: OperationQueue = {
         let workers = OperationQueue()
@@ -265,7 +288,8 @@ final class MobileHost {
     }
 
     @discardableResult
-    func command(_ fields: [String: Any], completion: @escaping (Result<MobileReply, Error>) -> Void) -> Operation? {
+    func command(_ fields: [String: Any], afterPrivacyLock: Bool = false,
+                 completion: @escaping (Result<MobileReply, Error>) -> Void) -> Operation? {
         var payload = fields
         payload["version"] = 1
         payload["connection"] = connection
@@ -283,7 +307,8 @@ final class MobileHost {
             }
             DispatchQueue.main.async { completion(result) }
         }
-        commandSequencer.prepare(operation, kind: fields["kind"] as? String ?? "", instance: fields["instance"] as? String)
+        commandSequencer.prepare(operation, kind: fields["kind"] as? String ?? "", instance: fields["instance"] as? String,
+                                 afterPrivacyLock: afterPrivacyLock)
         (fields["kind"] as? String == "watch" ? watchWorkers : workers).addOperation(operation)
         return operation
     }
@@ -325,6 +350,7 @@ final class MobileHost {
         let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
         operations["clipboard/v1"] = ["write", "read-image", "write-image"]
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
         operations["network/v1"] = ["status"]
         operations["deviceinfo/v1"] = ["info", "battery"]
         operations["text-to-speech/v1"] = ["speak"]
@@ -339,25 +365,12 @@ final class MobileHost {
     }
 
     func connect(_ negotiation: MobileHelloNegotiation, completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        command(["kind": "hello", "hello": negotiation.helloPayload()]) { result in
-            self.finishHello(result, negotiation: negotiation, completion: completion)
-        }
-    }
-
-    private func finishHello(_ result: Result<MobileReply, Error>, negotiation: MobileHelloNegotiation, completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        let next: MobileHelloNegotiation?
-        switch result {
-        case .failure(let error): next = negotiation.retry(transportError: error.localizedDescription)
-        case .success(let reply): next = negotiation.retry(protocolError: reply.error?.message)
-        }
-        if let next {
-            connect(next, completion: completion)
-        } else {
+        negotiation.connect(send: { self.command($0, completion: $1) }) { negotiation, result in
             if case .success(let reply) = result, let capabilities = reply.acceptedCapabilities(negotiation) {
-                connection = reply.connection ?? ""
-                appEvents = reply.appEvents == true
-                routeCapabilities = capabilities
-                supportsDraftNumbers = reply.draftNumbers == true
+                self.connection = reply.connection ?? ""
+                self.appEvents = reply.appEvents == true
+                self.routeCapabilities = capabilities
+                self.supportsDraftNumbers = reply.draftNumbers == true
             }
             completion(result)
         }
@@ -579,6 +592,7 @@ public final class GofastrNativeRenderer {
         retainedScreens.forEach { $0.remaskSecureFields() }
         if !preservePermissionPrompts { host.foreground.suspendPrint() }
         if !preservePermissionPrompts { host.foreground.backgroundClipboard() }
+        if !preservePermissionPrompts { host.foreground.suspendFileStreams() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -596,7 +610,6 @@ public final class GofastrNativeRenderer {
     private func lockProtectedScreens() {
         guard !privacyLockPending, retainedScreens.contains(where: { $0.protectionReturnRoute != nil }) else { return }
         privacyLockPending = true
-        host.foreground.cancel()
         if let tabs = window?.rootViewController as? MobileTabController {
             tabs.retireProtectedScreens()
         } else if let navigation = window?.rootViewController as? UINavigationController {
@@ -798,7 +811,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
     private var privacyRevoked = false
-    private var clipboardSourceRetired = false
+    private var ownerClosed = false
     let protectionReturnRoute: String?
     var skipRefreshOnAppear = false
     var route: String { screen.route }
@@ -1975,8 +1988,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func closeSession() {
-        guard !privacyRevoked else { return }
-        clipboardSourceRetired = true
+        guard !privacyRevoked, !ownerClosed else { return }
+        ownerClosed = true
+        host.foreground.cancelFileStream(ownedBy: self)
         clearSecureFields()
         mediaRefreshGeneration.cancel()
         pdfPreview?.update(nil)
@@ -1984,6 +1998,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.dispose()
         let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)
         guard !hasUncertainEditor, !busy || cancelledClipboard else { return }
+        closeInstance()
+    }
+
+    private func closeInstance() {
         cancelWatch()
         attachmentList?.stop()
         pendingCheckpoint?.cancel()
@@ -1996,6 +2014,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
         clearSecureFields()
+        host.foreground.cancel(ownedBy: self)
         suspendReads()
         pendingCheckpoint?.cancel()
         pendingCheckpoint = nil
@@ -2033,6 +2052,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.components = nil
         screen.actions = nil
         if isViewLoaded { view.subviews.forEach { $0.removeFromSuperview() } }
+        finishCheckpointDeferral(discarded: true)
     }
 
     func setNavigationInFlight(_ value: Bool) { setBusy(value) }
@@ -2849,16 +2869,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func send(_ kind: String, extra: [String: Any] = [:], numbers: NumberSubmission = [:],
+                      exportInstance: String? = nil,
                       completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        guard !privacyRevoked, let instance else { return }
+        // A published export can settle by instance ID after its editor is revoked.
+        let settlementInstance = (kind == "file-result" || kind == "complete") ? exportInstance : nil
+        guard let target = privacyRevoked ? settlementInstance : instance else { return }
         if kind != "checkpoint" { checkpointFence.invalidate() }
-        var fields: [String: Any] = ["kind": kind, "instance": instance, "revision": bufferRevision, "values": values]
+        var fields: [String: Any] = ["kind": kind, "instance": target, "revision": privacyRevoked ? 0 : bufferRevision]
+        let statusOnly = privacyRevoked || (kind == "file-result" && settlementInstance != nil && protectionReturnRoute != nil)
         fields.merge(extra) { _, new in new }
-        if host.supportsDraftNumbers && !numbers.isEmpty {
+        if statusOnly {
+            fields.removeValue(forKey: "values")
+        } else if fields["values"] == nil {
+            fields["values"] = values
+        }
+        if !statusOnly && host.supportsDraftNumbers && !numbers.isEmpty {
             fields["draftNumbers"] = numbers.mapValues { $0.raw }
         }
-        host.command(fields) { [weak self] result in
-            guard self?.privacyRevoked == false else { return }
+        host.command(fields, afterPrivacyLock: privacyRevoked) { [weak self] result in
+            guard settlementInstance != nil || self?.privacyRevoked == false else { return }
             completion(result)
         }
     }
@@ -2918,15 +2947,26 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func fileResult(_ identifier: String, result: MobileFileResult) {
+    private func fileResult(_ identifier: String, result: MobileFileResult, streamed: Bool,
+                            rejection: MobileFailure? = nil, exportInstance: String? = nil) {
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         let clipboardGeneration = host.foreground.clipboardGeneration
-        setBusy(true)
-        let (submitted, numbers) = formSubmission()
-        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted], numbers: numbers) { [weak self] _ in
-            guard let self else { return }
-            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier, numbers: self.host.supportsDraftNumbers ? numbers : [:])
+        if !privacyRevoked { setBusy(true) }
+        let (submitted, numbers): ([String: String], NumberSubmission) = privacyRevoked ? ([:], [:]) : formSubmission()
+        send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted],
+             numbers: numbers, exportInstance: exportInstance) { reply in
+            // A definite rejection can leave the task pending. Settle it with a new
+            // cancellation, without repeating the completion or its continuation.
+            if !self.privacyRevoked, streamed, result.status == .completed, case .success(let response) = reply,
+               response.response == nil, let error = response.error,
+               error.code == "validation" || error.code == "stale" {
+                self.fileResult(identifier, result: MobileFileResult(status: .cancelled), streamed: true, rejection: error,
+                                exportInstance: exportInstance)
+                return
+            }
+            self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,
+                          numbers: self.host.supportsDraftNumbers ? numbers : [:], fileRejection: rejection, exportInstance: exportInstance)
         }
     }
 
@@ -2970,20 +3010,29 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func complete(_ request: String, clipboardGeneration: Int?, foregroundID: String? = nil,
                           secureSnapshot: [String: MobileSecureFieldStore.Entry]? = nil,
-                          numbers: NumberSubmission = [:], remainingReads: Int = 1) {
-        checkpointDeferral.begin()
-        var current = values
+                          numbers: NumberSubmission = [:], remainingReads: Int = 1,
+                          fileRejection: MobileFailure? = nil, fileGeneration: Int? = nil, exportInstance: String? = nil) {
+        guard instance != nil || exportInstance != nil else { return }
+        let fileGeneration = fileGeneration ?? host.filePresentationGeneration
+        if !privacyRevoked { checkpointDeferral.begin() }
+        var current = privacyRevoked ? [:] : values
         // Give Go both representations when the control still matches the submission.
         // A later edit remains raw so Go can retain the newer draft.
         let unchangedNumbers = numbers.filter { current[$0.key] == $0.value.raw }
         for (key, number) in unchangedNumbers {
             current[key] = number.canonical
         }
-        send("complete", extra: ["requestId": request, "values": current], numbers: unchangedNumbers) { [weak self] result in
-            guard let self else { return }
+        send("complete", extra: ["requestId": request, "values": current], numbers: unchangedNumbers, exportInstance: exportInstance) { result in
+            if self.privacyRevoked {
+                self.finishForeground(foregroundID, restoreFocus: false) {}
+                return
+            }
+            if self.ownerClosed {
+                self.finishClosedForeground(foregroundID)
+                return
+            }
             guard case .success(let reply) = result else {
-                self.finishForeground(foregroundID) {
-                    defer { self.finishCheckpointDeferral() }
+                self.finishCompletedForeground(foregroundID) {
                     self.setBusy(false)
                     self.actionValues = [:]
                     self.report(MobileFailure(code: "unknown", message: "The operation outcome is unconfirmed. It was not retried. Keep this draft and inspect saved items.", fields: nil))
@@ -2992,8 +3041,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             if reply.error?.code == "stale" || (reply.error == nil && reply.revision != self.bufferRevision) {
                 guard remainingReads > 0 else {
-                    self.finishForeground(foregroundID) {
-                        defer { self.finishCheckpointDeferral() }
+                    self.finishCompletedForeground(foregroundID) {
                         self.setBusy(false)
                         self.actionValues = [:]
                         self.report(MobileFailure(code: "unknown", message: "The operation outcome could not be confirmed for this buffer. It was not retried. Keep this draft and inspect saved items.", fields: nil))
@@ -3001,7 +3049,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     return
                 }
                 self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: foregroundID, secureSnapshot: secureSnapshot,
-                              numbers: numbers, remainingReads: remainingReads - 1)
+                              numbers: numbers, remainingReads: remainingReads - 1,
+                              fileRejection: fileRejection, fileGeneration: fileGeneration, exportInstance: exportInstance)
                 return
             }
             if let secureSnapshot, reply.acceptsSecureSubmission {
@@ -3011,11 +3060,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             if reply.error == nil { self.operationUnconfirmed = reply.editor?.unknown == true || reply.editor?.pending == true }
             let chained = reply.response?.presentation != nil || reply.response?.files != nil || reply.response?.service != nil
             let restoreFocus = !chained && reply.response?.navigation == nil && reply.response?.share == nil
-            self.finishForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained) {
-                defer { self.finishCheckpointDeferral() }
+            self.finishCompletedForeground(foregroundID, restoreFocus: restoreFocus, preserveFocus: chained) {
                 self.setBusy(false)
                 if !chained { self.actionValues = [:] }
-                if let error = reply.error {
+                if let error = reply.error ?? fileRejection {
                     self.report(error, editor: reply.editor)
                     if !numbers.isEmpty { self.checkpointEditor { _ in } }
                     return
@@ -3038,7 +3086,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.host.navigationChanged?()
                 DispatchQueue.main.async { MobileNotificationRouter.shared.flush() }
                 self.apply(response, request: request, effectIDs: reply.effectIds ?? [:], presentationID: reply.presentationId,
-                           fileID: reply.fileId, serviceID: reply.serviceId, clipboardGeneration: clipboardGeneration)
+                           fileID: reply.fileId, serviceID: reply.serviceId, clipboardGeneration: clipboardGeneration, fileGeneration: fileGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
                     if self.screen.list != nil { self.refresh() }
@@ -3050,6 +3098,26 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func finishCompletedForeground(_ identifier: String?, restoreFocus: Bool = true, preserveFocus: Bool = false,
+                                           completion: @escaping () -> Void) {
+        finishForeground(identifier, restoreFocus: restoreFocus, preserveFocus: preserveFocus) {
+            if self.ownerClosed {
+                self.finishClosedForeground(nil)
+                return
+            }
+            defer { self.finishCheckpointDeferral(discarded: self.privacyRevoked) }
+            if !self.privacyRevoked { completion() }
+        }
+    }
+
+    private func finishClosedForeground(_ identifier: String?) {
+        // Complete may already have admitted a chained task on the Go instance.
+        closeInstance()
+        finishForeground(identifier, restoreFocus: false) {
+            self.finishCheckpointDeferral(discarded: true)
+        }
+    }
+
     private func receipt(_ name: String, request: String, ids: [String: String], outcome: String) {
         guard let identifier = ids[name], observedEffects.insert(identifier).inserted else { return }
         let capabilities = ["share": "share/v1", "haptic": "haptics/v1", "navigation": "navigation/v1", "announcement": "announcement/v1"]
@@ -3058,7 +3126,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func apply(_ response: MobileResponse, request: String = "", effectIDs: [String: String] = [:], presentationID: String? = nil,
-                       fileID: String? = nil, serviceID: String? = nil, clipboardGeneration: Int? = nil) {
+                       fileID: String? = nil, serviceID: String? = nil, clipboardGeneration: Int? = nil, fileGeneration: Int? = nil) {
         if let unsupported = response.unsupportedFailure(legacy: instance == nil || host.backend.command == nil) {
             report(unsupported)
             return
@@ -3099,12 +3167,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 report(MobileFailure(code: "protocol", message: "The file task instance identity is missing. No result was sent.", fields: nil))
                 return
             }
+            if files.isStream, !host.active || fileGeneration != host.filePresentationGeneration || viewIfLoaded?.window == nil {
+                fileResult(fileID, result: MobileFileResult(status: .cancelled), streamed: true)
+                return
+            }
             setBusy(true)
-            if !host.foreground.show(files, identifier: fileID, from: self, respond: { [weak self] result in
-                self?.fileResult(fileID, result: result)
+            let exportInstance = files.streamExport == nil ? nil : instance
+            if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams, respond: { [weak self] result in
+                self?.fileResult(fileID, result: result, streamed: files.isStream, exportInstance: exportInstance)
             }) {
-                setBusy(false)
-                report(MobileFailure(code: "unsupported", message: "This file task cannot be shown while another transient is active.", fields: nil))
+                fileResult(fileID, result: MobileFileResult(status: .failed), streamed: files.isStream)
             }
             return
         }
@@ -3115,7 +3187,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
             guard observedServices.insert(serviceID).inserted else { return }
             if service.clipboard?.isImageOperation == true,
-               (!host.active || clipboardSourceRetired || host.foreground.clipboardGeneration != clipboardGeneration) {
+               (!host.active || ownerClosed || host.foreground.clipboardGeneration != clipboardGeneration) {
                 serviceResult(serviceID, result: MobileServiceResult(status: "cancelled"), clipboardGeneration: clipboardGeneration, commits: service.commit == true)
                 return
             }

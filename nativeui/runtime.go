@@ -52,6 +52,8 @@ type Runtime struct {
 	watchSlots         chan struct{}
 	connections        map[string]runtimeConnection
 	sessions           map[string]*runtimeSession
+	revokedExportsMu   sync.Mutex
+	revokedExports     map[string]*revokedExport
 	privacyGeneration  uint64
 	traceSalt          [32]byte
 	traceSeq           atomic.Uint64
@@ -62,6 +64,10 @@ type runtimeConnection struct {
 	used     time.Time
 }
 
+func (connection runtimeConnection) idle(now time.Time, timeout time.Duration) bool {
+	return connection.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(connection.used) > timeout
+}
+
 type draftOwner struct {
 	instance, connection string
 	win32                bool
@@ -69,6 +75,7 @@ type draftOwner struct {
 
 type runtimeSession struct {
 	mu              sync.Mutex
+	instance        string
 	connection      string
 	contract        Contract
 	screen          Screen
@@ -163,6 +170,7 @@ func NewRuntime(app *App, options RuntimeOptions) (*Runtime, error) {
 		return nil, errors.New("nativeui: invalid runtime limits")
 	}
 	runtime := &Runtime{app: app, options: options, connections: make(map[string]runtimeConnection), sessions: make(map[string]*runtimeSession), draftOwners: make(map[string]draftOwner), presentationOwners: make(map[string]string), watchSlots: make(chan struct{}, options.MaxSessions)}
+	runtime.revokedExports = make(map[string]*revokedExport)
 	if _, err := rand.Read(runtime.traceSalt[:]); err != nil {
 		return nil, errors.New("nativeui: secure diagnostics salt unavailable")
 	}
@@ -316,8 +324,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	session := runtime.sessions[command.Instance]
 	runtime.mu.Unlock()
 	if session == nil {
-		reply.Error = commandFailure("expired", "This screen instance expired. Reopen it; actions were not retried.")
-		return reply
+		return runtime.settleRevokedExport(command, reply, "This screen instance expired. Reopen it; actions were not retried.")
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
@@ -338,8 +345,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.ack(session, command, reply)
 	}
 	if session.closed {
-		reply.Error = commandFailure("expired", "This screen instance is no longer active.")
-		return reply
+		return runtime.settleRevokedExport(command, reply, "This screen instance is no longer active.")
 	}
 	if command.Kind == "close" {
 		if session.active {
@@ -484,7 +490,7 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		return reply
 	}
 	reply.Instance = runtimeID()
-	session := &runtimeSession{connection: command.Connection, contract: contract, screen: screen, used: runtime.options.Now(), actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
+	session := &runtimeSession{instance: reply.Instance, connection: command.Connection, contract: contract, screen: screen, used: runtime.options.Now(), actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
 	if screen.Form != nil {
 		baseline := editorValues(screen, nil)
 		session.editor, err = behavior.NewEditor(reply.Instance, screen.Route, baseline)
@@ -972,11 +978,12 @@ func (runtime *Runtime) expire() {
 	for identifier, connection := range runtime.connections {
 		// Win32 releases its own connections. An idle window can still be
 		// showing a draft or waiting for a system dialog to answer.
-		if connection.contract.Capabilities[CapabilitySecondaryWindows] != SupportAvailable && now.Sub(connection.used) > runtime.options.IdleTimeout {
+		if connection.idle(now, runtime.options.IdleTimeout) {
 			delete(runtime.connections, identifier)
 			runtime.options.Events.detach(identifier)
 		}
 	}
+	runtime.reapRevokedExports()
 }
 
 func editorValues(screen Screen, values map[string]string) behavior.Values {

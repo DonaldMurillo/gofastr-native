@@ -23,7 +23,7 @@ func TestReliabilityUIKitLifecycleContracts(t *testing.T) {
 		"retainedScreens.forEach { $0.suspendReads() }", "retainedScreens.forEach { $0.resumeVisibleReads() }",
 		"view.window != nil, navigationController?.topViewController === self", "guard liveVisible, host.active",
 		"commandSequencer.prepare(operation", "checkpointFence.invalidate()", "checkpointFence.accepts(ticket",
-		"checkpointDeferral.hold(completion)", "defer { self.finishCheckpointDeferral() }", "guard remainingReads > 0 else",
+		"checkpointDeferral.hold(completion)", "defer { self.finishCheckpointDeferral(discarded: self.privacyRevoked) }", "guard remainingReads > 0 else",
 		"self.instance == instance, case .success(let reply) = result, reply.error == nil", "bufferRevision = reply?.revision ?? 0")
 	start := strings.Index(native, "    public func checkpoint()")
 	end := strings.Index(native, "    private func finishStartup()")
@@ -121,6 +121,15 @@ final class CheckpointEvents: @unchecked Sendable {
             sequencer.prepare(close, kind: "close", instance: kind)
             precondition(close.dependencies.contains { $0 === next }, "close must not release ownership ahead of a submitted checkpoint")
         }
+
+        let inFlightExport = BlockOperation {}
+        sequencer.prepare(inFlightExport, kind: "file-result", instance: "exporter")
+        let lock = BlockOperation {}
+        sequencer.prepare(lock, kind: "lock", instance: nil)
+        let lateExport = BlockOperation {}
+        sequencer.prepare(lateExport, kind: "file-result", instance: "exporter", afterPrivacyLock: true)
+        precondition(lock.dependencies.isEmpty, "privacy lock must not wait for an outstanding export")
+        precondition(lateExport.dependencies == [lock], "status-only export settlement must wait for privacy lock")
 
         var fence = MobileCheckpointFence()
         let beforeSave = fence.begin(revision: 3)

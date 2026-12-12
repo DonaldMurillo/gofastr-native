@@ -61,6 +61,48 @@ Interactive iOS Simulator PDF preview and system print
 sheet, physical iOS device PDF preview and AirPrint, and VoiceOver checks are
 **NOT RUN**.
 
+## UIKit multi-file streamed import
+
+Native iOS UIKit advertises `multi-import` alongside `stream` under `files/v1`
+when the generated host binds `render/ios/iosfilebind`, with selective legacy
+`hello` downgrade back to `["stream"]` against older Go runtimes. `MultiPick`
+presents `UIDocumentPickerViewController` with `allowsMultipleSelection = true`
+and `UTType` allowlists from `Extensions`, preserves picker selection order,
+pairs `startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()` for every selected URL, revalidates
+leaf filenames, lowercase extensions, regular files (`O_NOFOLLOW`, `S_IFREG`),
+file count (`1..MaxFiles`), per-file `MaxBytes`, and combined `MaxTotalBytes`
+before and during 32 KiB chunked streaming, and rejects invalid batches whole
+by cleaning up all scratch files without calling `FinishMultiImport`. User
+cancellation and scene backgrounding stop transfers before submission.
+A submitted result keeps its ticket through admission or settles as cancellation
+if revocation wins. On owner loss, UIKit retires the Go instance after command
+settlement. Streamed export starts reading only after folder selection.
+When a protected exporter locks during publication, its editor and ticket
+are revoked immediately, and its worker can still settle the move outcome.
+The retired export releases the screen slot and a new Files task can run
+while the old provider finishes. The lock screen can open at `MaxSessions=1`,
+and the separate receipt reserve reclaims settled entries before pending ones.
+Selected paths stay in UIKit. See
+[typed file services](../files-services.md#import-multiple-files-on-uikit) and
+[UIKit typed files adapter](../../render/ios/docs/files.md).
+
+Go checks cover `render/ios/iosfilebind` single-file and `FinishMultiImport`
+lifecycles, unfinished-file rejection (`FinishMultiImport` fails while a file
+is open, settlement rejects with `validation` and zero continuation calls, and
+scratch cleanup removes temporary files), per-file/total byte and count limits,
+`nativeui` `"uikit"` admission and forged/unfinished result rejection, CLI
+ObjC binding header checks, and `inspect` profile parity. Executable Swift
+checks cover `hello` advertisement and selective legacy downgrade of
+`multi-import`, ordered chunked multi-file streaming, extension filtering,
+per-file and total byte caps, empty/over-count rejection, symlink/non-regular
+refusal, security-scoped start/stop pairing on success/failure/cancel,
+mid-stream cancellation cleanup, zero OS paths on the wire, delegate ordering
+for cancellation, owner loss, and a second picker importing while the locked
+owner's export move is blocked, and optimized UIKit simulator object
+compilation. Interactive Files picker checks on an iOS Simulator or physical
+device, iCloud and third-party file providers, and VoiceOver are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
