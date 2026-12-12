@@ -74,8 +74,9 @@ type Action struct {
 	Leading bool   `json:"leading,omitempty"`
 	Primary bool   `json:"primary,omitempty"`
 	Commit  bool   `json:"commit,omitempty"`
-	// Shortcut is an optional Windows desktop key chord, such as "Ctrl+S"
-	// or "Ctrl+Shift+S". The active pane or sheet owns the binding.
+	// Shortcut is an optional desktop key chord, such as "Ctrl+S" or
+	// "Ctrl+Shift+S". On macOS, Ctrl maps to Command. The active pane
+	// or sheet owns the binding.
 	Shortcut string `json:"shortcut,omitempty"`
 	// WindowRoute opens a registered literal route in a secondary window.
 	// The renderer handles this action without invoking a Go action handler.
