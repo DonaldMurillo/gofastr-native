@@ -865,11 +865,12 @@ transitions, and TalkBack checks are **NOT RUN**.
 
 The UIKit adapter supports all six read-only [media library](../media-library.md)
 operations. PhotoKit reports limited access as `partial` and exposes selected
-items through a synthetic album. Apps supply `NSPhotoLibraryUsageDescription`
-for the first album prompt. Scoped multi-select uses the system picker
-without requiring a library grant. Private snapshots are bounded across
+items through a synthetic album. The `--photo-library-usage` flag sets
+`NSPhotoLibraryUsageDescription` for the first album prompt. Scoped multi-select
+uses the system picker without a library grant. Private snapshots are bounded across
 batches, and thumbnails are redrawn as JPEGs up to 512 pixels and 36 KiB.
-Swift policy checks cover request bounds and private copying. The macOS
+Swift policy checks cover request bounds, private copying, selection changes
+while delivery is queued and retries after failed snapshot deletion. The macOS
 job compiles the adapter with the UIKit host when the iOS SDK is available.
 Physical iPhone PhotoKit and limited-access testing, picker interaction and
 VoiceOver are **NOT RUN**.

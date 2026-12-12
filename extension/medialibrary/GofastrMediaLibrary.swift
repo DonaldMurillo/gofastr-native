@@ -9,17 +9,25 @@ import UniformTypeIdentifiers
 enum GofastrMediaLibrary: MobileServiceExtensionFactory {
     static let name = "gofastr.medialibrary/v1"
     fileprivate static var active: MediaLibraryTask?
-    fileprivate static var staged: [String: MediaLibrarySnapshot] = [:]
-    fileprivate static var albums = MediaLibraryHandles(capacity: 256)
-    fileprivate static var assets = MediaLibraryHandles(capacity: 512)
     fileprivate static let worker = DispatchQueue(label: "gofastr.medialibrary", qos: .userInitiated)
     fileprivate static let store = MediaLibrarySnapshots(root: FileManager.default.temporaryDirectory)
+    fileprivate static let catalog = MediaLibraryCatalog(
+        current: { .current },
+        visibleCount: { PHAsset.fetchAssets(withLocalIdentifiers: Array($0), options: nil).count },
+        discardInvisible: {
+            worker.async {
+                store.discardInvisible { id in
+                    MediaLibraryAccess.current.readable &&
+                        PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject != nil
+                }
+            }
+        }
+    )
 
     private static let teardown = NotificationCenter.default.addObserver(
         forName: UIApplication.willTerminateNotification, object: nil, queue: .main
     ) { _ in
         cancel()
-        staged.removeAll()
         worker.sync { store.clear() }
     }
 
@@ -44,37 +52,16 @@ enum GofastrMediaLibrary: MobileServiceExtensionFactory {
     }
 }
 
-private struct MediaLibraryHandles {
+private extension MediaLibraryHandles {
     private static let key = SymmetricKey(size: .bits256)
-    let capacity: Int
-    private(set) var values: [String: String] = [:]
-    private var order: [String] = []
-
-    init(capacity: Int) { self.capacity = capacity }
 
     static func token(_ prefix: String, _ identifier: String) -> String {
         let mac = HMAC<SHA256>.authenticationCode(for: Data((prefix + identifier).utf8), using: key)
         return prefix + mac.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
-
-    mutating func insert(_ additions: [String: String]) {
-        for (id, identifier) in additions {
-            if values[id] != nil { order.removeAll { $0 == id } }
-            if order.count == capacity { values.removeValue(forKey: order.removeFirst()) }
-            order.append(id)
-            values[id] = identifier
-        }
-    }
-
-    mutating func clear() {
-        values.removeAll()
-        order.removeAll()
-    }
 }
 
-private enum MediaLibraryAccess: String {
-    case full, partial, none, denied, unavailable
-
+private extension MediaLibraryAccess {
     static var current: Self {
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
         case .authorized: return .full
@@ -84,8 +71,6 @@ private enum MediaLibraryAccess: String {
         @unknown default: return .unavailable
         }
     }
-
-    var readable: Bool { self == .full || self == .partial }
 }
 
 private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
@@ -114,7 +99,7 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
         switch request {
         case .status:
             let access = MediaLibraryAccess.current
-            if !access.readable { clearHandles() }
+            if !access.readable { Library.catalog.clear() }
             complete(["operation": "access-status", "access": access.rawValue])
         case .albums:
             if MediaLibraryAccess.current == .none {
@@ -129,9 +114,19 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
             } else { readLibrary() }
         case .browse: readLibrary()
         case let .thumbnail(id, dimension, bytes):
-            if let file = Library.staged[id] {
-                run { try self.encode(Self.preview(file, dimension), id, dimension, bytes, access: nil) }
-            } else { readLibrary() }
+            run {
+                guard let file = Library.store.staged[id] else {
+                    DispatchQueue.main.async { self.readLibrary() }
+                    return
+                }
+                var access: MediaLibraryAccess?
+                if let source = file.sourceID {
+                    access = .current
+                    guard access?.readable == true else { throw MediaLibraryFailure.denied }
+                    self.contributingIDs.insert(source)
+                }
+                try self.encode(Self.preview(file, dimension), id, dimension, bytes, access: access)
+            }
         case let .pick(kind, count, _, _):
             guard let presenter, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil
             else { finish(.cancelled); return }
@@ -145,18 +140,11 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
             presenter.present(controller, animated: true)
             controller.presentationController?.delegate = self
         case let .release(id):
-            let files = Library.staged.filter { id == nil || $0.key == id }
-            for key in files.keys { Library.staged.removeValue(forKey: key) }
             Library.worker.async {
-                for file in files.values { file.remove() }
-                DispatchQueue.main.async { self.complete(["operation": "release", "released": files.count]) }
+                let released = Library.store.release(id)
+                DispatchQueue.main.async { self.complete(["operation": "release", "released": released]) }
             }
         }
-    }
-
-    private func clearHandles() {
-        Library.albums.clear()
-        Library.assets.clear()
     }
 
     private func run(_ body: @escaping () throws -> Void) {
@@ -166,6 +154,8 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
             catch {
                 let denied = error as? MediaLibraryFailure == .denied
                 DispatchQueue.main.async {
+                    guard Library.active === self else { return }
+                    if denied { Library.catalog.clear() }
                     self.finish(denied ? .denied("Photo library access changed.") : .failed("Media could not be read."))
                 }
             }
@@ -185,7 +175,6 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
     private func finish(_ result: MobileServiceExtensionResult) {
         guard Library.active === self else { return }
         Library.active = nil
-        if case .denied = result { clearHandles() }
         if case .completed = result {
             stop = nil
             respond(result)
@@ -195,7 +184,7 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
         stop?()
         stop = nil
         Library.worker.async {
-            self.batch.forEach { $0.remove() }
+            Library.store.rollback(self.batch)
             DispatchQueue.main.async { self.respond(result) }
         }
     }
@@ -216,17 +205,18 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
         guard Library.active === self else { return }
         let access = MediaLibraryAccess.current
         guard access.readable else {
+            Library.catalog.clear()
             finish(access == .unavailable ? .unsupported(nil) : .denied("Photo library access is required."))
             return
         }
         switch request {
         case let .albums(kind, count):
-            run { try self.list(kind, count, access) }
+            run { self.list(kind, count, access) }
         case let .browse(kind, id, limit, offset):
-            guard let identifier = Library.albums.values[id] else { finish(.failed("Refresh the album list.")); return }
+            guard let identifier = Library.catalog.albums.values[id] else { finish(.failed("Refresh the album list.")); return }
             run { try self.browse(identifier, kind, limit, offset, access) }
         case let .thumbnail(id, dimension, bytes):
-            guard let identifier = Library.assets.values[id] else { finish(.failed("Refresh the media items.")); return }
+            guard let identifier = Library.catalog.assets.values[id] else { finish(.failed("Refresh the media items.")); return }
             run {
                 guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject
                 else { throw MediaLibraryFailure.denied }
@@ -241,21 +231,13 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
     // contributors, including rows used only for counts, offset or lookahead.
     private func publish(_ payload: JSON, access: MediaLibraryAccess?,
                          albums: [String: String] = [:], assets: [String: String] = [:],
-                         staged: [MediaLibrarySnapshot] = []) throws {
-        if access == .partial, !contributingIDs.isEmpty {
-            let visible = PHAsset.fetchAssets(withLocalIdentifiers: Array(contributingIDs), options: nil)
-            guard visible.count == contributingIDs.count else { throw MediaLibraryFailure.denied }
-        }
-        DispatchQueue.main.async {
-            guard Library.active === self else { return }
-            if let access, access != MediaLibraryAccess.current {
-                self.finish(.denied("Photo library access changed."))
-                return
-            }
+                         staged: [MediaLibrarySnapshot] = []) {
+        Library.catalog.deliver(access: access, contributors: contributingIDs, active: { Library.active === self },
+                                denied: { self.finish(.denied("Photo library access changed.")) }) {
             self.complete(payload) {
-                Library.albums.insert(albums)
-                Library.assets.insert(assets)
-                for file in staged { Library.staged[file.id] = file }
+                Library.catalog.albums.insert(albums)
+                Library.catalog.assets.insert(assets)
+                if !staged.isEmpty { Library.worker.async { Library.store.commit(staged) } }
             }
         }
     }
@@ -301,7 +283,7 @@ private extension MediaLibraryTask {
         }
     }
 
-    func list(_ kind: String, _ limit: Int, _ access: MediaLibraryAccess) throws {
+    func list(_ kind: String, _ limit: Int, _ access: MediaLibraryAccess) {
         var budget = 4096
         var entries: [(id: String, key: String, title: String, count: Int, kind: String)] = []
         func include(_ collection: PHAssetCollection?, title: String) {
@@ -338,7 +320,7 @@ private extension MediaLibraryTask {
             handles[entry.id] = entry.key
             return ["id": entry.id, "title": entry.title, "itemCount": entry.count, "kind": entry.kind]
         }
-        try publish(["operation": "list-albums", "access": access.rawValue, "albums": albums], access: access, albums: handles)
+        publish(["operation": "list-albums", "access": access.rawValue, "albums": albums], access: access, albums: handles)
     }
 
     func browse(_ key: String, _ kind: String, _ limit: Int, _ offset: Int, _ access: MediaLibraryAccess) throws {
@@ -372,8 +354,8 @@ private extension MediaLibraryTask {
             items.append(item)
             return true
         }
-        try publish(["operation": "browse-album", "access": access.rawValue, "items": items, "hasMore": more],
-                    access: access, assets: handles)
+        publish(["operation": "browse-album", "access": access.rawValue, "items": items, "hasMore": more],
+                access: access, assets: handles)
     }
 
     func thumbnail(_ asset: PHAsset, _ id: String, _ dimension: Int, _ bytes: Int, _ access: MediaLibraryAccess) {
@@ -437,7 +419,7 @@ private extension MediaLibraryTask {
                 else { continue }
                 let thumbnail: JSON = ["assetId": id, "mediaType": "image/jpeg", "width": Int(size.width),
                                        "height": Int(size.height), "sizeBytes": data.count, "dataBase64": data.base64EncodedString()]
-                try publish(["operation": "thumbnail", "thumbnail": thumbnail], access: access)
+                publish(["operation": "thumbnail", "thumbnail": thumbnail], access: access)
                 return
             }
             bound /= 2
@@ -474,8 +456,8 @@ extension MediaLibraryTask {
         guard let selection = pending.first else {
             let files = batch
             let items = files.map { $0.format.item($0.id, bytes: $0.size) }
-            try publish(["operation": "pick-media", "items": items],
-                        access: contributingIDs.isEmpty ? nil : access, staged: files)
+            publish(["operation": "pick-media", "items": items],
+                    access: contributingIDs.isEmpty ? nil : access, staged: files)
             return
         }
         guard remaining > 0 else { throw MediaLibraryFailure.invalid }
@@ -492,7 +474,7 @@ extension MediaLibraryTask {
            let asset = PHAsset.fetchAssets(withLocalIdentifiers: [key], options: nil).firstObject,
            let (resource, format) = Self.resource(asset, kind: kind) {
             contributingIDs.insert(key)
-            let file = try MediaLibrarySnapshot(in: Library.store, format: format, limit: limit)
+            let file = try MediaLibrarySnapshot(in: Library.store, format: format, limit: limit, sourceID: key)
             batch.append(file)
             DispatchQueue.main.async { self.stream(resource, to: file, next: next) }
             return

@@ -26,7 +26,7 @@ type buildFlags struct {
 
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
-	speechUsage                                                     *string
+	photoLibraryUsage, speechUsage                                  *string
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
 	playBillingConfig, playBillingLibs                              *string
@@ -69,6 +69,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		hostTemplate:           fs.String("host-template", "", "caller-owned native host template"),
 		renderer:               fs.String("renderer", "webview", "webview or native (iOS/Android); native, webview or gpu on desktop"),
 		cameraUsage:            fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
+		photoLibraryUsage:      fs.String("photo-library-usage", "", "iOS purpose text for browsing photo albums and items"),
 		microphoneUsage:        fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
 		speechUsage:            fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
 		urlScheme:              fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
@@ -283,6 +284,14 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if err := validateUsage("photo-library-usage", *f.photoLibraryUsage, "omits the photo library purpose"); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if strings.TrimSpace(*f.photoLibraryUsage) != "" && *f.platform != "ios-sim" && *f.platform != "ios-device" {
+		fmt.Fprintln(stderr, "--photo-library-usage requires iOS")
+		return 2
+	}
 	if err := validateUsage("microphone-usage", *f.microphoneUsage, "disables microphone access"); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -354,6 +363,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.Renderer = *f.renderer
 	a.DebugTrace = *f.debugTrace
 	a.CameraUsage = strings.TrimSpace(*f.cameraUsage)
+	a.PhotoLibraryUsage = strings.TrimSpace(*f.photoLibraryUsage)
 	a.MicrophoneUsage = strings.TrimSpace(*f.microphoneUsage)
 	a.SpeechUsage = strings.TrimSpace(*f.speechUsage)
 	a.URLScheme = *f.urlScheme
