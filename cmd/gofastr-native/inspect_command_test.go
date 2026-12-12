@@ -761,7 +761,7 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 	refused := map[string]string{}
 	opened := 0
 	for _, result := range report.Results {
-		var slider, reorder, table inspectScreen
+		var number, secureText, slider, progress, reorder, table inspectScreen
 		for _, screen := range result.Screens {
 			if result.Profile == "webview" {
 				if screen.Status == "refused" {
@@ -770,25 +770,53 @@ func TestInspectGalleryUnderSyntheticProfiles(t *testing.T) {
 					opened++
 				}
 			}
-			if screen.Pattern == "/gallery/slider" {
+			switch screen.Pattern {
+			case "/gallery/number":
+				number = screen
+			case "/gallery/secure-text":
+				secureText = screen
+			case "/gallery/slider":
 				slider = screen
-			}
-			if screen.Pattern == "/lists/reorder" {
+			case "/gallery/progress":
+				progress = screen
+			case "/lists/reorder":
 				reorder = screen
 			}
 			if screen.Pattern == "/gallery/table" {
 				table = screen
 			}
 		}
-		if result.Profile == "win32" || result.Profile == "windows-gpu" {
+		if result.Profile == "appkit" || result.Profile == "win32" || result.Profile == "windows-gpu" {
+			if number.Status != "ok" || number.Outline == nil || number.Outline.Fields["number"] != 2 {
+				t.Errorf("%s did not open the Gallery number form: %+v", result.Profile, number)
+			}
+			if secureText.Status != "ok" || secureText.Outline == nil || secureText.Outline.Fields["secure-text"] != 1 {
+				t.Errorf("%s did not open the Gallery secure-text form: %+v", result.Profile, secureText)
+			}
 			if slider.Status != "ok" || slider.Outline == nil || slider.Outline.Fields["slider"] != 2 {
 				t.Errorf("%s did not open the Gallery slider form: %+v", result.Profile, slider)
 			}
+			if progress.Status != "ok" || progress.Outline == nil || !progress.Outline.Progress {
+				t.Errorf("%s did not open the Gallery progress screen: %+v", result.Profile, progress)
+			}
+		} else {
+			if number.Status != "refused" || number.Capability != "number-field/v1" {
+				t.Errorf("%s did not refuse the Gallery number form: %+v", result.Profile, number)
+			}
+			if secureText.Status != "refused" || secureText.Capability != "secure-text-field/v1" {
+				t.Errorf("%s did not refuse the Gallery secure-text form: %+v", result.Profile, secureText)
+			}
+			if slider.Status != "refused" || slider.Capability != "slider/v1" {
+				t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
+			}
+			if progress.Status != "refused" || progress.Capability != "progress/v1" {
+				t.Errorf("%s did not refuse the Gallery progress screen: %+v", result.Profile, progress)
+			}
+		}
+		if result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if reorder.Status != "ok" || reorder.Outline == nil {
 				t.Errorf("%s did not open the Gallery reorder list: %+v", result.Profile, reorder)
 			}
-		} else if slider.Status != "refused" || slider.Capability != "slider/v1" {
-			t.Errorf("%s did not refuse the Gallery slider form: %+v", result.Profile, slider)
 		}
 		if result.Profile == "appkit" || result.Profile == "win32" || result.Profile == "windows-gpu" {
 			if table.Status != "ok" || table.Outline == nil {
@@ -838,9 +866,16 @@ func TestInspectWindowsFormFieldProfiles(t *testing.T) {
 			t.Errorf("%s fields are missing from inspect output", kind)
 		}
 		for _, profile := range inspectProfiles() {
-			if available := profile.Caps[capability] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+			want := profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+			if available := profile.Caps[capability] == "available"; available != want {
 				t.Errorf("%s: unexpected %s support", profile.Name, capability)
 			}
+		}
+	}
+	for _, profile := range inspectProfiles() {
+		want := profile.Name == "appkit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		if available := profile.Caps["progress/v1"] == "available"; available != want {
+			t.Errorf("%s: unexpected progress/v1 support", profile.Name)
 		}
 	}
 }

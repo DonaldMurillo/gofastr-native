@@ -154,6 +154,9 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             case "toggle": control = toggle(field, value: value)
             case "select": control = select(field, value: value)
             case "date", "time": control = date(field, value: value)
+            case "number": control = number(field, value: value)
+            case "secure-text": control = secure(field)
+            case "slider": control = slider(field, value: value)
             default: control = text(field, value: value, document: false)
             }
             rows.append([label(field), control])
@@ -175,6 +178,12 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             if let index = fields.firstIndex(where: { $0.key == field.key }) {
                 grid.row(at: index * 2).rowAlignment = .none
                 grid.row(at: index * 2).yPlacement = .top
+            }
+        }
+        for field in fields where field.kind == "slider" {
+            if let index = fields.firstIndex(where: { $0.key == field.key }) {
+                grid.row(at: index * 2).rowAlignment = .none
+                grid.row(at: index * 2).yPlacement = .center
             }
         }
         return grid
@@ -281,6 +290,27 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         return control
     }
 
+    private func number(_ field: MacField, value: String) -> MacNumberField {
+        let control = MacNumberField(field: field, value: value)
+        control.onChange = { [weak self] value in self?.onChange?(field.key, value) }
+        remember(field, control)
+        return control
+    }
+
+    private func secure(_ field: MacField) -> MacSecureTextField {
+        let control = MacSecureTextField(field: field)
+        control.onChange = { [weak self] value in self?.onChange?(field.key, value) }
+        remember(field, control)
+        return control
+    }
+
+    private func slider(_ field: MacField, value: String) -> MacSliderField {
+        let control = MacSliderField(field: field, value: value)
+        control.onChange = { [weak self] value in self?.onChange?(field.key, value) }
+        remember(field, control)
+        return control
+    }
+
     // MARK: Changes
 
     func controlTextDidChange(_ notification: Notification) {
@@ -316,7 +346,12 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
 
     func focusFirstField() {
         guard let field = firstField else { return }
-        DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+        let target: NSView
+        switch field {
+        case let slider as MacSliderField: target = slider.slider
+        default: target = field
+        }
+        DispatchQueue.main.async { target.window?.makeFirstResponder(target) }
     }
 
     /// Shows values Go settled on. A control being typed in keeps its text.
@@ -324,6 +359,10 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         let editing = window?.firstResponder
         for (key, value) in values {
             switch controls[key] {
+            case is MacSecureTextField:
+                break
+            case let slider as MacSliderField:
+                slider.setValue(value)
             case let field as NSTextField:
                 if field.currentEditor() == nil || editing !== field.currentEditor(), field.stringValue != value { field.stringValue = value }
             case let view as NSTextView:
@@ -343,6 +382,25 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         }
     }
 
+    func setBusy(_ busy: Bool) {
+        for control in controls.values {
+            if let slider = control as? MacSliderField {
+                slider.isBusy = busy
+            }
+        }
+    }
+
+    func clearSecureFields(keys: [String]? = nil) {
+        let targetKeys = keys ?? Array(controls.keys)
+        for key in targetKeys {
+            if let secure = controls[key] as? MacSecureTextField {
+                secure.stringValue = ""
+            }
+        }
+    }
+
+    func control(for key: String) -> NSView? { controls[key] }
+
     func setErrors(_ errors: [String: String]) {
         for (key, label) in errorLabels {
             let text = errors[key] ?? ""
@@ -351,7 +409,14 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             if let grid = label.superview as? NSGridView, let cell = grid.cell(for: label) {
                 cell.row?.isHidden = text.isEmpty
             }
-            controls[key]?.setAccessibilityHelp(text.isEmpty ? nil : text)
+            switch controls[key] {
+            case let number as MacNumberField:
+                number.setValidationError(text.isEmpty ? nil : text)
+            case let slider as MacSliderField:
+                slider.setValidationError(text.isEmpty ? nil : text)
+            default:
+                controls[key]?.setAccessibilityHelp(text.isEmpty ? nil : text)
+            }
         }
         // An error in a closed section opens it.
         if let details = details as? NSGridView,

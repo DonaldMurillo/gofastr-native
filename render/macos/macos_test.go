@@ -1,7 +1,6 @@
 package macos
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
@@ -34,6 +33,18 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--app-menu" {
     try checkMenuWiring(in: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
     print("ok")
     exit(0)
+}
+
+switch CommandLine.arguments.dropFirst().first {
+case "secure-editor":
+    try checkSecureFieldEditor()
+    print("ok")
+    exit(0)
+case "secure-navigation":
+    try checkSecureNavigation()
+    exit(0)
+default:
+    break
 }
 
 func response(_ json: String) throws -> MacResponse {
@@ -216,7 +227,7 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + tableChecks + `
+` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + formControlChecks + tableChecks + `
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -232,6 +243,9 @@ try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
 try checkFileShareWiring(in: filesTemp)
+let formFixturesPath = ProcessInfo.processInfo.environment["GOFASTR_FORM_FIXTURES"]!
+try checkGalleryDecodingAndControls(fixturesPath: formFixturesPath)
+try checkFormControlsRendererWiring(in: filesTemp, fixturesPath: formFixturesPath)
 try checkTables(in: filesTemp)
 try checkPrintAdapter()
 let printResults = try checkPrintWiring(in: filesTemp)
@@ -274,6 +288,20 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
+	fixturesPath := writeFormControlFixtures(t, dir)
+	run := func(t *testing.T, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, exe, args...)
+		cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath)
+		out, err := cmd.Output()
+		if err != nil {
+			if failure, ok := err.(*exec.ExitError); ok {
+				t.Fatalf("check: %v\n%s\n%s", err, out, failure.Stderr)
+			}
+			t.Fatalf("check: %v", err)
+		}
+		return out
+	}
 	helloFile := filepath.Join(dir, "stream-hello.json")
 	t.Run("app-menu", func(t *testing.T) {
 		out, err := exec.CommandContext(ctx, exe, "--app-menu", dir).CombinedOutput()
@@ -281,16 +309,10 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 			t.Fatalf("check: %v\n%s", err, out)
 		}
 	})
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, exe, helloFile)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("check: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
-	}
+	stdout := run(t, helloFile)
 	var commands []nativeui.Command
-	if err := json.Unmarshal(stdout.Bytes(), &commands); err != nil {
-		t.Fatalf("decode print result commands: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+	if err := json.Unmarshal(stdout, &commands); err != nil {
+		t.Fatalf("decode print result commands: %v\nstdout:\n%s", err, stdout)
 	}
 	wantOutcomes := []nativeui.ServiceResult{
 		{Status: nativeui.EffectCancelled, Message: "Printing cancelled."},
@@ -333,6 +355,33 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 		if got := contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileMultiImportOperation); got != nativeui.SupportUnavailable {
 			t.Errorf("multi-import support = %q, want unavailable for the legacy initializer", got)
 		}
+	})
+	t.Run("secure-editor", func(t *testing.T) {
+		if out := run(t, "secure-editor"); strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("unexpected check output: %s", out)
+		}
+	})
+	t.Run("secure-navigation", func(t *testing.T) {
+		var actions []nativeui.Command
+		if err := json.Unmarshal(run(t, "secure-navigation"), &actions); err != nil {
+			t.Fatalf("decode submitted actions: %v", err)
+		}
+		if len(actions) != 2 || actions[0].Instance != actions[1].Instance {
+			t.Fatal("expected two explicit actions on the same form instance")
+		}
+		t.Run("exact-UTF8", func(t *testing.T) {
+			if got := actions[0].Values["secret"]; got != "cafe\u0301" {
+				t.Errorf("action submitted UTF-8 %x, want %x", got, "cafe\u0301")
+			}
+		})
+		t.Run("back", func(t *testing.T) {
+			if _, ok := actions[1].Values["secret"]; ok {
+				t.Error("Back restored a blank secure control but the next action sent a secret")
+			}
+			if got := actions[1].Values["note"]; got != "ordinary draft" {
+				t.Errorf("Back action sent note %q, want ordinary draft", got)
+			}
+		})
 	})
 }
 

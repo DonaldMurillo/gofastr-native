@@ -87,12 +87,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     var canInteractTable: (() -> Bool)?
     let dataTable = MacTableController()
     let media = MacMediaView()
+    let progressView = MacProgressView()
+    private let progressSpacer = NSView()
     private var mediaHeight: NSLayoutConstraint?
+    private var isBusy = false
 
     private var rows: [MacRow] = []
     private var selectedIDs: [String] = []
     private weak var currentSession: MacSession?
-    private var instance: String?
     private var selecting = false
     private let heading = NSTextField(labelWithString: "")
     private let prompt = NSTextField(wrappingLabelWithString: "")
@@ -110,6 +112,8 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     private let message = NSTextField(wrappingLabelWithString: "")
     private let formSlot = NSView()
     private var form: MacFormView?
+    /// The mounted form can be removed while its session stays on the navigation stack.
+    private weak var formSession: MacSession?
     private var stack: NSStackView!
 
     init(column: MacColumn) {
@@ -188,19 +192,20 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         dataTable.onOpenRow = { [weak self] destination in self?.onOpenTableRow?(destination) }
         dataTable.onSelectionChange = { [weak self] ids in self?.onTableSelectionChange?(ids) }
         dataTable.view.isHidden = true
-        stack = NSStackView(views: [titles, headerRow, scroll, dataTable.view, textScroll, formSlot, media, footerRow])
+        stack = NSStackView(views: [titles, progressView, headerRow, scroll, dataTable.view, textScroll, formSlot, media, progressSpacer, footerRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         message.translatesAutoresizingMaskIntoConstraints = false
+        progressSpacer.isHidden = true
         root.addSubview(stack)
         root.addSubview(message)
-        for view in [scroll, dataTable.view, textScroll, formSlot, media] {
+        for view in [scroll, dataTable.view, textScroll, formSlot, media, progressSpacer] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             view.setContentHuggingPriority(.defaultLow, for: .vertical)
         }
-        for view in [titles, headerRow, footerRow] {
+        for view in [titles, progressView, headerRow, footerRow] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
@@ -220,13 +225,14 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         loadViewIfNeeded()
         currentSession = nil
         screen = nil
-        instance = nil
         clearNote()
         rows = []
         table.reloadData()
         dataTable.reset()
         dataTable.view.isHidden = true
         removeForm()
+        progressView.update(nil)
+        progressSpacer.isHidden = true
         media.show(nil)
         stack.isHidden = true
         message.stringValue = text
@@ -243,8 +249,6 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         currentSession = session
         let screen = session.screen
         let sameList = self.screen?.route == screen.route && screen.list != nil
-        let sameForm = instance == session.instance && form != nil
-        instance = session.instance
         showMedia(session)
         stack.isHidden = false
         if !noteRoutes.contains(screen.route) { clearNote() }
@@ -260,6 +264,7 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
             dataTable.reset()
             dataTable.view.isHidden = true
             removeForm()
+            progressSpacer.isHidden = true
             rows = list.rows
             header.stringValue = list.header ?? ""
             footer.stringValue = list.footer ?? ""
@@ -315,10 +320,11 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         if let spec = screen.form {
             // The same editor keeps its controls, so typing, the caret and
             // undo survive a refresh.
-            if !sameForm {
+            if formSession !== session {
                 removeForm()
                 let view = MacFormView(form: spec, values: session.values)
                 view.onChange = { [weak self] key, value in self?.onFieldChange?(key, value) }
+                view.setBusy(isBusy)
                 view.translatesAutoresizingMaskIntoConstraints = false
                 formSlot.addSubview(view)
                 NSLayoutConstraint.activate([
@@ -328,19 +334,24 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
                     view.bottomAnchor.constraint(equalTo: formSlot.bottomAnchor),
                 ])
                 form = view
+                formSession = session
                 view.focusFirstField()
             }
             formSlot.isHidden = false
+            form?.setBusy(isBusy)
             form?.setStatus(session.status, note: nil)
+            progressSpacer.isHidden = true
             message.isHidden = true
         } else {
             removeForm()
+            progressSpacer.isHidden = screen.progress == nil || !textScroll.isHidden || !media.isHidden
             message.isHidden = true
         }
     }
 
     func showMedia(_ session: MacSession) {
         screen = session.screen
+        progressView.update(session.screen.progress)
         media.show(session.screen)
         mediaHeight?.isActive = false
         let screen = session.screen
@@ -352,9 +363,17 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
         }
     }
 
+    func updateProgress(_ progress: MacProgress?) {
+        loadViewIfNeeded()
+        progressView.update(progress)
+    }
+
     private func removeForm() {
+        form?.clearSecureFields()
         form?.removeFromSuperview()
         form = nil
+        formSession?.clearAllSecureValues()
+        formSession = nil
         formSlot.isHidden = true
     }
 
@@ -412,6 +431,12 @@ final class MacPaneController: NSViewController, NSTableViewDataSource, NSTableV
     func showMessage(_ text: String) { form?.setStatus(text, note: nil, emphasized: true) }
     func showErrors(_ errors: [String: String]) { form?.setErrors(errors) }
     func setValues(_ values: [String: String]) { form?.setValues(values) }
+    func setBusy(_ busy: Bool) {
+        isBusy = busy
+        form?.setBusy(busy)
+    }
+    func clearSecureFields(keys: [String]? = nil) { form?.clearSecureFields(keys: keys) }
+    var formView: MacFormView? { form }
 
     // MARK: Table
 
