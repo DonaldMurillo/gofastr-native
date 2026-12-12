@@ -44,6 +44,9 @@ class CameraPermission {
         static Intent cameraIntent(Uri uri) { return new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri); }
         boolean permissionsResult(int code, int[] grants) { return false; }
     }
+    static class Contacts {
+        boolean permissionsResult(int code, int[] grants) { return false; }
+    }
     static class TransferProvider {
         static File create(Host host,String name) { return new File(name); }
         static Uri uri(Host host,File file) { return new Uri(); }
@@ -83,6 +86,7 @@ class CameraPermission {
     static final int CAMERA=403, MICROPHONE=405, NOTIFICATION=406;
     final DeviceLocation location=new DeviceLocation();
     final CalendarEvents calendar=new CalendarEvents();
+    final Contacts contacts=new Contacts();
     final DocumentScan documentScan=new DocumentScan();
     final BluetoothLE bluetoothLE=new BluetoothLE();
     final Host host=new Host();

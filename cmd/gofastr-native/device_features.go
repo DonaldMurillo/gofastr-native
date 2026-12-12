@@ -35,6 +35,9 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.AndroidNFC && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--android-nfc requires Android and --renderer native")
 	}
+	if a.Contacts && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--contacts requires Android and --renderer native")
+	}
 	if a.NetworkStatus && platform != "android-emu" {
 		return errors.New("--network-status requires Android")
 	}

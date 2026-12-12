@@ -59,11 +59,12 @@ public final class Services {
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
     private static final int AR_ACTIVITY=408;
-    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.nfc=new NfcReader(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.passkeys=new Passkeys(host,host.main::post,host.passkeyRPIDs());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers);this.clipboard=new ClipboardAccess(host);this.mediaControls=new MediaControls(host,host::backgroundAudioEnabled);TransferProvider.clean(host);}
+    Services(GofastrActivity host,StreamFiles.Bridge fileBridge,Bundle state){this.host=host;this.fileBridge=fileBridge;this.documentScan=new DocumentScan(host,fileBridge,state);this.location=new DeviceLocation(host);this.bluetoothLE=new BluetoothLE(host,()->foreground);this.nfc=new NfcReader(host,()->foreground);this.calendar=new CalendarEvents(host);this.secureStorage=new SecureStorage(host,host.workers);this.speech=new Speech(host);this.browser=new Browser(host,state);this.oauth=new OAuthLogin(browser,host.oauthRedirectURI());this.passkeys=new Passkeys(host,host.main::post,host.passkeyRPIDs());this.iap=host.createIAP(()->foreground);this.contacts=new Contacts(host,host.workers,host.contactsProviderEnabled());this.clipboard=new ClipboardAccess(host);this.mediaControls=new MediaControls(host,host::backgroundAudioEnabled);TransferProvider.clean(host);}
     void setGeofenceRelay(AppEventRelay.GeofenceRelay relay) { this.geofenceRelay = relay; }
     boolean supportsFileStreams() { return fileBridge != null; }
     boolean supportsDocumentScan() { return documentScan.available(); }
     void cancelDocumentScan() { documentScan.cancel(); }
+    void cancelContacts() { contacts.cancel(); }
     boolean supportsOAuth() { return oauth.available(host); }
     boolean supportsPasskeys() { return passkeys.available(); }
     boolean isOAuthCallback(Intent intent) { return oauth.reserved(intent); }
@@ -320,7 +321,7 @@ public final class Services {
                 if(!iapOperations().contains(operation.optString("operation"))){finish(outcome("unsupported","This purchase operation is unavailable."));return;}
                 iap.perform(operation, host.foregroundAction(owner, actionGeneration), taskCallback(this::finish));
             }
-            else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),taskCallback(this::finish));
+            else if(request.has("contacts")) contacts.start(request.getJSONObject("contacts"),admittedAction && foreground,owner,taskCallback(this::finish));
             else if(request.has("extension")) {
                 JSONObject operation=request.getJSONObject("extension");String name=operation.optString("name");
                 Extensions.Factory factory=Extensions.get(name);
@@ -452,11 +453,11 @@ public final class Services {
         });
     }
     private void releaseRecorder(){if(recorder!=null){try{recorder.reset();recorder.release();}catch(Exception ignored){}recorder=null;}if(recordingFile!=null){recordingFile.delete();recordingFile=null;}}
-    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || nfc.cancel() || documentScan.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
-    void resume(){foreground=true;if(geofenceRelay!=null)geofenceRelay.foreground(true);bluetoothLE.resume();documentScan.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
-    void pause(){foreground=false;if(geofenceRelay!=null)geofenceRelay.foreground(false);bluetoothLE.pause();nfc.pause();documentScan.pause();mediaControls.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
-    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();bluetoothLE.closeSessions();browser.stopped();mediaControls.stopped();}
-    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);nfc.ownerLost(owner);passkeys.ownerLost(owner);documentScan.ownerLost(owner);}
+    boolean back(){if(browser.cancel() || bluetoothLE.cancel() || nfc.cancel() || documentScan.cancel() || contacts.cancel())return true;if(stream!=null){stream.cancel(host.workers);return true;}if(recordingDialog!=null){stopRecording(false);return true;}return busy();}
+    void resume(){foreground=true;if(geofenceRelay!=null)geofenceRelay.foreground(true);bluetoothLE.resume();documentScan.resume();contacts.resume();Runnable speechStart=speechAfterPermission;speechAfterPermission=null;if(speechStart!=null)speechStart.run();}
+    void pause(){foreground=false;if(geofenceRelay!=null)geofenceRelay.foreground(false);bluetoothLE.pause();nfc.pause();documentScan.pause();mediaControls.pause();contacts.pause();if(stream!=null)stream.cancel(host.workers);if(recorder!=null)stopRecording(false);speech.cancel();secureStorage.cancel();location.pause();}
+    void stopped(){brightness.invalidate();bluetoothLE.cancel();nfc.cancel();bluetoothLE.closeSessions();browser.stopped();mediaControls.stopped();contacts.stopped();}
+    void ownerLost(Object owner){bluetoothLE.ownerLost(owner);nfc.ownerLost(owner);passkeys.ownerLost(owner);documentScan.ownerLost(owner);contacts.ownerLost(owner);}
     void save(Bundle state){browser.save(state);documentScan.save(state);}
     void dispose(){disposed=true;if(geofenceRelay!=null){geofenceRelay.stop();geofenceRelay=null;}brightness.invalidate();documentScan.dispose();bluetoothLE.dispose();nfc.dispose();calendar.dispose();contacts.dispose();oauth.dispose();passkeys.dispose();browser.dispose();mediaControls.dispose();if(iap!=null)iap.close();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
@@ -479,6 +480,7 @@ public final class Services {
     }
     void permissionsResult(int code,int[] grants) {
         if(documentScan.permissionsResult(code,grants))return;
+        if(contacts.permissionsResult(code,grants))return;
         bluetoothLE.permissionsResult(code,grants);
         if(code==CalendarEvents.PERMISSION_REQUEST){calendar.permissionsResult(grants);return;}
         if(code==DeviceLocation.PERMISSION_REQUEST){if(result!=null)location.permissionsResult(grants);return;}

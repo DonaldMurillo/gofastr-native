@@ -137,12 +137,17 @@ with requested fields only; its native and WebView hosts reuse the service
 runner. No Contacts authorization or `NSContactsUsageDescription` is needed
 for the system picker. iOS native picker GUI acceptance: NOT RUN.
 
-Android uses the system phone or email row picker without `READ_CONTACTS` and
-serves single selection of one `phone` or `email` field; other requests,
-including Notes' **Pick contacts**, settle as `unsupported`. The display name
-arrives in `GivenName`. Gallery's Device tab has a **Choose contact** demo.
-An Android 15 arm64 emulator run passed phone selection and display, Back
-cancellation and reopening, using a local Gallery build with the iOS-only map
-screen stubbed out. Email selection, denied access, physical devices and
-accessibility: NOT RUN. The Android WebView renderer does not advertise
-`contacts/v1`.
+Android uses the permission-free row picker (or Android 17+ system contact
+picker session) without `READ_CONTACTS` by default. Default builds serve single
+selection of one `phone`, `email`, or `postal` field on pre-Android 17 devices;
+other requests settle as `unsupported`. Native Android builds can opt in with
+`--contacts` to declare `READ_CONTACTS` and advertise `multiple`, `phone`,
+`email`, `postal`, and `organization` when the system contacts provider is
+available, enabling multi-field single-contact selection and a bounded in-app
+multi-select dialog (up to 50 contacts) while keeping the permission-free
+single-field path intact. Gallery's Device tab has a **Choose contact** demo.
+An earlier Android 15 arm64 emulator run passed single-phone selection and
+display, Back cancellation and reopening, using a local Gallery build with the
+iOS-only map screen stubbed out. Emulator runtime for expanded `--contacts`,
+physical-device Contacts picker and `READ_CONTACTS` permission prompt, and
+TalkBack checks are **NOT RUN**. See [contacts](contacts-services.md).
