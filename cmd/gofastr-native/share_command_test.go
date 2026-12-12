@@ -16,7 +16,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/DonaldMurillo/gofastr-native/internal/buildhistory"
 	"image"
 	"image/color"
 	"io"
@@ -35,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/buildhistory"
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/qrcode"
 )
@@ -53,22 +53,12 @@ func writeShareFile(t *testing.T, name string, content []byte) string {
 func writeIPA(t *testing.T, plist string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "Notes.ipa")
-	f, err := os.Create(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zw := zip.NewWriter(f)
-	for name, body := range map[string]string{"Payload/Notes.app/Info.plist": plist, "Payload/Notes.app/Notes": "bin", "Payload/Notes.app/PlugIns/Share.appex/Info.plist": "<plist/>"} {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.WriteString(w, body)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	writeZip(t, p, map[string]string{
+		"Payload/Notes.app/Info.plist":                     plist,
+		"Payload/Notes.app/Notes":                          "bin",
+		"Payload/Notes.app/embedded.mobileprovision":       string(newFakeProfile("dev.example.notes").xml()),
+		"Payload/Notes.app/PlugIns/Share.appex/Info.plist": "<plist/>",
+	})
 	return p
 }
 
@@ -107,6 +97,173 @@ func get(t *testing.T, h http.Handler, method, target string) *httptest.Response
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
 	return rec
+}
+
+func TestShareBuildDirectory(t *testing.T) {
+	apk := writeShareFile(t, "Notes.apk", []byte("signed APK"))
+	dir := filepath.Dir(apk)
+	if err := os.Mkdir(filepath.Join(dir, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Notes.aab", "Other.ipa", "private.key", "work/unsigned.apk"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("private"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(buildhistory.Env, filepath.Join(t.TempDir(), "builds.jsonl"))
+	a := app{Name: "Notes & <More>", ID: "dev.example.notes", Version: "1.5.2", VersionCode: 18}
+	recordBuild("build", "android-device", a, apk, "", io.Discard)
+	for _, platform := range []string{"android", "android-device"} {
+		s := mustPrepareShare(t, shareOptions{platform: platform, out: dir, host: "127.0.0.1"})
+		page := get(t, s, "GET", s.pageURL())
+		if page.Code != 200 || page.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Fatalf("page %d %v", page.Code, page.Header())
+		}
+		for _, want := range []string{"Notes &amp; &lt;More&gt;", a.ID, "1.5.2 (18)", sha256Hex("signed APK")} {
+			if !strings.Contains(page.Body.String(), want) {
+				t.Errorf("page lacks %q:\n%s", want, page.Body)
+			}
+		}
+		if rec := get(t, s, "GET", s.fileURL()); rec.Body.String() != "signed APK" {
+			t.Errorf("%s: served %q", platform, rec.Body)
+		}
+		for _, path := range []string{"..", "%2e%2e/Notes.apk", "..%2fprivate.key", "work%5Cunsigned.apk", "/Notes.apk", "work/unsigned.apk", "private.key", "Notes.aab", "Other.ipa"} {
+			if rec := get(t, s, "GET", s.pageURL()+path); rec.Code != 404 {
+				t.Errorf("GET %s = %d", path, rec.Code)
+			}
+		}
+	}
+	if err := os.WriteFile(apk, []byte("rebuild"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := mustPrepareShare(t, shareOptions{platform: "android", out: dir, host: "127.0.0.1"}); s.meta.ID != "" {
+		t.Errorf("used stale history: %+v", s.meta)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Other.apk"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		opts shareOptions
+		want string
+	}{
+		{shareOptions{platform: "android", out: dir}, "multiple .apk"},
+		{shareOptions{platform: "ios-device", out: t.TempDir()}, "no .ipa"},
+		{shareOptions{platform: "ios-sim", out: dir}, "--platform"},
+		{shareOptions{platform: "android"}, "--out"},
+		{shareOptions{out: dir}, "--platform"},
+		{shareOptions{file: apk, platform: "android", out: dir}, "either --file"},
+	} {
+		if _, err := tc.opts.artifact(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%+v: got %v, want %q", tc.opts, err, tc.want)
+		}
+	}
+}
+
+func TestShareRejectsArtifactSymlink(t *testing.T) {
+	target := writeShareFile(t, "secret.txt", []byte("private"))
+	dir := t.TempDir()
+	link := filepath.Join(dir, "Notes.apk")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, o := range []shareOptions{{platform: "android", out: dir}, {file: link}} {
+		o.host = "127.0.0.1"
+		if _, _, err := prepareShare(o, noInterfaces); err == nil {
+			t.Errorf("accepted symlink: %+v", o)
+		}
+	}
+}
+
+func TestShareOneTime(t *testing.T) {
+	ipa := writeIPA(t, notesPlist)
+	o := shareOptions{platform: "ios-device", out: filepath.Dir(ipa), host: "127.0.0.1", baseURL: "https://app.example.test", oneTime: true, token: "abcDEF0123456789_-"}
+	s := mustPrepareShare(t, o)
+	if s.pageURL() != o.baseURL+"/"+o.token+"/" {
+		t.Fatal(s.pageURL())
+	}
+	for _, tc := range []struct {
+		method, url string
+		status      int
+	}{
+		{"GET", o.baseURL + "/wrongDEF0123456789/Notes.ipa", 404},
+		{"GET", s.pageURL() + "../Notes.ipa", 404},
+		{"POST", s.fileURL(), 404},
+		{"GET", s.pageURL(), 200},
+		{"GET", s.manifestURL(), 200},
+		{"HEAD", s.fileURL(), 200},
+	} {
+		if rec := get(t, s, tc.method, tc.url); rec.Code != tc.status {
+			t.Errorf("%s %s = %d", tc.method, tc.url, rec.Code)
+		}
+	}
+	const clients = 12
+	results := make(chan *httptest.ResponseRecorder, clients)
+	for range clients {
+		go func() {
+			req := httptest.NewRequest("GET", s.fileURL(), nil)
+			req.Header.Set("Range", "bytes=0-1")
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			results <- rec
+		}()
+	}
+	success := 0
+	for range clients {
+		rec := <-results
+		if rec.Code == 200 && int64(rec.Body.Len()) == s.meta.Size && rec.Header().Get("Accept-Ranges") == "none" {
+			success++
+		} else if rec.Code != 404 {
+			t.Errorf("unexpected response %d, %d bytes", rec.Code, rec.Body.Len())
+		}
+	}
+	if success != 1 || s.downloads.Load() != 1 {
+		t.Fatalf("%d successful requests, %d downloads", success, s.downloads.Load())
+	}
+	for _, target := range []string{s.pageURL(), s.manifestURL(), s.fileURL()} {
+		if rec := get(t, s, "GET", target); rec.Code != 404 {
+			t.Errorf("used token accepted at %s", target)
+		}
+	}
+	for _, token := range []string{"short", "../unsafe-token-path", "invalid token value", strings.Repeat("x", 129)} {
+		o.token = token
+		if _, _, err := prepareShare(o, noInterfaces); err == nil || !strings.Contains(err.Error(), "--token") {
+			t.Errorf("token %q: %v", token, err)
+		}
+	}
+}
+
+func TestShareIPAProfiles(t *testing.T) {
+	p := newFakeProfile("dev.example.notes")
+	p.getTaskAllow = false
+	for _, tc := range []struct {
+		name   string
+		change func(*fakeProfile)
+		want   string
+	}{
+		{"ad hoc", func(*fakeProfile) {}, ""},
+		{"App Store", func(p *fakeProfile) { p.devices = nil }, "app-store"},
+		{"enterprise", func(p *fakeProfile) { p.allDevices = true }, "enterprise"},
+		{"expired", func(p *fakeProfile) { p.expiry = time.Now().Add(-time.Hour) }, "expired"},
+		{"another app", func(p *fakeProfile) { p.appID += ".other" }, "does not cover"},
+	} {
+		profile := p
+		tc.change(&profile)
+		ipa := writeOrderedZip(t, "Notes.ipa", [][2]string{
+			{"Payload/Notes.app/Info.plist", notesPlist},
+			{"Payload/Notes.app/embedded.mobileprovision", "\x00\x01" + string(profile.xml()) + "\x00\xff"},
+		})
+		_, _, err := prepareShare(shareOptions{file: ipa, host: "127.0.0.1", baseURL: "https://example.test"}, noInterfaces)
+		if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want))) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	ipa := writeOrderedZip(t, "Notes.ipa", [][2]string{
+		{"Payload/Notes.app/Info.plist", notesPlist},
+		{"Payload/Other.app/embedded.mobileprovision", string(p.xml())},
+	})
+	if _, err := ipaInfoPlist(ipa); err == nil || !strings.Contains(err.Error(), "embedded") {
+		t.Fatalf("another bundle's profile: %v", err)
+	}
 }
 
 func TestShareServesOnlyTheTokenisedAPK(t *testing.T) {
@@ -151,7 +308,7 @@ func TestShareServesOnlyTheTokenisedAPK(t *testing.T) {
 			t.Errorf("GET %s = %d, want 404", target, rec.Code)
 		}
 	}
-	if rec := get(t, srv, "POST", prefix+"Notes.apk"); rec.Code != 405 {
+	if rec := get(t, srv, "POST", prefix+"Notes.apk"); rec.Code != 404 {
 		t.Errorf("POST = %d", rec.Code)
 	}
 	if rec := get(t, srv, "HEAD", prefix+"Notes.apk"); rec.Code != 200 || rec.Body.Len() != 0 {
@@ -222,6 +379,9 @@ func TestShareIOSManifest(t *testing.T) {
 		t.Fatalf("file URL %s", srv.fileURL())
 	}
 	rec := get(t, srv, "GET", prefix+"manifest.plist")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/xml" {
+		t.Fatalf("manifest %d %v", rec.Code, rec.Header())
+	}
 	manifest := rec.Body.String()
 	for _, w := range []string{"<string>" + srv.fileURL() + "</string>", "<string>dev.example.notes</string>", "<string>1.2.0</string>", "<string>Notes &amp; Co</string>", "software-package"} {
 		if !strings.Contains(manifest, w) {
@@ -295,6 +455,8 @@ func TestShareRejectsBadOptions(t *testing.T) {
 		{shareOptions{file: apk, host: "10.0.0.1", cert: "c.pem", key: "k.pem", baseURL: "https://x.test"}, "not both"},
 		{shareOptions{file: apk, host: "10.0.0.1", baseURL: "http://x.test"}, "https://"},
 		{shareOptions{file: apk, host: "10.0.0.1", baseURL: "https://x.test/?a=1"}, "no query"},
+		{shareOptions{file: apk, host: "10.0.0.1", baseURL: "https://x.test/?"}, "no query"},
+		{shareOptions{file: apk, host: "10.0.0.1", baseURL: "https://x.test/apps/%2e%2e/"}, "dot segments"},
 		{shareOptions{file: apk, host: "10.0.0.1", baseURL: "https:///x"}, "https://"},
 		{shareOptions{file: apk, host: "10.0.0.1", baseURL: "https://x.test/#f"}, "fragment"},
 		{shareOptions{file: apk, host: "10.0.0.1", baseURL: "https://u:p@x.test/"}, "user info"},
@@ -442,12 +604,14 @@ func TestShareServesASnapshot(t *testing.T) {
 }
 
 func TestShareFileNameAndTitleAreSanitised(t *testing.T) {
-	apk := writeShareFile(t, `No"tes.apk`, []byte("x"))
+	apk := writeShareFile(t, "Notes.apk", []byte("x"))
 	srv, _, err := prepareShare(shareOptions{file: apk, host: "10.0.0.5", name: "QA\x1b[31m build\n"}, noInterfaces)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := get(t, srv, "GET", "/"+srv.token+"/"+url.PathEscape(`No"tes.apk`))
+	// Windows forbids quotes in file names. Exercise the wire name separately.
+	srv.meta.FileName = `No"tes.apk`
+	rec := get(t, srv, "GET", "/"+srv.token+"/"+url.PathEscape(srv.meta.FileName))
 	if rec.Code != 200 || rec.Header().Get("Content-Disposition") != `attachment; filename="Notes.apk"` {
 		t.Errorf("file %d, Content-Disposition %q", rec.Code, rec.Header().Get("Content-Disposition"))
 	}
@@ -455,7 +619,7 @@ func TestShareFileNameAndTitleAreSanitised(t *testing.T) {
 		t.Errorf("title %q", srv.meta.Title)
 	}
 	// A title that is only control characters falls back to the file name.
-	if srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5", name: "\x1b\x07"}); srv.meta.Title != `No"tes` {
+	if srv = mustPrepareShare(t, shareOptions{file: apk, host: "10.0.0.5", name: "\x1b\x07"}); srv.meta.Title != "Notes" {
 		t.Errorf("title %q", srv.meta.Title)
 	}
 	// With no name at all, the page still has a title.
@@ -495,6 +659,7 @@ func TestIPAInfoPlistIsCareful(t *testing.T) {
 		{"Other/Notes.app/Info.plist", other},
 		{"Payload/Notes.app/PlugIns/Info.plist", other},
 		{"Payload/Notes.app/Info.plist", notesPlist},
+		{"Payload/Notes.app/embedded.mobileprovision", string(newFakeProfile("dev.example.notes").xml())},
 	}))
 	if err != nil || plist["CFBundleIdentifier"] != "dev.example.notes" || plist["CFBundleVersion"] != "12" {
 		t.Fatalf("plist %v %v", plist, err)
@@ -607,6 +772,31 @@ func TestShareCLI(t *testing.T) {
 	errOut.Reset()
 	if code := run(context.Background(), []string{"share", "--file", writeIPA(t, notesPlist), "--host", "192.168.1.20", "--dry-run"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "--tls-cert") {
 		t.Errorf("an IPA without HTTPS: %d %s", code, errOut.String())
+	}
+}
+
+func TestShareDirectoryDryRun(t *testing.T) {
+	ipa := writeIPA(t, notesPlist)
+	tmp := setTempDir(t)
+	args := []string{"share", "--platform", "ios-device", "--out", filepath.Dir(ipa), "--bind", "192.168.1.20", "--port", "9000", "--one-time", "--token", "0123456789abcdef", "--dry-run"}
+	var out, errOut bytes.Buffer
+	for _, extra := range [][]string{nil, {"--public-url", "http://example.test"}} {
+		errOut.Reset()
+		if code := run(context.Background(), append(args, extra...), &out, &errOut); code != 2 || !strings.Contains(strings.ToLower(errOut.String()), "https") || out.Len() != 0 {
+			t.Fatalf("insecure URL: %d %s %s", code, out.String(), errOut.String())
+		}
+	}
+	errOut.Reset()
+	if code := run(context.Background(), append(args, "--public-url", "https://example.test/apps"), &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	for _, want := range []string{"Notes.ipa", "https://example.test/apps/0123456789abcdef/", "█", "One download only", "would listen on 192.168.1.20:9000"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in %s", want, out.String())
+		}
+	}
+	if copies := shareCopies(t, tmp); len(copies) != 0 {
+		t.Fatalf("dry run copied the IPA: %v", copies)
 	}
 }
 
