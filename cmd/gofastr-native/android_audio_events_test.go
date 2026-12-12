@@ -380,7 +380,7 @@ public class AudioEventChecks {
     final AppEventRelay relay = new AppEventRelay("connection", this::call, main::post, control::add, waits::add,
             null, null, null, null, null, audioWaits::add,
             changed -> AudioObserver.observeRoute(context, main, changed),
-            changed -> AudioObserver.observeInterruptions(context, main, changed));
+            changed -> AudioObserver.observeInterruptions(context, main, changed), null);
 
     long routeGen = 1, interruptionGen = 1;
     boolean wantRoute, wantInterruptions, hostLost, audioResumed;

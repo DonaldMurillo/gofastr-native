@@ -30,6 +30,19 @@ This repository holds two Go modules, tagged separately:
   subscriber. Check support for the `audio.Record` operation before offering
   voice-note recording, which still requires `--microphone-usage`.
   See [audio route and interruption observation](docs/android.md#audio-route-and-interruption-observation).
+- `device/location`, `nativeui`, and opt-in native Android builds
+  (`--location --location-usage "..." --android-geofences`) support bounded
+  geofence registration, removal, listing, and entry/exit transition delivery
+  (`register-geofence`, `remove-geofence`, `list-geofences`, and
+  `observe-geofences` under `location/v1`) through `LocationManager` proximity
+  alerts and a non-exported `GeofenceReceiver`. The adapter declares foreground
+  `ACCESS_COARSE_LOCATION` and `ACCESS_FINE_LOCATION` without
+  `ACCESS_BACKGROUND_LOCATION`. On Android 10 and later, proximity alerts
+  should not be expected to fire while the app is in the background or closed.
+  `GeofenceReceiver` re-arms stored regions on `BOOT_COMPLETED` and
+  `MY_PACKAGE_REPLACED` when fine location is granted. Queued transitions
+  expire after 24 hours and are pruned when the app next runs cleanup. See
+  [geofences](docs/location.md#geofences).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

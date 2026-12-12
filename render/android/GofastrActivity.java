@@ -51,6 +51,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean microphoneEnabled() { return false; }
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
+    protected boolean geofencesEnabled() { return false; }
     protected boolean bluetoothLEEnabled() { return false; }
     protected boolean nfcEnabled() { return false; }
     protected boolean calendarProviderEnabled() { return false; }
@@ -72,7 +73,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ExecutorService eventWaits = Executors.newFixedThreadPool(4);
     private final ExecutorService audioWaits = Executors.newFixedThreadPool(2);
     private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
+    private final ExecutorService geofenceWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable geofenceMaintenance = this::maintainGeofences;
     private Backend backend;
     private boolean backendAcquired;
     private boolean eventSource;
@@ -185,6 +188,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
+                boolean geofences = locationEnabled() && geofencesEnabled() && Geofences.available(this);
+                if (locationEnabled()) {
+                    operations.put("location/v1", geofences
+                            ? Arrays.asList("status", "authorize", "current", "track",
+                                    Geofences.REGISTER, Geofences.REMOVE, Geofences.LIST, Geofences.OBSERVE)
+                            : Arrays.asList("status", "authorize", "current", "track"));
+                }
                 operations.put("deviceinfo/v1", ThermalStatus.available(this)
                         ? Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale", "thermal", "observe-thermal")
                         : Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale"));
@@ -213,6 +223,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 JSONArray audio = acceptedOperations == null ? null : acceptedOperations.optJSONArray(AudioObserver.CAPABILITY);
                 boolean canObserveAudioRoute = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_ROUTE);
                 boolean canObserveAudioInterruptions = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_INTERRUPTIONS);
+                JSONArray locationOps = acceptedOperations == null ? null : acceptedOperations.optJSONArray("location/v1");
+                boolean canObserveGeofences = eventSource && reply.optBoolean("geofenceEvents") && geofences && hasOperation(locationOps, Geofences.OBSERVE);
                 JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
                 boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
@@ -228,13 +240,20 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                         hasCompass ? sample -> MotionSensors.observeCompass(this, main, sample) : null,
                                         hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null)
                                 : null;
+                        Geofences.Relay geofenceRelay = canObserveGeofences
+                                ? new Geofences.Relay(this, connection, this::command, main::post, snapshots, geofenceWaits)
+                                : null;
+                        if (geofenceRelay != null) {
+                            services.setGeofenceRelay(geofenceRelay);
+                            geofenceRelay.foreground(foreground);
+                        }
                         events = new AppEventRelay(connection, this::command, main::post, eventControl, eventWaits,
                                 canObserveNetwork ? changed -> NetworkStatus.observe(this, main, changed) : null,
                                 canObserveBattery ? changed -> DeviceInfo.observeBattery(this, changed) : null,
                                 canObserveThermal ? changed -> ThermalStatus.observe(this, changed) : null,
                                 canObserveLocale ? deviceLocale::observe : null, motionEvents, audioWaits,
                                 canObserveAudioRoute ? changed -> AudioObserver.observeRoute(this, main, changed) : null,
-                                canObserveAudioInterruptions ? changed -> AudioObserver.observeInterruptions(this, main, changed) : null);
+                                canObserveAudioInterruptions ? changed -> AudioObserver.observeInterruptions(this, main, changed) : null, geofenceRelay);
                         events.audioVisibility(foreground);
                         events.motionVisibility(foreground && hasWindowFocus());
                         events.visibility(appVisible);
@@ -264,6 +283,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onResume() {
         super.onResume();
         foreground=true;
+        maintainGeofences();
         keepAwake.resume();
         if (events != null) { events.audioVisibility(true); events.motionVisibility(hasWindowFocus()); }
         services.resume();
@@ -276,6 +296,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(!frame.busy)watch(frame);
         }
     }
+
+    private void maintainGeofences() {
+        if (locationEnabled() && geofencesEnabled()) {
+            snapshots.execute(() -> Geofences.pruneHistory(this, System.currentTimeMillis()));
+            main.postDelayed(geofenceMaintenance, TimeUnit.HOURS.toMillis(1));
+        } else {
+            snapshots.execute(() -> Geofences.clearAll(this));
+        }
+    }
+
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         deviceLocale.configurationChanged();
@@ -330,6 +360,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onPause() {
         keepAwake.pause();
         foreground=false;
+        main.removeCallbacks(geofenceMaintenance);
         endForegroundScreen();
         releaseOrientation();
         services.brightness.invalidate();
@@ -435,7 +466,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
         snapshots.shutdown(); workers.shutdown(); watches.shutdown();
-        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown();
+        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown(); geofenceWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
@@ -510,6 +541,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("lifecycle/v1");
                     downgradeAudio(hello, operations);
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+                    if (operations.containsKey("location/v1")) hello.getJSONObject("operations").put("location/v1", new JSONArray(Arrays.asList("status", "authorize", "current", "track")));
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }

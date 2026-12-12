@@ -175,6 +175,35 @@ capture, location and camera direction, with live WHIP streaming.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
 
+## Geofences
+
+Build with `--renderer native --location --location-usage "<purpose>"
+--android-geofences` to enable bounded circular geofences under `location/v1`
+(`register-geofence`, `remove-geofence`, `list-geofences`, and
+`observe-geofences`). Builds without `--android-geofences` omit
+`GeofenceReceiver` (default builds without `--location` also omit location
+permissions). Opt-in builds use Android's `LocationManager.addProximityAlert`
+and `removeProximityAlert` with a non-exported `GeofenceReceiver`, declare only
+`ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` (never
+`ACCESS_BACKGROUND_LOCATION`), and add no Play Services dependency.
+
+Because `ACCESS_BACKGROUND_LOCATION` is never declared, on Android 10 and later
+proximity alerts should not be expected to fire while the app is in the
+background or closed. `GeofenceReceiver` re-arms stored regions on
+`BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when fine location permission is
+still held, and buffers up to 64 delivered transitions in private storage.
+Transitions expire after 24 hours. Cleanup runs on activity startup, resume
+and hourly while resumed, even without a subscriber. Android may defer disk
+cleanup while the app is suspended or stopped. Removing a region deletes its
+queued transitions. Disabling `--android-geofences` or `--location` in a later
+build clears stored regions and transitions and disarms the alerts on startup.
+
+Check `Contract.OperationSupport` before showing geofence actions, require
+fine location permission (`location.Authorize`) before registering regions,
+and subscribe to entry/exit transitions via
+`nativeui.AppEvents.SubscribeGeofences`. See
+[Geofences](location.md#geofences).
+
 ## Document scanning
 
 Build with `--renderer native --android-document-scan` and camera access

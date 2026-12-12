@@ -180,6 +180,11 @@ public class StatusBarActivityChecks extends Activity {
         String run(String operation, long lease) { return "cancelled"; }
         void release() {}
     }
+    final class MainHandler {
+        void removeCallbacks(Runnable r) {}
+    }
+    final MainHandler main = new MainHandler();
+    final Runnable geofenceMaintenance = () -> {};
     final class Services {
         final StatusBarActivityChecks host = StatusBarActivityChecks.this;
         final Brightness brightness = new Brightness();

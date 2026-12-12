@@ -143,6 +143,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if req := definition.Location; req != nil && req.IsGeofence() {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityLocation, string(req.Operation)) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Geofence monitoring is unavailable in this window.")
+			return
+		}
+		if record.resolves != "" {
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to manage geofences.")
+			return
+		}
+	}
 	if definition.OCR != nil && session.contract.Renderer != "gpu" {
 		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
 		reply.Error = commandFailure("unsupported", "Local text recognition is unavailable in this renderer.")

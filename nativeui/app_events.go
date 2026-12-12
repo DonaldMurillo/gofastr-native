@@ -6,6 +6,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
 
@@ -32,6 +33,7 @@ type AppEvents struct {
 	audioRoute        audioRouteStream
 	audioInterruption audioInterruptionStream
 	motion            motionEvents
+	geofences         geofenceEvents
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -106,6 +108,25 @@ func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) 
 	}
 }
 
+// SubscribeGeofences receives validated entry and exit geofence transitions
+// from a supporting native Android renderer, including buffered transitions
+// drained while the app is in the foreground. Up to 64 events are buffered per
+// subscriber; if a slow reader falls behind, the oldest buffered event is
+// dropped. Cancel discards pending events and closes the channel. Cancel is
+// safe to call twice.
+func (events *AppEvents) SubscribeGeofences() (<-chan location.GeofenceEvent, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := events.geofences.subscribe(events.closed)
+	events.updateDemand(nil)
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		events.geofences.cancel(ch)
+		events.updateDemand(nil)
+	}
+}
+
 // Close cancels all subscriptions and releases the attached native event
 // sources. It is safe to call twice. A new startup uses a new AppEvents.
 func (events *AppEvents) Close() {
@@ -133,6 +154,7 @@ func (events *AppEvents) Close() {
 	for ch := range events.audioInterruption.subscribers {
 		events.audioInterruption.cancel(ch)
 	}
+	events.geofences.close()
 	events.motion.close()
 	for _, source := range events.sources {
 		source.close()
@@ -204,6 +226,63 @@ func (event *latestEvent[T]) clearPending() {
 	}
 }
 
+const maxGeofenceEventBuffer = 64
+
+type geofenceEvents struct {
+	subscribers map[chan location.GeofenceEvent]struct{}
+}
+
+func (stream *geofenceEvents) subscribe(closed bool) chan location.GeofenceEvent {
+	ch := make(chan location.GeofenceEvent, maxGeofenceEventBuffer)
+	if closed {
+		close(ch)
+		return ch
+	}
+	if stream.subscribers == nil {
+		stream.subscribers = make(map[chan location.GeofenceEvent]struct{})
+	}
+	stream.subscribers[ch] = struct{}{}
+	return ch
+}
+
+func (stream *geofenceEvents) offer(event location.GeofenceEvent) {
+	for ch := range stream.subscribers {
+		select {
+		case ch <- event:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- event:
+			default:
+			}
+		}
+	}
+}
+
+func (stream *geofenceEvents) cancel(ch chan location.GeofenceEvent) {
+	if _, exists := stream.subscribers[ch]; !exists {
+		return
+	}
+	delete(stream.subscribers, ch)
+	for {
+		select {
+		case <-ch:
+		default:
+			close(ch)
+			return
+		}
+	}
+}
+
+func (stream *geofenceEvents) close() {
+	for ch := range stream.subscribers {
+		stream.cancel(ch)
+	}
+}
+
 type appEventSource struct {
 	phase             LifecycleState
 	audioResumed      bool
@@ -214,6 +293,7 @@ type appEventSource struct {
 	audioRoute        *appEventWatch
 	audioInterruption *appEventWatch
 	motion            *motionSource
+	geofences         *appEventWatch
 }
 
 type appEventWatch struct {
@@ -244,6 +324,9 @@ func (source *appEventSource) close() {
 	}
 	if source.audioInterruption != nil {
 		close(source.audioInterruption.changed)
+	}
+	if source.geofences != nil {
+		close(source.geofences.changed)
 	}
 }
 
@@ -279,6 +362,9 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		}
 		if contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable {
 			source.audioInterruption = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable {
+			source.geofences = newAppEventWatch()
 		}
 	}
 	events.sources[id] = source
@@ -325,6 +411,7 @@ func (events *AppEvents) updateDemand(transition *appEventSource) {
 		observingBattery = source.battery.update(visible && len(events.battery.subscribers) > 0, source == transition) || observingBattery
 		observingThermal = source.thermal.update(visible && len(events.thermal.subscribers) > 0, source == transition) || observingThermal
 		observingLocale = source.locale.update(visible && len(events.locale.subscribers) > 0, source == transition) || observingLocale
+		source.geofences.update(visible && len(events.geofences.subscribers) > 0, source == transition)
 	}
 	if !observingNetwork {
 		events.network.known = false
@@ -375,7 +462,7 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 	}
 	switch command.Kind {
 	case "network-interest", "battery-interest", "thermal-interest", "locale-interest",
-		"audio-route-interest", "audio-interruption-interest":
+		"audio-route-interest", "audio-interruption-interest", "geofence-interest":
 		return events.interest(ctx, command, reply)
 	}
 	events.mu.Lock()
@@ -479,6 +566,16 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		events.audioInterruption.publish(*command.AudioInterruptionChange)
+	case "geofence-event":
+		if !source.geofences.accepts(command.EventGeneration) {
+			reply.Error = commandFailure("stale", "This geofence observation has ended.")
+			return reply
+		}
+		if command.GeofenceEvent == nil || command.GeofenceEvent.Validate() != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid geofence event.")
+			return reply
+		}
+		events.geofences.offer(*command.GeofenceEvent)
 	case "events-close":
 		events.removeSource(command.Connection)
 	}
@@ -509,6 +606,8 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 		observation, name, unavailable = source.audioRoute, "audio route", "Audio route observation is unavailable."
 	case "audio-interruption-interest":
 		observation, name, unavailable = source.audioInterruption, "audio interruption", "Audio interruption observation is unavailable."
+	case "geofence-interest":
+		observation, name, unavailable = source.geofences, "geofence", "Geofence events are unavailable."
 	}
 	if observation == nil {
 		reply.Error = commandFailure("unsupported", unavailable)
@@ -551,6 +650,9 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 	case "audio-interruption-interest":
 		watch := AudioInterruptionWatch(observation.watch)
 		reply.AudioInterruptionWatch = &watch
+	case "geofence-interest":
+		watch := GeofenceWatch(observation.watch)
+		reply.GeofenceWatch = &watch
 	default:
 		watch := observation.watch
 		reply.NetworkWatch = &watch

@@ -35,6 +35,14 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.NetworkStatus && platform != "android-emu" {
 		return errors.New("--network-status requires Android")
 	}
+	if a.AndroidGeofences {
+		if a.Renderer != "native" || !strings.HasPrefix(platform, "android") {
+			return errors.New("--android-geofences requires Android and --renderer native")
+		}
+		if !a.Location || strings.TrimSpace(a.LocationUsage) == "" {
+			return errors.New("--android-geofences requires --location and nonempty --location-usage")
+		}
+	}
 	if a.Location || a.LocationUsage != "" {
 		iosPlatform := platform == "ios-sim" || platform == "ios-device"
 		if !iosPlatform && !strings.HasPrefix(platform, "android") {
