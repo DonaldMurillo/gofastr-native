@@ -17,8 +17,8 @@ var onSecureInsert, onSecureDelete, onSecureDraw uintptr
 func makeSecureHandlers() {
 	onSecureInsert = purego.NewCallback(func(editor uintptr, text *byte, size int32, pos *int32, id uintptr) {
 		var f *fieldWidget
-		if current != nil {
-			f = current.fieldByID(id)
+		if w := signalWindow(editor); w != nil {
+			f = w.fieldByID(id)
 		}
 		if f != nil && f.writingMask {
 			return
@@ -45,8 +45,8 @@ func makeSecureHandlers() {
 	})
 	onSecureDelete = purego.NewCallback(func(editor uintptr, start, end int32, id uintptr) {
 		var f *fieldWidget
-		if current != nil {
-			f = current.fieldByID(id)
+		if w := signalWindow(editor); w != nil {
+			f = w.fieldByID(id)
 		}
 		if f != nil && f.writingMask {
 			return
@@ -63,10 +63,11 @@ func makeSecureHandlers() {
 		f.secureValue = slices.Delete(f.secureValue, int(start), last)
 	})
 	onSecureDraw = purego.NewCallback(func(area, cairo uintptr, width, height int32, id uintptr) {
-		if current == nil {
+		w := signalWindow(area)
+		if w == nil {
 			return
 		}
-		f := current.fieldByID(id)
+		f := w.fieldByID(id)
 		if f == nil || !f.secure.visible() {
 			return
 		}
@@ -110,7 +111,7 @@ func (w *window) buildSecureField(f *fieldWidget) {
 	f.secure = newSecureFieldState(f.spec)
 	f.control = gtkPasswordEntryNew()
 	f.secureEditor = gtkEditableGetDelegate(f.control)
-	connect(f.secureEditor, "preedit-changed", onPreeditChanged, 0)
+	w.connect(f.secureEditor, "preedit-changed", onPreeditChanged, 0)
 	gtkWidgetSetHexpand(f.control, true)
 	gtkTextSetInputHints(f.secureEditor, inputHintPrivate|inputHintNoSpellcheck|inputHintNoEmoji)
 	gtkTextSetActivatesDefault(f.secureEditor, f.pane.index == paneSheet)
@@ -121,10 +122,10 @@ func (w *window) buildSecureField(f *fieldWidget) {
 	if f.spec.ReadOnly {
 		gtkEditableSetEditable(f.control, false)
 	}
-	connect(f.secureEditor, "insert-text", onSecureInsert, f.id)
-	connect(f.secureEditor, "delete-text", onSecureDelete, f.id)
-	connect(f.secureEditor, "notify::has-focus", onFieldNotify, f.id<<fieldEventBits|fieldFocus)
-	connect(f.control, "changed", onField, f.id<<fieldEventBits|fieldChanged)
+	w.connect(f.secureEditor, "insert-text", onSecureInsert, f.id)
+	w.connect(f.secureEditor, "delete-text", onSecureDelete, f.id)
+	w.connect(f.secureEditor, "notify::has-focus", onFieldNotify, f.id<<fieldEventBits|fieldFocus)
+	w.connect(f.control, "changed", onField, f.id<<fieldEventBits|fieldChanged)
 
 	entry := gtkOverlayNew()
 	gtkOverlaySetChild(entry, f.control)
@@ -132,6 +133,7 @@ func (w *window) buildSecureField(f *fieldWidget) {
 	gtkWidgetSetCanTarget(f.securePreview, false)
 	gtkWidgetSetMarginStart(f.securePreview, 9)
 	gtkWidgetSetMarginEnd(f.securePreview, 9)
+	gObjectSetData(f.securePreview, windowKey, w.id)
 	gtkDrawingAreaSetDrawFunc(f.securePreview, onSecureDraw, f.id, 0)
 	gtkOverlayAddOverlay(entry, f.securePreview)
 	gtkWidgetSetHexpand(entry, true)
@@ -140,7 +142,7 @@ func (w *window) buildSecureField(f *fieldWidget) {
 	gtkWidgetSetValign(f.reveal, alignCenter)
 	gtkWidgetSetSensitive(f.reveal, f.secure.canToggle())
 	w.applySecureVisibility(f)
-	connect(f.reveal, "toggled", onField, f.id<<fieldEventBits|fieldReveal)
+	w.connect(f.reveal, "toggled", onField, f.id<<fieldEventBits|fieldReveal)
 	f.outer = gtkBoxNew(orientationHorizontal, 6)
 	gtkBoxAppend(f.outer, entry)
 	gtkBoxAppend(f.outer, f.reveal)

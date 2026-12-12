@@ -193,6 +193,12 @@ func (m *serviceManager) desktopServices() nativeframe.DesktopServices {
 	return services
 }
 
+func (m *serviceManager) hasPending() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.pending) != 0
+}
+
 func (m *serviceManager) isClosed() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

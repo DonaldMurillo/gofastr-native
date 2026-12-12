@@ -98,11 +98,11 @@ func TestGTKSecureField(t *testing.T) {
 
 	p := &pane{form: &formWidgets{}}
 	w := &window{main: p, controller: &nativeframe.Controller{}, win: newWindow()}
-	current = w
+	w.register(t)
 	defer func() {
 		w.clearSecureFields(p)
 		gtkWindowDestroy(w.win)
-		current = nil
+		delete(windows, w.id)
 	}()
 	const fieldName = "Secure field fixture"
 	f := w.newField(p, field{Key: "secret", Kind: nativeui.FieldSecureText, Label: fieldName, Full: true})

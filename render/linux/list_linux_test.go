@@ -47,10 +47,10 @@ func TestGTKList(t *testing.T) {
 
 	build := func(t *testing.T, c content) *window {
 		w := &window{win: gtkWindowNew(), main: &pane{box: gtkBoxNew(orientationVertical, 0), shown: c}}
-		current = w
+		w.register(t)
 		t.Cleanup(func() {
 			gtkWindowDestroy(w.win)
-			current = nil
+			delete(windows, w.id)
 		})
 		gtkWindowSetChild(w.win, w.main.box)
 		w.buildList(w.main, c)

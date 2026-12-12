@@ -32,6 +32,7 @@ func (p *gtkFileDialogPending) Cancel() {
 
 // gtkNativeDialogPending tracks one in-flight GtkFileChooserNative fallback.
 type gtkNativeDialogPending struct {
+	owner     *window
 	id        uintptr
 	native    uintptr
 	handlerID uint64
@@ -45,7 +46,7 @@ func (p *gtkNativeDialogPending) Cancel() {
 		return
 	}
 	p.cancelled = true
-	if w := current; w != nil {
+	if w := p.owner; w != nil {
 		delete(w.nativeDialogs, p.id)
 	}
 	if p.native != 0 {
@@ -62,6 +63,7 @@ func (p *gtkNativeDialogPending) Cancel() {
 
 // gtkFileProgress is the modal progress window shown during a streamed copy.
 type gtkFileProgress struct {
+	owner                            *window
 	win, label, cancelButton, parent uintptr
 	onCancel                         func()
 	closed                           bool
@@ -84,14 +86,14 @@ func (p *gtkFileProgress) Close() {
 		return
 	}
 	p.closed = true
-	if w := current; w != nil && w.fileProgress == p {
+	if w := p.owner; w != nil && w.fileProgress == p {
 		w.fileProgress = nil
 	}
 	if p.win != 0 {
 		gtkWindowDestroy(p.win)
 		p.win = 0
 	}
-	if w := current; w != nil && !w.closing && p.parent != 0 && w.top() == p.parent {
+	if w := p.owner; w != nil && !w.closing && p.parent != 0 && w.top() == p.parent {
 		gtkWindowPresent(p.parent)
 	}
 }
@@ -224,7 +226,7 @@ func finishGTKFileDialog(dialog, result, id uintptr, finish func(dialog, result,
 		}
 		gErrorFree(failure)
 	}
-	w := current
+	w := findWindow(func(w *window) bool { return w.fileDialogs[id] != nil })
 	if w == nil {
 		return
 	}
@@ -269,13 +271,14 @@ func (w *window) openGTKFileChooserNative(parent uintptr, spec fileDialogSpec, d
 
 	id := nextFileDialog.Add(1)
 	pending := &gtkNativeDialogPending{
+		owner:  w,
 		id:     id,
 		native: native,
 		parent: parent,
 		done:   done,
 	}
 	w.nativeDialogs[id] = pending
-	pending.handlerID = gSignalConnectData(native, "response", onFileResponse, id, 0, 0)
+	pending.handlerID = w.connect(native, "response", onFileResponse, id)
 	gtkNativeDialogShow(native)
 	return pending
 }
@@ -356,7 +359,7 @@ func (w *window) showFileProgress(owner fileOwner, title string, onCancel func()
 	header := gtkHeaderBarNew()
 	gtkHeaderBarSetShowTitleButtons(header, true)
 	gtkWindowSetTitlebar(win, header)
-	connect(win, "close-request", onDialogClose, closeFileProgress)
+	w.connect(win, "close-request", onDialogClose, closeFileProgress)
 	escape := gtkShortcutControllerNew()
 	addShortcut(escape, "Escape", shortcutFileCancel)
 	gtkWidgetAddController(win, escape)
@@ -371,11 +374,12 @@ func (w *window) showFileProgress(owner fileOwner, title string, onCancel func()
 	gtkWidgetSetHexpand(text, true)
 	gtkBoxAppend(row, text)
 	cancelButton := gtkButtonNewWithLabel("Cancel")
-	connect(cancelButton, "clicked", onClicked, clickFileCancel)
+	w.connect(cancelButton, "clicked", onClicked, clickFileCancel)
 	gtkBoxAppend(row, cancelButton)
 	gtkWindowSetChild(win, row)
 
 	progress := &gtkFileProgress{
+		owner:        w,
 		win:          win,
 		label:        text,
 		cancelButton: cancelButton,

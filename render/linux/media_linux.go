@@ -22,7 +22,7 @@ type mediaPicture struct {
 // The controller reuses immutable media snapshots across edits and busy
 // frames. Replace just the panel on a new snapshot, even if the item IDs
 // match, since their destinations or bytes may have changed.
-func (p *pane) updateMedia(previous content) {
+func (w *window) updateMedia(p *pane, previous content) {
 	groups := p.shown.Media
 	if len(groups) == 0 {
 		p.removeMedia()
@@ -55,7 +55,7 @@ func (p *pane) updateMedia(previous content) {
 			gtkAccessibleUpdateProperty(button, accessibleLabel, name, -1)
 			gtkWidgetSetSensitive(button, !p.shown.Busy)
 			m.buttons[button] = key
-			id := connectID(button, "clicked", onCollection, collectionData(p, collectionMediaOpen))
+			id := w.connect(button, "clicked", onCollection, collectionData(p, collectionMediaOpen))
 			m.signals = append(m.signals, signalBinding{button, id})
 			child = button
 		}
@@ -113,7 +113,7 @@ func (p *pane) updateMedia(previous content) {
 		}
 	}
 	if len(m.pending) != 0 {
-		m.idle = gIdleAdd(onMediaImage, uintptr(p.index))
+		m.idle = gIdleAdd(onMediaImage, w.id<<1|uintptr(p.index))
 	}
 }
 
@@ -126,11 +126,11 @@ func mediaLabel(text string) uintptr {
 // Decode one bounded JPEG between GTK events. GBytes copies the pixels
 // before the call returns. The picture owns the texture after assignment.
 func loadMediaImage(index uintptr) uintptr {
-	w := current
+	w := windows[index>>1]
 	if w == nil {
 		return sourceRemove
 	}
-	p := w.pane(index)
+	p := w.pane(index & 1)
 	if p == nil || p.media == nil || len(p.media.pending) == 0 {
 		return sourceRemove
 	}

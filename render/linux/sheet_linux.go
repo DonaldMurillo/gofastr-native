@@ -92,10 +92,10 @@ func (w *window) openSheet() bool {
 	gtkWindowSetDestroyWithParent(win, true)
 	gtkAccessibleUpdateFlag(win, accessibleModal, 1, -1)
 	gtkWindowSetDefaultSize(win, 560, 560)
-	connect(win, "close-request", onDialogClose, closeSheet)
-	connect(win, "hide", onWindowHide, 0)
-	connect(win, "notify::is-active", onWindowActive, 0)
-	connect(win, "destroy", onDestroy, destroySheet)
+	w.connect(win, "close-request", onDialogClose, closeSheet)
+	w.connect(win, "hide", onWindowHide, 0)
+	w.connect(win, "notify::is-active", onWindowActive, 0)
+	w.connect(win, "destroy", onDestroy, destroySheet)
 
 	w.nextSheetID++
 	ws := &sheetWindow{id: w.nextSheetID, win: win}
@@ -107,7 +107,7 @@ func (w *window) openSheet() bool {
 	gtkActionableSetActionName(ws.back, "win.back")
 	gtkHeaderBarPackStart(header, ws.back)
 	ws.dismiss = gtkButtonNewWithLabel("Close")
-	connect(ws.dismiss, "clicked", onClicked, clickDismiss)
+	w.connect(ws.dismiss, "clicked", onClicked, clickDismiss)
 	gtkHeaderBarPackStart(header, ws.dismiss)
 	ws.actions = gtkBoxNew(orientationHorizontal, 6)
 	gtkHeaderBarPackEnd(header, ws.actions)
@@ -117,17 +117,17 @@ func (w *window) openSheet() bool {
 	// window's, from an action group of the sheet's own.
 	group := gSimpleActionGroupNew()
 	ws.backAction = gSimpleActionNew("back", 0)
-	connect(ws.backAction, "activate", onAction, actionSheetBack)
+	w.connect(ws.backAction, "activate", onAction, actionSheetBack)
 	gActionMapAddAction(group, ws.backAction)
 	gObjectUnref(ws.backAction)
 	stringType := gVariantTypeNew("s")
 	run := gSimpleActionNew("run", stringType)
 	rowAction := gSimpleActionNew("row-action", stringType)
 	gVariantTypeFree(stringType)
-	connect(run, "activate", onAction, actionSheetRun)
+	w.connect(run, "activate", onAction, actionSheetRun)
 	gActionMapAddAction(group, run)
 	gObjectUnref(run)
-	connect(rowAction, "activate", onAction, actionSheetRowAction)
+	w.connect(rowAction, "activate", onAction, actionSheetRowAction)
 	gActionMapAddAction(group, rowAction)
 	gObjectUnref(rowAction)
 	gtkWidgetInsertActionGroup(win, "win", group)
@@ -146,7 +146,7 @@ func (w *window) openSheet() bool {
 
 	keys := gtkEventControllerKeyNew()
 	gtkEventControllerSetPropagationPhase(keys, phaseBubble)
-	connect(keys, "key-pressed", onKeyPressed, paneSheet)
+	w.connect(keys, "key-pressed", onKeyPressed, paneSheet)
 	gtkWidgetAddController(win, keys)
 
 	outer := gtkBoxNew(orientationVertical, 0)
