@@ -190,7 +190,7 @@ func TestNotesLivePagingWebView(t *testing.T) {
 				chromedp.Evaluate[chromedp.Void](`window.__deviceOriginalPort = window.__simPort.onmessage;
 					window.__simPort.onmessage = event => {
 						const request = JSON.parse(event.data);
-						if (request.method === 'POST' && new URL(request.url).pathname === '/_mobile/actions' && JSON.parse(atob(request.body || '')).kind === 'open') {
+						if (request.method === 'POST' && new URL(request.url).pathname === '/_mobile/actions' && JSON.parse(atob(request.body || '')).kind === 'open-collection') {
 							window.__simPort.postMessage(JSON.stringify({ id: request.id, error: 'Read outage fixture' }));
 						} else window.__deviceOriginalPort(event);
 					}`),

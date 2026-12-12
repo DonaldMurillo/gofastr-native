@@ -208,10 +208,25 @@ Native Notes adds **Save note** to its editor's notification-area menu.
 Every screen opens through the `Command` protocol. `hello` names the
 renderer `win32`, which `nativeui.Negotiate` accepts, and offers
 navigation, editor, drafts, announcements and `files/v1` for small
-documents, single-file streams and multi-file import. The active window or
-sheet owns the Windows Open or Save As dialog and the stream's cancellable
-copy dialog. The Windows GPU renderer also offers multi-file import; see
+documents, single-file streams, multi-file import, and bounded folder
+imports (`folder-import`). The active window or sheet owns the Windows Open,
+Save As, or folder chooser dialog and the stream's cancellable copy dialog.
+The Windows GPU renderer also offers multi-file import and bounded folder
+import (`folder-import`) via `IFileOpenDialog` (`FOS_PICKFOLDERS`) when COM
+file dialogs are available, copying bounded snapshots off the UI thread and
+preserving unsaved form drafts; see
 [import multiple files on Windows](../files-services.md#import-multiple-files-on-windows).
+When a Windows OCR recognizer is installed for a profile language, `win32`
+also advertises `ocr/v1` with `recognize`, runs recognition off the UI
+thread with a cancellable status-bar control, and preserves drafts,
+selection and focus; see
+[local text recognition](../files-services.md#local-text-recognition-on-windows).
+
+When Windows SAPI5 has an installed voice, both `win32` and Windows `gpu`
+advertise `text-to-speech/v1` with `speak` and run synthesis off the UI
+thread using `SPF_IS_NOT_XML` and `SPF_ASYNC`, purging playback on cancel,
+navigation, modal sheets, window close, or shutdown; `speech-recognition/v1`
+is not advertised. See [foreground speech](../speech.md#windows-win32-and-gpu).
 Both Win32 and Windows GPU also advertise `network/v1` with the one-shot
 `status` operation backed by the Windows Network List Manager and default
 route table (see [network status](../network-status.md)); macOS and Linux
@@ -318,6 +333,35 @@ if contract, ok := nativeui.RendererContract(ctx); ok &&
 Keep Grid unset when the renderer contract is absent, including legacy
 render calls. A screen that always declares a grid is refused when the
 capability is absent or marked as fallback.
+
+### Keep-awake and device-info snapshots on Windows
+
+Win32 and Windows GPU advertise `keep-awake/v1` (`set`) and `deviceinfo/v1`
+(`info`, `battery`, `locale`). Both require explicit Go-admitted service
+actions and need no permissions or build flags.
+
+Keep-awake calls `SetThreadExecutionState` on the window's owning UI thread
+with `ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED` when enabled
+and `ES_CONTINUOUS` when released. Ownership belongs to the foreground screen
+that requested it: in-place screen refreshes keep the request, and deactivating
+the window without minimizing or hiding it also keeps the request while the
+window remains visible. Explicit release (`Enabled: false`), closing or
+navigating away from the owning screen, opening a modal sheet over it,
+narrowing a split view so it leaves the view, minimizing or hiding the window,
+closing the window, or shutting down the app releases it. Restoring a
+minimized or hidden window does not re-acquire keep-awake until a fresh action
+requests it. On Win32, the primary and secondary windows share one thread
+execution state and release it only when no window holds keep-awake. Stale
+requests from inactive screens or a hidden window settle as `cancelled`.
+
+Device-info snapshots are one-shot reads using `RtlGetVersion`, optional
+non-placeholder SMBIOS manufacturer/product values, `GetSystemPowerStatus`
+(reporting `levelKnown=false`, `level=0`, `state="unknown"` on desktops without
+a system battery), `GetUserDefaultLocaleName`, and
+`GetDynamicTimeZoneInformation` mapped through Windows' `icu.dll` with a
+`GMT±HH:MM` fallback. Windows does not advertise `observe-battery`,
+`observe-locale`, `thermal`, or `observe-thermal`. See
+[device information](../deviceinfo.md).
 
 ## Linux: GTK 4
 

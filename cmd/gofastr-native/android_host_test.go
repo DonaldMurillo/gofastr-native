@@ -495,5 +495,8 @@ func TestWebViewShellRoutesReminderLifecycle(t *testing.T) {
 		if stop := method("protected void onStop()"); !strings.Contains(stop, "if (services != null) services.stop();") {
 			t.Errorf("%s: onStop does not stop WebViewServices:\n%s", name, stop)
 		}
+		if focus := method("public void onWindowFocusChanged(boolean hasFocus)"); !strings.Contains(focus, "if (services != null) services.windowFocusChanged(hasFocus);") {
+			t.Errorf("%s: onWindowFocusChanged does not notify WebViewServices:\n%s", name, focus)
+		}
 	}
 }
