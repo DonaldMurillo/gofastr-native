@@ -76,7 +76,7 @@ func checkShareWiring(in dir: URL) throws {
         presentations.append((picker, items, anchor.window!))
     }
     let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), share: macShare,
-                                      isForeground: { _ in foreground })
+                                      statusBarHost: FakeStatusBarHost(), isForeground: { _ in foreground })
     renderer.start(directory: dir.path, title: "Sharing Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer { host.orderOut(nil); renderer.stop() }
@@ -233,7 +233,7 @@ func checkFileShareWiring(in dir: URL) throws {
         presentations.append((picker, items, anchor.window!))
     }
     let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), share: macShare,
-                                      isForeground: { _ in foreground })
+                                      statusBarHost: FakeStatusBarHost(), isForeground: { _ in foreground })
     renderer.start(directory: dir.path, title: "File Sharing Fixture")
     let host = NSApp.windows.first { $0.delegate === renderer }!
     defer { host.orderOut(nil); renderer.stop() }

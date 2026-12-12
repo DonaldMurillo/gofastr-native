@@ -35,6 +35,7 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     var onChange: ((String, String) -> Void)?
     private let spec: MacForm
     private var controls: [String: NSView] = [:]
+    private var lastTextValues: [String: String] = [:]
     private var errorLabels: [String: NSTextField] = [:]
     private let status = NSTextField(wrappingLabelWithString: "")
     private let note = NSTextField(wrappingLabelWithString: "")
@@ -193,6 +194,7 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         control.identifier = NSUserInterfaceItemIdentifier(field.key)
         control.setAccessibilityLabel(field.label)
         controls[field.key] = control
+        if !field.isSecureText { lastTextValues[field.key] = liveTextValue(control) }
         if firstField == nil, field.disabled != true { firstField = control }
     }
 
@@ -314,13 +316,19 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     // MARK: Changes
 
     func controlTextDidChange(_ notification: Notification) {
-        guard let field = notification.object as? NSTextField, let key = field.identifier?.rawValue else { return }
-        onChange?(key, field.stringValue)
+        guard let field = notification.object as? NSTextField, field.isEnabled else { return }
+        reportTextChange(field)
     }
 
     func textDidChange(_ notification: Notification) {
-        guard let view = notification.object as? NSTextView, let key = view.identifier?.rawValue else { return }
-        onChange?(key, view.string)
+        guard let view = notification.object as? NSTextView, view.isEditable else { return }
+        reportTextChange(view)
+    }
+
+    private func reportTextChange(_ control: NSView) {
+        guard let key = control.identifier?.rawValue, let value = liveTextValue(control) else { return }
+        if !(control is MacSecureTextField) { lastTextValues[key] = value }
+        onChange?(key, value)
     }
 
     @objc private func switched(_ sender: NSSwitch) {
@@ -354,6 +362,28 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         DispatchQueue.main.async { target.window?.makeFirstResponder(target) }
     }
 
+    private func liveTextValue(_ control: NSView?) -> String? {
+        switch control {
+        case let field as NSTextField: return field.currentEditor()?.string ?? field.stringValue
+        case let view as NSTextView: return view.string
+        default: return nil
+        }
+    }
+
+    /// Collects edits still in editable text controls, including AppKit's
+    /// active field editor. Switches, menus and pickers report via their
+    /// actions because their displayed defaults can differ from wire values.
+    func takeLiveTextEdits() -> [String: String] {
+        var edits: [String: String] = [:]
+        for field in spec.fields where field.disabled != true && field.readOnly != true {
+            let key = field.key
+            guard let value = liveTextValue(controls[key]), value != lastTextValues[key] else { continue }
+            if !field.isSecureText { lastTextValues[key] = value }
+            edits[key] = value
+        }
+        return edits
+    }
+
     /// Shows values Go settled on. A control being typed in keeps its text.
     func setValues(_ values: [String: String]) {
         let editing = window?.firstResponder
@@ -364,12 +394,16 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             case let slider as MacSliderField:
                 slider.setValue(value)
             case let field as NSTextField:
-                if field.currentEditor() == nil || editing !== field.currentEditor(), field.stringValue != value { field.stringValue = value }
+                if let editor = field.currentEditor(), editing === editor { continue }
+                if field.stringValue != value { field.stringValue = value }
+                lastTextValues[key] = field.stringValue
             case let view as NSTextView:
-                if editing !== view, view.string != value {
+                guard editing !== view else { continue }
+                if view.string != value {
                     view.string = value
                     view.needsDisplay = true
                 }
+                lastTextValues[key] = view.string
             case let control as NSSwitch:
                 control.state = value == "true" ? .on : .off
             case let popup as NSPopUpButton:

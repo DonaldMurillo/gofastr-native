@@ -135,7 +135,7 @@ func macResponder(_ responder: NSResponder?, isInside container: NSView) -> Bool
 func macScreenShortcutActions(_ actions: [MacAction]?, blocked: Set<MacShortcut> = []) -> [MacShortcut: String] {
     var result: [MacShortcut: String] = [:]
     var duplicates: Set<MacShortcut> = []
-    for action in actions ?? [] {
+    for action in actions ?? [] where action.disabled != true {
         guard let shortcut = MacShortcut.parse(action.shortcut), !blocked.contains(shortcut) else { continue }
         if result[shortcut] != nil || duplicates.contains(shortcut) {
             result.removeValue(forKey: shortcut)
@@ -176,7 +176,7 @@ private func macValidMenuLabel(_ label: String) -> Bool {
 /// actions, matching nativeui's label, uniqueness, and size rules.
 func macValidatedAppMenu(_ groups: [MacMenuGroup]?, actions: [MacAction]?) -> [MacMenuGroup] {
     guard let groups, !groups.isEmpty else { return [] }
-    let declared = Set((actions ?? []).map(\.id))
+    let declared = Set((actions ?? []).filter { $0.disabled != true }.map(\.id))
     var seenGroups: Set<String> = []
     var seenActions: Set<String> = []
     var validated: [MacMenuGroup] = []

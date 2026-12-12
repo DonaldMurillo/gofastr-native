@@ -52,6 +52,19 @@ This repository holds two Go modules, tagged separately:
   with `moveBefore` or `moveAfter` and return focus to the moved row.
   A context-menu move expires if the list instance or the
   displayed move changes. See [desktop renderers](docs/design/desktop-renderers.md#macos-appkit).
+- The macOS AppKit renderer (`render/macos`) now installs a native menu-bar
+  item (`NSStatusItem`) named for the app, offering **Show**, the active front
+  pane's eligible Go screen actions (honoring `Screen.NotificationAreaMenu` when
+  declared or projecting `Screen.Actions` with primary actions first, respecting
+  `disabled` and capped at 32 entries), and **Close**. Screen actions are
+  disabled and refused while busy or while a sheet or modal alert owns the
+  window, re-validate route, pane identity and eligibility before dispatch, and
+  reconcile live text edits while preserving untouched and disabled field
+  values. **Close** uses the same reconciliation and follows the normal
+  unsaved-draft prompts. Stop disables menu dispatch immediately and removes
+  the status item on the main thread, including when called from a worker.
+  Window close and teardown also remove the item.
+  See [macOS AppKit](docs/design/desktop-renderers.md#macos-appkit).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

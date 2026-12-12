@@ -393,8 +393,8 @@ func checkTableViewBehavior(in dir: URL) throws {
             rows: rows,
             selection: MacListSelection(key: "picked", selected: ["r5"], maximum: 1)
         )
-        return MacScreen(route: route, title: "Tall", prompt: nil, text: nil, actions: nil, list: nil, table: table,
-                         form: nil, tabs: nil, activeTab: nil, values: nil, filePreview: nil, images: nil,
+        return MacScreen(route: route, title: "Tall", prompt: nil, text: nil, richText: nil, actions: nil, appMenu: nil, list: nil, table: table,
+                         form: nil, tabs: nil, activeTab: nil, values: nil, notificationAreaMenu: nil, filePreview: nil, images: nil,
                          attachments: nil, components: nil)
     }
 
@@ -461,9 +461,9 @@ func checkTableViewBehavior(in dir: URL) throws {
     // Wide 8-column table exceeds viewport width for horizontal scrolling.
     let wideCols = (1...8).map { MacTableColumn(id: "c\($0)", label: "Column Header \($0)", sort: "text") }
     let wideRow = MacTableRow(id: "w1", cells: (1...8).map { "Wide cell value number \($0)" })
-    let wideScreen = MacScreen(route: "/wide", title: "Wide", prompt: nil, text: nil, actions: nil, list: nil,
+    let wideScreen = MacScreen(route: "/wide", title: "Wide", prompt: nil, text: nil, richText: nil, actions: nil, appMenu: nil, list: nil,
                                table: MacTable(columns: wideCols, rows: [wideRow]), form: nil, tabs: nil,
-                               activeTab: nil, values: nil, filePreview: nil, images: nil, attachments: nil, components: nil)
+                               activeTab: nil, values: nil, notificationAreaMenu: nil, filePreview: nil, images: nil, attachments: nil, components: nil)
     pane.show(MacSession(instance: "w1", screen: wideScreen, editor: nil))
     pane.view.layoutSubtreeIfNeeded()
     expect(tv.frame.width > ctrl.scrollView.contentView.bounds.width,
