@@ -117,6 +117,10 @@ struct MobileFailure: Decodable, LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct MobileRendererContract: Decodable {
+    let capabilities: [String: String]
+}
+
 struct MobileReply: Decodable {
     let version: Int
     let connection: String?
@@ -133,6 +137,7 @@ struct MobileReply: Decodable {
     let dataVersion: String?
     let changed: Bool?
     let appEvents: Bool?
+    let contract: MobileRendererContract?
 }
 extension MobileResponse {
     static func routeScreen(from encoded: String, available: Set<String>) -> MobileScreen? {
@@ -303,7 +308,9 @@ final class MobileHost {
             if case .success(let reply) = result, reply.error == nil {
                 self.connection = reply.connection ?? ""
                 self.appEvents = reply.appEvents == true
-                self.negotiatedCapabilities = negotiation.availableCapabilities
+                self.negotiatedCapabilities = reply.contract.map { contract in
+                    Set(contract.capabilities.filter { $0.value == "available" }.keys)
+                } ?? negotiation.availableCapabilities
             }
             completion(result)
         }
@@ -344,7 +351,7 @@ public final class GofastrNativeRenderer {
     private let startOutcome = StartOutcome()
     private var starting = true
     private var stopped = false
-    private var queuedRoutes: [(route: String, draftKey: String?)] = []
+    private var queuedRoutes: [String] = []
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var checkpointBatches: [UUID: MobileCheckpointBatch] = [:]
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -482,7 +489,7 @@ public final class GofastrNativeRenderer {
             return MobileResponse.routeScreen(from: encoded, available: available)
         }
         guard let target else { return false }
-        if starting { queuedRoutes.append((route, target.form?.draft?.key)) }
+        if starting { queuedRoutes.append(route) }
         else { openRoute(route, draftKey: target.form?.draft?.key) }
         return true
     }
@@ -600,7 +607,7 @@ public final class GofastrNativeRenderer {
         starting = false
         let route = queuedRoutes.last
         queuedRoutes.removeAll()
-        if let target = route { openRoute(target.route, draftKey: target.draftKey) }
+        if let target = route { _ = openLocalRoute(target) }
     }
 
     private func openRoute(_ route: String, draftKey: String?) {
