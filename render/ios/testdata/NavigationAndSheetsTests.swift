@@ -218,10 +218,10 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertTrue(button.window === window)
     }
 
-    private func mountTitleOnlyRefresh(_ content: String, holdSave: DispatchSemaphore? = nil,
-                                       holdRead: DispatchSemaphore? = nil) async throws -> (UIWindow, NativeScreenController, UITableView) {
+    private func mountListRefresh(_ content: String, refreshedContent: String? = nil, holdSave: DispatchSemaphore? = nil,
+                                  holdRead: DispatchSemaphore? = nil) async throws -> (UIWindow, NativeScreenController, UITableView) {
         let initial = #"{"route":"/fruit","title":"Fruit",\#(content)}"#
-        let refreshed = #"{"route":"/fruit","title":"Fresh fruit",\#(content)}"#
+        let refreshed = #"{"route":"/fruit","title":"Fresh fruit",\#(refreshedContent ?? content)}"#
         let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(initial.utf8))
         let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/fruit" }, render: { _, _ in
             if let holdRead { XCTAssertEqual(holdRead.wait(timeout: .now() + 5), .success) }
@@ -242,7 +242,7 @@ final class NavigationAndSheetsTests: XCTestCase {
     func testTableSelectionAfterDynamicTypeChangeDuringSave() async throws {
         for disabled in [false, true] {
             let release = DispatchSemaphore(value: 0)
-            let (window, controller, table) = try await mountTitleOnlyRefresh(#"""
+            let (window, controller, table) = try await mountListRefresh(#"""
                 "actions":[{"id":"save","label":"Save"}],"table":{"selection":{"key":"selected","maximum":1},
                 "columns":[{"id":"name","label":"Name","sort":"text"}],
                 "rows":[{"id":"a","cells":["Apple"],"disabled":\#(disabled)}]}
@@ -272,10 +272,22 @@ final class NavigationAndSheetsTests: XCTestCase {
         }
     }
 
-    func testReusedRowKeepsReorderActionsAcrossFastRefresh() async throws {
+    private var reorderList: String {
         let rows = (0..<90).map { #"{"id":"\#($0)","title":"Fruit \#($0)","destination":""}"# }.joined(separator: ",")
-        let (window, controller, table) = try await mountTitleOnlyRefresh(
-            #""list":{"refreshable":true,"reorderAction":"move","rows":[\#(rows)]}"#)
+        return #""list":{"refreshable":true,"reorderAction":"move","rows":[\#(rows)]}"#
+    }
+
+    private func scrollAwayAndBack(_ table: UITableView) {
+        for row in [70, 0] {
+            let index = IndexPath(row: row, section: 0)
+            table.scrollToRow(at: index, at: .top, animated: false)
+            table.layoutIfNeeded()
+            XCTAssertNotNil(table.cellForRow(at: index))
+        }
+    }
+
+    func testReusedRowKeepsReorderActionsAcrossFastRefresh() async throws {
+        let (window, controller, table) = try await mountListRefresh(reorderList)
         defer { window.isHidden = true }
         let first = IndexPath(row: 0, section: 0)
         func moveDown() throws -> UIAccessibilityCustomAction {
@@ -285,12 +297,7 @@ final class NavigationAndSheetsTests: XCTestCase {
         }
         _ = try moveDown()
         try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
-        for row in [70, 0] {
-            let index = IndexPath(row: row, section: 0)
-            table.scrollToRow(at: index, at: .top, animated: false)
-            table.layoutIfNeeded()
-            XCTAssertNotNil(table.cellForRow(at: index))
-        }
+        scrollAwayAndBack(table)
         let accessory = try XCTUnwrap(table.cellForRow(at: first)?.accessoryView)
         let move = try moveDown()
         let invoke = try XCTUnwrap(move.actionHandler)
@@ -304,41 +311,80 @@ final class NavigationAndSheetsTests: XCTestCase {
         controller.setNavigationInFlight(false)
     }
 
-    func testReusedRowRestoresDragHandleAfterRefreshInReorderMode() async throws {
-        let release = DispatchSemaphore(value: 0)
-        let rows = (0..<90).map { #"{"id":"\#($0)","title":"Fruit \#($0)","destination":""}"# }.joined(separator: ",")
-        let (window, controller, table) = try await mountTitleOnlyRefresh(
-            #""list":{"refreshable":true,"reorderAction":"move","rows":[\#(rows)]}"#, holdRead: release)
-        defer { release.signal(); window.isHidden = true }
-        let first = IndexPath(row: 0, section: 0)
-        func dragHandleCount() throws -> Int {
-            let cell = try XCTUnwrap(table.cellForRow(at: first))
-            return descendants(cell).filter { String(describing: type(of: $0)).contains("ReorderControl") }.count
-        }
-
-        controller.setReorderMode(true, animated: false)
+    private func dragHandle(_ table: UITableView) throws -> UIView {
         table.layoutIfNeeded()
         XCTAssertTrue(table.isEditing)
-        XCTAssertEqual(try dragHandleCount(), 1)
-        try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
-        for row in [70, 0] {
-            let index = IndexPath(row: row, section: 0)
-            table.scrollToRow(at: index, at: .top, animated: false)
-            table.layoutIfNeeded()
-            XCTAssertNotNil(table.cellForRow(at: index))
+        let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let handles = descendants(cell).filter { String(describing: type(of: $0)).contains("ReorderControl") }
+        XCTAssertEqual(handles.count, 1)
+        return try XCTUnwrap(handles.first)
+    }
+
+    func testReusedRowRestoresDragHandleAfterRefreshInReorderMode() async throws {
+        for held in [false, true] {
+            for changed in [false, true] {
+                let release = held ? DispatchSemaphore(value: 0) : nil
+                let content = changed ? reorderList.replacingOccurrences(of: "Fruit 0", with: "Apple") : reorderList
+                let (window, controller, table) = try await mountListRefresh(reorderList, refreshedContent: content, holdRead: release)
+                defer { release?.signal(); window.isHidden = true }
+                let first = IndexPath(row: 0, section: 0)
+                controller.setReorderMode(true, animated: false)
+                _ = try dragHandle(table)
+                try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+                if held { try await waitUntil { table.tableFooterView != nil } }
+                scrollAwayAndBack(table)
+                XCTAssertFalse(controller.tableView(table, canEditRowAt: first))
+                XCTAssertFalse(controller.tableView(table, canMoveRowAt: first))
+                release?.signal()
+                try await waitUntil { controller.title == "Fresh fruit" }
+                XCTAssertTrue(controller.tableView(table, canMoveRowAt: first))
+                _ = try dragHandle(table)
+                XCTAssertEqual(table.cellForRow(at: first)?.contentView.accessibilityLabel, changed ? "Apple" : "Fruit 0")
+            }
         }
-        XCTAssertFalse(controller.tableView(table, canMoveRowAt: first))
-        release.signal()
+    }
+
+    func testStationaryReorderControlsStayMountedDuringRefresh() async throws {
+        let (window, controller, table) = try await mountListRefresh(reorderList)
+        defer { window.isHidden = true }
+        controller.setReorderMode(true, animated: false)
+        let handle = try dragHandle(table)
+        try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
         try await waitUntil { controller.title == "Fresh fruit" }
-        window.layoutIfNeeded()
-        XCTAssertTrue(table.isEditing)
-        XCTAssertTrue(controller.tableView(table, canMoveRowAt: first))
-        XCTAssertEqual(try dragHandleCount(), 1)
+        XCTAssertTrue(try dragHandle(table) === handle)
+    }
+
+    func testReorderRejectsDragDuringReadAndSave() async throws {
+        let content = #""actions":[{"id":"save","label":"Save","commit":true}],\#(reorderList)"#
+        for saving in [false, true] {
+            let release = DispatchSemaphore(value: 0)
+            let (window, controller, table) = try await mountListRefresh(
+                content, holdSave: saving ? release : nil, holdRead: saving ? nil : release)
+            defer { release.signal(); window.isHidden = true }
+            let first = IndexPath(row: 0, section: 0)
+            let second = IndexPath(row: 1, section: 0)
+            controller.setReorderMode(true, animated: false)
+            _ = try dragHandle(table)
+            if saving {
+                controller.perform("save")
+                XCTAssertTrue(controller.navigationBlocked)
+            } else {
+                try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+            }
+            XCTAssertFalse(controller.tableView(table, canMoveRowAt: first))
+            XCTAssertEqual(controller.tableView(table, targetIndexPathForMoveFromRowAt: first, toProposedIndexPath: second), first)
+            controller.tableView(table, moveRowAt: first, to: second)
+            table.layoutIfNeeded()
+            XCTAssertEqual(table.cellForRow(at: first)?.accessibilityIdentifier, "native.row.0")
+            release.signal()
+            try await waitUntil { controller.title == "Fresh fruit" }
+            _ = try dragHandle(table)
+        }
     }
 
     func testSelectDuringFastRefreshLeavesNoStaleCancel() async throws {
         let reads = DispatchSemaphore(value: 1)
-        let (window, controller, table) = try await mountTitleOnlyRefresh(#"""
+        let (window, controller, table) = try await mountListRefresh(#"""
             "list":{"refreshable":true,"selection":{"key":"selected"},"rows":[{"id":"a","title":"Apple","destination":""}]}
             """#, holdRead: reads)
         defer { reads.signal(); window.isHidden = true }

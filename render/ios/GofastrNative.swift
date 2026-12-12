@@ -797,6 +797,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var selection: MobileListSelectionState
     private var selectionMode = false
     private var reorderMode = false
+    private var needsReorderControlRefresh = false
     private var pendingFocusRowID: String?
     private var listHeaderLabel: UILabel?
     private var listLoading = false
@@ -1312,9 +1313,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             table?.setEditing(false, animated: false)
         }
         showListFooter(loadingRevision: listLoading && loadingFooterRevision == revision ? revision : nil)
+        needsReorderControlRefresh = false
         guard let table else { return }
         table.reloadData()
         sizeListHeader()
+    }
+
+    private func restoreReorderControlsIfNeeded() {
+        guard needsReorderControlRefresh, reorderMode, canReorderList else { return }
+        needsReorderControlRefresh = false
+        table?.reloadData()
     }
 
     private func showListFooter(loadingRevision: Int? = nil) {
@@ -1483,8 +1491,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.send("close") { _ in }
             self.instance = reply.instance
             self.liveVersion = reply.dataVersion ?? model.live?.version
-            self.applyRefreshedList(model, list: list, values: queryValues, message: model.live == nil ? nil : "Live updates",
-                                    restoreReorderControls: self.reorderMode)
+            self.applyRefreshedList(model, list: list, values: queryValues, message: model.live == nil ? nil : "Live updates")
             self.restoreListScroll(anchor)
             self.startWatch()
         }) { return }
@@ -1498,7 +1505,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let response):
                 guard let model = response.screen, let list = model.list else { self.listReadFailed("The list could not be loaded."); return }
                 self.liveVersion = model.live?.version
-                self.applyRefreshedList(model, list: list, values: queryValues, restoreReorderControls: self.reorderMode)
+                self.applyRefreshedList(model, list: list, values: queryValues)
                 self.restoreListScroll(anchor)
                 self.restorePendingFocusRow()
             case .failure(let error): self.listReadFailed(error.localizedDescription)
@@ -1506,8 +1513,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String], message: String? = nil,
-                            restoreReorderControls: Bool = false) {
+    func applyRefreshedList(_ model: MobileScreen, list: MobileList, values: [String: String], message: String? = nil) {
         let layoutChanged = (collectionGrid != nil) != (list.grid != nil)
         let selectionBindingChanged = screen.list?.selection?.key != list.selection?.key
         let filtersChanged = screen.list?.filters != list.filters
@@ -1548,8 +1554,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             showList()
         } else {
             if footerChanged { showListFooter() }
-            // UIKit can reuse cells while moves are blocked during a read.
-            if restoreReorderControls { table?.reloadData() }
+            restoreReorderControlsIfNeeded()
         }
         if layoutChanged || filtersChanged { configureInputs(modelChanged: true) }
     }
@@ -1720,6 +1725,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
         guard let row = listRow(at: indexPath) else { return cell }
+        if reorderMode && (listLoading || busy) { needsReorderControlRefresh = true }
         var content = cell.defaultContentConfiguration()
         content.text = row.title
         content.secondaryText = row.subtitle
@@ -2858,6 +2864,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         loadMore?.isUserInteractionEnabled = !value && !listLoading
         updateBack()
         if !value {
+            restoreReorderControlsIfNeeded()
             DispatchQueue.main.async { [weak self] in
                 self?.startWatch()
                 self?.startProgressWatch()
