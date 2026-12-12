@@ -480,6 +480,10 @@ public final class SnapshotChecks {
         repeating.put("repeat", "every-24-hours");
         require("failed".equals(Reminders.perform(context, repeating).optString("status")) &&
                 context.alarmManager.scheduled.isEmpty(), "the WebView adapter cannot schedule repeats");
+        JSONObject withBadge = schedule("with-badge", "2050-11-05");
+        withBadge.put("badgeCount", 0);
+        require("failed".equals(Reminders.perform(context, withBadge).optString("status")) &&
+                context.alarmManager.scheduled.isEmpty(), "the WebView adapter cannot schedule badge counts");
         JSONObject withActions = schedule("with-actions", "2050-11-05");
         JSONArray actions = new JSONArray();
         actions.put(JSON.object("id", "open", "label", "Open", "route", "/note?id=one"));
