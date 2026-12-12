@@ -21,8 +21,8 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   `Paging *Paging`. `Paging` has `Key`, `Next`, and `Label` strings.
 - `nativeui.Screen.Table` is a read-only collection with declared columns,
   stable row IDs and optional single-row selection binding. Go adds a strict
-  `table/v1` requirement. Win32 and Windows GPU advertise it independently of
-  form and navigation capabilities.
+  `table/v1` requirement. Win32, Windows GPU, and native Android advertise it
+  independently of form and navigation capabilities.
 - `nativeui.List.Sections []ListSection` groups rows in slice order. Each
   section has `ID`, `Header`, and `Rows`. See [sectioned lists](#sectioned-lists).
 - `nativeui.List.Grid *GridLayout` draws the rows as tiles with up to

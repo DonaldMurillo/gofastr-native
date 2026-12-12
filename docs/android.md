@@ -35,6 +35,10 @@ independent one-shot or periodic Go handlers. Declare their names with
   Horizontal drags reveal action rails and follow the pointer. Full swipe runs
   only a declared non-destructive action; destructive actions require a button.
   One row stays open at a time, with the action menu available as a fallback.
+- [Sortable tables](#sortable-tables) (`table/v1`) render `nativeui.Screen.Table`
+  with aligned columns inside a horizontal scroll container, sortable column
+  headers, local text and signed 64-bit integer sorting, single-row selection,
+  destination navigation, and empty states.
 - Native editors keep their controls while saves, presentations, and media
   updates complete. Text, IME, and focus stay local. Go owns validation, drafts,
   save outcomes, and departure policy. Background snapshots persist through Go.
@@ -169,6 +173,42 @@ capture, location and camera direction, with live WHIP streaming.
   see [push notifications](push.md) for licensing, flags and validation.
 - Local plane detection and anchor placement are opt-in via
   [Google ARCore](android-ar.md). Default APKs do not bundle the ARCore SDK.
+
+## Sortable tables
+
+Native Android advertises `nativeui.CapabilityTable` (`table/v1`) and renders
+`nativeui.Screen.Table` using standard Android views (`HorizontalScrollView`
+wrapping a `TableLayout`, compatible with API 24 and later without extra
+dependencies). Wide tables scroll horizontally while keeping column headers and
+row cells aligned across columns; the screen's `ScrollView` handles vertical
+scrolling.
+
+Sortable columns (`TableSortText` and `TableSortInteger`) render header buttons
+with `↑` and `↓` direction indicators and TalkBack content descriptions
+(`"Sort by <Column>"`, `"Sort by <Column>, ascending"`, and
+`"Sort by <Column>, descending"`). Sorting runs locally on the mounted table
+using case-sensitive UTF-8/code-point text order, signed 64-bit base-10 integer
+order, and stable source-order tie-breaking in both directions. Non-sortable
+columns render as plain headings.
+
+When `Table.Selection` is declared, each row includes a single-selection toggle
+bound to `Selection.Key` as a JSON array of zero or one stable row IDs for
+declared screen actions. Tapping an enabled row with a `Destination` selects
+that row and navigates to its route; tapping an enabled row without a
+destination toggles selection. Disabled rows remain visible, announce as
+unavailable, and cannot be selected or opened. Empty tables display the column
+headers with `Table.Empty` (or `"No rows."` when omitted). Same-route refreshes
+retain the active sort order while that column stays sortable, keep the
+selected row ID while that row remains enabled (pruning removed or disabled
+selections), and preserve horizontal scroll position. When the table owns
+keyboard focus, it uses the focused control's stable tag to restore focus after
+the refresh. A route change resets horizontal scroll and discards the previous
+focus target. The refresh sends the current screen values to Go with the table's
+selection key omitted. Table taps are ignored while commands, navigation, or
+modal presentations are active.
+
+In the Component Gallery, open **Controls → Sortable table** to sort **Item**
+or **Count**, select or open a stock row, and test **Refresh counts**.
 
 ## Document scanning
 
