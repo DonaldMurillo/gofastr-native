@@ -4,11 +4,9 @@
 adapter API 2) for bounded wallet payment flows. Apps explicitly register
 `wallet.Definition(cfg)` with `nativeui.NewWithExtensions`.
 
-**Platform scope:** The manifest declares an Android adapter only. There is
-**no iOS / Apple Pay adapter yet**; iOS and WebView hosts settle wallet
-requests as `unsupported`. On Android, `GofastrWallet.java` is a **provider
-seam** (`GofastrWallet.installProvider(config, provider)`) rather than a
-bundled Play Services client: the host application supplies the Google Play
+UIKit uses Apple Pay through PassKit. WebView hosts settle wallet requests
+as `unsupported`. On Android, the host application calls
+`GofastrWallet.installProvider(config, provider)` to supply the Google Play
 Services Wallet (`PaymentsClient`) integration (request building, launching
 the Google Pay sheet, and returning the resulting token).
 
@@ -51,7 +49,7 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
 
 | Operation | Purpose | Admission gate | Required request fields | Completed result |
 | --- | --- | --- | --- | --- |
-| `wallet.CanPay` (`can-pay`) | No-UI readiness check; never prompts or opens a sheet | Standard service admission | `Networks` (1–6 unique) | `Ready` (`bool`), `Provider` (`google-pay` or `none` on Android) |
+| `wallet.CanPay` (`can-pay`) | Readiness check without prompts or a sheet | Standard service admission | `Networks` (1–6 unique) | `Ready` (`bool`), `Provider` (`apple-pay` on iOS, `google-pay` or `none` on Android) |
 | `wallet.Pay` (`pay`) | Foreground payment sheet | Explicit foreground screen action only (refused from continuations, file-drop replies, deferred responses, and non-foreground contexts) | `Networks`, `CountryCode`, `CurrencyCode`, `AmountMinor` (+ optional `LineItems`, `TimeoutMillis`) | `Payment` (`Provider`, `TokenJSON`, `Network`, optional `Last4`) |
 
 ### Explicit foreground user-action gate
@@ -61,6 +59,8 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
   and refuses `pay` requests originating from service/file/presentation
   continuations (`record.resolves != ""`) or file-drop replies
   (`record.dropRevision != nil`) with `invalid_request`.
+- UIKit also requires an attached presenter in an active foreground scene
+  with no other presentation in progress. Otherwise `pay` returns `cancelled`.
 - **Android renderer**: `Services.run` passes `admittedAction && foreground`
   and the initiating screen `owner` to `Extensions.ServiceFactory.perform`.
   `GofastrWallet` settles `pay` as `cancelled` without invoking the provider
@@ -73,7 +73,7 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
 
 - **Integer minor units & ISO 4217 exponents**: `AmountMinor` is strictly
   `int64` in `1..999_999_999_99` (floating-point values are rejected).
-  `CurrencyCode` is validated in both Go and Java against an active circulating
+  Go, Java and Swift validate `CurrencyCode` against an active circulating
   ISO 4217 currency table with exact minor-unit exponents (`0` for `JPY`,
   `KRW`, `VND`, `CLP`, `ISK`, etc.; `2` for `USD`, `EUR`, `GBP`, `CAD`, `AUD`,
   `CHF`, etc.; `3` for `BHD`, `JOD`, `KWD`, `OMR`, `TND`, `IQD`, `LYD`).
@@ -84,19 +84,19 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
   Java format integer minor units into ASCII decimal price strings using pure
   integer math (`1299` `USD` → `"12.99"`, `500` `JPY` → `"500"`, `1500` `KWD` →
   `"1.500"`). Google Pay prices use whole numbers or exactly two fractional
-  digits. Go and Java reject totals and line items that would require rounding.
+  digits. All three implementations reject totals and items that would require rounding.
   Android passes the Google Pay total as `WalletPolicy.Request.decimalAmount`
   and the ISO exponent as `currencyExponent`. For example, 1510 KWD minor
   units produce `"1.51"` and exponent `3`. A total of 1501 is rejected.
   Providers can use `WalletPolicy.formatGooglePayPrice` to format display items.
   See the [Google Pay price format](https://developers.google.com/pay/api/android/reference/request-objects#TransactionInfo).
-- **ISO 3166-1 alpha-2 country codes**: `CountryCode` is validated in both Go
-  and Java against the 249 officially assigned ISO 3166-1 alpha-2 country
+- **ISO 3166-1 alpha-2 country codes**: Go, Java and Swift validate
+  `CountryCode` against the 249 officially assigned ISO 3166-1 alpha-2 country
   codes; unassigned codes such as `ZZ` and `XX` are rejected.
 - **Line-item sum semantics**: Optional `LineItems` (up to 16) accept non-zero
   `int64` minor units in `[-999_999_999_99, 999_999_999_99]` (negative values
   permit discounts) with plain UTF-8 labels of 1–96 bytes. When `LineItems` are
-  present, both Go and Java require their `AmountMinor` values to sum exactly
+  present, all three implementations require their `AmountMinor` values to sum exactly
   to `AmountMinor`.
 - **Bounded networks & timeouts**: `Networks` accepts 1–6 unique values from
   `visa`, `mastercard`, `amex`, `discover`, `jcb`, `interac`. `TimeoutMillis`
@@ -109,6 +109,46 @@ Issue operations using `wallet.Service(req)` and decode completed outcomes with
   `TokenJSON`, card digits, or gateway parameters. `Config.Redacted()`,
   `Result.Redacted()`, `PaymentResult.Redacted()`, and their `String()` /
   `GoString()` methods mask sensitive fields.
+
+## Apple Pay on iOS
+
+1. [Configure Apple Pay](https://developer.apple.com/documentation/xcode/configuring-apple-pay-support)
+   for the host app. Register a merchant ID, arrange a payment processing
+   certificate with the processor and enable Apple Pay for the app ID. The
+   signed app's `com.apple.developer.in-app-payments` entitlement must include
+   the merchant ID and the provisioning profile must allow it.
+2. Set two string keys in the host app's `Info.plist` before signing.
+   `GofastrApplePayMerchantIdentifier` is the same merchant ID, for example
+   `merchant.example.shop` (up to 256 ASCII bytes, starting with `merchant.`,
+   with nonempty components of letters, digits or hyphens).
+   `GofastrApplePayMerchantName` is the final summary label and should match
+   `Config.MerchantName` (nonblank plain text, up to 128 UTF-8 bytes).
+   The adapter reads both once. The CLI compiles and registers the adapter
+   but does not add these keys or the entitlement. Supply them in the
+   native host build and signing configuration.
+3. Configure the device and processor for [Apple Pay sandbox testing](https://developer.apple.com/apple-pay/sandbox-testing/).
+   Go registration does not transmit gateway settings to PassKit.
+   `EnvironmentTest` alone cannot put a device in the Apple Pay sandbox.
+
+Missing or invalid merchant settings or a device that cannot make payments
+produce an `unavailable` capability and `unsupported` service outcome.
+`can-pay` checks the requested networks without presenting UI. It returns
+`completed` with `ready: false` when no card matches. Readiness does not
+verify signing or processor setup. A `pay` with no matching card returns
+`unsupported`.
+
+PassKit receives the allowed networks, 3-D Secure capability, exact decimal
+line items (including discounts) and a positive merchant total. Dismissing
+without authorization returns `cancelled`. Host cancellation discards any
+pending token. A presentation failure, timeout before authorization or
+invalid token returns `failed`.
+
+On authorization the adapter acknowledges receipt of a valid token to
+PassKit. After dismissal, `completed` carries only `apple-pay`, the selected
+network and the original UTF-8 JSON from `PKPaymentToken.paymentData`.
+The sheet can show success before the backend has processed the token.
+Send it securely to the processor and wait for that result before fulfilling
+an order. The adapter requests no contacts and omits card digits.
 
 ## Native Android Google Pay provider seam
 
@@ -164,5 +204,8 @@ API 24+ (`WalletPolicy.java` and `GofastrWallet.java`):
   this test ran or skipped.
 - Android emulator runtime checks: **NOT RUN**.
 - Live Google Pay test-environment payment sheet runs: **NOT RUN**.
-- Apple Pay / iOS adapter and simulator/device runs (no iOS adapter exists yet): **NOT RUN**.
+- `TestIOSWalletSwiftPolicyAndCallbacks` exercises the Swift adapter with
+  test doubles and verifies completed replies in Go. `TestIOSWalletSDKCompilation`
+  compiles the adapter with the UIKit renderer on macOS with the iOS simulator SDK.
+- Live Apple Pay sandbox, simulator and device checkout, and VoiceOver checks are **NOT RUN**.
 - Physical-device and TalkBack accessibility checks: **NOT RUN**.
