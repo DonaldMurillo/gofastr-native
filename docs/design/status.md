@@ -56,6 +56,32 @@ Android SDK and adapter API 2 via both `go test` and
 Android emulator runtime execution, physical-device Camera2 preview and
 zoom/torch/focus/exposure hardware verification, and TalkBack checks are
 **NOT RUN**.
+
+## Health data service extension (`extension/health`)
+
+`extension/health` provides the opt-in compiled `gofastr.health/v1` service
+extension (adapter API 2) with per-type authorization (`status`, `authorize`),
+bounded reads (`read`, <= 31 days, 1..64 records), and validated writes
+(`write`) for `steps`, `heart-rate`, `weight`, and `sleep`, backed by a
+zero-dependency native Android 14+ (API 34+) Health Connect adapter
+(`GofastrHealth.java` and `HealthConnectPolicy.java`). The Android renderer
+passes foreground action admission to the adapter before authorization.
+The Android build requires an app-owned privacy policy activity and generates
+the protected Health Connect alias. Capability discovery reports `unavailable`
+on Android < 14 or when `HealthConnectManager` is absent. See
+[health data service extension](../health.md).
+
+Go tests verify extension contract registration (`extensiontest.Check` and
+`extensionlint`), request and result validation across all four operations and
+invalid bounds, and end-to-end `nativeui.NewWithExtensions` command admission.
+JVM tests cover scope mapping, permission denial and revocation, write
+settlement after pause, filtering heart-rate samples to the requested window,
+heart-rate read dispatch across provider pages and its 16-page limit, and
+builder inputs for weight and heart rate. Android SDK checks compile the adapter
+and the app-owned activity and link the generated manifest.
+Android emulator runs, Health Connect runtime, physical devices, TalkBack,
+and VoiceOver are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground
