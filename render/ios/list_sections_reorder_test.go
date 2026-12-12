@@ -295,7 +295,7 @@ func TestSectionedListAndReorderUIKitContracts(t *testing.T) {
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
 			`downgraded.downgrade(commandError: error.localizedDescription)`,
 			`downgraded.downgrade(replyErrorMessage: message)`,
-			`self.negotiatedCapabilities = negotiation.availableCapabilities`,
+			`self.negotiatedCapabilities = reply.contract.map`,
 			`func numberOfSections(in tableView: UITableView) -> Int`,
 			`func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView?`,
 			`let title = group.header, !title.isEmpty else { return nil }`,
@@ -599,9 +599,74 @@ func TestUIKitReorderKeepsBackOnPushedList(t *testing.T) {
 	runUIKitCatalystChecks(t, `
 import UIKit
 
+private final class ColdLinkBackend {
+    enum Support { case legacyDeclines, contractDeclines, supported }
+    let support: Support
+    private let lock = NSLock()
+    private var attempted: [String] = []
+
+    init(_ support: Support) { self.support = support }
+    var opened: [String] { lock.withLock { attempted } }
+    let home = #"{"route":"/","title":"Home","text":"Start"}"#
+    let sectioned = #"{"route":"/steps","title":"Steps","requires":[{"capability":"sectioned-list/v1"}],"list":{"sections":[{"id":"plan","rows":[{"id":"a","title":"First","destination":""}]}]}}"#
+
+    func render(_ route: String, _ values: String) -> String {
+        #"{"version":1,"screen":"# + (route == "/steps" ? sectioned : home) + "}"
+    }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        switch request["kind"] as? String {
+        case "hello":
+            let hello = request["hello"] as! [String: Any]
+            let capabilities = hello["capabilities"] as! [String: String]
+            if support == .legacyDeclines && capabilities["sectioned-list/v1"] != nil {
+                return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid capability \"sectioned-list/v1\""} }"#
+            }
+            if support == .legacyDeclines {
+                return #"{"version":1,"connection":"fixture"}"#
+            }
+            let state = support == .supported ? "available" : "unavailable"
+            return #"{"version":1,"connection":"fixture","contract":{"capabilities":{"sectioned-list/v1":"\#(state)"}}}"#
+        case "open":
+            let route = request["route"] as! String
+            lock.withLock { attempted.append(route) }
+            let screen = route == "/steps" ? sectioned : home
+            return #"{"version":1,"instance":"\#(route)","screen":\#(screen)}"#
+        default:
+            return #"{"version":1}"#
+        }
+    }
+}
+
 @main
 enum ReorderNavigationChecks {
+    static func checkColdLink(support: ColdLinkBackend.Support) {
+        let fixture = ColdLinkBackend(support)
+        let renderer = GofastrNativeRenderer(backend: GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: fixture.render, dispatch: { _, _, _ in preconditionFailure("Unexpected dispatch") },
+            command: fixture.command))
+        let window = renderer.makeWindow()
+        let navigation = window.rootViewController as! UINavigationController
+        precondition(renderer.openURL(URL(string: "gofastr://steps")!), "Valid cold link was not queued")
+        let expectedTitle = support == .supported ? "Steps" : "Home"
+        let deadline = Date().addingTimeInterval(8)
+        while navigation.topViewController?.title != expectedTitle && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        // Drain the pending dispatches after the root has mounted.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        precondition(navigation.topViewController?.title == expectedTitle)
+        let routes = support == .supported ? ["/", "/steps"] : ["/"]
+        precondition(fixture.opened == routes, "A queued link must respect the successful hello")
+        window.isHidden = true
+        renderer.stop()
+    }
+
     static func main() throws {
+        checkColdLink(support: .legacyDeclines)
+        checkColdLink(support: .contractDeclines)
+        checkColdLink(support: .supported)
         let parent = UIViewController()
         parent.title = "Previous screen"
         let navigation = UINavigationController(rootViewController: parent)
