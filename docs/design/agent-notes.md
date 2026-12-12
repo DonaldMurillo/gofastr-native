@@ -28,6 +28,13 @@
 - Evidence: `TestRendererCompilesAndDecides` passed with `GOWORK=off go test -count=1 ./render/macos/...` on Apple silicon.
 - Next time: wait for the control being exercised, not just the request log.
 
+## 2026-12-12 - UIKit navigation during requests
+- Scope: [mounted navigation checks](../../render/ios/docs/presentation.md#validation).
+- Trigger: a clean Save briefly installed Leave and rewrote Back visibility even though the final navigation item looked correct.
+- Approach: lock the top bar and pop gestures independently of Back visibility. Reuse menus, unchanged rows and sort buttons instead of rebuilding them for a busy transition.
+- Evidence: `TestNavigationAndSheetsUIKitMounted` observes item writes across the request and checks control identity in compact and standard layouts.
+- Next time: assert the in-flight state before yielding the main thread, then check it again after completion and after a different controller takes the bar.
+
 ## 2026-12-11 - UIKit reorder toolbar identity
 - Scope: [UIKit list controls](../../render/ios/docs/components.md).
 - Trigger: caching only declared actions and selection mode left the Reorder button unchanged in edit mode.

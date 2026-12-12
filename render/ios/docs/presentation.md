@@ -37,8 +37,19 @@ With a booted iPhone simulator, run
 The mounted tests exercise compact and standard layouts, including a medium
 sheet and accessibility text sizes. Check the action row against both the
 table and navigation safe areas, not just the sheet bounds. The same suite
-checks grid Back navigation, navigation item writes during refresh, and
-service completion against current and superseded drafts.
+checks grid Back navigation, navigation item writes during actions and
+refreshes, and service completion against current and superseded drafts.
+
+Keep the system Back button mounted during a request. The top controller
+blocks navigation bar interaction, both available pop gestures and modal
+dismissal instead. A dirty draft still needs its Leave button, disabled while
+blocked. Pending or unknown saves and active foreground presentations can
+still require hiding Back. A service without a presented controller does not.
+
+Only the loading indicator and Cancel control wait 150 ms on a list read;
+the request and interaction guards start immediately. An unchanged result
+can update the navigation title without replacing row controls. Sorting
+updates the existing column buttons and their accessibility descriptions.
 
 Run `go test ./cmd/gofastr-native ./render/ios`.
 On macOS, this typechecks all embedded UIKit sources without Go bindings and runs

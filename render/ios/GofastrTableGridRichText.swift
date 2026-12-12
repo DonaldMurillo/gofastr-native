@@ -110,22 +110,24 @@ final class MobileSortableTableView: UIView, UITableViewDataSource, UITableViewD
     }
 
     func update(table: MobileTable, state: MobileTableState, busy: Bool) {
+        let columnsChanged = model.columns != table.columns || (model.selection != nil) != (table.selection != nil)
+        let orderChanged = self.state.order != state.order
+        let rows = table.orderedRows(state.order)
+        let rowsChanged = columnsChanged || orderedRows != rows || self.state.selectedID != state.selectedID || model.empty != table.empty
         self.model = table
         self.state = state
-        self.busy = busy
-        self.orderedRows = table.orderedRows(state.order)
-        rebuildHeaders()
-        tableView.isUserInteractionEnabled = !busy
-        tableView.reloadData()
+        self.orderedRows = rows
+        if columnsChanged { rebuildHeaders() }
+        else if orderChanged { updateSortButtons() }
+        setBusy(busy)
+        if rowsChanged { tableView.reloadData() }
         sizeFooter()
     }
 
     func setBusy(_ value: Bool) {
         busy = value
         tableView.isUserInteractionEnabled = !value
-        for button in headerButtons {
-            button.isEnabled = !value
-        }
+        headerContainer.isUserInteractionEnabled = !value
     }
 
     func setFooterView(_ footer: UIView?) {
@@ -179,35 +181,22 @@ final class MobileSortableTableView: UIView, UITableViewDataSource, UITableViewD
         )
 
         for column in model.columns {
-            let display = state.headerDisplay(for: column)
             if column.isSortable {
                 let button = UIButton(type: .system)
-                var config = UIButton.Configuration.plain()
-                config.title = display.title
-                config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4)
-                config.baseForegroundColor = state.order.activeColumn == column.id ? MobileAppearance.accent : .label
-                button.configuration = config
                 button.contentHorizontalAlignment = .leading
                 button.titleLabel?.font = Self.headerFont()
                 button.titleLabel?.adjustsFontForContentSizeCategory = true
                 button.titleLabel?.numberOfLines = 0
                 button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-                button.isEnabled = !busy
                 button.accessibilityIdentifier = "native.table.header.\(column.id)"
-                button.accessibilityLabel = display.accessibilityLabel
-                button.accessibilityValue = display.accessibilityValue
-                button.accessibilityHint = display.accessibilityHint
-                var traits: UIAccessibilityTraits = [.button, .header]
-                if state.order.activeColumn == column.id {
-                    traits.insert(.selected)
-                }
-                button.accessibilityTraits = traits
                 button.addAction(UIAction { [weak self] _ in
-                    self?.onSort?(column.id)
+                    guard let self, !self.busy else { return }
+                    self.onSort?(column.id)
                 }, for: .touchUpInside)
                 headerButtons.append(button)
                 headerStack.addArrangedSubview(button)
             } else {
+                let display = state.headerDisplay(for: column)
                 let label = UILabel()
                 label.text = display.title
                 label.font = Self.headerFont()
@@ -220,6 +209,23 @@ final class MobileSortableTableView: UIView, UITableViewDataSource, UITableViewD
                 label.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
                 headerStack.addArrangedSubview(label)
             }
+        }
+        updateSortButtons()
+    }
+
+    private func updateSortButtons() {
+        for (button, column) in zip(headerButtons, model.columns.filter(\.isSortable)) {
+            let display = state.headerDisplay(for: column)
+            let selected = state.order.activeColumn == column.id
+            var config = UIButton.Configuration.plain()
+            config.title = display.title
+            config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4)
+            config.baseForegroundColor = selected ? MobileAppearance.accent : .label
+            button.configuration = config
+            button.accessibilityLabel = display.accessibilityLabel
+            button.accessibilityValue = display.accessibilityValue
+            button.accessibilityHint = display.accessibilityHint
+            button.accessibilityTraits = selected ? [.button, .header, .selected] : [.button, .header]
         }
     }
 
