@@ -339,6 +339,12 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			return reply
 		}
 	}
+	if content := command.ServiceResult.BackgroundJob; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
 	encoded, _ := json.Marshal(struct {
 		ServiceID string
 		Revision  uint64
