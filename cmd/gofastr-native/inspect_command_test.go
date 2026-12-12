@@ -826,7 +826,7 @@ func TestInspectTableProfiles(t *testing.T) {
 
 func TestInspectGridProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
-		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "win32" || profile.Name == "windows-gpu") {
+		if available := profile.Caps["grid/v1"] == "available"; available != (profile.Name == "android" || profile.Name == "win32" || profile.Name == "windows-gpu") {
 			t.Errorf("%s: unexpected collection grid support", profile.Name)
 		}
 	}
