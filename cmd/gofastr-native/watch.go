@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -92,8 +93,10 @@ func (w watchSet) fingerprint() map[string]stamp {
 	}
 	// A screenshot can be written directly into a watched package or
 	// matched by an embed pattern. It must not trigger another build.
-	for _, path := range w.exclude {
-		delete(stamps, path)
+	if len(w.exclude) != 0 {
+		maps.DeleteFunc(stamps, func(path string, _ stamp) bool {
+			return watchExcludedPath(path, w.exclude)
+		})
 	}
 	return stamps
 }
