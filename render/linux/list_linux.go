@@ -81,6 +81,7 @@ func (w *window) buildList(p *pane, c content) {
 	p.list = l
 	if c.Search != nil {
 		l.search = gtkSearchEntryNew()
+		watchEditablePreedit(l.search)
 		gtkSearchEntrySetPlaceholderText(l.search, c.Search.Placeholder)
 		gtkAccessibleUpdateProperty(l.search, accessibleLabel, c.Search.Placeholder, -1)
 		gtkWidgetSetHexpand(l.search, true)

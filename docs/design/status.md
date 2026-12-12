@@ -850,6 +850,55 @@ confirmed the refusal in both phone shapes.
 Interactive Gallery runs, end-to-end UI Automation, and screen readers are
 **NOT RUN** for sectioned lists.
 
+### Application menus and keyboard shortcuts
+
+`render/linux` projects `Screen.AppMenu` into a `GtkPopoverMenuBar` backed by
+GIO `GMenu` / `GMenuItem` and a window `GSimpleAction` (`win.menu`), bound
+through `purego` with no cgo. Each `MenuGroup` becomes a submenu in declared
+order with literal underscores escaped and optional GTK accelerator hints
+derived from declared `Action.Shortcut` chords. The menu bar hides when
+`Screen.AppMenu` is empty and disables entries while a pending command, modal
+sheet, presentation or alert/leave dialog owns the window. Each action target
+carries its menu model's generation. The window rejects retired targets even
+when a replacement screen reuses the action ID. GTK releases the model with
+the menu bar when the window closes.
+
+Focus-scoped `Action.Shortcut` dispatch runs through `GtkEventControllerKey` in
+the bubble phase on both the main window and modal sheet windows. Screen
+shortcuts wait while the focused editor has preedit text or the window has
+a mapped popover. Find focuses the search entry when the screen leaves
+`Ctrl+F` unclaimed. Standard text-editing chords
+(`Ctrl+A`, `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Z`, `Ctrl+Y` and control
+editing keys) are never hijacked in editable text entries or views, and
+shortcuts dispatch only to the active owning pane (content, detail or modal
+sheet) while no busy command, presentation or modal dialog blocks input.
+
+Portable unit tests in `render/linux/menu_test.go` verify wire JSON keys
+(`appMenu`, `actionId`, `shortcut`), `Screen.AppMenu` projection and filtering,
+GTK 4 accelerator conversion and GDK key-event matching, text-editing chord
+preservation, modal/busy/stale-screen guards, and end-to-end
+`nativeframe.Controller` dispatch. Cross-compilation and `go vet` passed with
+`GOOS=linux CGO_ENABLED=0` for both `amd64` and `arm64`.
+
+The opt-in GTK test activates current and retired targets through the window's
+GAction group across navigation between screens that share an action ID. It
+uses `xdotool` to send X11 key events to a searchable main window and sheet,
+checking `Ctrl+F` ownership and suppression during GTK preedit or while a
+popover is mapped. It also closes a window with a populated menu. GTK treats
+critical errors as fatal during the test.
+It passed under Xvfb with GTK 4.18.6 on linux/amd64.
+
+```sh
+GOWORK=off GOFASTR_GTK_MENU_TEST=1 dbus-run-session -- xvfb-run -a \
+    go test ./render/linux -run '^TestGTKMenuShortcuts$'
+```
+
+NOT RUN for Linux GTK 4 application menus and keyboard shortcuts:
+
+- Live Linux GTK 4 desktop menu-bar tracking and popover interaction.
+- Physical keyboard and input-method (IBus/Fcitx) shortcut dispatch on Linux.
+- Orca screen-reader checks of the menu bar and shortcut announcements.
+
 ### Live updates
 
 The controller in `render/nativeframe` implements `live/v1`, and the

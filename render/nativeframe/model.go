@@ -150,10 +150,11 @@ func (p PaneView) Default() string {
 
 // ActionView is one screen action.
 type ActionView struct {
-	ID      string
-	Label   string
-	Icon    nativeui.Icon // "" when the action has no icon
-	Primary bool
+	ID       string
+	Label    string
+	Icon     nativeui.Icon // "" when the action has no icon
+	Primary  bool
+	Shortcut string
 }
 
 // ListView is one screen list.
@@ -276,7 +277,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia, order nat
 	pane.AppMenu = screen.AppMenu
 	pane.NotificationAreaMenu = screen.NotificationAreaMenu
 	for _, action := range screen.Actions {
-		view := ActionView{ID: action.ID, Label: action.Label, Icon: action.Icon, Primary: action.Primary}
+		view := ActionView{ID: action.ID, Label: action.Label, Icon: action.Icon, Primary: action.Primary, Shortcut: action.Shortcut}
 		switch {
 		case view.Icon != "":
 			pane.Commands = append(pane.Commands, view)

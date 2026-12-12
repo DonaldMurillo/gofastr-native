@@ -53,6 +53,7 @@ const (
 	gtkResponseAccept       = -3 // GTK_RESPONSE_ACCEPT
 	accessiblePlaceholder   = 10 // GTK_ACCESSIBLE_PROPERTY_PLACEHOLDER
 	sourceContinue          = 1  // G_SOURCE_CONTINUE
+	phaseBubble             = 2
 )
 
 var (
@@ -66,8 +67,12 @@ var (
 	gSignalHandlerDisconnect func(instance uintptr, handler uint64)
 	gSignalStopEmission      func(instance uintptr, signal string)
 	gtkWidgetGetFrameClock   func(widget uintptr) uintptr
+	gObjectGetData           func(object uintptr, key string) uintptr
+	gObjectSetData           func(object uintptr, key string, data uintptr)
+	gObjectRef               func(object uintptr) uintptr
 	gObjectUnref             func(object uintptr)
 	gObjectRefSink           func(object uintptr) uintptr
+	gTypeCheckInstanceIsA    func(instance, gtype uintptr) bool
 	gIdleAdd                 func(function, data uintptr) uint32
 	gTimeoutAdd              func(interval uint32, function, data uintptr) uint32
 	gSourceRemove            func(id uint32) bool
@@ -77,17 +82,19 @@ var (
 	gCancellableNew          func() uintptr
 	gCancellableCancel       func(cancellable uintptr)
 
-	gSimpleActionNew        func(name string, parameterType uintptr) uintptr
-	gSimpleActionSetEnabled func(action uintptr, enabled bool)
-	gActionMapAddAction     func(actionMap, action uintptr)
-	gVariantTypeNew         func(typeString string) uintptr
-	gVariantTypeFree        func(variantType uintptr)
-	gVariantNewString       func(value string) uintptr
-	gVariantGetString       func(variant, length uintptr) string
-	gMenuNew                func() uintptr
-	gMenuItemNew            func(label string, detailedAction *byte) uintptr
-	gMenuItemSetActionValue func(item uintptr, action string, target uintptr)
-	gMenuAppendItem         func(menu, item uintptr)
+	gSimpleActionNew           func(name string, parameterType uintptr) uintptr
+	gSimpleActionSetEnabled    func(action uintptr, enabled bool)
+	gActionMapAddAction        func(actionMap, action uintptr)
+	gVariantTypeNew            func(typeString string) uintptr
+	gVariantTypeFree           func(variantType uintptr)
+	gVariantNewString          func(value string) uintptr
+	gVariantGetString          func(variant, length uintptr) string
+	gMenuNew                   func() uintptr
+	gMenuItemNew               func(label string, detailedAction *byte) uintptr
+	gMenuItemSetActionValue    func(item uintptr, action string, target uintptr)
+	gMenuItemSetAttributeValue func(item uintptr, attribute string, value uintptr)
+	gMenuAppendItem            func(menu, item uintptr)
+	gMenuAppendSubmenu         func(menu uintptr, label string, submenu uintptr)
 
 	gtkApplicationWindowNew func(app uintptr) uintptr
 	gtkWindowSetTitle       func(window uintptr, title string)
@@ -111,6 +118,8 @@ var (
 	gtkMenuButtonNew                  func() uintptr
 	gtkMenuButtonSetIconName          func(button uintptr, icon string)
 	gtkMenuButtonSetMenuModel         func(button, model uintptr)
+	gtkPopoverMenuBarNewFromModel     func(model uintptr) uintptr
+	gtkPopoverMenuBarSetMenuModel     func(bar, model uintptr)
 	gtkSpinnerNew                     func() uintptr
 	gtkSpinnerSetSpinning             func(spinner uintptr, spinning bool)
 
@@ -147,6 +156,7 @@ var (
 	gtkWidgetGrabFocus          func(widget uintptr) bool
 	gtkWidgetGetFirstChild      func(widget uintptr) uintptr
 	gtkWidgetGetNextSibling     func(widget uintptr) uintptr
+	gtkWidgetGetMapped          func(widget uintptr) bool
 	gtkWidgetIsAncestor         func(widget, ancestor uintptr) bool
 	gtkWidgetAddController      func(widget, controller uintptr)
 	gtkAccessibleUpdateProperty func(accessible uintptr, property int32, value string, end int32)
@@ -170,6 +180,7 @@ var (
 	gtkEditableInsertText             func(editable uintptr, text string, length int32, position *int32)
 	gtkEntryGrabFocusWithoutSelecting func(entry uintptr) bool
 	gtkEditableGetText                func(editable uintptr) string
+	gtkEditableGetDelegate            func(editable uintptr) uintptr
 	gtkEditableSetText                func(editable uintptr, text string)
 	gtkEditableSetEditable            func(editable uintptr, isEditable bool)
 	gtkEditableSetWidthChars          func(editable uintptr, chars int32)
@@ -206,6 +217,7 @@ var (
 	gtkMenuButtonSetChild             func(button, child uintptr)
 	gtkMenuButtonPopdown              func(button uintptr)
 	gtkPopoverNew                     func() uintptr
+	gtkPopoverGetType                 func() uintptr
 	gtkPopoverSetChild                func(popover, child uintptr)
 	gtkCalendarNew                    func() uintptr
 	gtkCalendarSelectDay              func(calendar, date uintptr)
@@ -269,6 +281,7 @@ var (
 	gtkShortcutTriggerParseString         func(trigger string) uintptr
 	gtkNamedActionNew                     func(name string) uintptr
 	gtkShortcutNew                        func(trigger, action uintptr) uintptr
+	gtkEventControllerKeyNew              func() uintptr
 	gtkEventControllerSetPropagationPhase func(controller uintptr, phase int32)
 
 	gtkAlertDialogNew              func(format string) uintptr
@@ -394,8 +407,12 @@ func loadGTK() error {
 		{&gSignalHandlerDisconnect, "g_signal_handler_disconnect"},
 		{&gSignalStopEmission, "g_signal_stop_emission_by_name"},
 		{&gtkWidgetGetFrameClock, "gtk_widget_get_frame_clock"},
+		{&gObjectGetData, "g_object_get_data"},
+		{&gObjectSetData, "g_object_set_data"},
+		{&gObjectRef, "g_object_ref"},
 		{&gObjectUnref, "g_object_unref"},
 		{&gObjectRefSink, "g_object_ref_sink"},
+		{&gTypeCheckInstanceIsA, "g_type_check_instance_is_a"},
 		{&gIdleAdd, "g_idle_add"},
 		{&gTimeoutAdd, "g_timeout_add"},
 		{&gSourceRemove, "g_source_remove"},
@@ -414,7 +431,9 @@ func loadGTK() error {
 		{&gMenuNew, "g_menu_new"},
 		{&gMenuItemNew, "g_menu_item_new"},
 		{&gMenuItemSetActionValue, "g_menu_item_set_action_and_target_value"},
+		{&gMenuItemSetAttributeValue, "g_menu_item_set_attribute_value"},
 		{&gMenuAppendItem, "g_menu_append_item"},
+		{&gMenuAppendSubmenu, "g_menu_append_submenu"},
 		{&gtkApplicationWindowNew, "gtk_application_window_new"},
 		{&gtkWindowSetTitle, "gtk_window_set_title"},
 		{&gtkWindowSetDefaultSize, "gtk_window_set_default_size"},
@@ -435,6 +454,8 @@ func loadGTK() error {
 		{&gtkMenuButtonNew, "gtk_menu_button_new"},
 		{&gtkMenuButtonSetIconName, "gtk_menu_button_set_icon_name"},
 		{&gtkMenuButtonSetMenuModel, "gtk_menu_button_set_menu_model"},
+		{&gtkPopoverMenuBarNewFromModel, "gtk_popover_menu_bar_new_from_model"},
+		{&gtkPopoverMenuBarSetMenuModel, "gtk_popover_menu_bar_set_menu_model"},
 		{&gtkSpinnerNew, "gtk_spinner_new"},
 		{&gtkSpinnerSetSpinning, "gtk_spinner_set_spinning"},
 		{&gtkBoxNew, "gtk_box_new"},
@@ -469,6 +490,7 @@ func loadGTK() error {
 		{&gtkWidgetGrabFocus, "gtk_widget_grab_focus"},
 		{&gtkWidgetGetFirstChild, "gtk_widget_get_first_child"},
 		{&gtkWidgetGetNextSibling, "gtk_widget_get_next_sibling"},
+		{&gtkWidgetGetMapped, "gtk_widget_get_mapped"},
 		{&gtkWidgetIsAncestor, "gtk_widget_is_ancestor"},
 		{&gtkWidgetAddController, "gtk_widget_add_controller"},
 		{&gtkAccessibleUpdateProperty, "gtk_accessible_update_property"},
@@ -491,6 +513,7 @@ func loadGTK() error {
 		{&gtkEditableInsertText, "gtk_editable_insert_text"},
 		{&gtkEntryGrabFocusWithoutSelecting, "gtk_entry_grab_focus_without_selecting"},
 		{&gtkEditableGetText, "gtk_editable_get_text"},
+		{&gtkEditableGetDelegate, "gtk_editable_get_delegate"},
 		{&gtkEditableSetText, "gtk_editable_set_text"},
 		{&gtkEditableSetEditable, "gtk_editable_set_editable"},
 		{&gtkEditableSetWidthChars, "gtk_editable_set_width_chars"},
@@ -539,6 +562,7 @@ func loadGTK() error {
 		{&gtkMenuButtonSetChild, "gtk_menu_button_set_child"},
 		{&gtkMenuButtonPopdown, "gtk_menu_button_popdown"},
 		{&gtkPopoverNew, "gtk_popover_new"},
+		{&gtkPopoverGetType, "gtk_popover_get_type"},
 		{&gtkPopoverSetChild, "gtk_popover_set_child"},
 		{&gtkCalendarNew, "gtk_calendar_new"},
 		{&gtkCalendarSelectDay, "gtk_calendar_select_day"},
@@ -586,6 +610,7 @@ func loadGTK() error {
 		{&gtkShortcutTriggerParseString, "gtk_shortcut_trigger_parse_string"},
 		{&gtkNamedActionNew, "gtk_named_action_new"},
 		{&gtkShortcutNew, "gtk_shortcut_new"},
+		{&gtkEventControllerKeyNew, "gtk_event_controller_key_new"},
 		{&gtkEventControllerSetPropagationPhase, "gtk_event_controller_set_propagation_phase"},
 		{&gtkAlertDialogNew, "gtk_alert_dialog_new"},
 		{&gtkAlertDialogSetDetail, "gtk_alert_dialog_set_detail"},
