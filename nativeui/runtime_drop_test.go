@@ -2,12 +2,73 @@ package nativeui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
+
+func TestFileDropWithUnsavedChanges(t *testing.T) {
+	var imports int
+	app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
+		return Screen{Title: "Files", FileDropAction: "import",
+			Form:    &Form{Fields: []Field{{Key: "body", Label: "Body", Kind: "text"}}},
+			Actions: []Action{{ID: "import", Label: "Open"}, {ID: "save", Label: "Save", Commit: true}}}, nil
+	}, Actions: map[string]Handle{
+		"import": func(context.Context, Request) (Result, error) {
+			imports++
+			return Result{Files: &FileRequest{ID: "import", StreamPick: &files.StreamPick{Title: "Open", MaxBytes: 16}}}, nil
+		},
+		"save": func(context.Context, Request) (Result, error) {
+			return Result{}, errors.New("save failed")
+		},
+	}, Files: map[string]FileRespond{"import": func(context.Context, Request, FileResult) (Result, error) {
+		return Result{}, nil
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(cmd Command) Reply { return presentationCommand(t, rt, cmd) }
+	hello := Hello{Minimum: 1, Maximum: 1, Renderer: "gpu", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable,
+	}, Operations: map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileDropOperation}}}
+	conn := send(Command{Kind: "hello", Hello: &hello}).Connection
+	opened := send(Command{Kind: "open", Connection: conn, Route: "/"})
+	cmd := Command{Kind: "checkpoint", Connection: conn, Instance: opened.Instance, Revision: 1, Values: map[string]string{"body": "draft"}}
+	if reply := send(cmd); reply.Error != nil || reply.Editor == nil || !reply.Editor.Dirty {
+		t.Fatalf("dirty checkpoint: %+v", reply)
+	}
+	cmd.Kind, cmd.Action, cmd.RequestID, cmd.FileDrop = "action", "import", "dirty", true
+	if reply := send(cmd); reply.Error != nil || imports != 1 {
+		t.Fatalf("dirty drop: %+v, imports=%d", reply, imports)
+	}
+	save := cmd
+	save.Action, save.RequestID, save.FileDrop = "save", "save", false
+	refused := func(code string) {
+		t.Helper()
+		cmd.RequestID = code
+		reply := send(cmd)
+		if reply.Error == nil || reply.Error.Code != code || reply.Response != nil || imports != 1 ||
+			reply.Editor == nil || reply.Editor.Pending != (code == "save_pending") || reply.Editor.Unknown != (code == "save_unknown") {
+			t.Fatalf("want %s before dispatch, got %+v, editor=%+v, imports=%d", code, reply, reply.Editor, imports)
+		}
+	}
+	if reply := send(save); reply.Editor == nil || !reply.Editor.Pending {
+		t.Fatalf("save was not pending: %+v", reply)
+	}
+	refused("save_pending")
+	save.Kind = "complete"
+	if reply := send(save); reply.Editor == nil || !reply.Editor.Unknown {
+		t.Fatalf("save outcome was not unknown: %+v", reply)
+	}
+	refused("save_unknown")
+}
 
 func TestFileDropRequiresDeclaredNonCommitAction(t *testing.T) {
 	screen := Screen{Title: "Files", Text: "Drop a file", FileDropAction: "import"}

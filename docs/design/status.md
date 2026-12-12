@@ -1793,7 +1793,7 @@ master-detail in a wide window.
 - The renderer requires GTK 4.12 or later. It binds the portal-capable
   `GtkFileDialog` and falls back to `GtkFileChooserNative` when the
   `GtkFileDialog` symbols are absent. If neither binding is available,
-  `files/v1` and its `stream` operation are omitted from `hello`.
+  `files/v1` and its `stream` and `drop` operations are omitted from `hello`.
 - Dialogs and the modal cancellable copy dialog attach to the active owning
   `GtkWindow` (main window or open modal sheet). `Pick`/`StreamPick` maps
   lowercase `Extensions` to a `GtkFileFilter`; `Export`/`StreamExport` sets
@@ -1825,6 +1825,31 @@ NOT RUN for Linux GTK 4 streamed files:
 - Fallback dialogs using `GtkFileChooserNative` when a supported GTK runtime
   lacks the `GtkFileDialog` symbols.
 - Orca screen-reader checks on the file dialogs and copy progress dialog.
+
+### GTK file drops
+
+A screen with `FileDropAction` can receive one local file on the active
+pane or sheet. A copy-only `GtkDropTarget` accepts native `GdkFileList`
+offers. A `GtkDropTargetAsync` reads at most 16 KiB plus one overflow byte
+for `text/uri-list` and cancels the read after five seconds.
+For raw `text/uri-list` offers, the renderer checks the original URI for
+traversal and accepts only an empty authority or ASCII `localhost` in any
+letter case. GTK delivers native `GFile` offers already normalized, so the
+renderer can check only the resulting URI.
+Busy windows, covered panes, unresolved saves and stale editor revisions
+cannot start an import.
+After the runtime admits the action and issues a `StreamPick` ticket, the
+Open worker checks the regular file, extension and byte limit and copies
+the input into a private snapshot. The app receives a handle.
+
+On linux/amd64 under Xvfb, a GTK drag source delivered both formats on
+Ubuntu 24.04 (GTK 4.14.5) and Debian trixie (GTK 4.18.6). The test rejected
+multi-file and invalid offers, exercised the byte limit, and checked with
+weak references that both controllers were released. The renderer suite
+ran with Cairo, AT-SPI and fatal criticals.
+
+External file-manager drops on Wayland and X11 desktops and Orca checks
+are **NOT RUN**.
 
 ### GTK attachment cards and previews
 

@@ -76,6 +76,7 @@ func Run(app App) error {
 	connect(w.gapp, "activate", onActivate, 0)
 	status := gApplicationRun(w.gapp, 0, 0)
 	w.closing = true
+	w.finishURIRead("")
 	w.services.shutdown()
 	w.files.closeAll()
 	gObjectUnref(w.gapp)
