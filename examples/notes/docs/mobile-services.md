@@ -9,8 +9,8 @@ and time are **not** evidence that a notification was scheduled.
 
 | Route | Action IDs | Service continuation IDs |
 | --- | --- | --- |
-| `/notes/new` | `save`, `share`, `copy`, `export` | `share`, `copy` |
-| `/notes/{id}` | `save`, `share`, `copy`, `export`, `attach`, `attachments`, `record`, `reminder-schedule`, `reminder-cancel`, `reminder-status` | `share`, `copy`, `record`, `reminder-schedule`, `reminder-cancel`, `reminder-status` |
+| `/notes/new` | `save`, `contacts`, `contacts-multiple`, `calendar`, `share`, `copy`, `export` | `contacts`, `calendar`, `share`, `copy` |
+| `/notes/{id}` | `save`, `contacts`, `contacts-multiple`, `calendar`, `share`, `copy`, `export`, `attach`, `attachments`, `record`, `reminder-schedule`, `reminder-cancel`, `reminder-status` | `contacts`, `calendar`, `share`, `copy`, `record`, `reminder-schedule`, `reminder-cancel`, `reminder-status` |
 | `/notes/{id}/files` | `attach`, `photo`, `camera`, `record` | `record` |
 | `/notes/{id}/files/{handle}` | `share`, `export`, `remove` | `share` |
 
@@ -20,6 +20,12 @@ Existing file continuations remain `attach`, `photo`, `camera`, `export`, and
 `Reply.ServiceID` transported as `Command.ServiceID` on `service-result`.
 Settle the observed result with a fresh request ID, then read `complete`.
 Repeated read-only completion/result recovery cannot repeat the OS operation.
+
+Both contact actions append names and phone numbers to the current body,
+one contact per line. The text stays in the local draft until **Done**.
+The calendar action requires `calendar/v1` and, when the renderer lists
+calendar operations, `edit`. Legacy Render and Dispatch calls have no
+negotiated contract and retain the calendar action.
 
 Editor form keys remain `title`, `body`, `pinned`, `tag`, `reminder_date`, and
 `reminder_time`. Notification scheduling forwards canonical `YYYY-MM-DD` and

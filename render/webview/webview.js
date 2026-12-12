@@ -388,6 +388,8 @@
       }
     }
     if (reply.editor) {
+      // The initial HTML predates the renderer capability handshake.
+      showCollectionActions(root, state, reply.collectionActions);
       const untouched = state.revision === 0 && state.composing.size === 0;
       state.baseline = reply.editor.baseline;
       if (untouched && reply.editor.restored) {
@@ -1806,7 +1808,7 @@
           plan.reject(reply);
         }
         plan.close();
-        await applyResponse(root, state, requestId, reply, opener);
+        await applyResponse(root, state, requestId, reply, opener, kind === 'service-result');
         plan.settled?.();
       } catch (error) {
         if (!observed) error.complete = () => run(true);
@@ -1854,7 +1856,7 @@
     });
   };
 
-  const applyResponse = async (root, state, requestId, reply, opener) => {
+  const applyResponse = async (root, state, requestId, reply, opener, serviceResult = false) => {
     if (!current(state) || !root.isConnected) return;
     observe(root, state, reply);
     if (reply.error) {
@@ -1879,7 +1881,7 @@
     }
     if (reply.editor && reply.revision === state.revision) {
       state.baseline = reply.editor.baseline;
-      if (!reply.editor.dirty) {
+      if (!reply.editor.dirty || serviceResult) {
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
           if (field.type === 'hidden' || components.isSecureField(field)) continue;
           const confirmed = reply.editor.values[field.dataset.gfwField] ?? '';
