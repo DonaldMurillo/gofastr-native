@@ -5249,6 +5249,15 @@ and recovers retired live reads without replaying writes or replacing inputs.
   HTTPS, the token and path checks, a `--base-url` path, letting a download
   in progress finish on stop, the iOS manifest's structure, and decoding the
   terminal QR code.
+- **Gallery and Notes on a physical iPhone.** On December 12, 2026,
+  `run --platform ios-device` built, signed, installed and launched Gallery
+  1.0.0 and Notes 1.0.0 over wireless CoreDevice. A second Gallery run
+  updated it in place to 1.0.1 and launched it under the same disposable
+  bundle ID. No crash logs matched the three launches. The run used
+  `v0.4.0` (`4a6ae08d`, `GOWORK=off`), Xcode 27.2 on macOS 27.2.1, an
+  Xcode-managed wildcard development profile and an iPhone 18 Pro Max
+  running iOS 27.2.1. Both signed apps passed readiness after the tunnel
+  opened. See the [device checks and results](../ios-device-acceptance.md).
 - **Physical iPhone: Chord Harp.** With Xcode 27.2, `run
   --platform ios-device` built, signed, installed and launched
   `examples/chordharp` on an iPhone with iOS 27.2.1, connected over the
@@ -5357,6 +5366,11 @@ and recovers retired live reads without replaying writes or replacing inputs.
 
 ## Not verified yet
 
+- On iPhone, free Apple ID Personal Team signing, ad hoc release IPA
+  installation, app-group sharing with extensions and widgets, Keychain
+  isolation and independent launch while unplugged and offline remain
+  **NOT RUN**. Every case in the [UIKit and WebView acceptance matrix](../ios-device-acceptance.md#repeatable-owner-operated-acceptance-matrix)
+  also remains **NOT RUN**.
 - Physical Android, TalkBack, real camera and microphone capture, and WHIP
   streaming over the public internet: **NOT RUN**. The iPhone Chord Harp run
   did not test the new UIKit services or VoiceOver.
