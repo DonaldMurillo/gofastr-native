@@ -703,12 +703,12 @@ printf '%s\n' "$1"
 	}
 }
 
-func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
+func startGTKServiceEditors(t *testing.T, run func(func() func()), calls *[]framefixture.ServiceCall) (*nativeframe.Controller, *linuxServiceSurface, *fakeServiceBackend) {
+	t.Helper()
 	// Build a nativeui app with both a main draft-backed editor and a modal sheet
 	// draft-backed editor that each invoke clipboard write, clipboard read, and open-url.
-	var calls []framefixture.ServiceCall
 	settle := func(_ context.Context, req nativeui.Request, outcome nativeui.ServiceResult) (nativeui.Result, error) {
-		calls = append(calls, framefixture.ServiceCall{Request: req, Outcome: outcome})
+		*calls = append(*calls, framefixture.ServiceCall{Request: req, Outcome: outcome})
 		return nativeui.Result{}, nil
 	}
 	editorScreen := func(title, draftKey string, includeSheetAction bool) nativeui.Screen {
@@ -788,20 +788,25 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 		Command: func(payload string) (string, error) { return rt.CommandJSON(context.Background(), payload) },
 	}
 
-	const mainWin uintptr = 0x1001
-	const sheetWin uintptr = 0x2002
 	backend := newFakeServiceBackend()
-	backend.activeOwner = mainWin
 	manager := newServiceManager(backend)
 	t.Cleanup(manager.shutdown)
 	surf := &linuxServiceSurface{manager: manager}
-	c := nativeframe.NewController(renderer, app, surf, func(work func() func()) { work()() })
+	c := nativeframe.NewController(renderer, app, surf, run)
 	c.Start(t.TempDir())
 	t.Cleanup(func() {
 		if err := c.Shutdown(); err != nil {
 			t.Error(err)
 		}
 	})
+	return c, surf, backend
+}
+
+func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
+	const mainWin uintptr = 0x1001
+	const sheetWin uintptr = 0x2002
+	var calls []framefixture.ServiceCall
+	c, surf, backend := startGTKServiceEditors(t, func(work func() func()) { work()() }, &calls)
 
 	// 1. Main window: edit draft, write clipboard, read clipboard, open URL (cancelled & completed).
 	initialMain, _ := c.State(0)
@@ -912,6 +917,87 @@ func TestGTKMainWindowAndSheetServicesPreserveDrafts(t *testing.T) {
 	if !closed || surf.asked != 5 || backend.launchCancelCnt != 2 || len(calls) != 8 {
 		t.Fatalf("second window close did not discard its draft and finish: closed=%v, calls=%d, cancels=%d, prompts=%d",
 			closed, len(calls), backend.launchCancelCnt, surf.asked)
+	}
+}
+
+func TestGTKCloseAfterURLResultWithInvalidDraft(t *testing.T) {
+	outcomes := []struct {
+		name      string
+		result    uriLaunchInput
+		status    nativeui.EffectStatus
+		holdReply bool
+	}{
+		{name: "success", result: uriLaunchInput{ok: true}, status: nativeui.EffectCompleted},
+		{name: "failure", result: uriLaunchInput{err: errors.New("launch failed")}, status: nativeui.EffectFailed},
+		{name: "cancelled", result: uriLaunchInput{cancelled: true}, status: nativeui.EffectCancelled},
+		{name: "success-with-reply-in-flight", result: uriLaunchInput{ok: true}, status: nativeui.EffectCompleted, holdReply: true},
+	}
+	for _, owner := range []string{"window", "sheet"} {
+		for _, outcome := range outcomes {
+			t.Run(owner+"/"+outcome.name, func(t *testing.T) {
+				var calls []framefixture.ServiceCall
+				var holdNext bool
+				var heldReply func()
+				c, surf, backend := startGTKServiceEditors(t, func(work func() func()) {
+					reply := work()
+					if holdNext {
+						holdNext = false
+						heldReply = reply
+						return
+					}
+					reply()
+				}, &calls)
+				level := 0
+				closed := false
+				closeEditor := func() { c.Close(func() { closed = true }) }
+				if owner == "sheet" {
+					c.Action(0, "sheet")
+					sheet := c.Frame(false).Sheet
+					if sheet == nil {
+						t.Fatal("sheet did not open")
+					}
+					level = sheet.Pane.Level
+					backend.activeOwner = 0x2002
+					closeEditor = func() {
+						c.CloseSheet()
+						closed = c.Frame(false).Sheet == nil
+					}
+				}
+				const target = "https://example.org/docs"
+				c.Action(level, "open")
+				if !c.Busy() || backend.launchOwner != backend.activeOwner || backend.launchURL != target {
+					t.Fatalf("URL handoff did not start: busy=%v, owner=%x, url=%q", c.Busy(), backend.launchOwner, backend.launchURL)
+				}
+				c.Edit(level, "url", "")
+				holdNext = outcome.holdReply
+				backend.launchDone(outcome.result)
+				if outcome.status != nativeui.EffectCancelled && (!c.Busy() || len(calls) != 0) {
+					t.Fatalf("invalid edit settled before close: busy=%v, calls=%d", c.Busy(), len(calls))
+				}
+				closeEditor()
+				if outcome.holdReply {
+					if heldReply == nil {
+						t.Fatal("service result reply was not held")
+					}
+					heldReply()
+				}
+				kept, ok := c.State(level)
+				if c.Busy() || closed || surf.asked != 1 || !ok || !kept.Dirty || kept.Values["url"] != "" {
+					t.Fatalf("close did not reach the leave prompt and keep the invalid draft: busy=%v, closed=%v, prompts=%d, state=%+v, calls=%d",
+						c.Busy(), closed, surf.asked, kept, len(calls))
+				}
+				if len(calls) != 1 || calls[0].Outcome.Status != outcome.status || calls[0].Request.Values["url"] != target || backend.launchCancelCnt != 0 {
+					t.Fatalf("close did not settle the observed result once with the admitted URL: calls=%+v, cancellations=%d", calls, backend.launchCancelCnt)
+				}
+				backend.launchDone(uriLaunchInput{ok: true})
+				surf.keep = "discard"
+				closeEditor()
+				if c.Busy() || !closed || surf.asked != 2 || len(calls) != 1 || backend.launchStarts != 1 {
+					t.Fatalf("discard did not finish close after one handoff: busy=%v, closed=%v, prompts=%d, calls=%d, launches=%d",
+						c.Busy(), closed, surf.asked, len(calls), backend.launchStarts)
+				}
+			})
+		}
 	}
 }
 

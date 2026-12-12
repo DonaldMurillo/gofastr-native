@@ -345,8 +345,8 @@ are `purego` callbacks, made once for each kind of handler because
 title and fits only a few short labels.
 
 `render/linux` wires `nativeframe.DesktopServices` to advertise
-`clipboard/v1` (`read`, `write`) and `open-url/v1` (`open`) on both the
-main window and modal sheets:
+`clipboard/v1` (`write`, plus `read` on Wayland) and `open-url/v1` (`open`)
+on both the main window and modal sheets:
 
 - **Clipboard (`clipboard/v1`)**: `write` validates UTF-8 text without NUL
   bytes up to 64 KiB before touching `GdkClipboard` (an empty write clears
@@ -361,7 +361,8 @@ main window and modal sheets:
   `GtkUriLauncher` symbols resolve via `dlsym`, the renderer uses
   `gtk_uri_launcher_launch` with the active window or sheet as transient
   parent, a `GCancellable`, and a 10 s deadline. Window and sheet close
-  cancel active reads and handoffs, then run the usual draft checks.
+  cancel active reads and handoffs, settle any result already received, and
+  run the usual draft checks.
   When `GtkUriLauncher` symbols are absent or
   return `G_IO_ERROR_NOT_SUPPORTED`, it falls back to direct `xdg-open`
   execution (one validated URL argument, no shell, and a 10 s timeout).

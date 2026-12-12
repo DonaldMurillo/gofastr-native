@@ -252,7 +252,8 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		ServiceID string
 		Revision  uint64
 		Result    *ServiceResult
-	}{command.ServiceID, command.Revision, command.ServiceResult})
+		Closing   bool `json:",omitempty"`
+	}{command.ServiceID, command.Revision, command.ServiceResult, command.ServiceClosing})
 	digest := sha256.Sum256(encoded)
 	fingerprint := "service-result:" + hex.EncodeToString(digest[:])
 	if previous := session.actions[command.RequestID]; previous != nil {
@@ -297,15 +298,15 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	if err != nil {
 		var invalid *ActionError
 		observedAppKitShare := session.contract.Renderer == "appkit" && pending.definition.Share != nil
-		gtkCancellation := session.contract.Renderer == "gtk" && outcome.Status == EffectCancelled
-		if !(observedAppKitShare || gtkCancellation) || session.screen.Form == nil ||
+		gtkClosing := command.ServiceClosing && (pending.definition.Clipboard != nil || pending.definition.OpenURL != nil)
+		gtkSettlement := session.contract.Renderer == "gtk" && (outcome.Status == EffectCancelled || gtkClosing)
+		if !(observedAppKitShare || gtkSettlement) || session.screen.Form == nil ||
 			!errors.As(err, &invalid) || invalid.Code != "validation" {
 			reply.Error, reply.Editor = runtime.fail(ctx, err), runtime.editorState(session)
 			return reply
 		}
-		// Settle a GTK cancellation or observed AppKit share against the
-		// admitted values if the current form is invalid. Keep the live draft.
-		// The live non-form target must still match the admitted one.
+		// Use the admitted form values for the continuation. The live draft
+		// stays in the editor, and its non-form target must still match.
 		live = maps.Clone(pending.values)
 		maps.Copy(live, command.Values)
 		values = maps.Clone(pending.values)

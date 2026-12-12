@@ -107,7 +107,7 @@ type session struct {
 	cancelCheckpoint func()
 	closed           bool
 	services         map[string]bool // opaque service IDs already dispatched
-	retryService     func()          // settles an observed outcome after a corrected edit
+	retryService     func()          // settles an observed outcome after an edit or on close
 	// pending is a list's query (search, filters and page) waiting to be
 	// opened; nil when the shown rows match the query. It stays out of
 	// values, which the runtime checks against the opened instance.
@@ -691,7 +691,7 @@ func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 		c.CancelTextRecognition()
 		return
 	}
-	if c.cancelServiceForClose(func() { c.CloseWithCancel(proceed, cancelled) }) {
+	if c.settleServiceForClose(func() { c.CloseWithCancel(proceed, cancelled) }) {
 		return
 	}
 	if c.filePending || c.servicePending || c.asking {
@@ -1348,17 +1348,24 @@ func (c *Controller) endSheet(then func()) {
 
 // CloseSheet closes the sheet: its Cancel or Close button, or Escape.
 func (c *Controller) CloseSheet() {
-	if c.sheetAt < 0 || c.cancelServiceForClose(c.CloseSheet) || c.busy {
+	if c.sheetAt < 0 || c.settleServiceForClose(c.CloseSheet) || c.busy {
 		return
 	}
 	c.endSheet(c.changed)
 }
 
-func (c *Controller) cancelServiceForClose(close func()) bool {
+func (c *Controller) settleServiceForClose(close func()) bool {
 	if !c.servicePending || c.services.CancelPending == nil {
 		return false
 	}
 	c.closeAfterService = close
+	for _, s := range c.stack {
+		if retry := s.retryService; retry != nil {
+			s.retryService = nil
+			retry()
+			return true
+		}
+	}
 	c.services.CancelPending()
 	return true
 }

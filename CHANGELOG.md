@@ -13,9 +13,9 @@ This repository holds two Go modules, tagged separately:
 #### Added
 
 - The Linux GTK 4 renderer (`render/linux`) advertises `clipboard/v1`
-  (`read`, `write`) over `GdkClipboard` and `open-url/v1` (`open`) over
-  GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback, on both the
-  main window and modal sheets. See
+  (`write`, plus `read` on Wayland) over `GdkClipboard` and `open-url/v1`
+  (`open`) over GTK 4 `GtkUriLauncher` with a bounded `xdg-open` fallback,
+  on both the main window and modal sheets. See
   [desktop renderers](docs/design/desktop-renderers.md#linux-gtk-4).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
