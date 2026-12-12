@@ -327,6 +327,51 @@ CI log reports the package result and omits the individual SDK compile test
 result. Android emulator runs, physical-device geocoding network/provider runs,
 and TalkBack checks are **NOT RUN**.
 
+## Android offline map tile packs
+
+`extension/offlinemaps` (`gofastr.offlinemaps/v1`) provides a compiled service
+extension (adapter API 2) for bounded offline raster map tile-pack storage on
+native Android (`download`, `list`, `status`, `delete`, `clear`). Packs are
+storage only for now: no renderer (including `extension/maps`) reads stored
+packs yet. Go validation and `OfflineMapsPolicy.java` enforce opaque pack IDs
+(`^mappack-[0-9a-f]{32}$`), strict credential-free HTTPS `{z}/{x}/{y}`
+templates (no URL userinfo; query keys and IP/private hosts match
+`extension/maps`), required attribution, deterministic Slippy Map tile counts
+(`<= 512` tiles per pack, zoom `0..18`), per-tile (`<= 256 KiB`) and per-pack
+(`<= 32 MiB`) byte budgets, at most 8 stored packs, PNG/JPEG/WebP magic-byte
+checks, unmetered-by-default network gating, atomic `.tmp` staging serialized
+with cancellation (staging cleanup runs when the worker next checks
+cancellation, up to socket timeouts), deletion without following links, and
+orphan `.tmp` sweeping on `clear`, including dangling symlinks.
+`GofastrOfflineMaps.java` shares one process-wide `OfflineMapsPolicy` per
+canonical app-private storage root, requires a resumed
+hosting activity to start `download` (adapter API 2 does not pass Go's
+explicit-action flag, so continuations or deferred replies while resumed are
+not refused at the adapter boundary), and ties each lifecycle callback to its
+operation. Parsing, I/O and platform failures return fixed messages without
+OS paths or tile coordinates. The adapter uses `ExtensionHost` and standard
+Android API 24+ APIs. See [offline maps](../offline-maps.md).
+
+Go tests cover manifest/lint contracts (`extensiontest.Check`,
+`extensionlint.Static`), Slippy Map `TileCount` bounds, template/bounds/result
+validation, all five request/result shapes, and `nativeui.NewWithExtensions`
+admission through `nativeuitest`. CI-runnable JDK fixtures run unmodified
+`OfflineMapsPolicy.java` (`TestAndroidOfflineMapsPolicyJVM`, including HTTPS/
+no-redirect/200-only/size/cancel fetch guards, busy refusal, post-last-tile
+cancel, commit-time `MAX_PACKS` recheck, metadata integrity, fixed I/O and
+dependency error messages, and traversal refusal) and unmodified
+`GofastrOfflineMaps.java` (`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
+including process-wide policy sharing, resumed-activity gating, metered/offline
+checks, operation-scoped pause/stop/destroy callbacks with delayed removal,
+fixed messages for malformed bounds and executor rejection, and cleanup of
+live and dangling symlinks). Local runs with Android SDK platform
+`android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
+(`javac --release 11`) and `gofastr-native extension check --pkg
+./extension/offlinemaps --java`. The package-level CI log omits individual
+test outcomes. Android emulator runtime, physical-device
+offline map pack downloads over real tile servers, hardware metered/unmetered
+transitions, and TalkBack checks are **NOT RUN**.
+
 ## Android store review handoff
 
 Native Android screens can request an explicit, foreground

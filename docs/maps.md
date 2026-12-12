@@ -144,8 +144,11 @@ position while the map is current and the activity is in the foreground.
 Hiding or removing the view stops updates. The adapter sends no location
 fixes to Go or to the tile provider.
 
-Directions, geocoding and offline maps remain separate follow-up work in
-[issue #116](https://github.com/DonaldMurillo/gofastr-native/issues/116).
+Directions, geocoding and offline tile rendering remain separate follow-up work
+in [issue #116](https://github.com/DonaldMurillo/gofastr-native/issues/116).
+[`extension/offlinemaps`](offline-maps.md) currently provides bounded Android
+offline tile-pack storage only; `extension/maps` still fetches online tiles
+only and does not read stored packs yet.
 
 ## WebView provider setup
 

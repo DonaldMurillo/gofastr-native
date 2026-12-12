@@ -104,6 +104,16 @@ This repository holds two Go modules, tagged separately:
   reverse coordinates are sent to the platform geocoder backend). On API 24–32,
   lookups that settle while queued are skipped. See
   [geocoding](docs/geocoding.md).
+- Added the `extension/offlinemaps` (`gofastr.offlinemaps/v1`) compiled service
+  extension with a zero-dependency native Android API 24+ adapter for bounded
+  offline raster map tile-pack storage (`download`, `list`, `status`, `delete`,
+  and `clear`; storage only for now — no renderer reads packs yet). Enforces
+  opaque pack IDs, strict HTTPS `{z}/{x}/{y}` templates without URL userinfo,
+  required attribution, Slippy Map tile-count limits (up to 512 tiles and 32 MiB
+  per pack, 256 KiB per tile, 8 packs), PNG/JPEG/WebP magic-byte validation,
+  metered-network gating, a resumed-activity download gate, process-wide policy
+  locking per storage root, path-free I/O error messages, and atomic `.tmp`
+  staging cleanup. See [offline maps](docs/offline-maps.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
