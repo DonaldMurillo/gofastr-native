@@ -19,6 +19,17 @@ This repository holds two Go modules, tagged separately:
   ID(s), requests require an explicit non-committing screen action, and
   sensitive request and response payloads are stripped from traces, error
   messages, and post-settlement replay records. See [passkeys](docs/passkeys.md).
+- Native Android apps can subscribe to foreground audio output route changes
+  and audio focus interruptions through `nativeui.AppEvents`
+  (`SubscribeAudioRoute` and `SubscribeAudioInterruptions`) using
+  `audio/v1` operations `observe-route` and `observe-interruptions`. Route
+  observation samples the selected media outputs on Android 13+ without
+  requesting focus. Interruption observation requests permanent media audio
+  focus while subscribed and resumed, which can stop other apps' playback.
+  Subscribe only during active playback and handle duck and unduck in the
+  subscriber. Check support for the `audio.Record` operation before offering
+  voice-note recording, which still requires `--microphone-usage`.
+  See [audio route and interruption observation](docs/android.md#audio-route-and-interruption-observation).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store
