@@ -33,7 +33,7 @@ type watchSet struct {
 	dirs    []string    // package directories, sorted
 	files   []string    // embedded files, go.mod and go.sum, sorted
 	embeds  []embedTree // //go:embed patterns, sorted
-	exclude []string    // the build output directory; never walked
+	exclude []string    // build output directory and optional screenshot
 }
 
 // embedTree is one //go:embed pattern of one package. A poll reads only
@@ -89,6 +89,11 @@ func (w watchSet) fingerprint() map[string]stamp {
 	}
 	for _, tree := range w.embeds {
 		tree.walk(tree.dir, 0, false, w.exclude, stamps)
+	}
+	// A screenshot can be written directly into a watched package or
+	// matched by an embed pattern. It must not trigger another build.
+	for _, path := range w.exclude {
+		delete(stamps, path)
 	}
 	return stamps
 }

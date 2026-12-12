@@ -5330,6 +5330,11 @@ and recovers retired live reads without replaying writes or replacing inputs.
   to `dist/mobile/android-device` or `dist/mobile/android-device-release`.
   Debug builds reuse the previous `android-emu/work/debug.keystore` in
   place when neither the user nor the new output directory has a key.
+- [Android phone development loop](../developer-workflow.md#develop-on-an-android-phone).
+  Tests simulate USB, IP and mDNS serials, including loss of the pinned
+  target, rechecking it before and after the checkpoint wait, reinstall,
+  relaunch, logcat and screen capture. Physical USB and wireless runs,
+  checkpoint recovery and measured iteration times are **NOT RUN**.
 - `share` download and install on a phone: NOT RUN, on Android and over the
   air on an iPhone. Unit tests cover the server on loopback over HTTP and
   HTTPS, selection from `--out`, APK metadata matched by SHA-256, iOS
