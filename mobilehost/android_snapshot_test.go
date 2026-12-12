@@ -9,11 +9,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/ar"
+	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
+	"github.com/DonaldMurillo/gofastr-native/device/browser"
 	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/iap"
+	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/securestore"
+	"github.com/DonaldMurillo/gofastr-native/device/settings"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview"
 	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
@@ -53,8 +62,28 @@ func TestAndroidSnapshotCommandRequiresMatchingCompletion(t *testing.T) {
 		{"mismatched request ID", func(e *exchange) { e.reply.RequestID = "other" }},
 		{"reply error", func(e *exchange) { e.reply.Error = &nativeui.ActionError{Code: "validation"} }},
 		{"invalid service", func(e *exchange) { e.reply.Response.Service.ID = "" }},
-		{"not a snapshot", func(e *exchange) {
-			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "clipboard", Clipboard: &sharing.Clipboard{Text: "hello"}}
+		{"refused iap", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "iap", IAP: &iap.Request{Operation: iap.Entitlements}}
+		}},
+		{"refused ar", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "ar", AR: &ar.Request{Operation: ar.Check}}
+		}},
+		{"refused speech", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "speech", Speech: &speech.Request{Operation: speech.Recognize}}
+		}},
+		{"refused bluetooth-le", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "ble", BluetoothLE: &bluetoothle.Request{Operation: bluetoothle.Scan, ServiceUUIDs: []string{"180d"}}}
+		}},
+		{"refused secure-storage", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "secure", SecureStorage: &securestore.Request{Operation: securestore.Get, Key: "token"}}
+		}},
+		{"clipboard image read", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "clip", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}}
+		}},
+		{"file share", func(e *exchange) {
+			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "share", Share: &sharing.Request{
+				Text: "notes", Files: []files.Document{{Name: "note.txt", MediaType: "text/plain", Data: []byte("hello")}},
+			}}
 		}},
 		{"names only", func(e *exchange) {
 			e.reply.Response.Service = &nativeui.ServiceRequest{ID: "pick", Contacts: &contacts.Request{}}
@@ -151,6 +180,10 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 			nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Info: &deviceinfo.Info{Platform: "android", APILevel: 34, Locale: "en-US"}}}},
 		{"battery", nativeui.ServiceRequest{ID: "snapshot", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadBattery}},
 			nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Battery: &deviceinfo.Battery{State: deviceinfo.Charging, PowerSource: deviceinfo.USB}}}},
+		{"locale", nativeui.ServiceRequest{ID: "snapshot", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadLocale}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Locale: &deviceinfo.Locale{LanguageTag: "en-US", TimeZone: "America/New_York"}}}},
+		{"thermal", nativeui.ServiceRequest{ID: "snapshot", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadThermal}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Thermal: &deviceinfo.Thermal{Pressure: deviceinfo.ThermalModerate}}}},
 		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Contacts: selection}},
 		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectDenied}},
 		{"contact-phone", phone, nativeui.ServiceResult{Status: nativeui.EffectCancelled}},
@@ -164,6 +197,30 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 			nativeui.ServiceResult{Status: nativeui.EffectCompleted, Identifier: "note", Permission: "denied"}},
 		{"reminder-cancel", nativeui.ServiceRequest{ID: "snapshot", Notification: &notifications.Request{Operation: notifications.Cancel, Identifier: "note"}},
 			nativeui.ServiceResult{Status: nativeui.EffectCompleted, Identifier: "note"}},
+		{"clipboard-read", nativeui.ServiceRequest{ID: "snapshot", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "copied text"}}},
+		{"clipboard-read", nativeui.ServiceRequest{ID: "snapshot", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardRead}},
+			nativeui.ServiceResult{Status: nativeui.EffectCancelled}},
+		{"clipboard-write", nativeui.ServiceRequest{ID: "snapshot", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite, Text: "hello"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted}},
+		{"clipboard-write", nativeui.ServiceRequest{ID: "snapshot", Clipboard: &sharing.Clipboard{Text: ""}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted}},
+		{"share-text", nativeui.ServiceRequest{ID: "snapshot", Share: &sharing.Request{Title: "Note", Text: "Share body"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted}},
+		{"share-text", nativeui.ServiceRequest{ID: "snapshot", Share: &sharing.Request{Text: "Share body"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCancelled}},
+		{"open-url", nativeui.ServiceRequest{ID: "snapshot", OpenURL: &links.Open{URL: "https://example.com/docs"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted}},
+		{"open-url", nativeui.ServiceRequest{ID: "snapshot", OpenURL: &links.Open{URL: "https://example.com/docs"}},
+			nativeui.ServiceResult{Status: nativeui.EffectUnsupported}},
+		{"browser-open", nativeui.ServiceRequest{ID: "snapshot", Browser: &browser.Request{URL: "https://example.com/read", DismissLabel: "done"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted}},
+		{"browser-open", nativeui.ServiceRequest{ID: "snapshot", Browser: &browser.Request{URL: "https://example.com/read"}},
+			nativeui.ServiceResult{Status: nativeui.EffectCancelled}},
+		{"app-settings-open", nativeui.ServiceRequest{ID: "snapshot", AppSettings: &settings.Request{Operation: settings.OpenApp}},
+			nativeui.ServiceResult{Status: nativeui.EffectCompleted, AppSettings: &settings.Result{HandedOff: true}}},
+		{"app-settings-open", nativeui.ServiceRequest{ID: "snapshot", AppSettings: &settings.Request{Operation: settings.OpenApp}},
+			nativeui.ServiceResult{Status: nativeui.EffectUnsupported}},
 	} {
 		t.Run(test.operation+"/"+string(test.result.Status), func(t *testing.T) {
 			var settled int
@@ -221,24 +278,48 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 			hello, _ := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
 				Minimum: 1, Maximum: 1, Renderer: "webview",
 				Capabilities: map[nativeui.Capability]nativeui.Support{
-					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
-					nativeui.CapabilityNetwork: nativeui.SupportAvailable, nativeui.CapabilityDeviceInfo: nativeui.SupportAvailable,
+					nativeui.CapabilityNavigation:    nativeui.SupportAvailable,
+					nativeui.CapabilityEditor:        nativeui.SupportAvailable,
+					nativeui.CapabilityNetwork:       nativeui.SupportAvailable,
+					nativeui.CapabilityDeviceInfo:    nativeui.SupportAvailable,
 					nativeui.CapabilityContacts:      nativeui.SupportAvailable,
 					nativeui.CapabilityNotifications: nativeui.SupportAvailable,
+					nativeui.CapabilityClipboard:     nativeui.SupportAvailable,
+					nativeui.CapabilitySharing:       nativeui.SupportAvailable,
+					nativeui.CapabilityOpenURL:       nativeui.SupportAvailable,
+					nativeui.CapabilityBrowser:       nativeui.SupportAvailable,
+					nativeui.CapabilityAppSettings:   nativeui.SupportAvailable,
 				},
 				Operations: map[nativeui.Capability][]string{
-					nativeui.CapabilityNetwork: {network.Status}, nativeui.CapabilityDeviceInfo: {"info", "battery"},
+					nativeui.CapabilityNetwork:       {network.Status},
+					nativeui.CapabilityDeviceInfo:    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), string(deviceinfo.ReadThermal)},
 					nativeui.CapabilityContacts:      {"single-phone"},
 					nativeui.CapabilityNotifications: {notifications.Status, notifications.Schedule, notifications.Cancel},
+					nativeui.CapabilityClipboard:     {sharing.ClipboardRead, sharing.ClipboardWrite},
+					nativeui.CapabilitySharing:       {sharing.ShareText},
+					nativeui.CapabilityOpenURL:       {links.OpenOperation},
+					nativeui.CapabilityBrowser:       {"open"},
+					nativeui.CapabilityAppSettings:   {settings.OpenApp},
 				},
 			}})
 			if hello.Contract.OperationSupport(nativeui.CapabilityNetwork, network.Status) != nativeui.SupportAvailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityNetwork, network.Observe) != nativeui.SupportUnavailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityDeviceInfo, "battery") != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadThermal)) != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityDeviceInfo, deviceinfo.ObserveThermal) != nativeui.SupportUnavailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityContacts, "single-phone") != nativeui.SupportAvailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityContacts, "session") != nativeui.SupportUnavailable ||
 				hello.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.Schedule) != nativeui.SupportAvailable ||
-				hello.Contract.OperationSupport(nativeui.CapabilityNotifications, "repeat") != nativeui.SupportUnavailable {
+				hello.Contract.OperationSupport(nativeui.CapabilityNotifications, "repeat") != nativeui.SupportUnavailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardRead) != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardWrite) != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityClipboard, sharing.ClipboardReadImage) != nativeui.SupportUnavailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareText) != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareFiles) != nativeui.SupportUnavailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityOpenURL, links.OpenOperation) != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityBrowser, "open") != nativeui.SupportAvailable ||
+				hello.Contract.OperationSupport(nativeui.CapabilityAppSettings, settings.OpenApp) != nativeui.SupportAvailable {
 				t.Fatalf("unexpected operation contract: %+v", hello.Contract)
 			}
 			opened, _ := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/"})
@@ -256,12 +337,19 @@ func TestAndroidSnapshotAdmissionThroughGoBridge(t *testing.T) {
 			if snapshot == nil || snapshot.Document != document || snapshot.ServiceID != admitted.ServiceID || snapshot.ServiceID == test.service.ID || snapshot.Operation != test.operation {
 				t.Fatalf("unexpected admission: %+v, %+v", admitted, snapshot)
 			}
-			if string(mustJSON(snapshot.Notification)) != string(mustJSON(test.service.Notification)) {
-				t.Fatalf("native request changed in transit: %+v", snapshot.Notification)
+			if string(mustJSON(snapshot.Notification)) != string(mustJSON(test.service.Notification)) ||
+				string(mustJSON(snapshot.Clipboard)) != string(mustJSON(test.service.Clipboard)) ||
+				string(mustJSON(snapshot.Share)) != string(mustJSON(test.service.Share)) ||
+				string(mustJSON(snapshot.OpenURL)) != string(mustJSON(test.service.OpenURL)) ||
+				string(mustJSON(snapshot.Browser)) != string(mustJSON(test.service.Browser)) ||
+				string(mustJSON(snapshot.AppSettings)) != string(mustJSON(test.service.AppSettings)) {
+				t.Fatalf("native request changed in transit: %+v", snapshot)
 			}
 			command.Kind, command.RequestID, command.ServiceID = "service-result", "observed", admitted.ServiceID
 			command.ServiceResult = &test.result
-			if _, retired := send(command); retired == nil || retired.ServiceID != admitted.ServiceID || retired.Operation != "" || retired.Notification != nil || settled != 1 {
+			if _, retired := send(command); retired == nil || retired.ServiceID != admitted.ServiceID || retired.Operation != "" ||
+				retired.Notification != nil || retired.Clipboard != nil || retired.Share != nil ||
+				retired.OpenURL != nil || retired.Browser != nil || retired.AppSettings != nil || settled != 1 {
 				t.Fatalf("unexpected settlement: %+v, called %d times", retired, settled)
 			}
 			if _, retired := send(command); retired == nil || settled != 1 {

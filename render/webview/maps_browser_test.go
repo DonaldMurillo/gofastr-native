@@ -62,7 +62,7 @@ func TestGalleryWebViewMapHeadless(t *testing.T) {
 					if test.configured {
 						renderer.mapTiles.client.Transport = provider.Client().Transport
 					}
-					session := openMapBrowser(t, renderer, platform)
+					session := openWebViewBrowser(t, renderer, platform)
 					check := func(actions ...chromedp.Action[chromedp.Void]) {
 						t.Helper()
 						if err := chromedp.Do(session.Context(), actions...); err != nil {
@@ -121,7 +121,7 @@ func TestGalleryWebViewMapHeadless(t *testing.T) {
 	}
 }
 
-func openMapBrowser(t *testing.T, renderer *Renderer, platform mobileui.Platform) *browsersim.Session {
+func openWebViewBrowser(t *testing.T, renderer *Renderer, platform mobileui.Platform) *browsersim.Session {
 	t.Helper()
 	t.Cleanup(func() { owner.SetExtractor(nil) })
 	data, err := localapp.Open(t.TempDir())

@@ -46,7 +46,6 @@
         </intent>
 {{.LibraryQueries}}
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
-        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="mailto" />
@@ -59,14 +58,19 @@
             <action android:name="android.intent.action.DIAL" />
             <data android:scheme="tel" />
         </intent>
+{{if .CameraUsage}}        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+{{end}}
+{{if .MicrophoneUsage}}        <intent><action android:name="android.speech.RecognitionService" /></intent>
+{{end}}{{end}}        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
         <intent>
             <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
             <data android:scheme="package" />
         </intent>
-{{if .CameraUsage}}        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
-{{end}}
-{{if .MicrophoneUsage}}        <intent><action android:name="android.speech.RecognitionService" /></intent>
-{{end}}{{end}}        <intent>
+{{if ne .Renderer "native"}}        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+{{end}}        <intent>
             <action android:name="android.intent.action.PICK" />
             <data android:mimeType="vnd.android.cursor.dir/phone_v2" />
         </intent>
