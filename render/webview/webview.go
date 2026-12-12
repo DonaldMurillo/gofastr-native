@@ -203,31 +203,7 @@ func (screen *pageScreen) RenderCtx(ctx context.Context) render.HTML {
 		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
 			mobileui.Empty("Could not open this screen", failure.Message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
 	}
-	if message := unavailableLegacyScreen(*screen.definition); message != "" {
-		appui.SetStatus(ctx, http.StatusNotImplemented)
-		return mobileui.Screen(mobileui.Page{Platform: screen.renderer.platform, Title: "Screen unavailable"},
-			mobileui.Empty("Could not open this screen", message, mobileui.Action{Label: "Back", Href: screen.renderer.screens.Root()}))
-	}
 	return screen.renderer.markup(ctx, *screen.definition, screen.failure, screen.effects)
-}
-
-const sectionedListUnavailable = "This screen needs a sectioned list. Open it in the Windows native or GPU renderer."
-const gridUnavailable = "This screen needs a grid. Open it in the Windows native or GPU renderer."
-
-const listReorderUnavailable = "List reordering is available in the Windows native and GPU renderers."
-
-func unavailableLegacyScreen(screen nativeui.Screen) string {
-	for _, requirement := range screen.Requires {
-		switch requirement.Capability {
-		case nativeui.CapabilityListReorder:
-			return listReorderUnavailable
-		case nativeui.CapabilitySectionedList:
-			return sectionedListUnavailable
-		case nativeui.CapabilityGrid:
-			return gridUnavailable
-		}
-	}
-	return ""
 }
 
 type clientConfig struct {
@@ -242,6 +218,7 @@ type clientConfig struct {
 	Routes              []nativeui.RouteInfo  `json:"routes"`
 	Draft               *nativeui.Draft       `json:"draft,omitempty"`
 	List                *nativeui.List        `json:"list,omitempty"`
+	Table               *nativeui.Table       `json:"table,omitempty"`
 	Progress            *nativeui.Progress    `json:"progress,omitempty"`
 	RichText            nativeui.RichText     `json:"richText,omitempty"`
 	Tabs                []nativeui.Tab        `json:"tabs,omitempty"`
@@ -312,7 +289,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		attachments = attachmentList(screen.Attachments)
 	}
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
-		List: screen.List, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
+		List: screen.List, Table: screen.Table, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
 		ComponentExtensions: renderer.componentExtensions, Components: screen.Components, DefaultAction: defaultAction}
 	if renderer.mapTiles != nil {
 		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
@@ -419,6 +396,9 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	if screen.List != nil {
 		content = append(content, listMarkup(screen, failure))
 	}
+	if screen.Table != nil {
+		content = append(content, tableMarkup(screen))
+	}
 	if screen.Text != "" {
 		content = append(content, images, attachments)
 		content = append(content, render.Tag("div", map[string]string{"class": "gfw-text"}, render.Text(screen.Text)))
@@ -439,7 +419,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		}
 		content = append(content, render.Tag("article", map[string]string{"class": "gfw-file-preview", "data-gfw-file-preview": ""}, parts...))
 	}
-	if screen.List != nil {
+	if screen.List != nil || screen.Table != nil {
 		content = append(content, images)
 	}
 	if screen.Form == nil {

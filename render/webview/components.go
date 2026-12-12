@@ -261,72 +261,42 @@ func listMarkup(screen nativeui.Screen, failure *nativeui.ActionError) render.HT
 		content = append(content, render.Tag("div", map[string]string{"class": "gfw-selection-toolbar", "role": "group", "aria-label": "Selection actions"}, toolbar...))
 	}
 	bodyStart := len(content)
-	rows := []render.HTML{}
-	for _, row := range list.Rows {
-		parts := []render.HTML{}
-		if list.Selection != nil {
-			attrs := map[string]string{"type": "checkbox", "data-gfw-select": row.ID, "aria-label": "Select " + row.Title,
-				"form": "gfw-form", "name": "_gfw_selection", "value": row.ID}
-			if row.Disabled {
-				attrs["disabled"] = ""
+	switch {
+	case list.Grid != nil:
+		content = append(content, gridMarkup(screen, list, selected))
+	case len(list.Sections) != 0:
+		sections := []render.HTML{}
+		for _, section := range list.Sections {
+			if len(section.Rows) == 0 {
+				continue
 			}
-			if selected[row.ID] && !row.Disabled {
-				attrs["checked"] = ""
+			rows := make([]render.HTML, 0, len(section.Rows))
+			for _, row := range section.Rows {
+				rows = append(rows, listRowMarkup(screen, list, row, selected))
 			}
-			parts = append(parts, render.VoidTag("input", attrs))
+			sections = append(sections, render.Tag("section", map[string]string{"class": "gfm-list-section gfw-list-section", "data-gfw-section": section.ID, "aria-label": section.Header},
+				render.Tag("h3", map[string]string{"class": "gfm-section-heading gfw-section-heading", "role": "heading", "aria-level": "3"}, render.Text(section.Header)),
+				render.Tag("ul", map[string]string{"class": "gfm-list"}, rows...)))
 		}
-		linkAttrs := map[string]string{"class": "gfm-row", "href": row.Destination}
-		linkTag := "a"
-		if row.Disabled || row.Destination == "" {
-			delete(linkAttrs, "href")
-			linkTag = "div"
-			if row.Disabled {
-				linkAttrs["aria-disabled"] = "true"
+		if len(sections) == 0 {
+			content = append(content, mobileui.Empty("", list.Empty, mobileui.Action{}))
+		} else {
+			if list.Header != "" {
+				content = append(content, render.Tag("h2", map[string]string{"class": "gfm-section-heading gfw-list-title"}, render.Text(list.Header)))
 			}
+			content = append(content, sections...)
 		}
-		copy := []render.HTML{render.Tag("h2", nil, matchedText(row.Title, row.TitleMatches)), render.Tag("p", nil, matchedText(row.Subtitle, row.SubtitleMatches))}
-		if row.Metadata != "" {
-			copy = append(copy, render.Tag("span", map[string]string{"class": "gfw-row-metadata"}, render.Text(row.Metadata)))
+	default:
+		rows := make([]render.HTML, 0, len(list.Rows))
+		for _, row := range list.Rows {
+			rows = append(rows, listRowMarkup(screen, list, row, selected))
 		}
-		rowContent := []render.HTML{}
-		if row.Icon != "" {
-			rowContent = append(rowContent, fileIcon(row.Icon))
+		if len(rows) == 0 {
+			content = append(content, mobileui.Empty("", list.Empty, mobileui.Action{}))
+		} else {
+			content = append(content, render.Tag("section", map[string]string{"class": "gfm-list-section", "aria-label": list.Header},
+				render.Tag("h2", map[string]string{"class": "gfm-section-heading"}, render.Text(list.Header)), render.Tag("ul", map[string]string{"class": "gfm-list"}, rows...)))
 		}
-		rowContent = append(rowContent, render.Tag("div", map[string]string{"class": "gfm-row-copy"}, copy...))
-		parts = append(parts, render.Tag(linkTag, linkAttrs, rowContent...))
-		if len(row.LeadingActions)+len(row.TrailingActions) != 0 {
-			buttons := []render.HTML{}
-			for _, side := range []struct {
-				name    string
-				actions []nativeui.RowAction
-			}{{"leading", row.LeadingActions}, {"trailing", row.TrailingActions}} {
-				for _, action := range side.actions {
-					attrs := map[string]string{"type": "submit", "form": "gfw-form", "name": "action", "value": action.ID,
-						"data-gfw-row-action": action.ID, "data-gfw-row-id": row.ID, "data-gfw-side": side.name, "data-gfw-role": action.Role,
-						"formaction": ActionPath + "?" + url.Values{"route": {screen.Route}, "action": {action.ID}, "row": {row.ID}}.Encode()}
-					if action.FullSwipe && action.Role != "destructive" {
-						attrs["data-gfw-full-swipe"] = "true"
-					}
-					if row.Disabled {
-						attrs["disabled"] = ""
-					}
-					buttons = append(buttons, render.Tag("button", attrs, render.Text(action.Label)))
-				}
-			}
-			parts = append(parts, render.Tag("details", map[string]string{"data-gfw-row-menu": row.ID, "class": "gfw-row-menu"},
-				render.Tag("summary", map[string]string{"aria-label": "Actions for " + row.Title}, render.Text("•••")), render.Tag("div", nil, buttons...)))
-		}
-		attrs := map[string]string{"class": "gfw-row", "data-gfw-row": row.ID}
-		if row.Disabled {
-			attrs["data-gfw-disabled"] = "true"
-		}
-		rows = append(rows, render.Tag("li", attrs, render.Tag("div", map[string]string{"class": "gfw-row-content"}, parts...)))
-	}
-	if len(rows) == 0 {
-		content = append(content, mobileui.Empty("", list.Empty, mobileui.Action{}))
-	} else {
-		content = append(content, render.Tag("section", map[string]string{"class": "gfm-list-section", "aria-label": list.Header},
-			render.Tag("h2", map[string]string{"class": "gfm-section-heading"}, render.Text(list.Header)), render.Tag("ul", map[string]string{"class": "gfm-list"}, rows...)))
 	}
 	if list.Paging != nil && list.Paging.Next != "" {
 		next := queryURL.Query()
@@ -343,6 +313,301 @@ func listMarkup(screen nativeui.Screen, failure *nativeui.ActionError) render.HT
 	body := render.Tag("div", map[string]string{"data-gfw-collection-content": ""}, content[bodyStart:]...)
 	content = append(content[:bodyStart], body)
 	return render.Tag("div", map[string]string{"data-gfw-list": ""}, content...)
+}
+
+func listRowMarkup(screen nativeui.Screen, list *nativeui.List, row nativeui.Row, selected map[string]bool) render.HTML {
+	parts := []render.HTML{}
+	if list.Selection != nil {
+		attrs := map[string]string{"type": "checkbox", "data-gfw-select": row.ID, "aria-label": "Select " + row.Title,
+			"form": "gfw-form", "name": "_gfw_selection", "value": row.ID}
+		if row.Disabled {
+			attrs["disabled"] = ""
+		}
+		if selected[row.ID] && !row.Disabled {
+			attrs["checked"] = ""
+		}
+		parts = append(parts, render.VoidTag("input", attrs))
+	}
+	linkAttrs := map[string]string{"class": "gfm-row", "href": row.Destination}
+	linkTag := "a"
+	if row.Disabled || row.Destination == "" {
+		delete(linkAttrs, "href")
+		linkTag = "div"
+		if row.Disabled {
+			linkAttrs["aria-disabled"] = "true"
+		}
+	}
+	copy := []render.HTML{render.Tag("h2", nil, matchedText(row.Title, row.TitleMatches)), render.Tag("p", nil, matchedText(row.Subtitle, row.SubtitleMatches))}
+	if row.Metadata != "" {
+		copy = append(copy, render.Tag("span", map[string]string{"class": "gfw-row-metadata"}, render.Text(row.Metadata)))
+	}
+	rowContent := []render.HTML{}
+	if row.Icon != "" {
+		rowContent = append(rowContent, fileIcon(row.Icon))
+	}
+	rowContent = append(rowContent, render.Tag("div", map[string]string{"class": "gfm-row-copy"}, copy...))
+	parts = append(parts, render.Tag(linkTag, linkAttrs, rowContent...))
+	if list.ReorderAction != "" && !row.Disabled {
+		parts = append(parts, reorderControlsMarkup(screen, list, row))
+	}
+	if len(row.LeadingActions)+len(row.TrailingActions) != 0 {
+		buttons := []render.HTML{}
+		for _, side := range []struct {
+			name    string
+			actions []nativeui.RowAction
+		}{{"leading", row.LeadingActions}, {"trailing", row.TrailingActions}} {
+			for _, action := range side.actions {
+				attrs := map[string]string{"type": "submit", "form": "gfw-form", "name": "action", "value": action.ID,
+					"data-gfw-row-action": action.ID, "data-gfw-row-id": row.ID, "data-gfw-side": side.name, "data-gfw-role": action.Role,
+					"formaction": ActionPath + "?" + url.Values{"route": {screen.Route}, "action": {action.ID}, "row": {row.ID}}.Encode()}
+				if action.FullSwipe && action.Role != "destructive" {
+					attrs["data-gfw-full-swipe"] = "true"
+				}
+				if row.Disabled {
+					attrs["disabled"] = ""
+				}
+				buttons = append(buttons, render.Tag("button", attrs, render.Text(action.Label)))
+			}
+		}
+		parts = append(parts, render.Tag("details", map[string]string{"data-gfw-row-menu": row.ID, "class": "gfw-row-menu"},
+			render.Tag("summary", map[string]string{"aria-label": "Actions for " + row.Title}, render.Text("•••")), render.Tag("div", nil, buttons...)))
+	}
+	attrs := map[string]string{"class": "gfw-row", "data-gfw-row": row.ID}
+	if row.Disabled {
+		attrs["data-gfw-disabled"] = "true"
+	}
+	return render.Tag("li", attrs, render.Tag("div", map[string]string{"class": "gfw-row-content"}, parts...))
+}
+
+func reorderControlsMarkup(screen nativeui.Screen, list *nativeui.List, row nativeui.Row) render.HTML {
+	moveButton := func(direction, label, param, neighbor string) render.HTML {
+		attrs := map[string]string{
+			"type":             "submit",
+			"form":             "gfw-form",
+			"name":             "action",
+			"value":            list.ReorderAction,
+			"class":            "gfw-reorder-button",
+			"data-gfw-reorder": direction,
+			"data-gfw-row-id":  row.ID,
+			"aria-label":       "Move " + row.Title + " " + direction,
+		}
+		if neighbor != "" {
+			if direction == "up" {
+				attrs["data-gfw-move-before"] = neighbor
+			} else {
+				attrs["data-gfw-move-after"] = neighbor
+			}
+			attrs["formaction"] = ActionPath + "?" + url.Values{
+				"route": {screen.Route}, "action": {list.ReorderAction}, "row": {row.ID}, param: {neighbor},
+			}.Encode()
+		} else {
+			attrs["disabled"] = ""
+		}
+		return render.Tag("button", attrs, render.Text(label))
+	}
+	return render.Tag("div", map[string]string{"class": "gfw-reorder-controls", "role": "group", "aria-label": "Reorder " + row.Title},
+		moveButton("up", "Move up", "moveBefore", list.MoveNeighbor(row.ID, -1)),
+		moveButton("down", "Move down", "moveAfter", list.MoveNeighbor(row.ID, 1)),
+	)
+}
+
+func gridMarkup(screen nativeui.Screen, list *nativeui.List, selected map[string]bool) render.HTML {
+	if len(list.Rows) == 0 {
+		return mobileui.Empty("", list.Empty, mobileui.Action{})
+	}
+	columns := list.Grid.Columns
+	if columns < 1 {
+		columns = 1
+	} else if columns > 6 {
+		columns = 6
+	}
+	colsText := strconv.Itoa(columns)
+	tiles := make([]render.HTML, 0, len(list.Rows))
+	for _, row := range list.Rows {
+		tileAttrs := map[string]string{
+			"class":              "gfw-grid-tile gfw-row",
+			"role":               "gridcell",
+			"data-gfw-row":       row.ID,
+			"data-gfw-grid-tile": row.ID,
+		}
+		if row.Disabled {
+			tileAttrs["data-gfw-disabled"] = "true"
+			tileAttrs["aria-disabled"] = "true"
+		}
+		if list.Selection != nil {
+			tileAttrs["aria-selected"] = strconv.FormatBool(selected[row.ID] && !row.Disabled)
+		}
+		parts := []render.HTML{}
+		if list.Selection != nil {
+			checkAttrs := map[string]string{
+				"type":            "checkbox",
+				"data-gfw-select": row.ID,
+				"aria-label":      "Select " + row.Title,
+				"form":            "gfw-form",
+				"name":            "_gfw_selection",
+				"value":           row.ID,
+			}
+			if row.Disabled {
+				checkAttrs["disabled"] = ""
+			}
+			if selected[row.ID] && !row.Disabled {
+				checkAttrs["checked"] = ""
+			}
+			parts = append(parts, render.VoidTag("input", checkAttrs))
+		}
+		cardAttrs := map[string]string{"class": "gfw-grid-card"}
+		cardTag := "div"
+		if !row.Disabled && row.Destination != "" {
+			cardTag = "a"
+			cardAttrs["href"] = row.Destination
+			cardAttrs["data-gfw-grid-link"] = row.ID
+		} else if row.Disabled {
+			cardAttrs["aria-disabled"] = "true"
+		} else {
+			cardAttrs["tabindex"] = "0"
+		}
+		cardChildren := []render.HTML{}
+		if row.Icon != "" {
+			cardChildren = append(cardChildren, render.Tag("div", map[string]string{"class": "gfw-grid-media"}, fileIcon(row.Icon)))
+		}
+		copy := []render.HTML{render.Tag("h3", map[string]string{"class": "gfw-grid-title"}, matchedText(row.Title, row.TitleMatches))}
+		if row.Subtitle != "" {
+			copy = append(copy, render.Tag("p", map[string]string{"class": "gfw-grid-subtitle"}, matchedText(row.Subtitle, row.SubtitleMatches)))
+		}
+		if row.Metadata != "" {
+			copy = append(copy, render.Tag("span", map[string]string{"class": "gfw-grid-badge gfw-row-metadata"}, render.Text(row.Metadata)))
+		}
+		cardChildren = append(cardChildren, render.Tag("div", map[string]string{"class": "gfw-grid-copy"}, copy...))
+		parts = append(parts, render.Tag(cardTag, cardAttrs, cardChildren...))
+		tiles = append(tiles, render.Tag("div", tileAttrs, parts...))
+	}
+	label := list.Header
+	if label == "" {
+		label = screen.Title
+	}
+	if label == "" {
+		label = "Grid"
+	}
+	children := []render.HTML{}
+	if list.Header != "" {
+		children = append(children, render.Tag("h2", map[string]string{"class": "gfm-section-heading"}, render.Text(list.Header)))
+	}
+	children = append(children, render.Tag("div", map[string]string{
+		"class":                 "gfw-grid",
+		"role":                  "grid",
+		"data-gfw-grid":         "",
+		"data-gfw-grid-columns": colsText,
+		"style":                 "--gfw-grid-columns: " + colsText,
+		"aria-label":            label,
+	}, render.Tag("div", map[string]string{"class": "gfw-grid-row", "role": "row"}, tiles...)))
+	return render.Tag("section", map[string]string{"class": "gfm-list-section gfw-grid-section", "aria-label": label}, children...)
+}
+
+func tableMarkup(screen nativeui.Screen) render.HTML {
+	table := screen.Table
+	rows := table.OrderedRows(table.Order)
+	selected := map[string]bool{}
+	if table.Selection != nil {
+		for _, id := range table.Selection.Selected {
+			selected[id] = true
+		}
+	}
+	headerCells := make([]render.HTML, 0, len(table.Columns)+1)
+	if table.Selection != nil {
+		headerCells = append(headerCells, render.Tag("th", map[string]string{"scope": "col", "class": "gfw-table-select-col"},
+			render.Tag("span", map[string]string{"class": "gfm-sr"}, render.Text("Select"))))
+	}
+	for _, column := range table.Columns {
+		thAttrs := map[string]string{"scope": "col", "data-gfw-table-col": column.ID}
+		if column.Sort != "" {
+			ariaSort := "none"
+			sortLabel := column.Label
+			indicator := ""
+			if table.Order.Column == column.ID {
+				if table.Order.Descending {
+					ariaSort = "descending"
+					sortLabel = column.Label + ", sorted descending"
+					indicator = " ↓"
+				} else {
+					ariaSort = "ascending"
+					sortLabel = column.Label + ", sorted ascending"
+					indicator = " ↑"
+				}
+			}
+			thAttrs["aria-sort"] = ariaSort
+			buttonParts := []render.HTML{render.Text(column.Label)}
+			if indicator != "" {
+				buttonParts = append(buttonParts, render.Tag("span", map[string]string{"class": "gfw-table-sort-indicator", "aria-hidden": "true"}, render.Text(indicator)))
+			}
+			headerCells = append(headerCells, render.Tag("th", thAttrs,
+				render.Tag("button", map[string]string{"type": "button", "class": "gfw-table-sort", "data-gfw-table-sort": column.ID, "aria-label": sortLabel}, buttonParts...)))
+		} else {
+			headerCells = append(headerCells, render.Tag("th", thAttrs, render.Text(column.Label)))
+		}
+	}
+	bodyRows := make([]render.HTML, 0, len(rows))
+	for _, row := range rows {
+		isSelected := !row.Disabled && selected[row.ID]
+		rowAttrs := map[string]string{"class": "gfw-table-row", "data-gfw-table-row": row.ID}
+		if row.Disabled {
+			rowAttrs["data-gfw-disabled"] = "true"
+			rowAttrs["aria-disabled"] = "true"
+		} else {
+			rowAttrs["tabindex"] = "0"
+			rowAttrs["aria-selected"] = strconv.FormatBool(isSelected)
+		}
+		cells := make([]render.HTML, 0, len(row.Cells)+1)
+		if table.Selection != nil {
+			rowLabel := row.ID
+			if len(row.Cells) > 0 && row.Cells[0] != "" {
+				rowLabel = row.Cells[0]
+			}
+			radioAttrs := map[string]string{
+				"type":                  "radio",
+				"class":                 "gfw-table-radio",
+				"data-gfw-table-select": row.ID,
+				"form":                  "gfw-form",
+				"name":                  "_gfw_selection",
+				"value":                 row.ID,
+				"aria-label":            "Select " + rowLabel,
+			}
+			if row.Disabled {
+				radioAttrs["disabled"] = ""
+			}
+			if isSelected {
+				radioAttrs["checked"] = ""
+			}
+			cells = append(cells, render.Tag("td", map[string]string{"class": "gfw-table-select-cell"}, render.VoidTag("input", radioAttrs)))
+		}
+		for cellIndex, cell := range row.Cells {
+			if cellIndex == 0 && !row.Disabled && row.Destination != "" {
+				cells = append(cells, render.Tag("td", nil,
+					render.Tag("a", map[string]string{"class": "gfw-table-link", "href": row.Destination, "data-gfw-table-open": row.ID}, render.Text(cell))))
+			} else {
+				cells = append(cells, render.Tag("td", nil, render.Text(cell)))
+			}
+		}
+		bodyRows = append(bodyRows, render.Tag("tr", rowAttrs, cells...))
+	}
+	children := []render.HTML{
+		render.Tag("table", map[string]string{"class": "gfw-table", "data-gfw-table": ""},
+			render.Tag("thead", nil, render.Tag("tr", nil, headerCells...)),
+			render.Tag("tbody", nil, bodyRows...)),
+	}
+	if len(rows) == 0 {
+		empty := table.Empty
+		if empty == "" {
+			empty = "No rows."
+		}
+		children = append(children, render.Tag("div", map[string]string{"class": "gfm-empty gfw-table-empty", "data-gfw-table-empty": "", "role": "status"},
+			render.Tag("p", nil, render.Text(empty))))
+	}
+	label := screen.Title
+	if label == "" {
+		label = "Table"
+	}
+	return render.Tag("section", map[string]string{"class": "gfm-list-section gfw-table-section", "data-gfw-table-section": "", "aria-label": label},
+		render.Tag("div", map[string]string{"class": "gfw-table-scroll", "data-gfw-table-content": ""}, children...))
 }
 
 func matchedText(text string, matches []nativeui.TextRange) render.HTML {
