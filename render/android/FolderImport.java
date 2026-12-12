@@ -4,6 +4,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.icu.lang.UCharacter;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -87,8 +88,11 @@ final class FolderImport {
             int flagsColumn = rows.getColumnIndexOrThrow(Document.COLUMN_FLAGS);
             int sizeColumn = rows.getColumnIndex(Document.COLUMN_SIZE);
             Set<String> names = new HashSet<>();
+            int expectedRows = rows.getCount();
+            int visitedRows = 0;
             while (rows.moveToNext()) {
                 checkCancelled.run();
+                visitedRows++;
                 String id = rows.getString(idColumn);
                 visit(id);
                 String name = rows.getString(nameColumn);
@@ -110,7 +114,7 @@ final class FolderImport {
                 if (!MultiImport.validMediaType(type) || type.indexOf(';') >= 0) {
                     throw new IOException("Invalid document type");
                 }
-                if (!MultiImport.allowedExtension(request.extensions, name)) continue;
+                if (!allowedExtension(name)) continue;
                 if (relative.getBytes(StandardCharsets.UTF_8).length > MultiImport.MAX_NAME_BYTES
                         || selected.size() >= request.maxFiles) {
                     throw new IOException("Folder selection exceeds limits");
@@ -123,7 +127,32 @@ final class FolderImport {
                 Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, id);
                 selected.add(new MultiImport.FileMeta(document, relative, type, size));
             }
+            checkCancelled.run();
+            if (visitedRows != expectedRows) throw new IOException("Incomplete folder listing");
         }
+    }
+
+    private boolean allowedExtension(String name) {
+        if (request.extensions.isEmpty()) return true;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        String suffix = name.substring(dot);
+        for (String extension : request.extensions) {
+            if (sameFoldedExtension(suffix, extension)) return true;
+        }
+        return false;
+    }
+
+    // Fold one code point at a time, as Go's strings.EqualFold does.
+    private static boolean sameFoldedExtension(String a, String b) {
+        int i = 0, j = 0;
+        while (i < a.length() && j < b.length()) {
+            int left = a.codePointAt(i), right = b.codePointAt(j);
+            if (UCharacter.foldCase(left, true) != UCharacter.foldCase(right, true)) return false;
+            i += Character.charCount(left);
+            j += Character.charCount(right);
+        }
+        return i == a.length() && j == b.length();
     }
 
     // Go orders UTF-8 names by code point. String.compareTo orders UTF-16 code units.
