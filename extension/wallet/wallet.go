@@ -2,9 +2,9 @@
 // for bounded wallet payment flows with typed readiness, cancellation,
 // completion, and sensitive-result handling.
 //
-// Currently this package ships a native Android provider seam (Google Pay via
-// GofastrWallet.installProvider). There is no iOS / Apple Pay adapter yet; iOS
-// and WebView hosts settle wallet requests as unsupported.
+// UIKit uses PassKit with a merchant ID and name configured in the app bundle.
+// Android hosts supply Google Pay via GofastrWallet.installProvider.
+// WebView hosts settle wallet requests as unsupported.
 //
 // Completing a wallet payment sheet returns an opaque payment token (TokenJSON)
 // for the application's own backend or payment service provider (PSP) to
@@ -216,7 +216,7 @@ type Result struct {
 	Payment   *PaymentResult `json:"payment,omitempty"`
 }
 
-//go:embed gofastr-native.extension.json GofastrWallet.java WalletPolicy.java
+//go:embed gofastr-native.extension.json GofastrWallet.java WalletPolicy.java GofastrWallet.swift
 var assets embed.FS
 
 // Definition validates cfg once at registration time and returns the compiled

@@ -697,9 +697,14 @@ hardware, and voice/rotary accessibility checks are **NOT RUN**.
 ## Wallet payments service extension (`gofastr.wallet/v1`)
 
 `extension/wallet` adds an opt-in compiled service extension
-(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows. There is
-**no iOS / Apple Pay adapter yet** (the manifest declares Android only; iOS and
-WebView settle as `unsupported`). On Android, `WalletPolicy.java` and
+(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows.
+WebView settles as `unsupported`. UIKit uses PassKit for no-UI network
+readiness and foreground Apple Pay checkout. The host must configure the
+merchant ID and name in its app bundle and sign with the matching
+`com.apple.developer.in-app-payments` entitlement. Swift builds exact
+decimal summary items from bounded minor units. Checkout returns the
+authorized network and opaque payment token after dismissal. Host cancellation
+discards pending tokens. On Android, `WalletPolicy.java` and
 `GofastrWallet.java` compile with zero external dependencies against Android SDK
 API 24+ and provide a **provider seam** (`GofastrWallet.installProvider(config, provider)`)
 where the host app supplies the Google Play Services Wallet (`PaymentsClient`)
@@ -732,10 +737,12 @@ redaction. The JVM tests run the wallet policy and adapter against fake
 providers. The adapter test runs the `Services.java` dispatch block in a
 fixture with its own lifecycle methods. It checks the renderer's lifecycle
 wiring in source. A separate test compiles the wallet adapter against an
-installed Android SDK. Package-level CI logs do not report individual test
-outcomes.
+installed Android SDK. Swift tests exercise policy and callbacks with test
+doubles. The macOS job compiles the adapter with the UIKit host when the
+iOS simulator SDK is installed.
 Android emulator runs, live Google Pay test-environment payment sheet runs,
-Apple Pay and iOS runs, physical-device checks, and TalkBack checks are
+live Apple Pay sandbox and simulator checkout, physical-device checks,
+VoiceOver and TalkBack checks are
 **NOT RUN**.
 
 ## Resumable file transfers extension
