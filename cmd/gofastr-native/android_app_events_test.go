@@ -110,6 +110,7 @@ class AppEventHelloChecks {
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
     static class Grids { static final String CAPABILITY = "grid/v1"; }
+    static class VideoPlayer { static final String CAPABILITY = "video/v1"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }

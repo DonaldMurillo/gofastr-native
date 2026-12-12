@@ -38,6 +38,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
+	"github.com/DonaldMurillo/gofastr-native/device/video"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -110,6 +111,7 @@ func inspectProfiles() []inspectProfile {
 	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "privacy", "lifecycle", "calendar", "deviceinfo", "open-url", "keep-awake", "window-brightness", "app-settings", "grid", "table")
 	setSupport(android, "available", "screen-orientation")
 	android[string(nativeui.CapabilityStatusBar)] = "available"
+	android[string(nativeui.CapabilityVideo)] = "available"
 	setSupport(android, "unavailable", "ar", "audio", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "oauth-web-login", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
@@ -132,6 +134,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityPhotos):            {photos.Save},
 			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},
 			string(nativeui.CapabilityStatusBar):         {string(statusbar.LightIcons), string(statusbar.DarkIcons), string(statusbar.Reset)},
+			string(nativeui.CapabilityVideo):             {video.PlayLocal, video.PlayStream, video.Seek},
 			string(nativeui.CapabilityAppSettings):       {settings.OpenApp},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
@@ -239,6 +242,7 @@ type inspectOutline struct {
 	Images         int                  `json:"images,omitempty"`
 	Attachments    int                  `json:"attachments,omitempty"`
 	Progress       bool                 `json:"progress,omitempty"`
+	Video          bool                 `json:"video,omitempty"`
 	Destinations   []string             `json:"destinations,omitempty"`
 	Links          []string             `json:"links,omitempty"`
 	LinksOmitted   int                  `json:"linksOmitted,omitempty"`
@@ -781,7 +785,7 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 			if outline == nil {
 				continue
 			}
-			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "none"}) ||
+			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "video", "none"}) ||
 				!tokens(outline.ActionIDs, inspectToken.MatchString) || !tokens(outline.RowActionIDs, inspectToken.MatchString) ||
 				!tokens(outline.Destinations, inspectPattern) || len(outline.ComponentNames) != 0 && !registry {
 				return false

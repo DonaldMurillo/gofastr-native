@@ -31,6 +31,11 @@ This repository holds two Go modules, tagged separately:
   responsive column counts, single/multi selection, tile activation, empty
   states, and focus/selection preservation across refreshes and width reflows.
   See [collection grids](docs/android.md#collection-grids).
+- Foreground video playback (`device/video`, `video/v1`) adds `Screen.Video`
+  with `play-local`, `play-stream`, and `seek` operations, strict local-path
+  and HTTPS-stream validation, and a native Android `VideoPlayer` adapter with
+  transient audio focus, TalkBack descriptions, and deterministic fenced
+  release. See [foreground video playback](docs/video.md).
 - Native Android screens can request a [store review handoff](docs/store-review.md)
   through `device/storereview` and `store-review/v1` (`request`) from an
   explicit, non-committing foreground screen action when an enabled app store

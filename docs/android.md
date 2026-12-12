@@ -78,6 +78,11 @@ independent one-shot or periodic Go handlers. Declare their names with
 - The media library owns its compiled factory. Keyed images and attachment cards
   update without replacing editors. Local audio has play/pause/seek controls and
   releases playback on backgrounding, navigation, or component removal.
+- [Foreground video playback](video.md) (`video/v1`) advertises `play-local`,
+  `play-stream`, and `seek` with Android `MediaPlayer`, `SurfaceView`, and
+  `SeekBar` controls. The player validates app-private local paths and HTTPS
+  streams, supplies TalkBack descriptions, and releases audio focus when
+  playback pauses or the screen goes into the background.
 - [Device and battery information](deviceinfo.md) exposes model, manufacturer, OS/API,
   locale, app version, battery percentage, charging source/state and power-save
   mode through `deviceinfo/v1`. `deviceinfo.ObserveBattery` also reports battery

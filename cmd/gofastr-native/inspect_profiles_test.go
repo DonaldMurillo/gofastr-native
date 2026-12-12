@@ -130,6 +130,17 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if len(clipboardOps) == 0 || !strings.Contains(activity, `operations.put("clipboard/v1", clipboardModes)`) {
 		t.Fatal("could not find the Android clipboard operation declaration")
 	}
+	videoSource := read("render/android/VideoPlayer.java")
+	videoCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(videoSource)
+	if len(videoCapability) != 2 || !strings.Contains(androidHello, `caps.put(VideoPlayer.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, "operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations())") {
+		t.Fatal("could not find the Android video capability and operations")
+	}
+	android[videoCapability[1]] = "available"
+	var videoOps []string
+	for _, match := range quoted.FindAllStringSubmatch(block(videoSource, "String PLAY_LOCAL", ";"), -1) {
+		videoOps = append(videoOps, match[1])
+	}
 	storeReview := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(read("render/android/StoreReview.java"))
 	if len(storeReview) != 2 || !strings.Contains(androidHello, "caps.put(StoreReview.CAPABILITY,") {
 		t.Fatal("could not find the Android store-review capability declaration")
@@ -244,6 +255,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations["clipboard/v1"]; !slices.Equal(modes, clipboardOps) {
 					t.Errorf("clipboard operations are %v in the profile and %v in the renderer", modes, clipboardOps)
+				}
+				if modes := profile.Operations[videoCapability[1]]; !slices.Equal(modes, videoOps) {
+					t.Errorf("video operations are %v in the profile and %v in the renderer", modes, videoOps)
 				}
 			}
 			if profile.Name == "uikit" {

@@ -485,6 +485,11 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err := app.validateRenderingComponents(&screen); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
 	}
+	if screen.Video != nil {
+		player := *screen.Video
+		screen.Video = &player
+		screen.requireAvailable(CapabilityVideo)
+	}
 	if screen.Table != nil {
 		screen.requireAvailable(CapabilityTable)
 	}
@@ -691,7 +696,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 			return definitionPart("progress", errors.New("nativeui: progress needs a plain label and a value between zero and a positive maximum"))
 		}
 	}
-	if content == 0 && (len(screen.Components) != 0 || screen.Progress != nil) {
+	if screen.Video != nil {
+		if err := validateVideo(*screen.Video); err != nil {
+			return definitionPart("video", err)
+		}
+	}
+	if content == 0 && (len(screen.Components) != 0 || screen.Progress != nil || screen.Video != nil) {
 		content++
 	}
 	if content != 1 || screen.Title == "" {
