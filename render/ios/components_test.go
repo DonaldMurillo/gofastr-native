@@ -49,7 +49,7 @@ func usePublicRendererLifecycle(_ renderer: GofastrNativeRenderer, completion: @
 func TestComponentsUIKitContracts(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
-			`public func openURL(_ url: URL) -> Bool`, `public func checkpoint()`, `MobileLocalRoute.normalize(url)`, `host.queue.sync`, `self.host.backend.render(route, "{}")`,
+			`public func openURL(_ url: URL) -> Bool`, `public func checkpoint()`, `MobileLocalRoute.normalize(url)`, `return queue.sync`, `backend.render(route, "{}")`,
 			`host.open(screen.route, values: queryValues)`, `host.render(screen.route, values: queryValues)`, `refreshedValues(queryValues, authoritative: model.values)`, `selection.wire`, `selection.reset()`, `selection.reconcile(model.list?.orderedRows ?? [])`,
 			`listQuery[paging.key] = next`, `listQuery[paging.key] = ""`, `"native.load-more"`, `"native.select.\(row.id)"`,
 			`extraValues: ["row": identifier]`, `leadingSwipeActionsConfigurationForRowAt`, `trailingSwipeActionsConfigurationForRowAt`,
