@@ -1,0 +1,14 @@
+{
+  "name": "gofastr.offlinemaps/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.offlinemaps/v1"],
+  "android": {
+    "factory": "GofastrOfflineMaps",
+    "sources": ["GofastrOfflineMaps.java", "OfflineMapsPolicy.java"],
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.ACCESS_NETWORK_STATE"
+    ]
+  }
+}
