@@ -139,10 +139,15 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Thermal status is unavailable here.")
 		return
 	}
-	if definition.Notification != nil && definition.capability() == CapabilityRepeatingNotifications &&
-		session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
-		reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
-		return
+	if notification := definition.Notification; notification != nil {
+		if notification.Repeat != "" && session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
+			return
+		}
+		if len(notification.Actions) > 0 && session.contract.Capabilities[CapabilityNotificationActions] != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot schedule reminders with action buttons.")
+			return
+		}
 	}
 	if clipboard := definition.Clipboard; clipboard != nil && (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) {
 		if session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation) == SupportUnavailable {

@@ -2,11 +2,15 @@ package dev.gofastr.nativeui;
 
 import android.app.*;
 import android.content.*;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -14,11 +18,16 @@ import java.util.*;
 public final class ReminderReceiver extends BroadcastReceiver {
     private static final String CHANNEL = "gofastr.reminders";
     private static final String DELIVER = "gofastr.reminder";
+    private static final String ACTION_ID = "gofastr.reminder.action";
+    private static final String TAP_TOKEN = "gofastr.reminder.tap-token";
+    private static final int NOTIFICATION_ID = 1;
+    private static final int MAX_ACTIONS = 3;
     private static final long DAY = 24 * 60 * 60 * 1000L;
     private static final int MAX_WEBVIEW_PENDING = 64;
 
     static long firstTime(JSONObject request, long now) throws Exception {
         interval(request);
+        validateActions(request);
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT);
         format.setLenient(false);
         String local = request.getString("date") + " " + request.getString("time");
@@ -35,6 +44,74 @@ public final class ReminderReceiver extends BroadcastReceiver {
         if ("every-24-hours".equals(repeat)) return DAY;
         if ("every-7-days".equals(repeat)) return 7 * DAY;
         throw new IllegalArgumentException("Unsupported reminder repeat interval");
+    }
+
+    private static void validateActions(JSONObject request) {
+        if (!request.has("actions")) return;
+        Object raw = request.opt("actions");
+        if (raw == null) return;
+        if (!(raw instanceof JSONArray)) throw new IllegalArgumentException("Invalid reminder actions");
+        JSONArray actions = (JSONArray) raw;
+        if (actions.length() > MAX_ACTIONS) throw new IllegalArgumentException("Too many reminder actions");
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < actions.length(); i++) {
+            JSONObject action = actions.optJSONObject(i);
+            if (action == null) throw new IllegalArgumentException("Invalid reminder action");
+            String actionId = action.optString("id");
+            if (!validActionId(actionId) || !seen.add(actionId)) {
+                throw new IllegalArgumentException("Invalid reminder action identifier");
+            }
+            if (!validActionLabel(action.optString("label"))) {
+                throw new IllegalArgumentException("Invalid reminder action label");
+            }
+            if (validLocalRoute(action.optString("route")) == null) {
+                throw new IllegalArgumentException("Invalid reminder action route");
+            }
+        }
+    }
+
+    private static boolean validActionId(String id) {
+        if (id == null || id.isEmpty() || id.length() > 64) return false;
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == ':' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean validActionLabel(String label) {
+        if (label == null || label.trim().isEmpty()) return false;
+        if (label.getBytes(StandardCharsets.UTF_8).length > 48) return false;
+        for (int i = 0; i < label.length(); ) {
+            int cp = label.codePointAt(i);
+            if (Character.isISOControl(cp)) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    private static boolean validActionIndex(String segment) {
+        if (segment == null || segment.length() != 1) return false;
+        int index = segment.charAt(0) - '0';
+        return index >= 0 && index < MAX_ACTIONS;
+    }
+
+    private static String validLocalRoute(String route) {
+        if (route == null || route.length() > 4096 || !route.startsWith("/") || route.startsWith("//")
+                || route.contains("\\") || route.contains("#")) return null;
+        try {
+            URI parsed = URI.create(route);
+            if (parsed.isAbsolute() || parsed.getRawAuthority() != null || parsed.getRawFragment() != null) return null;
+            return parsed.toASCIIString();
+        } catch (IllegalArgumentException invalid) { return null; }
+    }
+
+    static int actionRequestCode(String id, int index) {
+        // Reserve 0 for the body tap and encode (id, index) so actions on the same
+        // reminder never collide.
+        return ((id.hashCode() & 0x1fffffff) << 2) | ((index & 0x3) + 1);
     }
 
     private static SharedPreferences store(Context context) {
@@ -131,7 +208,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
             save(store, id, null, previous);
             disarm(context, id, occurrence);
         }
-        notifications(context).cancel(id, 1);
+        notifications(context).cancel(id, NOTIFICATION_ID);
     }
 
     private static long nextTime(long scheduled, long now, long interval) {
@@ -200,34 +277,90 @@ public final class ReminderReceiver extends BroadcastReceiver {
         }
     }
 
-    /** Returns only a local route from the notification tap intent. */
+    /** Returns only a local route from a notification body or action tap intent. */
     public static String tapRoute(Context context, Intent intent) {
         if (intent == null || !intent.getBooleanExtra(DELIVER, false)) return null;
         Uri data = intent.getData();
         if (data == null || !"gofastr-reminder".equals(data.getScheme()) ||
                 !context.getPackageName().equals(data.getAuthority())) return null;
-        String route = intent.getStringExtra("route");
-        if (route == null || route.length() > 4096 || !route.startsWith("/") || route.startsWith("//")) return null;
-        try {
-            URI parsed = URI.create(route);
-            if (parsed.isAbsolute() || parsed.getRawAuthority() != null || parsed.getRawFragment() != null) return null;
-            return parsed.toASCIIString();
-        } catch (IllegalArgumentException invalid) { return null; }
+        List<String> path = data.getPathSegments();
+        if (path == null || path.isEmpty()) return null;
+        if (path.size() == 3) {
+            if (!"action".equals(path.get(1)) || !validActionIndex(path.get(2))) return null;
+            if (!validActionId(intent.getStringExtra(ACTION_ID))) return null;
+        } else if (path.size() != 1) {
+            return null;
+        }
+        return validLocalRoute(intent.getStringExtra("route"));
+    }
+
+    /** Returns the validated action identifier for a notification action tap, or null. */
+    public static String tapAction(Context context, Intent intent) {
+        if (tapRoute(context, intent) == null) return null;
+        List<String> path = intent.getData().getPathSegments();
+        if (path == null || path.size() != 3) return null;
+        return intent.getStringExtra(ACTION_ID);
+    }
+
+    /** Dismisses only the displayed delivery that issued the tap. */
+    static void dismissNotification(Context context, Intent intent) {
+        if (tapRoute(context, intent) == null) return;
+        Uri data = intent.getData();
+        String token = data.getFragment();
+        if (token == null || token.isEmpty()) return;
+        String id = data.getPathSegments().get(0);
+        NotificationManager manager = notifications(context);
+        if (manager == null) return;
+        // The launched activity is exported. Trust the token on the active
+        // notification, which survives process death and changes on replacement.
+        for (StatusBarNotification active : manager.getActiveNotifications()) {
+            if (active.getId() == NOTIFICATION_ID && id.equals(active.getTag())
+                    && token.equals(active.getNotification().extras.getString(TAP_TOKEN))) {
+                manager.cancel(id, NOTIFICATION_ID);
+                return;
+            }
+        }
+    }
+
+    private static Intent launchIntent(Context context, String id, String route, String token, String actionId, int actionIndex) {
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (launch == null) return null;
+        Uri.Builder uri = reminderUri(context, id);
+        if (actionId != null) uri.appendPath("action").appendPath(String.valueOf(actionIndex));
+        launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .setData(uri.fragment(token).build()).putExtra(DELIVER, true).putExtra("route", route);
+        if (actionId != null) launch.putExtra(ACTION_ID, actionId);
+        return launch;
     }
 
     private static void post(Context context, String id, JSONObject request) {
         if (!notificationsEnabled(context)) return;
         NotificationManager manager = notifications(context);
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_DEFAULT));
-        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        String token = UUID.randomUUID().toString();
+        Intent launch = launchIntent(context, id, request.optString("route"), token, null, -1);
         if (launch == null) return;
-        launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .setData(reminderUri(context, id).build()).putExtra(DELIVER, true).putExtra("route", request.optString("route"));
         PendingIntent tap = PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
         builder.setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle(request.optString("title"))
                 .setContentText(request.optString("body")).setStyle(new Notification.BigTextStyle().bigText(request.optString("body")))
                 .setAutoCancel(true).setContentIntent(tap);
-        manager.notify(id, 1, builder.build());
+        builder.getExtras().putString(TAP_TOKEN, token);
+        JSONArray actions = JSON.array(request, "actions");
+        int count = Math.min(actions.length(), MAX_ACTIONS);
+        for (int i = 0; i < count; i++) {
+            JSONObject action = actions.optJSONObject(i);
+            if (action == null) continue;
+            String actionId = action.optString("id");
+            String label = action.optString("label");
+            String route = validLocalRoute(action.optString("route"));
+            if (!validActionId(actionId) || !validActionLabel(label) || route == null) continue;
+            Intent actionLaunch = launchIntent(context, id, route, token, actionId, i);
+            if (actionLaunch == null) continue;
+            PendingIntent actionTap = PendingIntent.getActivity(context, actionRequestCode(id, i), actionLaunch,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder((Icon) null, label, actionTap).build());
+        }
+        manager.notify(id, NOTIFICATION_ID, builder.build());
     }
 }

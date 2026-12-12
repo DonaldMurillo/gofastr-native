@@ -71,7 +71,9 @@ This repository holds two Go modules, tagged separately:
   can restore pending reminders after a restart. See
   [local reminders](docs/webview-hosting.md#local-reminders).
 - Native Android advertises `repeating-notifications/v1` for local reminders
-  with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`.
+  with `notifications.RepeatEvery24Hours` or `notifications.RepeatEvery7Days`,
+  and `notification-actions/v1` for up to three explicit notification action
+  buttons (`notifications.Action`) that open registered local routes.
   See [local reminders](docs/android.md#local-reminders).
 - Native Android screens can use `device/keepawake.Request` with the
   `keep-awake/v1` `set` operation. The display override ends when the
