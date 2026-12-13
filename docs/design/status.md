@@ -760,7 +760,18 @@ API 2) for CarPlay and Android Auto distraction-optimized templates (`list`,
 `grid`, `message`, `pane`), a 5-deep navigation stack (`status`, `set-root`,
 `push`, `pop`, `pop-to-root`, `update`), session- and render-scoped callbacks,
 top-template action-ID allowlist verification, opaque session/event IDs, and a
-32-entry FIFO event inbox (`next-event`, `acknowledge`). On Android, `GofastrCar.java` and
+32-entry FIFO event inbox (`next-event`, `acknowledge`). On iOS,
+`GofastrCar.swift` and `CarTemplatePolicy.swift` implement
+`MobileServiceExtensionFactory` over Apple's `CarPlay` framework
+(`CPListTemplate`, `CPGridTemplate`, `CPInformationTemplate`,
+`CPInterfaceController`, `CPInterfaceControllerDelegate`, and
+`GofastrCarPlaySceneDelegate` / host scene hooks) with main-thread CarPlay
+dispatch, honest `unavailable` reporting when no CarPlay scene is connected,
+post-disconnect inbox draining, optional action deduplication, and a permanent
+`detached` tombstone on `teardown()`. Host apps supply the required
+`com.apple.developer.carplay-*` entitlement and
+`CPTemplateApplicationSceneSessionRoleApplication` scene configuration without
+affecting non-CarPlay builds. On Android, `GofastrCar.java` and
 `CarTemplatePolicy.java` compile against standard Android SDK API 24+ with zero
 external dependencies and expose `GofastrCar.CarHostBridge` so host apps can
 bind Android Auto's Car App Library without adding Play or Jetpack dependencies
@@ -771,7 +782,19 @@ a session or prompts. See [car templates](../car-templates.md).
 Go tests cover all eight operations, all four template kinds, distraction
 bounds, unknown/forbidden fields, opaque IDs, `extensiontest.Check`,
 `extensionlint.Static`, and end-to-end `nativeui.NewWithExtensions` admission
-via `nativeuitest`. A JVM suite runs
+via `nativeuitest`. Executable Swift tests compile and run unmodified
+`CarTemplatePolicy.swift` on both macOS and Linux Swift covering capability
+discovery, strict JSON request parsing, Go `unicode.IsSpace`/`unicode.IsControl`
+and UTF-8 byte parity, all four template kinds, 5-deep stack transitions,
+allowlist filtering and optional deduplication, head-unit back pops, 32-entry
+FIFO inbox eviction, `CarPlaySessionBridge` connect/disconnect lifecycles,
+reentrant disconnect/pop superseding, concurrent access, cancellation,
+permanent `teardown()` tombstones, and Go `AcceptService`/`DecodeResult` wire
+round-trips (`extension/car/ios_test.go`, `extension/car/testdata/main.swift`).
+Unmodified `GofastrCar.swift` and `CarTemplatePolicy.swift` compile cleanly
+alongside the bundled UIKit renderer against the iOS Simulator SDK with
+`-framework CarPlay` (`TestIOSCarCompileAgainstSDK`), and
+`gofastr-native extension check --pkg ./extension/car` passes. A JVM suite runs
 `CarTemplatePolicy.java` covering template validation, 5-deep stack limits,
 lifecycle transitions, stale/unknown action-ID filtering, 32-entry FIFO inbox
 eviction, and synchronous host disconnect and pop during stack changes. A JVM
@@ -785,8 +808,9 @@ handshake and a fresh handshake with all eight car operations.
 `GofastrCar.java` and `CarTemplatePolicy.java` compile
 against `android.jar` (`javac --release 11`)
 and pass `gofastr-native extension check --pkg ./extension/car --java`.
-Android Auto Desktop Head Unit (DHU), CarPlay Simulator, physical head-unit
-hardware, and voice/rotary accessibility checks are **NOT RUN**.
+Live CarPlay Simulator / head-unit interaction, physical iPhone+CarPlay
+hardware, Android Auto Desktop Head Unit (DHU), physical Android Auto head-unit
+hardware, and VoiceOver/TalkBack/rotary accessibility checks are **NOT RUN**.
 
 ## Wallet payments service extension (`gofastr.wallet/v1`)
 
