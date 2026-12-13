@@ -153,9 +153,14 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   `--android-nfc` for foreground NDEF tag reads and writes (`nfc/v1`,
   `read-ndef`, `write-ndef`).
 - [Foreground motion sensors](motion.md) advertise accelerometer, gyroscope,
-  compass, and barometer availability independently under `motion/v1`. A
-  resumed, focused activity observes a sensor only while Go has an active
-  subscription for it. No build flag or permission is required.
+  compass, and barometer availability independently under `motion/v1` without a
+  build flag or permission. Build native Android with `--android-steps` to opt
+  into foreground step-counter observation (`steps` under `motion/v1`,
+  `AppEvents.SubscribeSteps`), which adds `ACTIVITY_RECOGNITION` and optional
+  `android.hardware.sensor.stepcounter` feature metadata only when opted in and
+  checks/requests `ACTIVITY_RECOGNITION` on API 29+ only when subscribed in the
+  foreground. A resumed, focused activity observes each sensor only while Go has
+  an active subscription for it.
 - [Status-bar icons](#status-bar-appearance) can follow the app theme or use
   light or dark colors for the current foreground screen.
 - [Store review requests](store-review.md) (`store-review/v1`) hand off the

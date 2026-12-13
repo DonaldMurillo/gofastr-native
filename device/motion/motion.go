@@ -6,14 +6,18 @@ import (
 	"math"
 )
 
-// Accelerometer, Gyroscope, Compass and Barometer identify independent
+// Accelerometer, Gyroscope, Compass, Barometer and Steps identify independent
 // operations under motion/v1.
 const (
 	Accelerometer = "accelerometer"
 	Gyroscope     = "gyroscope"
 	Compass       = "compass"
 	Barometer     = "barometer"
+	Steps         = "steps"
 )
+
+// MaxSteps bounds a single foreground StepCount observation.
+const MaxSteps int64 = 1_000_000_000
 
 // Acceleration measures acceleration in m/s², including the effect of gravity.
 // The axes are fixed to the device in its natural orientation.
@@ -82,6 +86,22 @@ type Pressure struct {
 func (sample Pressure) Validate() error {
 	if sample.TimestampNanos <= 0 || !finite(sample.Hectopascals) || sample.Hectopascals <= 0 {
 		return errors.New("motion: invalid pressure sample")
+	}
+	return nil
+}
+
+// StepCount measures monotonic non-negative steps observed since the active
+// foreground subscription lease began.
+type StepCount struct {
+	Steps int64 `json:"steps"`
+	// TimestampNanos uses the same elapsed-time clock as Acceleration.
+	TimestampNanos int64 `json:"timestampNanos"`
+}
+
+// Validate checks that Steps is in [0, MaxSteps] and TimestampNanos is positive.
+func (sample StepCount) Validate() error {
+	if sample.TimestampNanos <= 0 || sample.Steps < 0 || sample.Steps > MaxSteps {
+		return errors.New("motion: invalid step count sample")
 	}
 	return nil
 }

@@ -298,6 +298,7 @@ class NfcHelloAdvertisementChecks {
     static class MotionSensors {
         static final String CAPABILITY = "motion/v1";
         static List<String> available(Object host) { return Collections.emptyList(); }
+        static List<String> available(Object host, boolean steps) { return Collections.emptyList(); }
     }
     static class SystemHandoff {
         static final String CAPABILITY = "system-handoff/v1";
@@ -369,6 +370,7 @@ class NfcHelloAdvertisementChecks {
     boolean microphoneEnabled() { return false; }
     boolean backgroundAudioEnabled() { return false; }
     boolean pictureInPictureEnabled() { return false; }
+    boolean stepsEnabled() { return false; }
     boolean contactsProviderEnabled() { return false; }
     boolean geofencesEnabled() { return false; }
     boolean incomingSharesEnabled() { return false; }
