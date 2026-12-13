@@ -5,6 +5,145 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.5.0 (2026-12-12)
+
+### Shared screens and runtime
+
+- UIKit and native Android add [speech processing policies](docs/speech.md#processing-policy)
+  for dictation and playback. Check provider and language availability without
+  prompting. Set an explicit policy on UIKit. `speech.PreferOnDevice` permits
+  network fallback before an utterance starts. `speech.RequireOnDevice`
+  returns `unsupported` if the host cannot enforce local processing, including
+  on legacy dispatch.
+- A completed [contact pick](docs/contacts-services.md) can return
+  `nativeui.DraftAppend` to add lines to the latest multiline field without
+  changing its saved baseline. Notes appends names and phone numbers once,
+  even after WebView completion retries. These lines can persist in drafts.
+  Notes shows **Add to calendar** only when the renderer supports the editor.
+- [Gallery](docs/component-gallery.md) simplifies its prompts and makes the
+  capability matrix searchable by name or ID, including `speech-policy/v1`.
+  Filter by support level and open a row to see negotiated operations.
+  **Reset demo** clears the simulated unknown save and returns to Controls.
+  Real unconfirmed saves still block retries and navigation.
+- Committing file imports check for pending or unknown saves both before
+  picking and before delivery. After a timeout, the desktop controller can
+  check the result again without running the import handler twice.
+
+### CLI and tooling
+
+- Use `--platform android-device` with `doctor`, `build`, `run` and `dev`
+  for an [Android phone](docs/running-on-devices.md#run-on-your-android-phone)
+  without an emulator. Debug builds can reuse the previous emulator output's
+  signing key. The [development loop](docs/developer-workflow.md#develop-on-an-android-phone)
+  pins one USB or wireless serial across rebuilds, checkpoint attempts,
+  reinstalls and launches. Use `--logs` for logcat or `--screenshot` for
+  each launch. If the phone cannot be verified, installation stops.
+- [Share a build on the local network](docs/running-on-devices.md#share-builds-on-your-local-network)
+  with `share --out`. Serve one APK or IPA by URL and QR code. `--one-time`
+  expires the link when the first app download starts. iOS requires trusted
+  HTTPS and a provisioning profile that includes the phone.
+
+### Phone apps
+
+#### iOS UIKit and WKWebView
+
+- UIKit keeps Back, sort buttons and unchanged rows in place during actions
+  and refreshes. Grid selection leaves Back available when idle. Reused
+  rows regain drag handles after a read or save. Action sheets expand when
+  the last choice would be obscured.
+- Dirty editors regain **Leave** after resuming during an animated pop.
+  Service replies can update an unsaved draft without replacing newer typing.
+- The [WKWebView bridge](docs/webview-hosting.md#ios-simulator-verification)
+  checks the full origin and main frame before calling Go. Both message
+  handlers suspend during provisional navigation and reject stale replies,
+  even when a cancelled load leaves the original page visible.
+
+#### Native Android
+
+- [Folder import](docs/files-services.md#import-a-folder) uses the Storage
+  Access Framework tree picker when available. It copies up to 32 matching
+  files in relative name order to private snapshots. No persistent tree
+  grant is kept. An incomplete listing or failed copy discards the batch.
+- [Local reminders](docs/android.md#inline-replies-and-badge-counts) support
+  inline replies and per-notification badge counts. Subscribe through
+  `AppEvents.SubscribeNotificationReplies` at startup for warm and cold
+  launches. Launcher and channel settings determine badge visibility.
+- [Named jobs](docs/background-refresh.md#named-jobs-on-android) isolate
+  progress by attempt so a late update cannot overwrite the next periodic
+  run. Tests reopen job state in separate JVMs and simulate reboot recovery.
+
+### Desktop apps
+
+#### Linux GTK 4
+
+- Fix a crash on GTK 4.14 when navigation replaces tab pages while the
+  sidebar is attached. [Attachment cards](docs/design/status.md#gtk-attachment-cards-and-previews)
+  now show file metadata, selectable text and bounded JPEG previews in
+  panes and sheets. Linked items open details.
+- A pane or sheet with `FileDropAction` accepts a [single local file](docs/design/status.md#gtk-file-drops)
+  by drag and drop. The copy uses the same size and extension checks as Open.
+- `Action.WindowRoute` opens or focuses an [independent window](docs/design/status.md#gtk-secondary-windows)
+  with its own navigation, drafts and dialogs. Up to eight secondary windows
+  can be open or opening. The app stops when the last window closes.
+
+#### Desktop GPU and Windows
+
+- GPU windows on macOS and Linux now run [screen shortcuts](docs/design/desktop-renderers.md#keyboard-shortcuts-for-screen-actions)
+  in the focused pane or sheet. macOS maps Control to Command. GPU shortcuts
+  follow the keyboard layout and focused fields get editing shortcuts first.
+- Linux GPU adds [folder import](docs/files-services.md#import-a-folder)
+  with XDG Desktop Portal FileChooser version 3 or later. The host copies
+  matching local files in sorted order and rejects links and special files.
+- Win32 and Windows GPU support typed [clipboard file transfers](docs/design/device-services.md#reading-and-copying-clipboard-files).
+  Check `read-files` and `write-files` separately. Each explicit action
+  transfers one to four documents totaling at most 1 MiB. Reads require
+  regular files on fixed local drives. Writes stage temporary copies.
+
+### Compiled extensions
+
+The standalone [Trail rides example](examples/customcomponent) packages an
+interactive bar chart for UIKit and native Android in its own Go module.
+It uses adapter API 2 to update the chart and route selections back to Go.
+
+Five extensions with Android adapters now also support UIKit.
+
+- [Camera](docs/camera-controls.md) adds AVFoundation preview, zoom, torch,
+  focus and exposure controls. A captured still stays in memory for review
+  until discard or teardown.
+- [Health](docs/health.md) reads steps, heart rate, weight and sleep with
+  HealthKit. It requires the entitlement and a read purpose string. HealthKit
+  hides read authorization decisions. Writes remain Android-only.
+- The [transfers adapter](docs/resumable-transfers.md) uses URLSession and private
+  checkpoints for HTTPS transfers. Explicitly resume paused downloads after
+  restart. Uploads restart at byte zero. No background job continues the work.
+- [Wallet](docs/wallet-payments.md) checks Apple Pay readiness and presents
+  PassKit checkout. The host supplies merchant configuration, entitlements
+  and a payment authorizer. Go receives processor approval without a
+  reusable payment token.
+- [Media library](docs/media-library.md) reads PhotoKit albums and items,
+  handles limited access and exports bounded JPEG thumbnails. Set
+  `--photo-library-usage` for album access. The system picker can stage
+  multiple selections without a library grant.
+
+### Terminal apps (`tui/v0.5.0`)
+
+The standalone `tui` module is unchanged. The root module updates its
+terminal renderer tests for Gallery's searchable capability matrix.
+
+### Devices and verification
+
+- The [physical iPhone results](docs/ios-device-acceptance.md) cover
+  **v0.4.0**. Gallery and Notes installed and launched on iOS 27.2.1.
+  Gallery also updated in place. Those runs predate the changes above.
+- Mounted iOS 26.5 Simulator tests exercised UIKit navigation and refreshes
+  and the WKWebView bridge with fixture Go replies. GTK tests ran under
+  Xvfb with GTK 4.14.5 and 4.18.6. Windows clipboard tests used memory
+  blocks and temporary files.
+- **NOT RUN** for these changes — physical iPhone and Android acceptance,
+  phone installs over the local network, live Apple Pay checkout, interactive
+  Wayland or X11 file drops and portal dialogs, cross-app Windows clipboard
+  paste, and VoiceOver, TalkBack and Orca checks.
+
 ## v0.4.0 (2026-12-12)
 
 ### Upgrading
