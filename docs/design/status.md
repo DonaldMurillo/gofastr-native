@@ -432,6 +432,50 @@ checks, physical-device GPS/geofence transition tests, reboot/package-replace
 runtime checks, Android 10+ background delivery tests, and TalkBack checks are
 **NOT RUN**.
 
+## Android background location
+
+`device/location`, `nativeui`, and opt-in native Android builds
+(`--location --location-usage "<purpose>" --android-background-location`)
+support bounded background location updates under `location/v1`
+(`authorize-background`, `start-background`, `stop-background`,
+`observe-background`). Default builds and foreground-only `--location` builds
+omit `ACCESS_BACKGROUND_LOCATION`, `FOREGROUND_SERVICE`,
+`FOREGROUND_SERVICE_LOCATION`, and `BackgroundLocationService` and do not
+advertise background location operations.
+
+The Android adapter uses standard Android `LocationManager` and a non-exported
+`BackgroundLocationService` (`android:foregroundServiceType="location"`,
+API 29+/34+ `ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION`, API 26+
+`NotificationChannel`) with zero Play Services dependencies. On API 29+,
+`authorize-background` acquires foreground location first and requests
+`ACCESS_BACKGROUND_LOCATION` in a separate step, reporting `always` only when
+both are granted (or when foreground location is granted on API 24–28 in an
+opted-in build). `start-background` requires `always` permission and enabled
+location services, validates bounded interval (`5000`–`3600000` ms), distance
+filter (`0`–`50000` m), and rationale (`<= 200` UTF-8 bytes), buffers up to 64
+validated fixes in a ring buffer (dropping oldest on overflow), and delivers
+fixes through `nativeui.AppEvents.SubscribeBackgroundLocation()`. Stopping,
+runtime permission revocation, fatal provider disablement, or service
+destruction removes `LocationManager` updates and stops the foreground service.
+See [background location](../location.md#background-location-android-opt-in).
+
+Go checks cover `device/location` bounds, fix validation, and acceptance;
+`nativeui` operation negotiation, withholding across `actionService`,
+`Runtime.complete`, and post-admission cleanup, non-committing explicit action
+enforcement, continuation/file-drop refusal, one-shot settlement, replay
+rejection, and bounded `AppEvents` delivery; and `cmd/gofastr-native` flag
+validation, opt-in manifest/activity generation, permission deduplication, and
+release reports. Controlled JVM checks cover `BackgroundLocation.java`,
+`BackgroundLocationService.java`, `DeviceLocation.java`, `Services.run`
+dispatch, and `GofastrActivity.connect` selective legacy `hello` downgrade
+(dropping only background location operations while keeping foreground and
+geofence operations intact), plus API 24–28 and API 29+/34+ permission flows,
+foreground service lifecycle, ring-buffer overflow, revocation/provider-failure
+teardown, and relay drain. All `render/android/*.java` sources compiled against
+the Android SDK with API-gated nested helpers verified via `javap -v`. Live
+Android device or emulator background tracking, OS permission settings
+redirect, process-restart survival, and TalkBack checks are **NOT RUN**.
+
 ## Android background audio and OS media controls
 
 Native Android builds can opt into bounded background audio and lock-screen

@@ -31,6 +31,21 @@ public final class DeviceLocation {
     private boolean prompting,started;
     private long generation;
 
+    static final class Api28 {
+        private Api28() {}
+        static boolean isLocationEnabled(LocationManager manager) {
+            return manager.isLocationEnabled();
+        }
+    }
+
+    static final class Api31 {
+        private Api31() {}
+        static boolean hasFusedProvider(LocationManager manager) {
+            return manager.hasProvider(LocationManager.FUSED_PROVIDER)
+                    && manager.isProviderEnabled(LocationManager.FUSED_PROVIDER);
+        }
+    }
+
     DeviceLocation(GofastrActivity host) {
         this.host=host;
         manager=(LocationManager)host.getSystemService(Context.LOCATION_SERVICE);
@@ -38,22 +53,29 @@ public final class DeviceLocation {
 
     private boolean granted(String permission){return host.checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED;}
     private boolean precise(){return granted(Manifest.permission.ACCESS_FINE_LOCATION);}
-    /** Android has no separate restricted state here; background location is never declared, so "always" is never reported. */
+    /** Android has no separate restricted state here; "always" is reported only on opted-in background location builds. */
     String permission() {
-        if(precise() || granted(Manifest.permission.ACCESS_COARSE_LOCATION))return "when_in_use";
-        return preferences().getBoolean("requested",false)?"denied":"not_determined";
+        return BackgroundLocation.permission(host, host.backgroundLocationEnabled());
     }
     private SharedPreferences preferences(){return host.getSharedPreferences("gofastr.location",Context.MODE_PRIVATE);}
     private boolean enabled() {
+        return locationEnabled(manager);
+    }
+
+    static boolean locationEnabled(LocationManager manager) {
         if(manager==null)return false;
-        if(Build.VERSION.SDK_INT>=28)return manager.isLocationEnabled();
+        if(Build.VERSION.SDK_INT>=28)return Api28.isLocationEnabled(manager);
         return manager.isProviderEnabled(LocationManager.GPS_PROVIDER) || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
     }
 
     static void validate(JSONObject request) {
         String op=request.optString("operation"),accuracy=request.optString("accuracy"),reason=request.optString("reason");
-        int timeout=request.optInt("timeoutMillis"),samples=request.optInt("maxSamples"),duration=request.optInt("durationMillis");
+        int timeout=request.optInt("timeoutMillis"),samples=request.optInt("maxSamples"),duration=request.optInt("durationMillis"),interval=request.optInt("intervalMillis");
         double distance=request.optDouble("distanceFilterMeters",0);
+        if(request.has("geofence") && request.optJSONObject("geofence")!=null || !request.optString("geofenceId").isEmpty())
+            throw new IllegalArgumentException("Unexpected geofence arguments");
+        if(interval!=0)
+            throw new IllegalArgumentException("Unexpected intervalMillis on foreground operation");
         if(reason.getBytes(StandardCharsets.UTF_8).length>200 || reason.matches("(?s).*\\p{Cntrl}.*") || Double.isNaN(distance) || Double.isInfinite(distance) || distance<0)
             throw new IllegalArgumentException("Invalid location reason or distance filter");
         switch(op) {
@@ -111,17 +133,23 @@ public final class DeviceLocation {
     }
 
     private String provider(String accuracy) {
-        boolean gps=precise() && manager.isProviderEnabled(LocationManager.GPS_PROVIDER),network=manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
-        boolean fused=Build.VERSION.SDK_INT>=31 && manager.hasProvider(LocationManager.FUSED_PROVIDER) && manager.isProviderEnabled(LocationManager.FUSED_PROVIDER);
-        if(accuracy.equals("best")) {
-            if(gps)return LocationManager.GPS_PROVIDER;
-            if(fused)return LocationManager.FUSED_PROVIDER;
-            if(network)return LocationManager.NETWORK_PROVIDER;
+        return selectProvider(manager, precise(), accuracy);
+    }
+
+    static String selectProvider(LocationManager manager, boolean precise, String accuracy) {
+        if (manager == null) return null;
+        boolean gps = precise && manager.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        boolean network = manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        boolean fused = Build.VERSION.SDK_INT >= 31 && Api31.hasFusedProvider(manager);
+        if ("best".equals(accuracy)) {
+            if (gps) return LocationManager.GPS_PROVIDER;
+            if (fused) return LocationManager.FUSED_PROVIDER;
+            if (network) return LocationManager.NETWORK_PROVIDER;
             return null;
         }
-        if(network)return LocationManager.NETWORK_PROVIDER;
-        if(fused)return LocationManager.FUSED_PROVIDER;
-        if(gps)return LocationManager.GPS_PROVIDER;
+        if (network) return LocationManager.NETWORK_PROVIDER;
+        if (fused) return LocationManager.FUSED_PROVIDER;
+        if (gps) return LocationManager.GPS_PROVIDER;
         return null;
     }
 
@@ -184,6 +212,9 @@ public final class DeviceLocation {
         if(!enabled()){finish(token,outcome("unsupported",permission,"Location services are off."));return;}
         if(permission.equals("denied")){finish(token,outcome("denied",permission,"Location permission was denied."));return;}
         JSONObject location=JSON.object("permission",permission,"servicesEnabled",true,"precise",precise());
+        if("status".equals(request.optString("operation")) && host.backgroundLocationEnabled() && BackgroundLocation.isActive()) {
+            GofastrActivity.put(location,"backgroundActive",true);
+        }
         if(fixes.length()>0)GofastrActivity.put(location,"fixes",fixes);
         finish(token,JSON.object("status","completed","location",location));
     }

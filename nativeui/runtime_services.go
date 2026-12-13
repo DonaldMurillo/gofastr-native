@@ -55,6 +55,12 @@ func withholdNFCWrite(request *ServiceRequest) bool {
 	return request != nil && request.NFC != nil && request.NFC.Operation == nfc.WriteNDEF
 }
 
+// Keep background location requests behind complete until contract admission
+// checks the negotiated renderer and explicit screen action policy.
+func withholdBackgroundLocation(request *ServiceRequest) bool {
+	return request != nil && request.Location != nil && request.Location.IsBackground()
+}
+
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
 	definition := record.response.Service
 	if definition == nil && record.serviceID == "" {
@@ -264,6 +270,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if req := definition.Location; req != nil && req.IsBackground() {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Background location operations require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityLocation, string(req.Operation)) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Background location is unavailable in this window.")
+			return
+		}
+	}
 	if definition.OCR != nil && session.contract.Renderer != "gpu" && session.contract.Renderer != "win32" {
 		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
 		reply.Error = commandFailure("unsupported", "Local text recognition is unavailable in this renderer.")
@@ -437,6 +454,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		withholdClipboard(definition) ||
 		withholdNotificationAttachment(definition) ||
 		withholdNFCWrite(definition) ||
+		withholdBackgroundLocation(definition) ||
 		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
 		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil
@@ -495,6 +513,14 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		if err := content.Validate(); err != nil {
 			reply.Error = commandFailure("validation", err.Error())
 			return reply
+		}
+	}
+	if content := command.ServiceResult.Location; content != nil {
+		for _, fix := range content.Fixes {
+			if err := fix.Validate(); err != nil {
+				reply.Error = commandFailure("validation", err.Error())
+				return reply
+			}
 		}
 	}
 	encoded, _ := json.Marshal(struct {
@@ -601,6 +627,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			}
 			if err == nil && definition.Orientation != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
 				err = errors.New("nativeui: orientation results cannot change the draft or open another task")
+			}
+			if err == nil && definition.Location != nil && definition.Location.IsBackground() && (result.Saved != nil || result.ClearDraft) {
+				err = errors.New("nativeui: background location results cannot commit or clear editor drafts")
 			}
 			if err == nil && outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft) {
 				err = errors.New("nativeui: an unsuccessful service cannot commit editor state")

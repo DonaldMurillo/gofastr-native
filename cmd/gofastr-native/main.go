@@ -93,7 +93,8 @@ Flags (build, run):
   --android-nfc     enable foreground NFC NDEF tag reading and writing on native Android
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
-  --location-usage   When-in-use purpose text; required with --location on iOS
+  --location-usage   When-in-use purpose text; required with --location on iOS, --android-geofences, and --android-background-location
+  --android-background-location  enable opt-in Android background location updates (requires --location and --location-usage)
   --android-map-config  HTTPS raster tile provider JSON for the native Android map adapter
   --android-health-rationale  Java activity source for the app's Health Connect privacy policy
   --android-document-scan  enable multi-page camera scans on native Android

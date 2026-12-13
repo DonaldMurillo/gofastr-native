@@ -265,3 +265,196 @@ func TestGeofenceRequestValidationAndAccept(t *testing.T) {
 		t.Fatal("current accepted geofences")
 	}
 }
+
+func TestBackgroundLocationValidationAndAccept(t *testing.T) {
+	fence := Geofence{
+		ID:            "home",
+		Latitude:      37.3349,
+		Longitude:     -122.009,
+		RadiusMeters:  150,
+		NotifyOnEntry: true,
+	}
+	validReqs := []Request{
+		{Operation: AuthorizeBackground},
+		{Operation: AuthorizeBackground, Reason: "Record workout routes while the screen is off."},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: StartBackground, Accuracy: Best, IntervalMillis: 15000, DistanceFilterMeters: 25, Reason: "Recording route."},
+		{Operation: StartBackground, Accuracy: Balanced, IntervalMillis: MaxBackgroundIntervalMillis, DistanceFilterMeters: MaxBackgroundDistanceFilterMeters},
+		{Operation: StartBackground, Accuracy: Coarse, IntervalMillis: 30000, DistanceFilterMeters: 0},
+		{Operation: StopBackground},
+	}
+	for _, req := range validReqs {
+		if !req.IsBackground() {
+			t.Fatalf("IsBackground() = false for %+v", req)
+		}
+		if req.IsGeofence() {
+			t.Fatalf("IsGeofence() = true for %+v", req)
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("rejected valid background request %+v: %v", req, err)
+		}
+	}
+	if (Request{Operation: ObserveBackground}).IsBackground() {
+		t.Fatal("observe-background must not be treated as a one-shot request")
+	}
+
+	invalidReqs := []Request{
+		{Operation: ObserveBackground},
+		{Operation: Status, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: Authorize, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: Current, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: Track, MaxSamples: 1, DurationMillis: 1000, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: RegisterGeofence, Geofence: &fence, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: RemoveGeofence, GeofenceID: "home", IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: ListGeofences, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: AuthorizeBackground, Accuracy: Best},
+		{Operation: AuthorizeBackground, TimeoutMillis: 1000},
+		{Operation: AuthorizeBackground, MaxSamples: 1},
+		{Operation: AuthorizeBackground, DurationMillis: 1000},
+		{Operation: AuthorizeBackground, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: AuthorizeBackground, DistanceFilterMeters: 1},
+		{Operation: AuthorizeBackground, Geofence: &fence},
+		{Operation: AuthorizeBackground, GeofenceID: "home"},
+		{Operation: AuthorizeBackground, Reason: strings.Repeat("a", 201)},
+		{Operation: AuthorizeBackground, Reason: "line1\nline2"},
+		{Operation: StartBackground},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis - 1},
+		{Operation: StartBackground, IntervalMillis: MaxBackgroundIntervalMillis + 1},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, Accuracy: "ultra"},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, DistanceFilterMeters: -1},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, DistanceFilterMeters: MaxBackgroundDistanceFilterMeters + 0.1},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, DistanceFilterMeters: math.NaN()},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, DistanceFilterMeters: math.Inf(1)},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, TimeoutMillis: 5000},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, MaxSamples: 1},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, DurationMillis: 5000},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, Geofence: &fence},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, GeofenceID: "home"},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, Reason: strings.Repeat("b", 201)},
+		{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis, Reason: "bad\treason"},
+		{Operation: StopBackground, Accuracy: Balanced},
+		{Operation: StopBackground, TimeoutMillis: 1000},
+		{Operation: StopBackground, MaxSamples: 1},
+		{Operation: StopBackground, DurationMillis: 1000},
+		{Operation: StopBackground, IntervalMillis: MinBackgroundIntervalMillis},
+		{Operation: StopBackground, DistanceFilterMeters: 1},
+		{Operation: StopBackground, Reason: "stop"},
+		{Operation: StopBackground, Geofence: &fence},
+		{Operation: StopBackground, GeofenceID: "home"},
+	}
+	for _, bad := range invalidReqs {
+		if bad.Validate() == nil {
+			t.Fatalf("accepted invalid background request %+v", bad)
+		}
+	}
+
+	fix := Fix{Latitude: 37.3349, Longitude: -122.009, HorizontalAccuracyMeters: 5, VerticalAccuracyMeters: -1, SpeedMetersPerSecond: -1, CourseDegrees: -1, TimestampMillis: 1000}
+	if err := fix.Validate(); err != nil {
+		t.Fatalf("valid fix rejected: %v", err)
+	}
+	for _, badFix := range []Fix{
+		{Latitude: math.NaN(), Longitude: 0, HorizontalAccuracyMeters: 1},
+		{Latitude: 0, Longitude: math.Inf(1), HorizontalAccuracyMeters: 1},
+		{Latitude: 90.1, Longitude: 0, HorizontalAccuracyMeters: 1},
+		{Latitude: 0, Longitude: -180.1, HorizontalAccuracyMeters: 1},
+		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: -1},
+		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: 1, VerticalAccuracyMeters: -2},
+		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: 1, SpeedMetersPerSecond: -2},
+		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: 1, CourseDegrees: -2},
+		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: 1, CourseDegrees: 360},
+		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: 1, TimestampMillis: -1},
+	} {
+		if badFix.Validate() == nil {
+			t.Fatalf("accepted invalid fix %+v", badFix)
+		}
+	}
+
+	authReq := Request{Operation: AuthorizeBackground}
+	if err := authReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true}); err != nil {
+		t.Fatalf("authorize-background accept: %v", err)
+	}
+	if err := authReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: false}); err != nil {
+		t.Fatalf("authorize-background coarse accept: %v", err)
+	}
+	for _, bad := range []Result{
+		{Permission: WhenInUse, ServicesEnabled: true, Precise: true},
+		{Permission: Denied, ServicesEnabled: true, Precise: true},
+		{Permission: Always, ServicesEnabled: false, Precise: true},
+		{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true},
+		{Permission: Always, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}},
+		{Permission: Always, ServicesEnabled: true, Precise: true, Geofences: []Geofence{fence}},
+	} {
+		if authReq.Accept(bad) == nil {
+			t.Fatalf("authorize-background accepted invalid result %+v", bad)
+		}
+	}
+
+	startReq := Request{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis}
+	if err := startReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}); err != nil {
+		t.Fatalf("start-background accept: %v", err)
+	}
+	for _, bad := range []Result{
+		{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: false},
+		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, BackgroundActive: true},
+		{Permission: Always, ServicesEnabled: false, Precise: true, BackgroundActive: true},
+		{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true, Fixes: []Fix{fix}},
+		{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true, Geofences: []Geofence{fence}},
+	} {
+		if startReq.Accept(bad) == nil {
+			t.Fatalf("start-background accepted invalid result %+v", bad)
+		}
+	}
+
+	stopReq := Request{Operation: StopBackground}
+	for _, perm := range []Permission{NotDetermined, Denied, Restricted, WhenInUse, Always} {
+		if err := stopReq.Accept(Result{Permission: perm}); err != nil {
+			t.Fatalf("stop-background accept %s: %v", perm, err)
+		}
+	}
+	for _, bad := range []Result{
+		{Permission: Always, ServicesEnabled: true, BackgroundActive: true},
+		{Permission: Always, ServicesEnabled: true, Fixes: []Fix{fix}},
+		{Permission: Always, ServicesEnabled: true, Geofences: []Geofence{fence}},
+	} {
+		if stopReq.Accept(bad) == nil {
+			t.Fatalf("stop-background accepted invalid result %+v", bad)
+		}
+	}
+
+	// Status may report BackgroundActive; non-status non-start operations reject BackgroundActive.
+	if err := (Request{Operation: Status}).Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}); err != nil {
+		t.Fatalf("status with backgroundActive rejected: %v", err)
+	}
+	for _, req := range []Request{
+		{Operation: Authorize},
+		{Operation: Current},
+		{Operation: Track, MaxSamples: 1, DurationMillis: 1000},
+		{Operation: RegisterGeofence, Geofence: &fence},
+		{Operation: RemoveGeofence, GeofenceID: "home"},
+		{Operation: ListGeofences},
+	} {
+		res := Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}
+		if req.Operation == Current || req.Operation == Track {
+			res.Fixes = []Fix{fix}
+		}
+		if req.Operation == RegisterGeofence {
+			res.Geofences = []Geofence{fence}
+		}
+		if req.Accept(res) == nil {
+			t.Fatalf("%s accepted backgroundActive=true", req.Operation)
+		}
+	}
+
+	// Strict JSON decoding rejects unknown fields and null operations.
+	for _, raw := range []string{
+		`{"operation":"start-background","intervalMillis":5000,"extra":1}`,
+		`{"operation":null}`,
+	} {
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.DisallowUnknownFields()
+		var req Request
+		if err := dec.Decode(&req); err == nil && req.Validate() == nil {
+			t.Fatalf("strict decode accepted %s", raw)
+		}
+	}
+}

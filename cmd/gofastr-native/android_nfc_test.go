@@ -291,6 +291,12 @@ class NfcHelloAdvertisementChecks {
         static final String LIST = "list-geofences", OBSERVE = "observe-geofences";
         static boolean available(Object host) { throw new AssertionError("geofences disabled"); }
     }
+    static class BackgroundLocation {
+        static final String AUTHORIZE = "authorize-background", START = "start-background";
+        static final String STOP = "stop-background", OBSERVE = "observe-background";
+        static boolean available(Object host) { throw new AssertionError("background location disabled"); }
+        static List<String> operations() { throw new AssertionError("background location disabled"); }
+    }
     static class Passkeys {
         static final String CAPABILITY = "passkeys/v1";
         static List<String> operations() { throw new AssertionError("passkeys disabled"); }
@@ -375,6 +381,7 @@ class NfcHelloAdvertisementChecks {
     boolean stepsEnabled() { return false; }
     boolean contactsProviderEnabled() { return false; }
     boolean geofencesEnabled() { return false; }
+    boolean backgroundLocationEnabled() { return false; }
     boolean incomingSharesEnabled() { return false; }
     boolean locationEnabled() { return false; }
     boolean secureStorageEnabled() { return false; }
