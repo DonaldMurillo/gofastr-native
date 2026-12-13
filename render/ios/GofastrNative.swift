@@ -357,7 +357,7 @@ final class MobileHost {
         if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
         let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
-        operations["clipboard/v1"] = ["write", "read-image", "write-image"]
+        operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
         operations["network/v1"] = ["status"]
         operations["notifications/v1"] = ["status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"]
@@ -3313,14 +3313,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             guard observedServices.insert(serviceID).inserted else { return }
-            if service.clipboard?.isImageOperation == true,
+            if service.clipboard?.requiresForegroundAdmission == true,
                (!host.active || ownerClosed || host.foreground.clipboardGeneration != clipboardGeneration) {
                 serviceResult(serviceID, result: MobileServiceResult(status: "cancelled"), clipboardGeneration: clipboardGeneration, commits: service.commit == true)
                 return
             }
             cancelWatch()
             setBusy(true)
-            let admittedClipboard = service.clipboard?.isImageOperation == true && clipboardGeneration != nil
+            let admittedClipboard = service.clipboard?.requiresForegroundAdmission == true && clipboardGeneration != nil
             if !host.foreground.show(service, identifier: serviceID, from: self, admittedAction: admittedAction || admittedClipboard, isForegroundActive: { [weak self] in
                 guard let self, let actionGeneration else { return false }
                 return self.host.active
