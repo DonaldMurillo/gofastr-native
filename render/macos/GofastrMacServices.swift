@@ -194,9 +194,15 @@ final class MacClipboardFileStaging {
                     try onStageFile(index, target)
                 }
                 try writePrivateAtomicFile(file.data, in: slotURL, to: target)
+                let slotPrefix = (canonicalSlot + "/").utf8
                 guard let canonicalTarget = Self.canonicalPath(target.path),
-                      canonicalTarget.hasPrefix(canonicalSlot + "/"),
-                      !canonicalTarget.dropFirst(canonicalSlot.count + 1).contains("/") else {
+                      canonicalTarget.utf8.starts(with: slotPrefix) else {
+                    throw MacFailure(message: "Staged clipboard file escaped staging slot.")
+                }
+                let stagedNameUTF8 = canonicalTarget.utf8.dropFirst(slotPrefix.count)
+                guard !stagedNameUTF8.isEmpty,
+                      !stagedNameUTF8.contains(UInt8(ascii: "/")),
+                      stagedNameUTF8.elementsEqual(file.name.utf8) || String(decoding: stagedNameUTF8, as: UTF8.self) == file.name else {
                     throw MacFailure(message: "Staged clipboard file escaped staging slot.")
                 }
                 urls.append(target)
@@ -535,10 +541,124 @@ struct MacDesktopServices {
         case failure(MacServiceOutcome)
     }
 
+    private enum DirectoryOpenResult {
+        case success(Int32)
+        case failure(MacServiceOutcome)
+    }
+
+    private static func hasCanonicalEncodedFilePath(_ encodedPath: String) -> Bool {
+        guard encodedPath.utf8.first == UInt8(ascii: "/") else { return false }
+        let segments = encodedPath.utf8.dropFirst().split(
+            separator: UInt8(ascii: "/"),
+            omittingEmptySubsequences: false
+        )
+        guard !segments.isEmpty else { return false }
+        for rawSegment in segments {
+            guard !rawSegment.isEmpty else { return false }
+            let encoded = String(decoding: rawSegment, as: UTF8.self)
+            guard encoded != ".", encoded != "..",
+                  let decoded = encoded.removingPercentEncoding,
+                  !decoded.isEmpty, decoded != ".", decoded != "..",
+                  !decoded.utf8.contains(UInt8(ascii: "/")),
+                  !decoded.utf8.contains(0) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func splitCanonicalAbsolutePath(_ path: String) -> [String]? {
+        guard path.utf8.first == UInt8(ascii: "/"), !path.utf8.contains(0) else { return nil }
+        let slices = path.utf8.dropFirst().split(
+            separator: UInt8(ascii: "/"),
+            omittingEmptySubsequences: false
+        )
+        guard !slices.isEmpty else { return nil }
+        var components: [String] = []
+        components.reserveCapacity(slices.count)
+        for slice in slices {
+            guard !slice.isEmpty else { return nil }
+            let component = String(decoding: slice, as: UTF8.self)
+            guard component != ".", component != ".." else { return nil }
+            components.append(component)
+        }
+        return components
+    }
+
+    private static func normalizeMacSystemRootPrefix(_ components: [String]) -> [String] {
+        guard components.count >= 2 else { return components }
+        let first = components[0]
+        guard first == "var" || first == "tmp" || first == "etc" else {
+            return components
+        }
+        var st = stat()
+        guard lstat("/" + first, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFLNK,
+              st.st_uid == 0 else {
+            return components
+        }
+        var target = [CChar](repeating: 0, count: 64)
+        let length = readlink("/" + first, &target, target.count - 1)
+        guard length > 0 else { return components }
+        target[length] = 0
+        let destination = String(cString: target)
+        guard destination == "private/" + first || destination == "/private/" + first else {
+            return components
+        }
+        return ["private"] + components
+    }
+
+    private static func openNoFollowDirectory(_ directories: ArraySlice<String>) -> DirectoryOpenResult {
+        var currentFD = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard currentFD >= 0 else {
+            let code = errno
+            if code == EACCES || code == EPERM {
+                return .failure(clipboardFilesDenied())
+            }
+            return .failure(readClipboardFilesFailed())
+        }
+        for component in directories {
+            let nextFD = Darwin.openat(currentFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard nextFD >= 0 else {
+                let code = errno
+                Darwin.close(currentFD)
+                if code == EACCES || code == EPERM {
+                    return .failure(clipboardFilesDenied())
+                }
+                if code == ELOOP || code == ENOTDIR || code == EISDIR || code == ENXIO {
+                    return .failure(invalidClipboardFiles())
+                }
+                return .failure(readClipboardFilesFailed())
+            }
+            Darwin.close(currentFD)
+            currentFD = nextFD
+        }
+        return .success(currentFD)
+    }
+
     private static func readLocalClipboardFile(raw: String, index: Int, remaining: Int) -> ClipboardFileReadResult {
+        let schemePrefix = raw.utf8.prefix(7)
+        guard schemePrefix.count == 7,
+              String(decoding: schemePrefix, as: UTF8.self).lowercased() == "file://" else {
+            return .failure(invalidClipboardFiles())
+        }
+        let afterScheme = raw.utf8.dropFirst(7)
+        guard let pathSlash = afterScheme.firstIndex(of: UInt8(ascii: "/")) else {
+            return .failure(invalidClipboardFiles())
+        }
+        let rawAuthority = String(decoding: afterScheme[..<pathSlash], as: UTF8.self)
+        guard rawAuthority.isEmpty || rawAuthority.lowercased() == "localhost" else {
+            return .failure(invalidClipboardFiles())
+        }
         guard let parts = URLComponents(string: raw),
               parts.scheme?.lowercased() == "file",
-              parts.percentEncodedPath.hasPrefix("/"),
+              parts.user == nil,
+              parts.password == nil,
+              parts.port == nil,
+              parts.query == nil,
+              parts.fragment == nil,
+              parts.percentEncodedPath.utf8.first == UInt8(ascii: "/"),
+              Self.hasCanonicalEncodedFilePath(parts.percentEncodedPath),
               let parsedURL = parts.url else {
             return .failure(invalidClipboardFiles())
         }
@@ -555,15 +675,31 @@ struct MacDesktopServices {
         } else {
             fileURL = parsedURL
         }
-        guard fileURL.isFileURL, !fileURL.path.isEmpty, !fileURL.path.utf8.contains(0) else {
+        guard fileURL.isFileURL,
+              !fileURL.path.isEmpty,
+              !fileURL.path.utf8.contains(0),
+              let rawComponents = Self.splitCanonicalAbsolutePath(fileURL.path) else {
             return .failure(invalidClipboardFiles())
         }
         if let host = fileURL.host, !host.isEmpty, host.lowercased() != "localhost" {
             return .failure(invalidClipboardFiles())
         }
+        let components = Self.normalizeMacSystemRootPrefix(rawComponents)
+        let normalizedPath = "/" + components.joined(separator: "/")
+        let normalizedURL = URL(fileURLWithPath: normalizedPath, isDirectory: false)
 
+        let parentFD: Int32
+        switch Self.openNoFollowDirectory(components.dropLast()) {
+        case .success(let fd):
+            parentFD = fd
+        case .failure(let outcome):
+            return .failure(outcome)
+        }
+        defer { Darwin.close(parentFD) }
+
+        let leaf = components[components.count - 1]
         var lstatInfo = stat()
-        guard lstat(fileURL.path, &lstatInfo) == 0 else {
+        guard fstatat(parentFD, leaf, &lstatInfo, AT_SYMLINK_NOFOLLOW) == 0 else {
             let code = errno
             if code == EACCES || code == EPERM {
                 return .failure(clipboardFilesDenied())
@@ -574,7 +710,7 @@ struct MacDesktopServices {
             return .failure(invalidClipboardFiles())
         }
         do {
-            let values = try fileURL.resourceValues(forKeys: [
+            let values = try normalizedURL.resourceValues(forKeys: [
                 .isRegularFileKey,
                 .isSymbolicLinkKey,
                 .isDirectoryKey,
@@ -599,13 +735,13 @@ struct MacDesktopServices {
             return .failure(readClipboardFilesFailed())
         }
 
-        let fd = Darwin.open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        let fd = Darwin.openat(parentFD, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
             let code = errno
             if code == EACCES || code == EPERM {
                 return .failure(clipboardFilesDenied())
             }
-            if code == ELOOP || code == EISDIR || code == ENXIO {
+            if code == ELOOP || code == EISDIR || code == ENXIO || code == ENOTDIR {
                 return .failure(invalidClipboardFiles())
             }
             return .failure(readClipboardFilesFailed())
@@ -615,6 +751,11 @@ struct MacDesktopServices {
         var fstatInfo = stat()
         guard fstat(fd, &fstatInfo) == 0 else {
             return .failure(readClipboardFilesFailed())
+        }
+        var fsInfo = statfs()
+        guard fstatfs(fd, &fsInfo) == 0,
+              (fsInfo.f_flags & UInt32(MNT_LOCAL)) != 0 else {
+            return .failure(invalidClipboardFiles())
         }
         guard (fstatInfo.st_mode & S_IFMT) == S_IFREG,
               fstatInfo.st_dev == lstatInfo.st_dev,
@@ -651,8 +792,8 @@ struct MacDesktopServices {
             return .failure(invalidClipboardFiles())
         }
 
-        let name = sanitizeClipboardFilename(fileURL.lastPathComponent, index: index)
-        let mediaType = resolveClipboardMediaType(for: fileURL)
+        let name = sanitizeClipboardFilename(leaf, index: index)
+        let mediaType = resolveClipboardMediaType(for: normalizedURL)
         return .success(.init(name: name, mediaType: mediaType, data: data))
     }
 
@@ -775,8 +916,8 @@ struct MacDesktopServices {
         let fallback = "file-\(index + 1)"
         guard !raw.isEmpty else { return fallback }
         let base: Substring
-        if let slash = raw.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
-            base = raw[raw.index(after: slash)...]
+        if let slash = raw.unicodeScalars.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
+            base = Substring(raw.unicodeScalars[raw.unicodeScalars.index(after: slash)...])
         } else {
             base = raw[...]
         }
