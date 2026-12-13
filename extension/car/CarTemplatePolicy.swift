@@ -653,14 +653,23 @@ final class CarTemplatePolicy: @unchecked Sendable {
         func onHeadUnitPop() -> Bool {
             policy?.onHeadUnitPop(self) ?? false
         }
+
+        @discardableResult
+        func onHeadUnitRemoved() -> Bool {
+            policy?.onHeadUnitRemoved(self) ?? false
+        }
     }
 
     private final class InFlightApply: @unchecked Sendable {
+        let session: Session
+        let generation: UInt64
         private let lock = NSLock()
         private var settled = false
         private let callback: @Sendable (CarOutcome) -> Void
 
-        init(callback: @escaping @Sendable (CarOutcome) -> Void) {
+        init(session: Session, generation: UInt64, callback: @escaping @Sendable (CarOutcome) -> Void) {
+            self.session = session
+            self.generation = generation
             self.callback = callback
         }
 
@@ -694,6 +703,7 @@ final class CarTemplatePolicy: @unchecked Sendable {
     private var sessionIDValue: String = ""
     private var pendingSession: Session?
     private var activeSession: Session?
+    private var sessionGeneration: UInt64 = 0
     private var stackRevision: UInt64 = 0
     private var activeApply: InFlightApply?
     private var hasObservedSession = false
@@ -799,6 +809,7 @@ final class CarTemplatePolicy: @unchecked Sendable {
         }
         pendingSession = nil
         activeSession = session
+        sessionGeneration &+= 1
         hasObservedSession = true
         sessionIDValue = nextSession
         stateValue = Self.stateConnected
@@ -828,26 +839,37 @@ final class CarTemplatePolicy: @unchecked Sendable {
     }
 
     private func onDisconnected(_ session: Session) -> Bool {
+        let pendingApply: InFlightApply?
         lock.lock()
-        defer { lock.unlock() }
         if session === pendingSession {
             pendingSession = nil
         }
         guard !disposed, session === activeSession else {
+            lock.unlock()
             return false
         }
         let endedSessionID = sessionIDValue
         activeSession = nil
+        sessionGeneration &+= 1
         stateValue = Self.stateDisconnected
         sessionIDValue = ""
         stack.removeAll()
         stackRevision &+= 1
+        if let currentApply = activeApply, currentApply.session === session {
+            pendingApply = currentApply
+            activeApply = nil
+        } else {
+            pendingApply = nil
+        }
         enqueueLocked(CarEvent(
             id: nextEventIDLocked(),
             sessionID: endedSessionID,
             kind: Self.eventDisconnected,
             timestampMillis: positiveTimestamp()
         ))
+        lock.unlock()
+
+        pendingApply?.settle(.failed("Car session disconnected during the template operation."))
         return true
     }
 
@@ -905,6 +927,30 @@ final class CarTemplatePolicy: @unchecked Sendable {
             return false
         }
         stack.removeLast()
+        stackRevision &+= 1
+        enqueueLocked(CarEvent(
+            id: nextEventIDLocked(),
+            sessionID: sessionIDValue,
+            kind: Self.eventTemplatePopped,
+            templateID: rendered.template.id,
+            timestampMillis: positiveTimestamp()
+        ))
+        return true
+    }
+
+    /// Reconciles a non-root template removed from the head-unit stack (for
+    /// example when a driver back navigation occurred while another stack
+    /// mutation was in flight). Never removes the root template at index 0.
+    private func onHeadUnitRemoved(_ rendered: RenderedTemplate) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !disposed,
+              stack.count > 1,
+              let index = stack.lastIndex(where: { $0 === rendered }),
+              index > 0 else {
+            return false
+        }
+        stack.remove(at: index)
         stackRevision &+= 1
         enqueueLocked(CarEvent(
             id: nextEventIDLocked(),
@@ -1072,7 +1118,8 @@ final class CarTemplatePolicy: @unchecked Sendable {
         candidate = nextStack
         revision = stackRevision
         currentSession = session
-        flight = InFlightApply(callback: completion)
+        let generation = sessionGeneration
+        flight = InFlightApply(session: currentSession, generation: generation, callback: completion)
         activeApply = flight
         lock.unlock()
 
@@ -1085,16 +1132,17 @@ final class CarTemplatePolicy: @unchecked Sendable {
             if self.activeApply === flight {
                 self.activeApply = nil
             }
-            if flight.isSettled {
-                self.lock.unlock()
-                return
-            }
             if self.disposed {
                 self.lock.unlock()
                 flight.settle(.failed("Car adapter has been torn down."))
                 return
             }
-            if currentSession !== self.activeSession || revision != self.stackRevision {
+            if currentSession !== self.activeSession || generation != self.sessionGeneration {
+                self.lock.unlock()
+                flight.settle(.failed("Car session disconnected during the template operation."))
+                return
+            }
+            if revision != self.stackRevision {
                 self.lock.unlock()
                 flight.settle(.failed("Car session or template stack changed during the operation."))
                 return
@@ -1103,17 +1151,27 @@ final class CarTemplatePolicy: @unchecked Sendable {
                 self.stack = candidate
                 self.stackRevision &+= 1
             }
+            if flight.isSettled {
+                self.lock.unlock()
+                return
+            }
             let snap = self.appliedSnapshotLocked(available: true, applied: applied)
             self.lock.unlock()
             flight.settle(.completed(snap))
         }
     }
 
-    /// Cancels any currently in-flight stack operation with `.cancelled`.
+    /// Cancels the caller's wait on any currently in-flight stack operation
+    /// with `.cancelled`.
+    ///
+    /// Serialization (`activeApply`) stays held until the in-flight native
+    /// mutation settles, the session disconnects, or teardown runs so another
+    /// stack operation cannot overlap the running CarPlay transition. When the
+    /// native completion arrives on the same connected session, `stack` is
+    /// reconciled to match the applied native state.
     func cancelActiveOperation() {
         lock.lock()
         let pending = activeApply
-        activeApply = nil
         lock.unlock()
         pending?.settle(.cancelled("Car template operation was cancelled."))
     }
@@ -1131,6 +1189,7 @@ final class CarTemplatePolicy: @unchecked Sendable {
         sessionIDValue = ""
         pendingSession = nil
         activeSession = nil
+        sessionGeneration &+= 1
         hasObservedSession = false
         stack.removeAll()
         inbox.removeAll()
@@ -1622,8 +1681,9 @@ final class CarPlaySessionBridge: CarTemplatePresenter, @unchecked Sendable {
         self.activeSession = nil
         lock.unlock()
 
+        let disconnected = oldSession?.onDisconnected() ?? false
         oldClient?.detach()
-        return oldSession?.onDisconnected() ?? false
+        return disconnected
     }
 
     func applyStack(
@@ -1694,5 +1754,522 @@ final class CarPlaySessionBridge: CarTemplatePresenter, @unchecked Sendable {
 
     func onTeardown() {
         detach()
+    }
+}
+
+// MARK: - Pure-Foundation Interface Controller Client & Dynamic Value Box
+
+/// Thread-safe mutable value store with a permanent detach tombstone.
+/// Used by `GofastrCar` so grid image provider updates or clears take effect
+/// immediately on an already-connected CarPlay session.
+final class CarDynamicValueBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value?
+    private var detached = false
+
+    func set(_ newValue: Value?) {
+        lock.lock()
+        if !detached {
+            value = newValue
+        }
+        lock.unlock()
+    }
+
+    func get() -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return detached ? nil : value
+    }
+
+    func detach() {
+        lock.lock()
+        detached = true
+        value = nil
+        lock.unlock()
+    }
+}
+
+/// Low-level driver seam wrapping one CarPlay `CPInterfaceController` (or a
+/// test double on macOS/Linux).
+protocol CarInterfaceControllerDriver: AnyObject {
+    associatedtype NativeTemplate: AnyObject
+
+    var isAlive: Bool { get }
+    var liveTemplates: [NativeTemplate] { get }
+
+    func runSerialized(_ work: @escaping @Sendable () -> Void)
+    func buildTemplate(for rendered: CarTemplatePolicy.RenderedTemplate) -> NativeTemplate
+    func updateInPlace(existing: NativeTemplate, with rendered: CarTemplatePolicy.RenderedTemplate) -> Bool
+
+    func setRootTemplate(
+        _ template: NativeTemplate,
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    )
+
+    func pushTemplate(
+        _ template: NativeTemplate,
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    )
+
+    func popTemplate(
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    )
+
+    func popToRootTemplate(
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    )
+
+    func detachDriver()
+}
+
+/// Pure-Foundation `CarSessionClient` managing tracked native templates,
+/// in-flight mutation serialization/suppression, non-root update pop+push
+/// rollback/reconciliation, head-unit back-pop reconciliation, and permanent
+/// detach settling.
+final class CarInterfaceControllerClient<Driver: CarInterfaceControllerDriver>: CarSessionClient, @unchecked Sendable {
+    private struct TrackedTemplate {
+        let nativeTemplate: Driver.NativeTemplate
+        var rendered: CarTemplatePolicy.RenderedTemplate
+    }
+
+    private final class PendingCompletion: @unchecked Sendable {
+        let id: UInt64
+        private let lock = NSLock()
+        private var settled = false
+        private let completion: @Sendable (Bool) -> Void
+
+        init(id: UInt64, completion: @escaping @Sendable (Bool) -> Void) {
+            self.id = id
+            self.completion = completion
+        }
+
+        func settle(_ applied: Bool) {
+            lock.lock()
+            guard !settled else {
+                lock.unlock()
+                return
+            }
+            settled = true
+            lock.unlock()
+            completion(applied)
+        }
+    }
+
+    private let lock = NSLock()
+    private let driver: Driver
+    private var detached = false
+    private var nextCompletionID: UInt64 = 0
+    private var pendingCompletions: [UInt64: PendingCompletion] = [:]
+
+    // Accessed strictly inside `driver.runSerialized`.
+    private var trackedTemplates: [TrackedTemplate] = []
+    private var mutatingStackCount = 0
+
+    init(driver: Driver) {
+        self.driver = driver
+    }
+
+    var isConnected: Bool {
+        !isDetached && driver.isAlive
+    }
+
+    private var isDetached: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return detached
+    }
+
+    private func registerCompletion(_ completion: @escaping @Sendable (Bool) -> Void) -> PendingCompletion? {
+        lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return nil
+        }
+        nextCompletionID &+= 1
+        let id = nextCompletionID
+        let box = PendingCompletion(id: id, completion: completion)
+        pendingCompletions[id] = box
+        lock.unlock()
+        return box
+    }
+
+    private func finishCompletion(_ box: PendingCompletion, applied: Bool) {
+        lock.lock()
+        pendingCompletions.removeValue(forKey: box.id)
+        lock.unlock()
+        box.settle(applied)
+    }
+
+    func setRootTemplate(
+        _ template: CarTemplatePolicy.RenderedTemplate,
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        guard let box = registerCompletion(completion) else {
+            completion(false)
+            return
+        }
+        driver.runSerialized { [weak self] in
+            guard let self, !self.isDetached, self.driver.isAlive else {
+                self?.finishCompletion(box, applied: false) ?? box.settle(false)
+                return
+            }
+            self.setRootTemplateSerialized(template, animated: animated, box: box)
+        }
+    }
+
+    private func setRootTemplateSerialized(
+        _ template: CarTemplatePolicy.RenderedTemplate,
+        animated: Bool,
+        box: PendingCompletion
+    ) {
+        let nativeTemplate = driver.buildTemplate(for: template)
+        mutatingStackCount += 1
+        driver.setRootTemplate(nativeTemplate, animated: animated) { [weak self] success in
+            guard let self else {
+                box.settle(false)
+                return
+            }
+            self.driver.runSerialized { [weak self] in
+                guard let self else {
+                    box.settle(false)
+                    return
+                }
+                if self.isDetached {
+                    self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
+                    self.finishCompletion(box, applied: false)
+                    return
+                }
+                if success {
+                    self.trackedTemplates = [TrackedTemplate(nativeTemplate: nativeTemplate, rendered: template)]
+                    self.finishCompletion(box, applied: true)
+                    self.endMutationAndReconcile()
+                } else {
+                    self.endMutationAndReconcile()
+                    self.finishCompletion(box, applied: false)
+                }
+            }
+        }
+    }
+
+    func pushTemplate(
+        _ template: CarTemplatePolicy.RenderedTemplate,
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        guard let box = registerCompletion(completion) else {
+            completion(false)
+            return
+        }
+        driver.runSerialized { [weak self] in
+            guard let self, !self.isDetached, self.driver.isAlive else {
+                self?.finishCompletion(box, applied: false) ?? box.settle(false)
+                return
+            }
+            let nativeTemplate = self.driver.buildTemplate(for: template)
+            self.mutatingStackCount += 1
+            self.driver.pushTemplate(nativeTemplate, animated: animated) { [weak self] success in
+                guard let self else {
+                    box.settle(false)
+                    return
+                }
+                self.driver.runSerialized { [weak self] in
+                    guard let self else {
+                        box.settle(false)
+                        return
+                    }
+                    if self.isDetached {
+                        self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
+                        self.finishCompletion(box, applied: false)
+                        return
+                    }
+                    if success {
+                        self.trackedTemplates.append(TrackedTemplate(nativeTemplate: nativeTemplate, rendered: template))
+                        self.finishCompletion(box, applied: true)
+                        self.endMutationAndReconcile()
+                    } else {
+                        self.endMutationAndReconcile()
+                        self.finishCompletion(box, applied: false)
+                    }
+                }
+            }
+        }
+    }
+
+    func popTemplate(
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        guard let box = registerCompletion(completion) else {
+            completion(false)
+            return
+        }
+        driver.runSerialized { [weak self] in
+            guard let self, !self.isDetached, self.driver.isAlive else {
+                self?.finishCompletion(box, applied: false) ?? box.settle(false)
+                return
+            }
+            self.mutatingStackCount += 1
+            self.driver.popTemplate(animated: animated) { [weak self] success in
+                guard let self else {
+                    box.settle(false)
+                    return
+                }
+                self.driver.runSerialized { [weak self] in
+                    guard let self else {
+                        box.settle(false)
+                        return
+                    }
+                    if self.isDetached {
+                        self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
+                        self.finishCompletion(box, applied: false)
+                        return
+                    }
+                    if success {
+                        if self.trackedTemplates.count > 1 {
+                            self.trackedTemplates.removeLast()
+                        }
+                        self.finishCompletion(box, applied: true)
+                        self.endMutationAndReconcile()
+                    } else {
+                        self.endMutationAndReconcile()
+                        self.finishCompletion(box, applied: false)
+                    }
+                }
+            }
+        }
+    }
+
+    func popToRootTemplate(
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        guard let box = registerCompletion(completion) else {
+            completion(false)
+            return
+        }
+        driver.runSerialized { [weak self] in
+            guard let self, !self.isDetached, self.driver.isAlive else {
+                self?.finishCompletion(box, applied: false) ?? box.settle(false)
+                return
+            }
+            self.mutatingStackCount += 1
+            self.driver.popToRootTemplate(animated: animated) { [weak self] success in
+                guard let self else {
+                    box.settle(false)
+                    return
+                }
+                self.driver.runSerialized { [weak self] in
+                    guard let self else {
+                        box.settle(false)
+                        return
+                    }
+                    if self.isDetached {
+                        self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
+                        self.finishCompletion(box, applied: false)
+                        return
+                    }
+                    if success {
+                        if self.trackedTemplates.count > 1 {
+                            self.trackedTemplates = [self.trackedTemplates[0]]
+                        }
+                        self.finishCompletion(box, applied: true)
+                        self.endMutationAndReconcile()
+                    } else {
+                        self.endMutationAndReconcile()
+                        self.finishCompletion(box, applied: false)
+                    }
+                }
+            }
+        }
+    }
+
+    func updateTopTemplate(
+        _ template: CarTemplatePolicy.RenderedTemplate,
+        stackDepth: Int,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        guard let box = registerCompletion(completion) else {
+            completion(false)
+            return
+        }
+        driver.runSerialized { [weak self] in
+            guard let self, !self.isDetached, self.driver.isAlive else {
+                self?.finishCompletion(box, applied: false) ?? box.settle(false)
+                return
+            }
+            // Prefer in-place CarPlay updates when the active top template matches.
+            if let lastIndex = self.trackedTemplates.indices.last {
+                let existing = self.trackedTemplates[lastIndex].nativeTemplate
+                if self.driver.updateInPlace(existing: existing, with: template) {
+                    self.trackedTemplates[lastIndex].rendered = template
+                    self.finishCompletion(box, applied: true)
+                    return
+                }
+            }
+
+            // Fallback when the template kind or immutable CPListTemplate title changed.
+            if stackDepth <= 1 {
+                self.setRootTemplateSerialized(template, animated: false, box: box)
+                return
+            }
+
+            let previousTop = self.trackedTemplates.last
+            let replacement = self.driver.buildTemplate(for: template)
+            self.mutatingStackCount += 1
+            self.driver.popTemplate(animated: false) { [weak self] popped in
+                guard let self else {
+                    box.settle(false)
+                    return
+                }
+                self.driver.runSerialized { [weak self] in
+                    guard let self else {
+                        box.settle(false)
+                        return
+                    }
+                    guard !self.isDetached, self.driver.isAlive else {
+                        self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
+                        self.finishCompletion(box, applied: false)
+                        return
+                    }
+                    guard popped else {
+                        self.endMutationAndReconcile()
+                        self.finishCompletion(box, applied: false)
+                        return
+                    }
+                    self.driver.pushTemplate(replacement, animated: false) { [weak self] pushed in
+                        guard let self else {
+                            box.settle(false)
+                            return
+                        }
+                        self.driver.runSerialized { [weak self] in
+                            guard let self else {
+                                box.settle(false)
+                                return
+                            }
+                            guard !self.isDetached, self.driver.isAlive else {
+                                self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
+                                self.finishCompletion(box, applied: false)
+                                return
+                            }
+                            if pushed {
+                                if !self.trackedTemplates.isEmpty {
+                                    self.trackedTemplates[self.trackedTemplates.count - 1] = TrackedTemplate(
+                                        nativeTemplate: replacement,
+                                        rendered: template
+                                    )
+                                } else {
+                                    self.trackedTemplates = [TrackedTemplate(nativeTemplate: replacement, rendered: template)]
+                                }
+                                self.finishCompletion(box, applied: true)
+                                self.endMutationAndReconcile()
+                                return
+                            }
+
+                            // Pop succeeded and replacement push failed while still connected.
+                            // Attempt to restore the original top template; if restore also fails,
+                            // reconcile trackedTemplates and CarTemplatePolicy.stack to the live stack.
+                            guard let previousTop else {
+                                self.endMutationAndReconcile()
+                                self.finishCompletion(box, applied: false)
+                                return
+                            }
+                            let restored = self.driver.buildTemplate(for: previousTop.rendered)
+                            self.driver.pushTemplate(restored, animated: false) { [weak self] restoredOK in
+                                guard let self else {
+                                    box.settle(false)
+                                    return
+                                }
+                                self.driver.runSerialized { [weak self] in
+                                    guard let self else {
+                                        box.settle(false)
+                                        return
+                                    }
+                                    guard !self.isDetached, self.driver.isAlive else {
+                                        self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
+                                        self.finishCompletion(box, applied: false)
+                                        return
+                                    }
+                                    if restoredOK && !self.trackedTemplates.isEmpty {
+                                        self.trackedTemplates[self.trackedTemplates.count - 1] = TrackedTemplate(
+                                            nativeTemplate: restored,
+                                            rendered: previousTop.rendered
+                                        )
+                                    }
+                                    self.endMutationAndReconcile()
+                                    self.finishCompletion(box, applied: false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func handleTemplateDidDisappear() {
+        driver.runSerialized { [weak self] in
+            guard let self, !self.isDetached, self.mutatingStackCount == 0, self.driver.isAlive else {
+                return
+            }
+            self.reconcileWithDriver()
+        }
+    }
+
+    func detach() {
+        let pending: [PendingCompletion]
+        lock.lock()
+        if detached {
+            lock.unlock()
+            return
+        }
+        detached = true
+        pending = Array(pendingCompletions.values)
+        pendingCompletions.removeAll()
+        lock.unlock()
+
+        driver.detachDriver()
+        driver.runSerialized { [weak self] in
+            self?.trackedTemplates.removeAll()
+            self?.mutatingStackCount = 0
+        }
+        for box in pending {
+            box.settle(false)
+        }
+    }
+
+    /// Snapshot of currently tracked rendered templates (serialized access).
+    func trackedRenderedTemplates() -> [CarTemplatePolicy.RenderedTemplate] {
+        trackedTemplates.map(\.rendered)
+    }
+
+    private func endMutationAndReconcile() {
+        mutatingStackCount = max(0, mutatingStackCount - 1)
+        guard mutatingStackCount == 0, !isDetached, driver.isAlive else {
+            return
+        }
+        reconcileWithDriver()
+    }
+
+    private func reconcileWithDriver() {
+        let liveIDs = Set(driver.liveTemplates.map(ObjectIdentifier.init))
+        while trackedTemplates.count > 1,
+              let top = trackedTemplates.last,
+              !liveIDs.contains(ObjectIdentifier(top.nativeTemplate)) {
+            trackedTemplates.removeLast()
+            _ = top.rendered.onHeadUnitPop()
+        }
+        if !liveIDs.isEmpty && trackedTemplates.count > 2 {
+            for index in stride(from: trackedTemplates.count - 2, through: 1, by: -1) {
+                if !liveIDs.contains(ObjectIdentifier(trackedTemplates[index].nativeTemplate)) {
+                    let removed = trackedTemplates.remove(at: index)
+                    _ = removed.rendered.onHeadUnitRemoved()
+                }
+            }
+        }
     }
 }

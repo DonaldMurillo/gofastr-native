@@ -4,56 +4,58 @@ import Foundation
 import CarPlay
 import UIKit
 
-/// Concrete CarSessionClient wrapping CarPlay's CPInterfaceController.
+/// Concrete CarInterfaceControllerDriver wrapping CarPlay's CPInterfaceController.
 ///
 /// All CPInterfaceController and CPTemplate operations execute on the main
-/// thread. `detach()` installs a permanent tombstone so late completions or
-/// delegate callbacks never touch UIKit/CarPlay after disconnect or teardown.
-private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, CarSessionClient, @unchecked Sendable {
-    private struct TrackedTemplate {
-        let cpTemplate: CPTemplate
-        var rendered: CarTemplatePolicy.RenderedTemplate
-    }
+/// thread. `detachDriver()` installs a permanent tombstone so late completions
+/// or delegate callbacks never touch UIKit/CarPlay after disconnect or teardown.
+private final class RealCarPlayDriver: NSObject, CPInterfaceControllerDelegate, CarInterfaceControllerDriver, @unchecked Sendable {
+    typealias NativeTemplate = CPTemplate
 
     private let lock = NSLock()
     private weak var interfaceController: CPInterfaceController?
     private let controllerID: ObjectIdentifier
-    private var gridImageProvider: (@Sendable (String, String) -> UIImage?)?
+    private var gridImageProviderLookup: (@Sendable () -> (@Sendable (String, String) -> UIImage?)?)?
+    private weak var client: CarInterfaceControllerClient<RealCarPlayDriver>?
     private var detached = false
-
-    // Main-thread-only state guarded by MainActor isolation.
-    private var trackedTemplates: [TrackedTemplate] = []
-    private var mutatingStackCount = 0
 
     init(
         interfaceController: CPInterfaceController,
-        gridImageProvider: (@Sendable (String, String) -> UIImage?)?
+        gridImageProviderLookup: @escaping @Sendable () -> (@Sendable (String, String) -> UIImage?)?
     ) {
         self.interfaceController = interfaceController
         self.controllerID = ObjectIdentifier(interfaceController)
-        self.gridImageProvider = gridImageProvider
+        self.gridImageProviderLookup = gridImageProviderLookup
         super.init()
-        runOnMain { [weak self] in
-            guard let self, !self.isDetached else { return }
-            self.currentController()?.delegate = self
+        runSerialized { [weak self] in
+            guard let self, let controller = self.currentController() else { return }
+            MainActor.assumeIsolated {
+                controller.delegate = self
+            }
         }
+    }
+
+    func setClient(_ client: CarInterfaceControllerClient<RealCarPlayDriver>) {
+        lock.lock()
+        if !detached {
+            self.client = client
+        }
+        lock.unlock()
     }
 
     func matches(_ controller: CPInterfaceController) -> Bool {
         ObjectIdentifier(controller) == controllerID
     }
 
-    var isConnected: Bool {
-        lock.lock()
-        let connected = !detached && interfaceController != nil
-        lock.unlock()
-        return connected
+    var isAlive: Bool {
+        currentController() != nil
     }
 
-    private var isDetached: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return detached
+    var liveTemplates: [CPTemplate] {
+        guard let controller = currentController() else { return [] }
+        return MainActor.assumeIsolated {
+            controller.templates
+        }
     }
 
     private func currentController() -> CPInterfaceController? {
@@ -63,60 +65,63 @@ private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, 
         return interfaceController
     }
 
+    private func currentClient() -> CarInterfaceControllerClient<RealCarPlayDriver>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !detached else { return nil }
+        return client
+    }
+
+    func runSerialized(_ work: @escaping @Sendable () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async {
+                work()
+            }
+        }
+    }
+
+    func buildTemplate(for rendered: CarTemplatePolicy.RenderedTemplate) -> CPTemplate {
+        MainActor.assumeIsolated {
+            buildCPTemplate(for: rendered)
+        }
+    }
+
+    func updateInPlace(existing: CPTemplate, with rendered: CarTemplatePolicy.RenderedTemplate) -> Bool {
+        MainActor.assumeIsolated {
+            updateCPTemplateInPlace(existing: existing, with: rendered)
+        }
+    }
+
     func setRootTemplate(
-        _ template: CarTemplatePolicy.RenderedTemplate,
+        _ template: CPTemplate,
         animated: Bool,
         completion: @escaping @Sendable (Bool) -> Void
     ) {
-        runOnMain { [weak self] in
-            guard let self, let controller = self.currentController() else {
-                completion(false)
-                return
-            }
-            let cpTemplate = self.buildCPTemplate(for: template)
-            self.mutatingStackCount += 1
-            controller.setRootTemplate(cpTemplate, animated: animated) { [weak self] success, error in
-                guard let self else {
-                    completion(false)
-                    return
-                }
-                self.runOnMain {
-                    self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
-                    let ok = !self.isDetached && success && error == nil
-                    if ok {
-                        self.trackedTemplates = [TrackedTemplate(cpTemplate: cpTemplate, rendered: template)]
-                    }
-                    completion(ok)
-                }
+        guard let controller = currentController() else {
+            completion(false)
+            return
+        }
+        MainActor.assumeIsolated {
+            controller.setRootTemplate(template, animated: animated) { success, error in
+                completion(success && error == nil)
             }
         }
     }
 
     func pushTemplate(
-        _ template: CarTemplatePolicy.RenderedTemplate,
+        _ template: CPTemplate,
         animated: Bool,
         completion: @escaping @Sendable (Bool) -> Void
     ) {
-        runOnMain { [weak self] in
-            guard let self, let controller = self.currentController() else {
-                completion(false)
-                return
-            }
-            let cpTemplate = self.buildCPTemplate(for: template)
-            self.mutatingStackCount += 1
-            controller.pushTemplate(cpTemplate, animated: animated) { [weak self] success, error in
-                guard let self else {
-                    completion(false)
-                    return
-                }
-                self.runOnMain {
-                    self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
-                    let ok = !self.isDetached && success && error == nil
-                    if ok {
-                        self.trackedTemplates.append(TrackedTemplate(cpTemplate: cpTemplate, rendered: template))
-                    }
-                    completion(ok)
-                }
+        guard let controller = currentController() else {
+            completion(false)
+            return
+        }
+        MainActor.assumeIsolated {
+            controller.pushTemplate(template, animated: animated) { success, error in
+                completion(success && error == nil)
             }
         }
     }
@@ -125,25 +130,13 @@ private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, 
         animated: Bool,
         completion: @escaping @Sendable (Bool) -> Void
     ) {
-        runOnMain { [weak self] in
-            guard let self, let controller = self.currentController() else {
-                completion(false)
-                return
-            }
-            self.mutatingStackCount += 1
-            controller.popTemplate(animated: animated) { [weak self] success, error in
-                guard let self else {
-                    completion(false)
-                    return
-                }
-                self.runOnMain {
-                    self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
-                    let ok = !self.isDetached && success && error == nil
-                    if ok && self.trackedTemplates.count > 1 {
-                        self.trackedTemplates.removeLast()
-                    }
-                    completion(ok)
-                }
+        guard let controller = currentController() else {
+            completion(false)
+            return
+        }
+        MainActor.assumeIsolated {
+            controller.popTemplate(animated: animated) { success, error in
+                completion(success && error == nil)
             }
         }
     }
@@ -152,96 +145,18 @@ private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, 
         animated: Bool,
         completion: @escaping @Sendable (Bool) -> Void
     ) {
-        runOnMain { [weak self] in
-            guard let self, let controller = self.currentController() else {
-                completion(false)
-                return
-            }
-            self.mutatingStackCount += 1
-            controller.popToRootTemplate(animated: animated) { [weak self] success, error in
-                guard let self else {
-                    completion(false)
-                    return
-                }
-                self.runOnMain {
-                    self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
-                    let ok = !self.isDetached && success && error == nil
-                    if ok && self.trackedTemplates.count > 1 {
-                        self.trackedTemplates = [self.trackedTemplates[0]]
-                    }
-                    completion(ok)
-                }
+        guard let controller = currentController() else {
+            completion(false)
+            return
+        }
+        MainActor.assumeIsolated {
+            controller.popToRootTemplate(animated: animated) { success, error in
+                completion(success && error == nil)
             }
         }
     }
 
-    func updateTopTemplate(
-        _ template: CarTemplatePolicy.RenderedTemplate,
-        stackDepth: Int,
-        completion: @escaping @Sendable (Bool) -> Void
-    ) {
-        runOnMain { [weak self] in
-            guard let self, let controller = self.currentController() else {
-                completion(false)
-                return
-            }
-            // Prefer in-place CarPlay updates when the active top CPTemplate matches.
-            if let lastIndex = self.trackedTemplates.indices.last {
-                let existing = self.trackedTemplates[lastIndex].cpTemplate
-                if self.updateInPlace(existing: existing, with: template) {
-                    self.trackedTemplates[lastIndex].rendered = template
-                    completion(true)
-                    return
-                }
-            }
-
-            // Fallback when the template kind or immutable CPListTemplate title changed.
-            if stackDepth <= 1 {
-                self.setRootTemplate(template, animated: false, completion: completion)
-                return
-            }
-
-            let replacement = self.buildCPTemplate(for: template)
-            self.mutatingStackCount += 1
-            controller.popTemplate(animated: false) { [weak self] popped, popError in
-                guard let self else {
-                    completion(false)
-                    return
-                }
-                self.runOnMain {
-                    guard !self.isDetached, popped, popError == nil,
-                          let activeController = self.currentController() else {
-                        self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
-                        completion(false)
-                        return
-                    }
-                    activeController.pushTemplate(replacement, animated: false) { [weak self] pushed, pushError in
-                        guard let self else {
-                            completion(false)
-                            return
-                        }
-                        self.runOnMain {
-                            self.mutatingStackCount = max(0, self.mutatingStackCount - 1)
-                            let ok = !self.isDetached && pushed && pushError == nil
-                            if ok {
-                                if !self.trackedTemplates.isEmpty {
-                                    self.trackedTemplates[self.trackedTemplates.count - 1] = TrackedTemplate(
-                                        cpTemplate: replacement,
-                                        rendered: template
-                                    )
-                                } else {
-                                    self.trackedTemplates = [TrackedTemplate(cpTemplate: replacement, rendered: template)]
-                                }
-                            }
-                            completion(ok)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    func detach() {
+    func detachDriver() {
         let previousController: CPInterfaceController?
         lock.lock()
         if detached {
@@ -251,34 +166,23 @@ private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, 
         detached = true
         previousController = interfaceController
         interfaceController = nil
-        gridImageProvider = nil
+        gridImageProviderLookup = nil
+        client = nil
         lock.unlock()
 
-        runOnMain { [weak self, weak previousController] in
-            if let self, let controller = previousController, controller.delegate === self {
-                controller.delegate = nil
+        runSerialized { [weak self, weak previousController] in
+            MainActor.assumeIsolated {
+                if let self, let controller = previousController, controller.delegate === self {
+                    controller.delegate = nil
+                }
             }
-            self?.trackedTemplates.removeAll()
-            self?.mutatingStackCount = 0
         }
     }
 
     // MARK: CPInterfaceControllerDelegate
 
     func templateDidDisappear(_ aTemplate: CPTemplate, animated: Bool) {
-        runOnMain { [weak self] in
-            guard let self, !self.isDetached, self.mutatingStackCount == 0,
-                  let controller = self.currentController() else {
-                return
-            }
-            let liveTemplates = controller.templates
-            while self.trackedTemplates.count > 1,
-                  let top = self.trackedTemplates.last,
-                  !liveTemplates.contains(where: { $0 === top.cpTemplate }) {
-                self.trackedTemplates.removeLast()
-                _ = top.rendered.onHeadUnitPop()
-            }
-        }
+        currentClient()?.handleTemplateDidDisappear()
     }
 
     // MARK: CarPlay Template Builders (Main Thread)
@@ -333,7 +237,7 @@ private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, 
     }
 
     @MainActor
-    private func updateInPlace(existing: CPTemplate, with rendered: CarTemplatePolicy.RenderedTemplate) -> Bool {
+    private func updateCPTemplateInPlace(existing: CPTemplate, with rendered: CarTemplatePolicy.RenderedTemplate) -> Bool {
         let model = rendered.template
         switch model.kind {
         case CarTemplatePolicy.kindList:
@@ -406,8 +310,9 @@ private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, 
     @MainActor
     private func buildGridButtons(for rendered: CarTemplatePolicy.RenderedTemplate) -> [CPGridButton] {
         lock.lock()
-        let provider = detached ? nil : gridImageProvider
+        let lookup = detached ? nil : gridImageProviderLookup
         lock.unlock()
+        let provider = lookup?()
 
         return rendered.template.gridItems.map { item in
             let image = provider?(item.id, item.actionID) ?? Self.defaultGridImage()
@@ -454,17 +359,76 @@ private final class RealCarPlayClient: NSObject, CPInterfaceControllerDelegate, 
             context.fill(CGRect(x: 4, y: 4, width: 16, height: 16))
         }
     }
+}
 
-    private func runOnMain(_ work: @escaping @MainActor () -> Void) {
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                work()
-            }
-        } else {
-            DispatchQueue.main.async {
-                work()
-            }
-        }
+/// Concrete `CarSessionClient` binding `RealCarPlayDriver` to the pure-Foundation
+/// `CarInterfaceControllerClient` stack coordinator.
+private final class RealCarPlayClient: CarSessionClient, @unchecked Sendable {
+    private let driver: RealCarPlayDriver
+    private let client: CarInterfaceControllerClient<RealCarPlayDriver>
+
+    init(
+        interfaceController: CPInterfaceController,
+        gridImageProviderLookup: @escaping @Sendable () -> (@Sendable (String, String) -> UIImage?)?
+    ) {
+        let driver = RealCarPlayDriver(
+            interfaceController: interfaceController,
+            gridImageProviderLookup: gridImageProviderLookup
+        )
+        let client = CarInterfaceControllerClient(driver: driver)
+        driver.setClient(client)
+        self.driver = driver
+        self.client = client
+    }
+
+    func matches(_ controller: CPInterfaceController) -> Bool {
+        driver.matches(controller)
+    }
+
+    var isConnected: Bool {
+        client.isConnected
+    }
+
+    func setRootTemplate(
+        _ template: CarTemplatePolicy.RenderedTemplate,
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        client.setRootTemplate(template, animated: animated, completion: completion)
+    }
+
+    func pushTemplate(
+        _ template: CarTemplatePolicy.RenderedTemplate,
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        client.pushTemplate(template, animated: animated, completion: completion)
+    }
+
+    func popTemplate(
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        client.popTemplate(animated: animated, completion: completion)
+    }
+
+    func popToRootTemplate(
+        animated: Bool,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        client.popToRootTemplate(animated: animated, completion: completion)
+    }
+
+    func updateTopTemplate(
+        _ template: CarTemplatePolicy.RenderedTemplate,
+        stackDepth: Int,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        client.updateTopTemplate(template, stackDepth: stackDepth, completion: completion)
+    }
+
+    func detach() {
+        client.detach()
     }
 }
 
@@ -512,7 +476,7 @@ enum GofastrCar: MobileServiceExtensionFactory {
         var sessionBridge: CarPlaySessionBridge?
         var activeClient: RealCarPlayClient?
         var policy: CarTemplatePolicy?
-        var gridImageProvider: (@Sendable (String, String) -> UIImage?)?
+        let gridImageProvider = CarDynamicValueBox<@Sendable (String, String) -> UIImage?>()
         var observers: [NSObjectProtocol] = []
 
         func ensurePolicy() -> CarTemplatePolicy? {
@@ -561,33 +525,28 @@ enum GofastrCar: MobileServiceExtensionFactory {
             customPresenter = presenter
             lock.unlock()
 
-            oldBridge?.detach()
             oldPolicy?.teardown()
+            oldBridge?.detach()
             oldClient?.detach()
         }
 
         func installGridImageProvider(_ provider: (@Sendable (String, String) -> UIImage?)?) {
-            lock.lock()
-            if !detached {
-                gridImageProvider = provider
-            }
-            lock.unlock()
+            gridImageProvider.set(provider)
         }
 
         func didConnect(interfaceController: CPInterfaceController) {
             _ = ensurePolicy()
             let bridge: CarPlaySessionBridge?
-            let provider: (@Sendable (String, String) -> UIImage?)?
             let previousClient: RealCarPlayClient?
             lock.lock()
             guard !detached, customPresenter == nil, let currentBridge = sessionBridge else {
                 lock.unlock()
                 return
             }
-            provider = gridImageProvider
+            let providerBox = gridImageProvider
             let client = RealCarPlayClient(
                 interfaceController: interfaceController,
-                gridImageProvider: provider
+                gridImageProviderLookup: { providerBox.get() }
             )
             previousClient = activeClient
             activeClient = client
@@ -665,15 +624,15 @@ enum GofastrCar: MobileServiceExtensionFactory {
             sessionBridge = nil
             activeClient = nil
             customPresenter = nil
-            gridImageProvider = nil
             observers = []
             lock.unlock()
 
+            gridImageProvider.detach()
             for token in oldObservers {
                 NotificationCenter.default.removeObserver(token)
             }
-            oldBridge?.detach()
             oldPolicy?.teardown()
+            oldBridge?.detach()
             oldClient?.detach()
         }
 
