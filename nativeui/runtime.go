@@ -332,9 +332,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			if operations := contract.Operations[CapabilityLocation]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
 					return operation == string(location.ObserveGeofences) ||
+						operation == string(location.ObserveBackground) ||
 						(!android && (operation == string(location.RegisterGeofence) ||
 							operation == string(location.RemoveGeofence) ||
-							operation == string(location.ListGeofences)))
+							operation == string(location.ListGeofences) ||
+							operation == string(location.AuthorizeBackground) ||
+							operation == string(location.StartBackground) ||
+							operation == string(location.StopBackground)))
 				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityLocation)
@@ -364,6 +368,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable)
 		reply.GeofenceEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable
+		reply.BackgroundLocationEvents = reply.AppEvents && android &&
+			contract.OperationSupport(CapabilityLocation, string(location.ObserveBackground)) == SupportAvailable
 		reply.MediaControlEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
 		reply.MediaControlsUpdates = reply.MediaControlEvents &&
@@ -409,7 +415,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
 		"audio-visibility", "audio-route-interest", "audio-route-change",
 		"audio-interruption-interest", "audio-interruption-change",
-		"geofence-interest", "geofence-event", "events-close":
+		"geofence-interest", "geofence-event",
+		"background-location-interest", "background-location-fix", "events-close":
 		return runtime.options.Events.handle(ctx, command, reply)
 	case "motion-interest", "motion-sample":
 		return runtime.options.Events.handleMotion(ctx, command, reply)
@@ -911,6 +918,7 @@ func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil || request.Passkey != nil ||
 		withholdNotificationAttachment(request) ||
 		withholdNFCWrite(request) ||
+		withholdBackgroundLocation(request) ||
 		request.Speech != nil && (request.Speech.Policy == speech.RequireOnDevice || renderer == "uikit") ||
 		withholdClipboard(request) ||
 		renderer == "appkit" && request.Share != nil) {
@@ -1002,7 +1010,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		session.appendRevision = command.Revision
 	}
 	record.settled = true
-	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) || withholdNFCWrite(record.response.Service) {
+	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) || withholdNFCWrite(record.response.Service) || withholdBackgroundLocation(record.response.Service) {
 		record.admittingService = true
 		defer func() {
 			record.admittingService = false

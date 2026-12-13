@@ -114,10 +114,14 @@ deadline, and callbacks from an older generation are ignored.
 
 Permission values are `not_determined`, `denied`, `restricted`, `when_in_use`,
 and `always`. The iOS adapter can observe an existing always grant but never
-asks for one. Android reports `when_in_use` when coarse or fine location is
-granted, `not_determined` before the app has asked, and `denied` once it has
-asked and holds no grant; it then does not prompt again, so the app must point
-the person to system settings. Android never reports `restricted` or `always`.
+asks for one. On default `--location` builds without `--android-background-location`,
+Android reports `when_in_use` when coarse or fine location is granted,
+`not_determined` before the app has asked, and `denied` once it has asked and
+holds no grant; it then does not prompt again, so the app must point the person
+to system settings. On opt-in `--android-background-location` builds, Android
+reports `always` when foreground location and `ACCESS_BACKGROUND_LOCATION`
+(API 29+) are granted, or when foreground location is granted on API 24–28.
+Android never reports `restricted`.
 Reduced accuracy is accepted; requesting `best` does not override
 the person's approximate-location setting or request temporary full accuracy.
 
@@ -165,10 +169,11 @@ does not save or upload them. Apps consuming results own their retention,
 consent and disclosure policy.
 
 This API provides bounded foreground location fixes and, on opt-in native
-Android builds (`--android-geofences`), bounded proximity geofences. It has no
-background location tracking, heading, significant-change monitoring,
-always-permission request, or automatic retries. Authorization, availability,
-and fix accuracy can change between requests.
+Android builds, bounded proximity geofences (`--android-geofences`) and
+foreground-service-backed background location updates
+(`--android-background-location`). It has no heading, significant-change
+monitoring, or automatic retries. Authorization, availability, and fix accuracy
+can change between requests.
 
 ## Geofences
 
@@ -224,6 +229,53 @@ providers.
   suspended or stopped. Cleanup runs when the app next resumes or receives
   a geofence restoration broadcast.
 
+## Background location (Android opt-in)
+
+Native Android builds can opt into foreground-service-backed background
+location updates with `--location --location-usage "<purpose>"
+--android-background-location` (`--renderer native`). Default builds and
+foreground-only `--location` builds never declare `ACCESS_BACKGROUND_LOCATION`,
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, or
+`BackgroundLocationService`, and never advertise the background operations.
+
+Check `Contract.OperationSupport(nativeui.CapabilityLocation, ...)` for
+`location.AuthorizeBackground` (`authorize-background`),
+`location.StartBackground` (`start-background`), `location.StopBackground`
+(`stop-background`), and `location.ObserveBackground` (`observe-background`).
+Discovery checks opt-in configuration and `LocationManager` presence without
+prompting or opening providers.
+
+| Operation | Behavior | Accepted arguments |
+| --- | --- | --- |
+| `authorize-background` | Requests foreground location first, then `ACCESS_BACKGROUND_LOCATION` as a separate step on API 29+; settles `denied` with `permission: "when_in_use"` when background access is declined | Optional `Reason` (`<= 200` UTF-8 bytes, plain text) |
+| `start-background` | Requires `always` permission and enabled location services; starts `BackgroundLocationService` with an ongoing notification and registers bounded `LocationManager` updates | Required `IntervalMillis` (`5000`–`3600000`); optional `Accuracy`, `DistanceFilterMeters` (`0`–`50000`), `Reason` (`<= 200` UTF-8 bytes) |
+| `stop-background` | Stops `LocationManager` updates and tears down `BackgroundLocationService`; idempotent | None |
+
+- Background location service requests require an explicit, non-committing
+  screen action (`Commit: false`), withhold their payload until `complete`
+  validates the negotiated Android contract, refuse continuations and file
+  drops (`invalid_request`), reject draft commits/clears in continuations, and
+  settle once.
+- On Android 11+ (API 30+), `authorize-background` never combines
+  `ACCESS_BACKGROUND_LOCATION` with `ACCESS_FINE_LOCATION` or
+  `ACCESS_COARSE_LOCATION` in a single `requestPermissions` call. It acquires
+  foreground location first, then requests `ACCESS_BACKGROUND_LOCATION` in a
+  separate step. On API 24–28, foreground location grant reports `always` when
+  the build opted in with `--android-background-location`.
+- `start-background` promotes `BackgroundLocationService` (declared with
+  `android:exported="false"` and `android:foregroundServiceType="location"`,
+  using `ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION` on API 29+/34+ and a
+  low-importance `NotificationChannel` on API 26+) and registers bounded
+  `LocationManager` updates with zero Play Services dependencies.
+- Subscribe to validated `location.Fix` updates with
+  `nativeui.AppEvents.SubscribeBackgroundLocation()`. Validated fixes are
+  buffered in a bounded 64-entry ring buffer (dropping the oldest fix on
+  overflow) while disconnected or unsubscribed and drained in FIFO order once a
+  Go subscriber attaches; live fixes deliver immediately while connected.
+- `stop-background`, runtime background-permission revocation, fatal provider
+  disablement, or service destruction cleanly removes the `LocationManager`
+  listener and stops the foreground service.
+
 ## Checks and acceptance
 
 Go tests cover request validation, result acceptance, capability negotiation
@@ -249,10 +301,14 @@ reported the pregranted permission, and current and duration-bounded tracking
 displayed `37.3349, -122.0090`. This does not exercise the first-use prompt.
 
 Android: `go test ./cmd/gofastr-native` with `ANDROID_HOME` set compiles
-`DeviceLocation.java` against the SDK and the generated Go bindings, and Go
-tests cover the opt-in manifest and activity. NOT RUN on Android: emulator or
-device runs, permission dialogs, provider fixes, services-off and
-cancellation behavior, and TalkBack.
+`DeviceLocation.java`, `BackgroundLocation.java`, and
+`BackgroundLocationService.java` against the SDK and the generated Go bindings,
+and Go and JVM fixture tests cover the opt-in manifest, activity wiring,
+selective legacy `hello` downgrade, API 24–28 and API 29+/34+ permission flows,
+foreground service lifecycle, bounded 64-fix ring buffer, and event relay.
+NOT RUN on Android: live device or emulator background tracking, OS permission
+settings redirect, process-restart survival, permission dialogs, provider fixes,
+services-off and cancellation behavior on hardware, and TalkBack.
 
 NOT RUN on iOS: first-use permission dialogs, denial/restriction and services-off UI,
 approximate-accuracy settings, cancellation/background behavior through the

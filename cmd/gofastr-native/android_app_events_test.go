@@ -115,6 +115,12 @@ const androidConnectPeers = `
     static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; static final String PICK_MEDIA = "pick-media"; }
     static class NfcReader { static final String CAPABILITY = "nfc/v1"; static final String WRITE_NDEF = "write-ndef"; }
     static class AudioObserver { static final String CAPABILITY = "audio/v1"; static final String SELECT_ROUTE = "select-route"; }
+    static class BackgroundLocation {
+        static final String AUTHORIZE = "authorize-background";
+        static final String START = "start-background";
+        static final String STOP = "stop-background";
+        static final String OBSERVE = "observe-background";
+    }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static class BluetoothLE {

@@ -70,33 +70,34 @@ type app struct {
 	MinSDK      int
 	TargetSDK   int
 
-	Scheme           string
-	Origin           string
-	Host             string
-	HostTemplate     string
-	Icon             string // absolute path of a square PNG app icon (macOS)
-	Renderer         string
-	CameraUsage      string
-	MicrophoneUsage  string
-	SpeechUsage      string
-	URLScheme        string
-	AppLinkHosts     []string
-	ReceiveShares    bool
-	SecureStorage    bool
-	NetworkStatus    bool
-	BluetoothLE      bool
-	AndroidNFC       bool
-	AndroidSteps     bool
-	Calendar         bool
-	CalendarUsage    string
-	BiometricUsage   string
-	Location         bool
-	LocationUsage    string
-	Widgets          bool
-	SignInWithApple  bool
-	Push             bool
-	AndroidGeofences bool
-	Contacts         bool
+	Scheme                    string
+	Origin                    string
+	Host                      string
+	HostTemplate              string
+	Icon                      string // absolute path of a square PNG app icon (macOS)
+	Renderer                  string
+	CameraUsage               string
+	MicrophoneUsage           string
+	SpeechUsage               string
+	URLScheme                 string
+	AppLinkHosts              []string
+	ReceiveShares             bool
+	SecureStorage             bool
+	NetworkStatus             bool
+	BluetoothLE               bool
+	AndroidNFC                bool
+	AndroidSteps              bool
+	Calendar                  bool
+	CalendarUsage             string
+	BiometricUsage            string
+	Location                  bool
+	LocationUsage             string
+	Widgets                   bool
+	SignInWithApple           bool
+	Push                      bool
+	AndroidGeofences          bool
+	AndroidBackgroundLocation bool
+	Contacts                  bool
 	// PhotoLibraryUsage opts into the iOS library prompt for album browsing.
 	PhotoLibraryUsage string
 	// PushConfig is google-services.json and PushLibraries the directory

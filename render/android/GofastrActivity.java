@@ -55,6 +55,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
     protected boolean geofencesEnabled() { return false; }
+    protected boolean backgroundLocationEnabled() { return false; }
     protected boolean bluetoothLEEnabled() { return false; }
     protected boolean nfcEnabled() { return false; }
     protected boolean calendarProviderEnabled() { return false; }
@@ -78,6 +79,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ExecutorService audioWaits = Executors.newFixedThreadPool(2);
     private final ExecutorService motionWaits = Executors.newSingleThreadExecutor();
     private final ExecutorService geofenceWaits = Executors.newSingleThreadExecutor();
+    private final ExecutorService backgroundLocationWaits = Executors.newSingleThreadExecutor();
     private final ExecutorService mediaControlsWaits = Executors.newSingleThreadExecutor();
     final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable geofenceMaintenance = this::maintainGeofences;
@@ -89,6 +91,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final ArrayDeque<JSONObject> pendingReplies = new ArrayDeque<>();
     private boolean acceptsReplies;
     private MediaControls.EventRelay mediaControlsEvents;
+    private BackgroundLocation.EventRelay backgroundLocationEvents;
     private final DeviceLocale deviceLocale = new DeviceLocale(this);
     private String connection = "", activeTab = "", pendingRoute = "";
     private final Map<String,ArrayList<Frame>> stacks = new LinkedHashMap<>();
@@ -288,11 +291,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
                 if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
                 boolean geofences = locationEnabled() && geofencesEnabled() && Geofences.available(this);
+                boolean backgroundLocation = locationEnabled() && backgroundLocationEnabled() && BackgroundLocation.available(this);
                 if (locationEnabled()) {
-                    operations.put("location/v1", geofences
-                            ? Arrays.asList("status", "authorize", "current", "track",
-                                    Geofences.REGISTER, Geofences.REMOVE, Geofences.LIST, Geofences.OBSERVE)
-                            : Arrays.asList("status", "authorize", "current", "track"));
+                    List<String> locOps = new ArrayList<>(Arrays.asList("status", "authorize", "current", "track"));
+                    if (geofences) {
+                        locOps.addAll(Arrays.asList(Geofences.REGISTER, Geofences.REMOVE, Geofences.LIST, Geofences.OBSERVE));
+                    }
+                    if (backgroundLocation) {
+                        locOps.addAll(BackgroundLocation.operations());
+                    }
+                    operations.put("location/v1", locOps);
                 }
                 operations.put("deviceinfo/v1", ThermalStatus.available(this)
                         ? Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale", "thermal", "observe-thermal")
@@ -331,6 +339,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean canObserveAudioInterruptions = eventSource && reply.optBoolean("audioEvents") && hasOperation(audio, AudioObserver.OBSERVE_INTERRUPTIONS);
                 JSONArray locationOps = acceptedOperations == null ? null : acceptedOperations.optJSONArray("location/v1");
                 boolean canObserveGeofences = eventSource && reply.optBoolean("geofenceEvents") && geofences && hasOperation(locationOps, Geofences.OBSERVE);
+                boolean canObserveBackgroundLocation = eventSource && reply.optBoolean("backgroundLocationEvents")
+                        && backgroundLocation && hasOperation(locationOps, BackgroundLocation.OBSERVE);
                 JSONArray mediaControlsOps = acceptedOperations == null ? null : acceptedOperations.optJSONArray("media-controls/v1");
                 boolean canObserveMediaControls = eventSource && backgroundAudioEnabled()
                         && reply.optBoolean("mediaControlEvents")
@@ -377,6 +387,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                             mediaControlsEvents = new MediaControls.EventRelay(connection, this::command, main::post, snapshots, mediaControlsWaits,
                                     services.mediaControls, reply.optBoolean("mediaControlsUpdates"));
                             mediaControlsEvents.start();
+                        }
+                        if (canObserveBackgroundLocation) {
+                            backgroundLocationEvents = new BackgroundLocation.EventRelay(connection, this::command, main::post, snapshots, backgroundLocationWaits);
+                            backgroundLocationEvents.start();
                         }
                     }
                     started = true;
@@ -782,6 +796,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         pipOwner = null;
         pipFrame = null;
         if (mediaControlsEvents != null) mediaControlsEvents.close();
+        if (backgroundLocationEvents != null) backgroundLocationEvents.close();
         if (events != null) events.close();
         pendingStepPermission = null;
         dismissPresentation(presentation); services.dispose();
@@ -789,7 +804,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
         snapshots.shutdown(); workers.shutdown(); watches.shutdown();
-        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown(); geofenceWaits.shutdown(); mediaControlsWaits.shutdown();
+        eventControl.shutdown(); eventWaits.shutdown(); audioWaits.shutdown(); motionWaits.shutdown(); geofenceWaits.shutdown(); backgroundLocationWaits.shutdown(); mediaControlsWaits.shutdown();
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
@@ -842,6 +857,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         List<String> nfcOps = operations.get(NfcReader.CAPABILITY);
         List<String> photoOps = operations.get(PhotoLibrary.CAPABILITY);
         List<String> audioOps = operations.get(AudioObserver.CAPABILITY);
+        List<String> locationOps = operations.get("location/v1");
         try {
             boolean downgradedContacts = false;
             for (;;) {
@@ -892,6 +908,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                             || ("nativeui: invalid operation for capability \"" + AudioObserver.CAPABILITY + "\"").equals(message)
                             || ("nativeui: invalid operations for capability \"" + AudioObserver.CAPABILITY + "\"").equals(message))) {
                     audioOps = omitAudioOperation(hello, audioOps, AudioObserver.SELECT_ROUTE);
+                    continue;
+                }
+                if (locationOps != null && hasAnyBackgroundLocationOperation(locationOps)
+                        && (isInvalidBackgroundLocationMessage(message)
+                            || "nativeui: invalid operation for capability \"location/v1\"".equals(message)
+                            || "nativeui: invalid operations for capability \"location/v1\"".equals(message))) {
+                    locationOps = omitBackgroundLocationOperations(hello, locationOps);
                     continue;
                 }
                 if (fileOps != null) {
@@ -1021,7 +1044,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     downgradeAudio(hello, operations);
                     audioOps = null;
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
-                    if (operations.containsKey("location/v1")) hello.getJSONObject("operations").put("location/v1", new JSONArray(Arrays.asList("status", "authorize", "current", "track")));
+                    if (operations.containsKey("location/v1")) {
+                        locationOps = Arrays.asList("status", "authorize", "current", "track");
+                        hello.getJSONObject("operations").put("location/v1", new JSONArray(locationOps));
+                    }
                     if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
                     if (clipboardOps != null) clipboardOps = Arrays.asList("read", "write");
                     fileOps = omitFileOperation(hello, fileOps, "bookmarks");
@@ -1130,6 +1156,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (kept != null && kept.isEmpty()) {
             hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
         }
+        return kept;
+    }
+    private static boolean hasAnyBackgroundLocationOperation(List<String> locationOps) {
+        return locationOps.contains(BackgroundLocation.AUTHORIZE)
+                || locationOps.contains(BackgroundLocation.START)
+                || locationOps.contains(BackgroundLocation.STOP)
+                || locationOps.contains(BackgroundLocation.OBSERVE);
+    }
+    private static boolean isInvalidBackgroundLocationMessage(String message) {
+        return ("nativeui: invalid operation \"" + BackgroundLocation.AUTHORIZE + "\" for capability \"location/v1\"").equals(message)
+                || ("nativeui: invalid operation \"" + BackgroundLocation.START + "\" for capability \"location/v1\"").equals(message)
+                || ("nativeui: invalid operation \"" + BackgroundLocation.STOP + "\" for capability \"location/v1\"").equals(message)
+                || ("nativeui: invalid operation \"" + BackgroundLocation.OBSERVE + "\" for capability \"location/v1\"").equals(message);
+    }
+    private static List<String> omitBackgroundLocationOperations(JSONObject hello, List<String> locationOps) throws Exception {
+        List<String> kept = new ArrayList<>(locationOps);
+        kept.remove(BackgroundLocation.AUTHORIZE);
+        kept.remove(BackgroundLocation.START);
+        kept.remove(BackgroundLocation.STOP);
+        kept.remove(BackgroundLocation.OBSERVE);
+        if (kept.isEmpty()) hello.getJSONObject("operations").remove("location/v1");
+        else hello.getJSONObject("operations").put("location/v1", new JSONArray(kept));
         return kept;
     }
     private static void omitMotion(JSONObject hello) throws Exception {

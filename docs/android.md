@@ -204,9 +204,11 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   counts, and bounded PNG or JPEG rich image attachments.
 - Foreground location uses the shared `device/location` contract and
   `location/v1` (see [location](location.md)). Enable it with `--location` on
-  the native Android renderer; `--location-usage` is optional and unused on
-  Android. The manifest gains `ACCESS_COARSE_LOCATION` and
-  `ACCESS_FINE_LOCATION`, never background location or Play Services.
+  the native Android renderer; `--location-usage` is optional and unused for
+  foreground-only Android builds. Default `--location` builds add only
+  `ACCESS_COARSE_LOCATION` and `ACCESS_FINE_LOCATION`, never background
+  location or Play Services. Opt-in background location updates use
+  `--android-background-location` (see [Background location](#background-location)).
 - [App settings](#app-settings) opens this app's system details page from an
   explicit Go action and reports the launch handoff.
 - Live reads run separately from commands. They watch only the authorized query
@@ -280,6 +282,27 @@ fine location permission (`location.Authorize`) before registering regions,
 and subscribe to entry/exit transitions via
 `nativeui.AppEvents.SubscribeGeofences`. See
 [Geofences](location.md#geofences).
+
+## Background location
+
+Build with `--renderer native --location --location-usage "<purpose>"
+--android-background-location` to enable opt-in background location updates
+under `location/v1` (`authorize-background`, `start-background`,
+`stop-background`, and `observe-background`). Default builds and
+foreground-only `--location` builds omit `ACCESS_BACKGROUND_LOCATION`,
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, and
+`BackgroundLocationService`.
+
+Opt-in builds use Android's standard `LocationManager` and a non-exported
+`BackgroundLocationService` (`android:foregroundServiceType="location"`) with
+zero Play Services dependencies. On API 29+, `authorize-background` requests
+foreground location first and `ACCESS_BACKGROUND_LOCATION` in a separate step
+(never combined in one `requestPermissions` call on Android 11+). Starting
+background updates requires `always` permission and enabled location services,
+shows an ongoing notification on a low-importance channel (API 26+), and
+buffers up to 64 validated fixes in memory for FIFO drain through
+`nativeui.AppEvents.SubscribeBackgroundLocation()`. See
+[Background location](location.md#background-location-android-opt-in).
 
 ## Sortable tables
 

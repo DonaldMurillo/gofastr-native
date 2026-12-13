@@ -223,13 +223,21 @@ class GeofencesDispatchAndConnectChecks {
     }
 
     static class Host {
-        boolean locEnabled, geoEnabled;
+        boolean locEnabled, geoEnabled, bgLocEnabled;
         boolean locationEnabled() { return locEnabled; }
         boolean geofencesEnabled() { return geoEnabled; }
+        boolean backgroundLocationEnabled() { return bgLocEnabled; }
     }
     static class DeviceLocation {
         int calls;
         void perform(JSONObject req, Consumer<JSONObject> cb) { calls++; cb.accept(JSON.object("status", "completed", "route", "location")); }
+    }
+    static class BackgroundLocationHarness {
+        void perform(JSONObject req, boolean enabled, boolean admitted, Consumer<JSONObject> cb) {
+            if (!admitted) { cb.accept(JSON.object("status", "cancelled")); return; }
+            if (!enabled) { cb.accept(JSON.object("status", "unsupported")); return; }
+            cb.accept(JSON.object("status", "completed", "route", "background-location"));
+        }
     }
     static class Geofences {
         static int calls;
@@ -247,11 +255,19 @@ class GeofencesDispatchAndConnectChecks {
     }
 
     static class ServicesHarness {
+        static class BackgroundLocation {
+            static boolean isBackgroundOperation(JSONObject req) {
+                String op = req.optString("operation");
+                return "authorize-background".equals(op) || "start-background".equals(op) || "stop-background".equals(op);
+            }
+        }
         final Host host = new Host();
         final DeviceLocation location = new DeviceLocation();
+        final BackgroundLocationHarness backgroundLocation = new BackgroundLocationHarness();
         boolean foreground;
         JSONObject finished;
         JSONObject outcome(String status, String msg) { return JSON.object("status", status, "message", msg); }
+        Consumer<JSONObject> taskCallback(Consumer<JSONObject> cb) { return cb; }
         void finish(JSONObject out) { finished = out; }
         void run(JSONObject request, boolean admittedAction) {
             finished = null;
@@ -401,13 +417,19 @@ class GeofencesEligibilityAndLifecycleChecks {
         }
     }
 
+    static class BackgroundLocation {
+        static boolean available(Object ctx) { return false; }
+        static List<String> operations() { return Collections.emptyList(); }
+    }
+
     static class HelloEligibilityHarness {
-        boolean locEnabled, geoEnabled, foreground;
+        boolean locEnabled, geoEnabled, bgLocEnabled, foreground;
         final Executor snapshots = Runnable::run;
         final FakeHandler main = new FakeHandler();
         final Runnable geofenceMaintenance = this::maintainGeofences;
         boolean locationEnabled() { return locEnabled; }
         boolean geofencesEnabled() { return geoEnabled; }
+        boolean backgroundLocationEnabled() { return bgLocEnabled; }
         void resume() {
 `+resumeMaintenance+`
         }
@@ -478,6 +500,7 @@ class GeofencesEligibilityAndLifecycleChecks {
         final NoOpComponent speech = new NoOpComponent();
         final NoOpComponent secureStorage = new NoOpComponent();
         final NoOpComponent location = new NoOpComponent();
+        final NoOpComponent backgroundLocation = new NoOpComponent();
         final NoOpComponent brightness = new NoOpComponent();
         final NoOpComponent calendar = new NoOpComponent();
         final NoOpComponent contacts = new NoOpComponent();
