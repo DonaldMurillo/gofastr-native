@@ -956,9 +956,9 @@ func TestInspectAppKitSharingProfile(t *testing.T) {
 func TestInspectAppKitClipboardProfile(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		if profile.Name == "appkit" {
-			want := []string{"read", "write", "read-image", "write-image"}
+			want := []string{"read", "write", "read-image", "write-image", "read-files", "write-files"}
 			if profile.Caps["clipboard/v1"] != "available" || !slices.Equal(profile.Operations["clipboard/v1"], want) {
-				t.Fatalf("AppKit should advertise text and PNG image clipboard operations %v: %+v", want, profile)
+				t.Fatalf("AppKit should advertise text, PNG image and file clipboard operations %v: %+v", want, profile)
 			}
 			return
 		}

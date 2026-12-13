@@ -239,11 +239,11 @@ bytes out of status messages, diagnostic logs and automatic saves.
 
 ### Reading and copying clipboard files
 
-Win32, Windows GPU, and native Android advertise `read-files` and `write-files`
+AppKit, Win32, Windows GPU, and native Android advertise `read-files` and `write-files`
 independently under `clipboard/v1` (on Android, `read-files` requires
 `ClipboardManager` and `ContentResolver`, and `write-files` also requires the
-private `TransferProvider` authority; `hello` strips only the unsupported file
-operations when connecting to an older Go runtime). Check that
+private `TransferProvider` authority; AppKit and Android `hello` strip only the
+unsupported file operations when connecting to an older Go runtime). Check that
 `contract.OperationSupport` for the chosen operation returns
 `nativeui.SupportAvailable`. The runtime refuses fallback support, an absent
 operation, a file drop or a continuation. Discovery never inspects clipboard
@@ -304,6 +304,33 @@ resolve MIME types via `ContentResolver.getType` with `application/octet-stream`
 fallback, and settle `SecurityException` as `denied`. See
 [Android clipboard access](../android.md#clipboard).
 
+On macOS AppKit, both `read-files` and `write-files` require an admitted
+explicit screen action from the foreground window or sheet. Background windows
+return `denied` and a lost owner returns `cancelled` without touching
+`NSPasteboard` or staging files. Writes validate 1–4 nonempty documents, the
+1 MiB combined byte limit, strict RFC 4648 base64 payloads, plain UTF-8
+filenames (at most 200 bytes, rejecting `/`, `\`, `:`, control characters, `.`,
+`..`, and Unicode-whitespace-only names with Go `unicode.IsSpace` parity), and
+RFC 2045 media types (at most 128 bytes with quoted-string-aware semicolon
+handling) before staging copies atomically in an app-private temporary directory
+(`0700` directories and `0600` files, one numbered slot per file so duplicate
+or case-equivalent filenames keep their exact basename) and writing the ordered
+`NSURL`s via `NSPasteboard.writeObjects`. Staging failures roll back the new
+batch without touching the pasteboard; prior staged batches are removed only
+after `writeObjects` succeeds, on a subsequent clipboard text/image overwrite,
+or on renderer teardown. Reads accept 1–4 local regular `file://` URLs
+(including Finder file-reference URLs) from `NSPasteboard`, returning
+`unsupported` for empty, text-only, image-only, web-URL-only, or other non-file
+pasteboards, `denied` for file permission errors, and `failed` for mixed
+pasteboards, non-`file://` or remote-host URLs, remote/non-local volumes,
+symlinks, Finder aliases, packages, directories, FIFOs, devices, sockets,
+0-byte files, >4 items, or combined reads exceeding 1 MiB. Reads verify paths
+with `lstat`, `URLResourceValues`, `open(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`,
+`fstat` (`S_ISREG` and device/inode match), and bounded chunked reading up to
+the remaining byte budget, sanitize display names with `"file-1"`..`"file-4"`
+fallbacks, and infer MIME types via `UTType(filenameExtension:)` with
+`application/octet-stream` fallback.
+
 ### Sharing files on Windows
 
 Use `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareFiles)`
@@ -353,8 +380,16 @@ TIFF-only, JPEG-only, file-URL, or other non-PNG pasteboards return
 `EffectFailed`; non-foreground windows return `EffectDenied`.
 
 AppKit allows a successful `read-image` continuation to write back the exact
-PNG bytes it received. A different image, a text operation, or a clipboard
-request from a file drop requires a separate screen action.
+PNG bytes it received. A different image, a text operation, a clipboard file
+operation, or a clipboard request from a file drop requires a separate screen
+action.
+
+For clipboard files, check `contract.OperationSupport` for
+`sharing.ClipboardReadFiles` (`read-files`) or `sharing.ClipboardWriteFiles`
+(`write-files`) under `clipboard/v1`. AppKit advertises both operations in
+`hello` and selectively strips unsupported file operations if an older Go
+runtime rejects them while preserving text and image clipboard operations.
+See [Reading and copying clipboard files](#reading-and-copying-clipboard-files).
 
 For an external URL, return `OpenURL: &links.Open{URL: "https://example.org/help"}`.
 Check `contract.OperationSupport(nativeui.CapabilityOpenURL, links.OpenOperation)`

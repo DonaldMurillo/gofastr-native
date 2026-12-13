@@ -3399,17 +3399,25 @@ while requests or modal sheets are active. Interactive macOS AppKit Gallery
 runs, double-click mouse checks, VoiceOver checks, and Intel Mac runtime checks
 for sortable tables are **NOT RUN**.
 
-AppKit advertises `read`, `write`, `read-image`, and `write-image` under
-`clipboard/v1`, and HTTP(S) handoff `open` under `open-url/v1`. A Go action
+AppKit advertises `read`, `write`, `read-image`, `write-image`, `read-files`,
+and `write-files` under `clipboard/v1` (with selective `hello` downgrade when
+an older Go runtime rejects the file operations), and HTTP(S) handoff `open`
+under `open-url/v1`. A Go action
 admitted for the active window or app sheet can read up to 64 KiB of UTF-8
 text, write text, clear with an empty write, read or copy bounded PNG images
 (up to 1 MiB and 2048 pixels per side, PNG-only via `public.png`, returning
 `unsupported` for TIFF or other non-PNG formats, with
 `NSPasteboard.data(forType: .png)` loading the pasteboard item before checking
-the 1 MiB bound and foreground window enforcement), or hand a
+the 1 MiB bound and foreground window enforcement), read or copy one to four
+bounded files totaling at most 1 MiB (staging copies in private `0700`/`0600`
+numbered slots with atomic writes, rollback on failure, prior-batch cleanup
+after `NSPasteboard.writeObjects` succeeds, teardown cleanup, foreground window
+enforcement, and `lstat`/`O_NOFOLLOW | O_NONBLOCK`/`fstat` regular-file local
+reads), or hand a
 validated link to macOS. The typed result reports the observed OS outcome. An
 outcome-only continuation leaves the live editor and focus in place. See
-[AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links).
+[AppKit clipboard and external links](device-services.md#appkit-clipboard-and-external-links)
+and [Reading and copying clipboard files](device-services.md#reading-and-copying-clipboard-files).
 
 AppKit advertises `text` and `files` under `sharing/v1`. A Go-admitted action
 opens the system chooser in its foreground window or app sheet. The provider
@@ -3697,10 +3705,28 @@ pasteboards, oversized and corrupt PNG failures, strict base64 and invalid
 unsaved draft/selection/focus retention across a lost acknowledgement,
 non-foreground `denied` rejection, and dismissed-sheet `cancelled` owner loss.
 Go tests checked AppKit admission, unadvertised refusal, and stripping of binary
-image bytes from raw action replies, traces, errors, retained action records on
-admitted and refused writes, and chained `service-result` replies and replays.
+image and file bytes from raw action replies, traces, errors, retained action
+records on admitted and refused writes, and chained `service-result` replies
+and replays. The clipboard files executable fixture on Apple silicon with macOS
+27.2.1 and the macOS 27.2 SDK used a private `NSPasteboard.withUniqueName()`
+pasteboard and private temporary staging root to check `write-files` to
+`read-files` round trips (1 and 4 files, duplicate filenames in one batch,
+Unicode filenames, exact 1 MiB combined boundary, `0700`/`0600` staging
+permissions, `UTType` MIME resolution and `application/octet-stream` fallback,
+and Go `device/sharing.ClipboardResult` wire validation), quoted-semicolon MIME
+types (`text/plain; note="a;b"`), Unicode-whitespace-only filename rejection
+and `"file-1"`/`"file-2"` read fallbacks, prior-batch cleanup only after
+`writeObjects` succeeds, partial-staging rollback, symlinked staging-root
+rejection, teardown cleanup on `renderer.stop()`, `unsupported` reads for
+empty/text-only/image-only/web-URL-only/custom-UTI pasteboards, `denied` for
+unreadable files and non-foreground windows, `cancelled` for dismissed-sheet
+owner loss, `failed` rejections for >4 files, >1 MiB combined, 0-byte files,
+directories, symlinks, FIFOs without blocking, mixed pasteboards, and
+non-`file://` or remote-host URLs, Finder file-reference URL reads, draft and
+focus retention across lost acknowledgement recovery, and selective legacy
+`hello` downgrades.
 The normal native CLI built and ad-hoc signed Notesnative (for the text
-clipboard slice). NOT RUN for clipboard and links: live cross-app
+clipboard slice). NOT RUN for clipboard and links: live Finder and cross-app
 general-pasteboard copy/paste by hand, interactive browser handoff, macOS
 pasteboard permission prompts, keyboard and VoiceOver verification, and Intel
 Mac or other OS versions.

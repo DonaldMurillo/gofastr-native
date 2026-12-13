@@ -1096,6 +1096,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             self.syncFileDropTargets()
             self.filePanel.cancelAll()
             self.cancelWindowServices()
+            self.services.cleanup()
             self.ownedCoordinator?.closeAllSecondariesImmediately()
             self.window?.toolbar?.delegate = nil
             self.window?.toolbar = nil
@@ -1126,6 +1127,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 stream.cancel(onlyIfClaimed: true)
                 stream.discard()
             }
+            self.services.cleanup()
             try? backend.stop()
         }
     }
@@ -1161,7 +1163,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                             "rich-text/v1": "available", "number-field/v1": "available", "secure-text-field/v1": "available",
                             "slider/v1": "available", "progress/v1": "available", "table/v1": "available",
                             "secondary-windows/v1": "available"]
-        var operations = ["clipboard/v1": ["read", "write", "read-image", "write-image"],
+        var operations = ["clipboard/v1": ["read", "write", "read-image", "write-image", "read-files", "write-files"],
                           "open-url/v1": ["open"], "sharing/v1": ["text", "files"],
                           "print/v1": ["pdf"]]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop"] }
@@ -1175,13 +1177,19 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 var fallback = payload
                 if secondary, case .success(let reply) = result,
                    reply.error?.message == "nativeui: invalid capability \"secondary-windows/v1\"" {
-                    var legacy = capabilities
+                    var legacy = (fallback["capabilities"] as? [String: String]) ?? capabilities
                     legacy.removeValue(forKey: "secondary-windows/v1")
                     fallback["capabilities"] = legacy
                     return negotiate(fallback, secondary: false, drop: drop)
                 }
+                if case .success(let reply) = result, let message = reply.error?.message,
+                   let currentOperations = fallback["operations"] as? [String: [String]],
+                   let downgraded = Self.downgradeClipboardHelloOperations(currentOperations, for: message) {
+                    fallback["operations"] = downgraded
+                    return negotiate(fallback, secondary: secondary, drop: drop)
+                }
                 if drop && macShouldDowngradeFileDrop(result) {
-                    var fallbackOperations = operations
+                    var fallbackOperations = (fallback["operations"] as? [String: [String]]) ?? operations
                     fallbackOperations["files/v1"] = ["stream"]
                     fallback["operations"] = fallbackOperations
                     return negotiate(fallback, secondary: secondary, drop: false)
@@ -1193,6 +1201,44 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
         }
         negotiate(hello, secondary: true, drop: backend.fileStreams != nil)
+    }
+
+    private static func downgradeClipboardHelloOperations(
+        _ operations: [String: [String]],
+        for message: String
+    ) -> [String: [String]]? {
+        guard let current = operations["clipboard/v1"], !current.isEmpty else { return nil }
+        let genericInvalid = message == #"nativeui: invalid operation for capability "clipboard/v1""# ||
+            message == #"nativeui: invalid operations for capability "clipboard/v1""#
+        guard genericInvalid || message.contains(#""clipboard/v1""#) else { return nil }
+        let mentionsReadFiles = message.contains(#""read-files""#)
+        let mentionsWriteFiles = message.contains(#""write-files""#)
+        var next = operations
+        if mentionsReadFiles && !mentionsWriteFiles {
+            let filtered = current.filter { $0 != "read-files" }
+            guard filtered.count != current.count else { return nil }
+            next["clipboard/v1"] = filtered.isEmpty ? nil : filtered
+            return next
+        }
+        if mentionsWriteFiles && !mentionsReadFiles {
+            let filtered = current.filter { $0 != "write-files" }
+            guard filtered.count != current.count else { return nil }
+            next["clipboard/v1"] = filtered.isEmpty ? nil : filtered
+            return next
+        }
+        guard genericInvalid || (mentionsReadFiles && mentionsWriteFiles) else { return nil }
+        if current.contains("read-files") || current.contains("write-files") {
+            let filtered = current.filter { $0 != "read-files" && $0 != "write-files" }
+            next["clipboard/v1"] = filtered.isEmpty ? nil : filtered
+            return next
+        }
+        if current.contains("read-image") || current.contains("write-image") {
+            let filtered = current.filter { $0 != "read-image" && $0 != "write-image" }
+            next["clipboard/v1"] = filtered.isEmpty ? nil : filtered
+            return next
+        }
+        next.removeValue(forKey: "clipboard/v1")
+        return next
     }
 
     private func connect(root: String) {
@@ -2382,6 +2428,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             if let owner = anchor?.window {
                 if service.openURL == nil, service.share == nil, service.print == nil, service.clipboard?.isImage == true, !isForeground(owner) {
                     outcome = .clipboardBackground
+                } else if service.openURL == nil, service.share == nil, service.print == nil, service.clipboard?.isFiles == true, !isForeground(owner) {
+                    outcome = .clipboardFilesBackground
                 } else {
                     outcome = services.perform(service)
                 }
