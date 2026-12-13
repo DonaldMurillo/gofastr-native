@@ -14,6 +14,7 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     private let bookmarkPersistGroup: DispatchGroup
     private let bookmarkLock = NSLock()
     private var bookmarkCancelled = false
+    private var bookmarkPersistInFlight = 0
     private var pendingBookmarkRollback: MobileBookmarkRollbackGuard?
     private let submission: (MobileFileResult, MobileBookmarkRollbackGuard?) -> Void
     private var controller: UIDocumentPickerViewController?
@@ -339,9 +340,13 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
                 report(MobileFileResult(status: .cancelled))
                 return
             }
+            bookmarkLock.withLock { bookmarkPersistInFlight += 1 }
             bookmarkPersistGroup.enter()
             queue.async { [self] in
-                defer { self.bookmarkPersistGroup.leave() }
+                defer {
+                    self.bookmarkLock.withLock { self.bookmarkPersistInFlight -= 1 }
+                    self.bookmarkPersistGroup.leave()
+                }
                 let created = bookmarkStore.createBookmark(for: url, pick: pickBookmark) {
                     self.isBookmarkCancelled
                 }
@@ -414,21 +419,31 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     }
 
     func finish(restoreFocus: Bool, completion: @escaping () -> Void) {
-        let pending = bookmarkLock.withLock { () -> MobileBookmarkRollbackGuard? in
+        let (pending, hasInFlightPersist) = bookmarkLock.withLock { () -> (MobileBookmarkRollbackGuard?, Bool) in
             bookmarkCancelled = true
             let rollback = pendingBookmarkRollback
             pendingBookmarkRollback = nil
-            return rollback
+            return (rollback, bookmarkPersistInFlight > 0)
         }
         pending?.cancelBeforeSend()
         state.finish()
         stream?.cancel()
         stream?.discard()
-        bookmarkPersistGroup.wait()
-        MobileForegroundDismissal.dismiss(controller) { [self] in
+        let completeFinish: () -> Void = { [self] in
             cleanExport()
             if restoreFocus { focus.restore(source) }
             completion()
+        }
+        MobileForegroundDismissal.dismiss(controller) { [self] in
+            if hasInFlightPersist {
+                // Drain in-flight bookmark persistence/rollback asynchronously so slow
+                // file providers or disk I/O never block the UIKit main thread.
+                bookmarkPersistGroup.notify(queue: .main) {
+                    completeFinish()
+                }
+            } else {
+                completeFinish()
+            }
         }
     }
 

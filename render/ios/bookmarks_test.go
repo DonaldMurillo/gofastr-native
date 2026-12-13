@@ -41,7 +41,7 @@ func TestBookmarkSourceContracts(t *testing.T) {
 			"private var pendingBookmarkRollback: MobileBookmarkRollbackGuard?",
 			"private let bookmarkPersistGroup: DispatchGroup",
 			"forOpeningContentTypes: try MobileFileAccess.contentTypes(forExtensions: pickBookmark.extensions), asCopy: false",
-			"bookmarkPersistGroup.wait()",
+			"bookmarkPersistGroup.notify(queue: .main)",
 			"func cancelBookmark()",
 		},
 		"GofastrComponents.swift": {
@@ -57,6 +57,10 @@ func TestBookmarkSourceContracts(t *testing.T) {
 			"activeRollback.rollbackAfterRejection()",
 		},
 	}, "%s lost a document bookmark contract")
+	controller := readSource(t, Sources, "GofastrFileController.swift")
+	if strings.Contains(controller, "bookmarkPersistGroup.wait()") {
+		t.Fatal("GofastrFileController.swift must drain bookmark persistence asynchronously, never blocking the main thread with wait()")
+	}
 }
 
 func TestBookmarkUIKitSimulatorZeroWarnings(t *testing.T) {
@@ -1140,11 +1144,12 @@ enum BookmarkLifecycleChecks {
 
         case "stop-drain-rollback":
             let inWorker = DispatchSemaphore(value: 0)
+            let releaseWorker = DispatchSemaphore(value: 0)
             let store = MobileBookmarkStore(
                 baseDirectory: storeDir,
                 createBookmarkData: { url in
                     inWorker.signal()
-                    Thread.sleep(forTimeInterval: 0.08)
+                    precondition(releaseWorker.wait(timeout: .now() + 5) == .success, "worker gate timed out")
                     return try MobileBookmarkStore.defaultCreateBookmarkData(url)
                 }
             )
@@ -1159,10 +1164,13 @@ enum BookmarkLifecycleChecks {
             let task = picker.delegate as! MobileFileTask
             task.documentPicker(picker, didPickDocumentsAt: [doc])
             precondition(inWorker.wait(timeout: .now() + 5) == .success)
-            // Stop / privacy-lock teardown must drain the in-flight worker synchronously and leave ZERO orphans!
+            // Stop / privacy-lock teardown must return without blocking the UIKit main thread,
+            // retain the task until persistence/rollback completes, then release the slot with zero orphans.
             foreground.cancel()
-            precondition(!foreground.isActive)
-            precondition(store.listBookmarks().bookmarks?.isEmpty == true, "teardown drained worker with zero orphans")
+            precondition(foreground.isActive, "foreground slot stayed retained while draining in-flight bookmark persistence")
+            releaseWorker.signal()
+            waitFor { !foreground.isActive }
+            precondition(store.listBookmarks().bookmarks?.isEmpty == true, "async teardown drain left zero orphans")
 
         case "reopen-cancel":
             let store = MobileBookmarkStore(baseDirectory: storeDir)
