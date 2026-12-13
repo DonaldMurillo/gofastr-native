@@ -49,7 +49,7 @@ func TestBookmarkSourceContracts(t *testing.T) {
 			`message == "nativeui: document bookmarks require streamed files"`,
 		},
 		"GofastrNative.swift": {
-			`if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks"] }`,
+			`if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks", "folder-import"] }`,
 			"MobileBookmarkStore.contractSupportsBookmarks(",
 			"var supportsBookmarks: Bool { bookmarksEnabled && backend.fileStreams != nil }",
 			"if files.isBookmark && !host.supportsBookmarks",

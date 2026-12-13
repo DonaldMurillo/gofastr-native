@@ -487,3 +487,251 @@ func TestAppKitFolderImportAdmissionAndRefusal(t *testing.T) {
 		t.Fatalf("appkit folder-import left scratch files: %v, %v", entries, err)
 	}
 }
+
+func TestUIKitFolderImportAdmissionAndSettlement(t *testing.T) {
+	pick := &files.FolderPick{
+		Title:         "Import notes",
+		Extensions:    []string{".txt"},
+		MaxFiles:      4,
+		MaxBytes:      32,
+		MaxTotalBytes: 64,
+		Recursive:     true,
+	}
+
+	var received []struct {
+		name string
+		body string
+	}
+	app, err := New("/files", Route{
+		Path: "/files",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title: "Files",
+				Text:  "Folder import",
+				Actions: []Action{
+					{ID: "import-folder", Label: "Import folder"},
+				},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"import-folder": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{ID: "folder", FolderPick: pick}}, nil
+			},
+		},
+		Files: map[string]FileRespond{
+			"folder": func(_ context.Context, _ Request, result FileResult) (Result, error) {
+				for _, handle := range result.Handles {
+					rc, err := handle.Open()
+					if err != nil {
+						return Result{}, err
+					}
+					data, err := io.ReadAll(rc)
+					rc.Close()
+					if err != nil {
+						return Result{}, err
+					}
+					received = append(received, struct{ name, body string }{handle.Info().Name, string(data)})
+					handle.Close()
+				}
+				return Result{Announcement: "Imported UIKit folder"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. UIKit without "stream" cannot negotiate "folder-import".
+	if _, err := Negotiate(Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {FileFolderImportOperation},
+		},
+	}); err == nil {
+		t.Fatal("uikit negotiated folder-import without stream")
+	}
+
+	// 2. UIKit without "folder-import" refuses FolderPick as unsupported.
+	legacyHello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {FileStreamOperation, FileMultiImportOperation, FileBookmarkOperation},
+		},
+	}})
+	if legacyHello.Error != nil {
+		t.Fatalf("legacy uikit hello failed: %+v", legacyHello)
+	}
+	legacyOpen := presentationCommand(t, rt, Command{Kind: "open", Connection: legacyHello.Connection, Route: "/files"})
+	if reply := presentationCommand(t, rt, Command{
+		Kind: "action", Connection: legacyHello.Connection, Instance: legacyOpen.Instance,
+		RequestID: "uikit-legacy-act", Action: "import-folder",
+	}); reply.Error != nil {
+		t.Fatalf("legacy action failed: %+v", reply)
+	}
+	legacyComplete := presentationCommand(t, rt, Command{
+		Kind: "complete", Connection: legacyHello.Connection, Instance: legacyOpen.Instance,
+		RequestID: "uikit-legacy-act",
+	})
+	if legacyComplete.Error == nil || legacyComplete.Error.Code != "unsupported" || legacyComplete.FileID != "" {
+		t.Fatalf("uikit without folder-import admitted FolderPick: %+v", legacyComplete)
+	}
+
+	// 3. WebView without "folder-import" refuses FolderPick as unsupported.
+	webHello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "webview",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportFallback,
+		},
+	}})
+	if webHello.Error != nil {
+		t.Fatalf("webview hello failed: %+v", webHello)
+	}
+	webOpen := presentationCommand(t, rt, Command{Kind: "open", Connection: webHello.Connection, Route: "/files"})
+	if reply := presentationCommand(t, rt, Command{
+		Kind: "action", Connection: webHello.Connection, Instance: webOpen.Instance,
+		RequestID: "web-act", Action: "import-folder",
+	}); reply.Error != nil {
+		t.Fatalf("webview action failed: %+v", reply)
+	}
+	webComplete := presentationCommand(t, rt, Command{
+		Kind: "complete", Connection: webHello.Connection, Instance: webOpen.Instance,
+		RequestID: "web-act",
+	})
+	if webComplete.Error == nil || webComplete.Error.Code != "unsupported" || webComplete.FileID != "" {
+		t.Fatalf("webview admitted FolderPick: %+v", webComplete)
+	}
+
+	// 4. UIKit with "stream" + "folder-import" admits, enforces continuation/file-drop
+	//    refusal, rejects forged file-result payloads, and settles streamed snapshots.
+	uikitHello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {
+				FileStreamOperation,
+				FileMultiImportOperation,
+				FileBookmarkOperation,
+				FileFolderImportOperation,
+			},
+		},
+	}})
+	if uikitHello.Error != nil {
+		t.Fatalf("uikit folder-import hello failed: %+v", uikitHello)
+	}
+	uikitOpen := presentationCommand(t, rt, Command{Kind: "open", Connection: uikitHello.Connection, Route: "/files"})
+
+	// Continuation and file-drop defense-in-depth refusals in presentFiles.
+	dropRev := uint64(1)
+	for _, tc := range []struct {
+		name   string
+		record *runtimeAction
+	}{
+		{"continuation", &runtimeAction{resolves: "prior-task"}},
+		{"file-drop", &runtimeAction{dropRevision: &dropRev}},
+	} {
+		session := rt.sessions[uikitOpen.Instance]
+		session.mu.Lock()
+		reply := Reply{Version: ProtocolVersion, Response: &Response{Version: 1, Result: Result{Files: &FileRequest{ID: "folder", FolderPick: pick}}}}
+		rt.presentFiles(session, tc.record, &reply)
+		session.mu.Unlock()
+		if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.FileID != "" || reply.Response.Files != nil {
+			t.Fatalf("uikit %s record admitted FolderPick: %+v", tc.name, reply)
+		}
+	}
+
+	if reply := presentationCommand(t, rt, Command{
+		Kind: "action", Connection: uikitHello.Connection, Instance: uikitOpen.Instance,
+		RequestID: "uikit-act", Action: "import-folder",
+	}); reply.Error != nil {
+		t.Fatalf("uikit action failed: %+v", reply)
+	}
+	issued := presentationCommand(t, rt, Command{
+		Kind: "complete", Connection: uikitHello.Connection, Instance: uikitOpen.Instance,
+		RequestID: "uikit-act",
+	})
+	if issued.Error != nil || issued.FileID == "" {
+		t.Fatalf("uikit folder-import was not admitted: %+v", issued)
+	}
+	defer filebridge.Release(issued.FileID)
+
+	// Forged outcomes must fail without settling or running the continuation.
+	for _, forged := range []struct {
+		name   string
+		result *FileResult
+	}{
+		{"forged handles", &FileResult{Status: EffectCompleted, Handles: []*files.Handle{{}}}},
+		{"forged handle", &FileResult{Status: EffectCompleted, Handle: &files.Handle{}}},
+		{"forged inline file", &FileResult{Status: EffectCompleted, File: &files.Document{Name: "a.txt", MediaType: "text/plain", Data: []byte("hi")}}},
+		{"completed before FinishMultiImport", &FileResult{Status: EffectCompleted}},
+	} {
+		cmd := Command{
+			Version:    ProtocolVersion,
+			Kind:       "file-result",
+			Connection: uikitHello.Connection,
+			Instance:   uikitOpen.Instance,
+			RequestID:  "forged-" + forged.name,
+			FileID:     issued.FileID,
+			FileResult: forged.result,
+		}
+		reply := rt.Handle(t.Context(), cmd)
+		if reply.Error == nil {
+			t.Fatalf("uikit accepted forged file-result (%s): %+v", forged.name, reply)
+		}
+	}
+
+	scratch := t.TempDir()
+	for _, entry := range []struct{ name, body string }{
+		{"a.txt", "alpha"},
+		{"sub/b.txt", "beta"},
+	} {
+		if err := filebridge.BeginImport(issued.FileID, scratch, entry.name, "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+		if err := filebridge.WriteImport(issued.FileID, []byte(entry.body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := filebridge.FinishImport(issued.FileID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := filebridge.FinishMultiImport(issued.FileID); err != nil {
+		t.Fatal(err)
+	}
+	settled := presentationCommand(t, rt, Command{
+		Kind:       "file-result",
+		Connection: uikitHello.Connection,
+		Instance:   uikitOpen.Instance,
+		RequestID:  "uikit-res",
+		FileID:     issued.FileID,
+		FileResult: &FileResult{Status: EffectCompleted},
+	})
+	if settled.Error != nil {
+		t.Fatalf("uikit folder-import settlement failed: %+v", settled)
+	}
+	if len(received) != 2 || received[0].name != "a.txt" || received[0].body != "alpha" || received[1].name != "sub/b.txt" || received[1].body != "beta" {
+		t.Fatalf("uikit continuation received %+v", received)
+	}
+	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+		t.Fatalf("uikit folder-import left scratch files: %v, %v", entries, err)
+	}
+}

@@ -35,6 +35,75 @@ struct MobileMultiPick: Decodable {
     }
 }
 
+struct MobileFolderPick: Decodable, Equatable {
+    static let maxFolderFiles = MobileMultiPick.maxPickedFiles
+    static let maxFolderDepth = 4
+    static let maxFolderFileBytes: Int64 = 64 << 20
+    static let maxFolderTotalBytes: Int64 = 256 << 20
+
+    let title: String
+    let extensions: [String]?
+    let maxFiles: Int
+    let maxBytes: Int64
+    let maxTotalBytes: Int64
+    let recursive: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case title, extensions, maxFiles, maxBytes, maxTotalBytes, recursive
+    }
+
+    init(
+        title: String,
+        extensions: [String]? = nil,
+        maxFiles: Int,
+        maxBytes: Int64,
+        maxTotalBytes: Int64,
+        recursive: Bool = false
+    ) {
+        self.title = title
+        self.extensions = extensions
+        self.maxFiles = maxFiles
+        self.maxBytes = maxBytes
+        self.maxTotalBytes = maxTotalBytes
+        self.recursive = recursive
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        extensions = try container.decodeIfPresent([String].self, forKey: .extensions)
+        maxFiles = try container.decode(Int.self, forKey: .maxFiles)
+        maxBytes = try container.decode(Int64.self, forKey: .maxBytes)
+        maxTotalBytes = try container.decode(Int64.self, forKey: .maxTotalBytes)
+        if container.contains(.recursive) {
+            recursive = try container.decode(Bool.self, forKey: .recursive)
+        } else {
+            recursive = false
+        }
+    }
+
+    var isValid: Bool {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.utf8.count <= 200,
+              !title.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return false
+        }
+        guard (1...Self.maxFolderFiles).contains(maxFiles),
+              (1...Self.maxFolderFileBytes).contains(maxBytes),
+              maxTotalBytes >= maxBytes,
+              maxTotalBytes <= Self.maxFolderTotalBytes else {
+            return false
+        }
+        guard (try? MobileFileAccess.streamExtensions(extensions)) != nil else {
+            return false
+        }
+        for ext in extensions ?? [] {
+            guard ext == ext.lowercased() else { return false }
+        }
+        return true
+    }
+}
+
 struct MobileStreamExport: Decodable {
     let name: String
     let mediaType: String
@@ -235,6 +304,7 @@ struct MobileFiles: Decodable {
     let `extension`: MobileFileExtension?
     let streamPick: MobileStreamPick?
     let multiPick: MobileMultiPick?
+    let folderPick: MobileFolderPick?
     let streamExport: MobileStreamExport?
     let pickBookmark: MobilePickBookmark?
     let reopenBookmark: MobileReopenBookmark?
@@ -250,6 +320,7 @@ struct MobileFiles: Decodable {
         `extension`: MobileFileExtension? = nil,
         streamPick: MobileStreamPick? = nil,
         multiPick: MobileMultiPick? = nil,
+        folderPick: MobileFolderPick? = nil,
         streamExport: MobileStreamExport? = nil,
         pickBookmark: MobilePickBookmark? = nil,
         reopenBookmark: MobileReopenBookmark? = nil,
@@ -264,6 +335,7 @@ struct MobileFiles: Decodable {
         self.extension = `extension`
         self.streamPick = streamPick
         self.multiPick = multiPick
+        self.folderPick = folderPick
         self.streamExport = streamExport
         self.pickBookmark = pickBookmark
         self.reopenBookmark = reopenBookmark
@@ -272,7 +344,8 @@ struct MobileFiles: Decodable {
     }
 
     var isMediaPick: Bool { mediaPick != nil }
-    var isStream: Bool { streamPick != nil || multiPick != nil || streamExport != nil || mediaPick != nil }
+    var isFolderPick: Bool { folderPick != nil }
+    var isStream: Bool { streamPick != nil || multiPick != nil || folderPick != nil || streamExport != nil || mediaPick != nil }
     var isBookmark: Bool { pickBookmark != nil || reopenBookmark != nil || forgetBookmark != nil || listBookmarks != nil }
     var usesStreamBridge: Bool { isStream || reopenBookmark != nil }
 
@@ -285,12 +358,12 @@ struct MobileFiles: Decodable {
     var isValid: Bool {
         !id.isEmpty && [
             pick != nil, export != nil, photo != nil, mediaPick != nil, self.extension != nil,
-            streamPick != nil, multiPick != nil, streamExport != nil,
+            streamPick != nil, multiPick != nil, folderPick != nil, streamExport != nil,
             pickBookmark != nil, reopenBookmark != nil, forgetBookmark != nil, listBookmarks != nil
         ].filter { $0 }.count == 1 &&
             (pick.map { (0...MobileFileAccess.maximumBytes).contains($0.maxBytes) } ?? true) &&
             (photo?.isValid ?? true) && (mediaPick?.isValid ?? true) && (self.extension?.isValid ?? true) &&
-            (streamPick?.isValid ?? true) && (multiPick?.isValid ?? true) && (streamExport?.isValid ?? true) &&
+            (streamPick?.isValid ?? true) && (multiPick?.isValid ?? true) && (folderPick?.isValid ?? true) && (streamExport?.isValid ?? true) &&
             (pickBookmark?.isValid ?? true) && (reopenBookmark?.isValid ?? true) && (forgetBookmark?.isValid ?? true)
     }
 }
