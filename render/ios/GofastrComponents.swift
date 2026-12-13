@@ -681,6 +681,9 @@ struct MobileHelloNegotiation {
 
     mutating func downgrade(commandError: String) -> Bool {
         guard commandError == "nativeui: invalid command", includeOperations else { return false }
+        if let audioOps = operations["audio/v1"], audioOps == ["select-route"] {
+            capabilities["audio/v1"] = "unavailable"
+        }
         includeOperations = false
         operations.removeAll()
         for capability in Self.downgradableCapabilities {
@@ -759,6 +762,15 @@ struct MobileHelloNegotiation {
             let removedOps = operations.removeValue(forKey: "passkeys/v1") != nil
             let removedCap = capabilities.removeValue(forKey: "passkeys/v1") != nil
             return removedOps || removedCap
+        }
+        let isAudioOpError = message == #"nativeui: invalid operation for capability "audio/v1""# ||
+            message == #"nativeui: invalid operations for capability "audio/v1""# ||
+            (message.contains(#""audio/v1""#) && (message.contains("invalid operation") || message.contains("select-route")))
+        if isAudioOpError, removeOperations(["select-route"], for: "audio/v1") {
+            if operations["audio/v1"] == nil {
+                capabilities["audio/v1"] = "unavailable"
+            }
+            return true
         }
         let prefix = "nativeui: invalid capability \""
         let suffix = "\""

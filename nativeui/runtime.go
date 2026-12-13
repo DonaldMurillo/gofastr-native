@@ -286,7 +286,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.DraftNumbers = contract.Capabilities[CapabilityNumberField] == SupportAvailable
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		android := contract.Renderer == "android"
-		notificationExtras := android || contract.Renderer == "uikit"
+		mobile := android || contract.Renderer == "uikit"
+		notificationExtras := mobile
 		androidOrWebView := android || contract.Renderer == "webview"
 		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
 		if ops := contract.Operations[CapabilityNotifications]; len(ops) > 0 {
@@ -318,7 +319,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			if operations := contract.Operations[CapabilityAudio]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
 					return operation == audio.ObserveRoute || operation == audio.ObserveInterruptions ||
-						(!android && operation == audio.SelectRoute)
+						(!mobile && operation == audio.SelectRoute)
 				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityAudio)
