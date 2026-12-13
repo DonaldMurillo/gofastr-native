@@ -56,6 +56,14 @@ func TestClipboardFilesSwiftExecutableFixtures(t *testing.T) {
 		t.Fatalf("quoted mediaType write failed Go validation: %v", err)
 	}
 
+	customDocs := []files.Document{
+		{Name: "payload.gofastr", MediaType: "application/x-custom-gofastr", Data: []byte("custom-gofastr-bytes")},
+	}
+	customWrite := sharing.Clipboard{Operation: sharing.ClipboardWriteFiles, Files: customDocs}
+	if err := customWrite.Validate(); err != nil {
+		t.Fatalf("custom MIME write failed Go validation: %v", err)
+	}
+
 	quarter := bytes.Repeat([]byte("A"), sharing.MaxBytes/sharing.MaxFiles)
 	exactMaxDocs := []files.Document{
 		{Name: "part-1.bin", MediaType: "application/octet-stream", Data: quarter},
@@ -84,6 +92,7 @@ func TestClipboardFilesSwiftExecutableFixtures(t *testing.T) {
 		"batchWrite":      nativeui.ServiceRequest{ID: "clip-write-batch", Clipboard: &batchWrite},
 		"extraWrite":      nativeui.ServiceRequest{ID: "clip-write-extra", Clipboard: &extraWrite},
 		"quotedWrite":     nativeui.ServiceRequest{ID: "clip-write-quoted", Clipboard: &quotedWrite},
+		"customWrite":     nativeui.ServiceRequest{ID: "clip-write-custom", Clipboard: &customWrite},
 		"exactMaxWrite":   nativeui.ServiceRequest{ID: "clip-write-max", Clipboard: &exactMaxWrite},
 		"oversizedSingle": base64.StdEncoding.EncodeToString(make([]byte, sharing.MaxBytes+1)),
 		"halfMax":         base64.StdEncoding.EncodeToString(make([]byte, sharing.MaxBytes/2)),
@@ -103,13 +112,14 @@ func TestClipboardFilesSwiftExecutableFixtures(t *testing.T) {
 	batchReadOutPath := filepath.Join(directory, "batch-read-out.json")
 	extraReadOutPath := filepath.Join(directory, "extra-read-out.json")
 	quotedReadOutPath := filepath.Join(directory, "quoted-read-out.json")
+	customReadOutPath := filepath.Join(directory, "custom-read-out.json")
 	synthesizedReadOutPath := filepath.Join(directory, "synthesized-read-out.json")
 	sanitizedReadOutPath := filepath.Join(directory, "sanitized-read-out.json")
 
 	compileRunChecks(t, directory, "clipboard-files-checks", "import Foundation\n"+draftDTOs(t)+clipboardFilesChecks,
 		"clipboard files Foundation checks do not compile", "UIKit clipboard files regression",
 		append([]string{"-O"}, sources...),
-		[]string{fixturePath, writeOutPath, batchReadOutPath, extraReadOutPath, quotedReadOutPath, synthesizedReadOutPath, sanitizedReadOutPath})
+		[]string{fixturePath, writeOutPath, batchReadOutPath, extraReadOutPath, quotedReadOutPath, customReadOutPath, synthesizedReadOutPath, sanitizedReadOutPath})
 
 	// 1. Verify write-files result omits payload and filenames.
 	writeRaw, err := os.ReadFile(writeOutPath)
@@ -162,6 +172,9 @@ func TestClipboardFilesSwiftExecutableFixtures(t *testing.T) {
 		{Name: "quoted.txt", MediaType: "text/plain", Data: []byte("quoted semicolon value")},
 	})
 
+	// 4b. Verify unregistered custom MIME type writes public.data (no dynamic UTI) and round-trips cleanly.
+	verifyRead(customReadOutPath, customDocs)
+
 	// 5. Verify synthesized default filenames when pasteboard items lack filenames.
 	verifyRead(synthesizedReadOutPath, []files.Document{
 		{Name: "clipboard-1.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.7\nsynth")},
@@ -208,6 +221,7 @@ struct ClipboardFilesFixtureInput: Decodable {
     let batchWrite: MobileServiceRequest
     let extraWrite: MobileServiceRequest
     let quotedWrite: MobileServiceRequest
+    let customWrite: MobileServiceRequest
     let exactMaxWrite: MobileServiceRequest
     let oversizedSingle: String
     let halfMax: String
@@ -261,9 +275,9 @@ final class MultiItemMockPasteboard: MobilePasteboard {
         return Array(pasteboardItems[index].keys)
     }
 
-    func itemSuggestedName(at index: Int) -> String? {
+    func itemSuggestedNames() -> [String?] {
         suggestedNameCalls += 1
-        return suggestedNames[index]
+        return (0..<pasteboardItems.count).map { suggestedNames[$0] }
     }
 
     func data(forPasteboardType type: String, at index: Int) -> Data? {
@@ -300,6 +314,7 @@ enum ClipboardFilesChecks {
         try fixture.batchWrite.validate()
         try fixture.extraWrite.validate()
         try fixture.quotedWrite.validate()
+        try fixture.customWrite.validate()
         try fixture.exactMaxWrite.validate()
 
         let pngBytes = Data(base64Encoded: fixture.pngBase64)!
@@ -371,43 +386,70 @@ enum ClipboardFilesChecks {
         }
         try Data(batchWriteRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
 
+        pasteboard.resetCounts()
         let batchReadRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(batchReadRes.status == "completed" && batchReadRes.clipboard?.files?.count == 4)
+        precondition(pasteboard.suggestedNameCalls == 0, "explicit filename metadata must not access itemProviders")
         try Data(batchReadRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[3]))
 
-        // 3. Round-trip CSV/JPEG/octet-stream/custom MIME batch.
+        // 3. Round-trip CSV/JPEG/octet-stream/custom MIME batch (custom MIME falls back to public.data, never dyn.*).
         let extraWriteRes = adapter.perform(fixture.extraWrite.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(extraWriteRes.status == "completed" && pasteboard.pasteboardItems.count == 4)
         precondition(pasteboard.pasteboardItems[0]["public.comma-separated-values-text"] != nil)
         precondition(pasteboard.pasteboardItems[1]["public.jpeg"] != nil)
         precondition(pasteboard.pasteboardItems[2]["public.data"] != nil)
+        precondition(pasteboard.pasteboardItems[3]["public.data"] != nil, "unregistered MIME type must fall back to public.data")
+        precondition(pasteboard.pasteboardItems[3][MobileClipboardFiles.mediaTypeIdentifier] == Data("application/vnd.example+json".utf8))
+        precondition(!pasteboard.pasteboardItems[3].keys.contains(where: { $0.hasPrefix("dyn.") }), "write-files must not emit dynamic UTIs")
+        pasteboard.resetCounts()
         let extraReadRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(extraReadRes.status == "completed" && extraReadRes.clipboard?.files?.count == 4)
+        precondition(pasteboard.suggestedNameCalls == 0)
         try Data(extraReadRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
 
         // 4. Round-trip RFC 2045 quoted mediaType parameter stripping.
         let quotedWriteRes = adapter.perform(fixture.quotedWrite.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(quotedWriteRes.status == "completed")
+        pasteboard.resetCounts()
         let quotedReadRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(quotedReadRes.status == "completed" && quotedReadRes.clipboard?.files?.first?.mediaType == "text/plain")
+        precondition(pasteboard.suggestedNameCalls == 0)
         try Data(quotedReadRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[5]))
+
+        // 4b. Unregistered custom MIME type (application/x-custom-gofastr) writes public.data + dev.gofastr.clipboard.media-type (no dynamic UTI).
+        let customWriteRes = adapter.perform(fixture.customWrite.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
+        precondition(customWriteRes.status == "completed" && pasteboard.pasteboardItems.count == 1)
+        precondition(pasteboard.pasteboardItems[0]["public.data"] == Data("custom-gofastr-bytes".utf8))
+        precondition(pasteboard.pasteboardItems[0][MobileClipboardFiles.mediaTypeIdentifier] == Data("application/x-custom-gofastr".utf8))
+        precondition(pasteboard.pasteboardItems[0][MobileClipboardFiles.filenameTypeIdentifier] == Data("payload.gofastr".utf8))
+        precondition(!pasteboard.pasteboardItems[0].keys.contains(where: { $0.hasPrefix("dyn.") }), "custom MIME must not write dynamic UTI")
+        pasteboard.resetCounts()
+        let customReadRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
+        precondition(customReadRes.status == "completed" && customReadRes.clipboard?.files?.count == 1)
+        precondition(customReadRes.clipboard?.files?.first?.mediaType == "application/x-custom-gofastr")
+        precondition(pasteboard.suggestedNameCalls == 0)
+        try Data(customReadRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[6]))
 
         // 5. Exact 1 MiB combined across 4 files succeeds.
         let exactMaxRes = adapter.perform(fixture.exactMaxWrite.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(exactMaxRes.status == "completed")
+        pasteboard.resetCounts()
         let exactMaxRead = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(exactMaxRead.status == "completed" && exactMaxRead.clipboard?.files?.count == 4)
+        precondition(pasteboard.suggestedNameCalls == 0)
 
-        // 6. Synthesized default filenames when pasteboard items lack filenames (also checks public.png beats public.tiff).
+        // 6. Synthesized default filenames when pasteboard items lack filenames (also checks public.png beats public.tiff, and itemProviders fetched once).
         pasteboard.pasteboardItems = [
             ["com.adobe.pdf": Data("%PDF-1.7\nsynth".utf8)],
             ["public.tiff": Data([0x49, 0x49, 0x2A, 0x00]), "public.png": pngBytes],
             ["public.data": Data([0xDE, 0xAD, 0xBE, 0xEF])],
         ]
         pasteboard.suggestedNames = [:]
+        pasteboard.resetCounts()
         let synthRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(synthRes.status == "completed")
-        try Data(synthRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[6]))
+        precondition(pasteboard.suggestedNameCalls == 1, "itemProviders must be read at most once per read-files call")
+        try Data(synthRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[7]))
 
         // 7. Sanitized filenames (traversal, control chars, colons, Unicode whitespace-only, dot-dot, >200 UTF-8 bytes).
         let longStem = String(repeating: "é", count: 120) + ".txt" // 244 UTF-8 bytes
@@ -430,17 +472,35 @@ enum ClipboardFilesChecks {
             ],
         ]
         pasteboard.suggestedNames = [:]
+        pasteboard.resetCounts()
         let sanitizedRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(sanitizedRes.status == "completed")
-        try Data(sanitizedRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[7]))
+        precondition(pasteboard.suggestedNameCalls == 0)
+        try Data(sanitizedRes.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[8]))
 
-        // 8. Suggested name from NSItemProvider allows reading a text file item cleanly.
-        pasteboard.pasteboardItems = [["public.utf8-plain-text": Data("provider text".utf8)]]
-        pasteboard.suggestedNames = [0: "from-files.txt"]
+        // 8. Valid external file items without dev.gofastr.clipboard.filename read suggestedName cleanly after pre-inspection, at most once per read-files.
+        pasteboard.pasteboardItems = [
+            ["com.adobe.pdf": Data("%PDF-1.7\nprovider".utf8)],
+            ["public.png": pngBytes],
+            ["public.data": Data([0xCA, 0xFE])],
+        ]
+        pasteboard.suggestedNames = [0: "from-files.pdf", 1: "diagram.png"]
+        pasteboard.resetCounts()
         let providerRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(providerRes.status == "completed")
-        precondition(providerRes.clipboard?.files?.first?.name == "from-files.txt")
-        precondition(providerRes.clipboard?.files?.first?.mediaType == "text/plain")
+        precondition(providerRes.clipboard?.files?.count == 3)
+        precondition(providerRes.clipboard?.files?[0].name == "from-files.pdf" && providerRes.clipboard?.files?[0].mediaType == "application/pdf")
+        precondition(providerRes.clipboard?.files?[1].name == "diagram.png" && providerRes.clipboard?.files?[1].mediaType == "image/png")
+        precondition(providerRes.clipboard?.files?[2].name == "clipboard-3.bin" && providerRes.clipboard?.files?[2].mediaType == "application/octet-stream")
+        precondition(pasteboard.suggestedNameCalls == 1, "external file batch must read itemProviders at most once per read-files")
+
+        // Bare plain text without dev.gofastr.clipboard.* metadata returns unsupported without ever querying itemProviders, even if a suggestedName exists.
+        pasteboard.pasteboardItems = [["public.utf8-plain-text": Data("provider text".utf8)]]
+        pasteboard.suggestedNames = [0: "from-files.txt"]
+        pasteboard.resetCounts()
+        let bareTextWithSuggested = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
+        precondition(bareTextWithSuggested.status == "unsupported" && bareTextWithSuggested.clipboard == nil)
+        precondition(pasteboard.itemDataReadCalls == 0 && pasteboard.suggestedNameCalls == 0)
 
         // 9. Bounds & security rejection on write-files without mutating pasteboard.
         let sentinel: [[String: Data]] = [["public.utf8-plain-text": Data("sentinel".utf8)]]
@@ -491,23 +551,44 @@ enum ClipboardFilesChecks {
             precondition(!res.json.contains("escape.txt") && !res.json.contains(validB64))
         }
 
-        // 10. Non-file pasteboards return unsupported with ZERO data reads.
+        // 10. Non-file pasteboards (including Safari web links & Safari/Mail rich text) return unsupported with ZERO data or itemProviders reads.
         let nonFileCases: [[[String: Data]]] = [
             [], // empty
             [["public.utf8-plain-text": Data("plain text only".utf8)]], // bare text
             [["public.url": Data("https://example.org".utf8)]], // web URL
+            [[
+                "public.url": Data("https://example.org".utf8),
+                "public.url-name": Data("Example Domain".utf8),
+                "public.utf8-plain-text": Data("https://example.org".utf8),
+            ]], // Safari / iOS copied web link
+            [[
+                "com.apple.webarchive": Data("<webarchive/>".utf8),
+                "public.rtf": Data("{\\rtf1 formatted}".utf8),
+                "public.utf8-plain-text": Data("formatted".utf8),
+            ]], // Safari / Mail copied rich text (webarchive + rtf + plain text)
+            [[
+                "com.apple.webarchive": Data("<webarchive/>".utf8),
+                "public.html": Data("<p>formatted</p>".utf8),
+                "public.rtf": Data("{\\rtf1 formatted}".utf8),
+                "public.utf8-plain-text": Data("formatted".utf8),
+            ]], // Safari / Mail copied rich text (full set)
+            [[
+                "public.xhtml": Data("<html/>".utf8),
+                "public.utf8-plain-text": Data("formatted".utf8),
+            ]], // Safari / Mail copied XHTML selection
             [["com.example.unregistered": Data("opaque".utf8)]], // unregistered UTI without metadata
         ]
         for items in nonFileCases {
             pasteboard.pasteboardItems = items
-            pasteboard.suggestedNames = [:]
+            pasteboard.suggestedNames = [0: "should-not-read.txt"]
             pasteboard.resetCounts()
             let res = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
             precondition(res.status == "unsupported" && res.clipboard == nil && res.wire["clipboard"] == nil)
             precondition(pasteboard.itemDataReadCalls == 0, "non-file pasteboard must not read item data")
+            precondition(pasteboard.suggestedNameCalls == 0, "non-file pasteboard must not access itemProviders")
         }
 
-        // 11. Forbidden file-URL / directory / symlink / alias / package / >4-item / mixed pasteboards fail with ZERO data reads and ZERO path leaks.
+        // 11. Forbidden file-URL / directory / symlink / alias / package / >4-item / mixed pasteboards fail with ZERO data or itemProviders reads and ZERO path leaks.
         let forbiddenCases: [[[String: Data]]] = [
             [["public.file-url": Data("file:///private/var/mobile/secret.pdf".utf8)]],
             [["public.file-url": Data("file:///private/var/mobile/secret.pdf".utf8), "com.adobe.pdf": Data("%PDF-1.7".utf8)]],
@@ -520,14 +601,27 @@ enum ClipboardFilesChecks {
             Array(repeating: ["com.adobe.pdf": Data("%PDF-1.7".utf8)], count: 5), // >4 files
             [["com.adobe.pdf": Data("%PDF-1.7".utf8)], ["public.utf8-plain-text": Data("mixed text".utf8)]], // mixed
             [["public.utf8-plain-text": Data("mixed text".utf8)], ["com.adobe.pdf": Data("%PDF-1.7".utf8)]], // mixed reversed
+            [
+                ["com.adobe.pdf": Data("%PDF-1.7".utf8)],
+                [
+                    "public.url": Data("https://example.org".utf8),
+                    "public.url-name": Data("Example Domain".utf8),
+                    "public.utf8-plain-text": Data("https://example.org".utf8),
+                ],
+            ], // mixed with Safari web link
+            [
+                ["com.adobe.pdf": Data("%PDF-1.7".utf8)],
+                ["com.apple.webarchive": Data("<webarchive/>".utf8), "public.utf8-plain-text": Data("hi".utf8)],
+            ], // mixed with Safari rich text
         ]
         for items in forbiddenCases {
             pasteboard.pasteboardItems = items
-            pasteboard.suggestedNames = [:]
+            pasteboard.suggestedNames = [0: "should-not-read.pdf"]
             pasteboard.resetCounts()
             let res = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
             precondition(res.status == "failed" && res.clipboard == nil && res.wire["clipboard"] == nil)
             precondition(pasteboard.itemDataReadCalls == 0, "forbidden/oversized-count/mixed pasteboard must fail before reading item data")
+            precondition(pasteboard.suggestedNameCalls == 0, "forbidden/oversized-count/mixed pasteboard must fail before accessing itemProviders")
             precondition(!res.json.contains("/private/var") && !res.json.contains("secret.pdf"))
         }
 
@@ -542,15 +636,21 @@ enum ClipboardFilesChecks {
         ] {
             pasteboard.pasteboardItems = badItems
             pasteboard.suggestedNames = [:]
+            pasteboard.resetCounts()
             let res = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
             precondition(res.status == "failed" && res.clipboard == nil && res.wire["clipboard"] == nil)
+            if badItems.count == 1 {
+                precondition(pasteboard.suggestedNameCalls == 0, "single invalid payload must fail before accessing itemProviders")
+            }
         }
 
-        // 13. Denied pasteboard read returns denied with no payload.
+        // 13. Denied pasteboard read returns denied with no payload and zero itemProviders reads.
         pasteboard.pasteboardItems = [["com.adobe.pdf": Data("%PDF-1.7".utf8)]]
         pasteboard.denyRead = true
+        pasteboard.resetCounts()
         let deniedRes = adapter.perform(fixture.readRequest.clipboard!, admittedAction: true, allowImage: true, allowFiles: true)
         precondition(deniedRes.status == "denied" && deniedRes.clipboard == nil && deniedRes.wire["clipboard"] == nil)
+        precondition(pasteboard.suggestedNameCalls == 0)
         pasteboard.denyRead = false
 
         // 14. Background, unadmitted, or mid-flight cancelled read-files & write-files refuse with ZERO pasteboard reads/writes.
@@ -563,7 +663,8 @@ enum ClipboardFilesChecks {
             precondition(r.status == "cancelled" && r.clipboard == nil)
             precondition(w.status == "cancelled" && w.clipboard == nil)
             precondition(pasteboard.itemCountCalls == 0 && pasteboard.itemTypesCalls == 0 &&
-                         pasteboard.itemDataReadCalls == 0 && pasteboard.setItemsCalls == 0)
+                         pasteboard.suggestedNameCalls == 0 && pasteboard.itemDataReadCalls == 0 &&
+                         pasteboard.setItemsCalls == 0)
             precondition(pasteboard.pasteboardItems == sentinel)
         }
         foreground = true
@@ -617,7 +718,8 @@ enum ClipboardFilesChecks {
         precondition(wvRead.status == "unsupported" && wvRead.clipboard == nil)
         precondition(wvWrite.status == "unsupported" && wvWrite.clipboard == nil)
         precondition(pasteboard.itemCountCalls == 0 && pasteboard.itemTypesCalls == 0 &&
-                     pasteboard.itemDataReadCalls == 0 && pasteboard.setItemsCalls == 0)
+                     pasteboard.suggestedNameCalls == 0 && pasteboard.itemDataReadCalls == 0 &&
+                     pasteboard.setItemsCalls == 0)
         precondition(pasteboard.pasteboardItems == sentinel)
     }
 }

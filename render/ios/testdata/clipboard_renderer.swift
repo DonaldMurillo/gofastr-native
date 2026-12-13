@@ -19,6 +19,7 @@ private final class Pasteboard: MobilePasteboard {
     private(set) var writes: [Data] = []
     private(set) var fileItemCountCalls = 0
     private(set) var fileItemTypeCalls = 0
+    private(set) var fileSuggestedNameCalls = 0
     private(set) var fileDataReads = 0
     private(set) var fileWrites: [[[String: Data]]] = []
 
@@ -56,8 +57,9 @@ private final class Pasteboard: MobilePasteboard {
         return Array(fileItems[index].keys)
     }
 
-    func itemSuggestedName(at index: Int) -> String? {
-        nil
+    func itemSuggestedNames() -> [String?] {
+        fileSuggestedNameCalls += 1
+        return []
     }
 
     func data(forPasteboardType type: String, at index: Int) -> Data? {
@@ -258,10 +260,15 @@ private enum ClipboardRendererChecks {
         let expectedImageReads = isImageRead && (phase == .foreground || phase == .duringValidation) ? 1 : 0
         precondition(pasteboard.typeChecks == expectedImageReads && pasteboard.reads == expectedImageReads, "\(label): unexpected image pasteboard access")
         if isFileRead && (phase == .beforeRunner || phase == .delayedReply) {
-            precondition(pasteboard.fileItemCountCalls == 0 && pasteboard.fileItemTypeCalls == 0 && pasteboard.fileDataReads == 0, "\(label): unexpected file pasteboard access")
+            precondition(pasteboard.fileItemCountCalls == 0 && pasteboard.fileItemTypeCalls == 0 &&
+                         pasteboard.fileSuggestedNameCalls == 0 && pasteboard.fileDataReads == 0, "\(label): unexpected file pasteboard access")
+        }
+        if isFileRead && phase == .foreground {
+            precondition(pasteboard.fileSuggestedNameCalls == 0, "\(label): explicit filename metadata should not query itemProviders")
         }
         if isFileWrite {
-            precondition(pasteboard.fileItemCountCalls == 0 && pasteboard.fileItemTypeCalls == 0 && pasteboard.fileDataReads == 0, "\(label): write-files must not read pasteboard")
+            precondition(pasteboard.fileItemCountCalls == 0 && pasteboard.fileItemTypeCalls == 0 &&
+                         pasteboard.fileSuggestedNameCalls == 0 && pasteboard.fileDataReads == 0, "\(label): write-files must not read pasteboard")
         }
         if phase == .beforeRunner || phase == .delayedReply {
             precondition(validationStarted.wait(timeout: .now()) == .timedOut, "\(label): unexpected off-main validation")

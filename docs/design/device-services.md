@@ -344,16 +344,22 @@ characters, `.`, `..`, and Unicode-whitespace-only names with Go
 quoted-string-aware parameter validation and base-type normalization) off the
 main thread before mapping each MIME type to a concrete `UTType` (`public.utf8-plain-text`,
 `com.adobe.pdf`, `public.png`, `public.jpeg`, `public.json`,
-`public.comma-separated-values-text`, `public.data`, or `UTType(mimeType:)`
-with `public.data` fallback) and writing raw file bytes plus leaf-filename and
-media-type metadata via `UIPasteboard.general.setItems(_:options:)`, without
-writing OS file paths. Reads inspect item types and suggested names before
-reading data, returning `unsupported` with zero data reads for empty,
-plain-text-only, web-URL-only, or unregistered non-file pasteboards, `failed`
-with zero data reads for file-URL (`public.file-url`), directory, symlink,
-alias, package, bundle, mixed, or >4-item pasteboards, `denied` when
+`public.comma-separated-values-text`, `public.data`, or a concrete non-dynamic
+`UTType(mimeType:)` with `public.data` fallback) and writing raw file bytes plus
+leaf-filename and media-type metadata via
+`UIPasteboard.general.setItems(_:options:)`, without writing OS file paths.
+Reads pre-inspect metadata-only item counts and type identifiers
+(`numberOfItems` and `types(forItemSet:)`) before accessing `itemProviders` or
+reading data, returning `unsupported` with zero data or `itemProviders` reads
+for empty, bare plain-text, rich-text (`public.rtf`, `public.html`,
+`com.apple.webarchive`, `public.xhtml`), web-URL (`public.url`,
+`public.url-name`), or unregistered non-file pasteboards, `failed` with zero
+data or `itemProviders` reads for file-URL (`public.file-url`), directory,
+symlink, alias, package, bundle, mixed, or >4-item pasteboards, `denied` when
 `UIPasteboard` withholds data for an advertised item, and `failed` for 0-byte
-items or batches exceeding 1 MiB combined. Accepted items preserve item order,
+items or batches exceeding 1 MiB combined. Only after pre-inspection succeeds do
+reads fetch `itemProviders` (at most once per call, lazily for items lacking
+explicit filename metadata). Accepted items preserve item order,
 sanitize filenames (synthesizing `clipboard-1.<ext>`..`clipboard-4.<ext>` when
 absent or invalid), and normalize media types to concrete MIME values matching
 `device/sharing`. See
