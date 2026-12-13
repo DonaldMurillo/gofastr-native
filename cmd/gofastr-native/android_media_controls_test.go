@@ -239,6 +239,7 @@ public final class R {
         public static final int ic_media_next = 3;
         public static final int ic_media_previous = 4;
         public static final int ic_menu_close_clear_cancel = 5;
+        public static final int ic_menu_mylocation = 6;
     }
 }`,
 		"android/os/Build.java": `package android.os;
@@ -259,6 +260,7 @@ public class Log {
 		"android/content/pm/ServiceInfo.java": `package android.content.pm;
 public class ServiceInfo {
     public static final int FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK = 2;
+    public static final int FOREGROUND_SERVICE_TYPE_LOCATION = 8;
 }`,
 		"android/content/pm/PackageManager.java": `package android.content.pm;
 import android.content.Intent;
@@ -357,6 +359,7 @@ import android.media.session.MediaSession;
 import java.util.ArrayList;
 import java.util.List;
 public class Notification {
+    public static final int VISIBILITY_PRIVATE = 0;
     public static final int VISIBILITY_PUBLIC = 1;
     public Style style;
     public String title, text;
@@ -551,7 +554,7 @@ public class JSONArray {
     public Object opt(int i) { return i >= 0 && i < items.size() ? items.get(i) : null; }
 }`,
 	}
-	for _, prod := range []string{"MediaControls.java", "MediaPlaybackService.java", "AppEventRelay.java", "MotionEventRelay.java", "JSON.java"} {
+	for _, prod := range []string{"MediaControls.java", "MediaPlaybackService.java", "BackgroundLocationService.java", "AppEventRelay.java", "MotionEventRelay.java", "JSON.java"} {
 		raw, err := renderandroid.Sources.ReadFile(prod)
 		if err != nil {
 			t.Fatal(err)

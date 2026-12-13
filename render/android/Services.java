@@ -370,7 +370,7 @@ public final class Services {
                 if(!host.locationEnabled()){finish(outcome("unsupported","Location is disabled."));return;}
                 JSONObject loc = request.getJSONObject("location");
                 if(Geofences.isGeofenceOperation(loc)) {
-                    finish(Geofences.perform(host, loc, host.geofencesEnabled(), admittedAction && foreground));
+                    finish(Geofences.perform(host, loc, host.geofencesEnabled(), host.backgroundLocationEnabled(), admittedAction && foreground));
                 } else if(BackgroundLocation.isBackgroundOperation(loc)) {
                     backgroundLocation.perform(loc, host.backgroundLocationEnabled(), admittedAction && foreground, taskCallback(this::finish));
                 } else {

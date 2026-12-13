@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 
@@ -229,6 +230,11 @@ public final class BackgroundLocation {
                 return;
             }
             if ("not_determined".equals(perm)) {
+                if (promptedBackground) {
+                    host.getSharedPreferences(LOCATION_PREFS, Context.MODE_PRIVATE).edit().putBoolean("requested", true).apply();
+                    finish(token, outcome("denied", "denied", "Location permission was denied."));
+                    return;
+                }
                 // On API 30+, never combine ACCESS_BACKGROUND_LOCATION with foreground permissions.
                 prompting = true;
                 host.getSharedPreferences(LOCATION_PREFS, Context.MODE_PRIVATE).edit().putBoolean("requested", true).apply();
@@ -249,6 +255,7 @@ public final class BackgroundLocation {
                 }
                 prompting = true;
                 promptedBackground = true;
+                host.getSharedPreferences(LOCATION_PREFS, Context.MODE_PRIVATE).edit().putBoolean("requested", true).apply();
                 host.requestPermissions(new String[]{BACKGROUND_PERMISSION}, BACKGROUND_PERMISSION_REQUEST);
                 return;
             }
@@ -277,7 +284,13 @@ public final class BackgroundLocation {
     private void startTracking(long token) {
         if (token != generation || completion == null) return;
         String perm = permission(host, true);
-        if (!DeviceLocation.locationEnabled(manager)) {
+        final Context appContext = host.getApplicationContext() != null ? host.getApplicationContext() : host;
+        final LocationManager appManager = (LocationManager) appContext.getSystemService(Context.LOCATION_SERVICE);
+        if (appManager == null) {
+            finish(token, outcome("failed", perm, "Location service is unavailable."));
+            return;
+        }
+        if (!DeviceLocation.locationEnabled(appManager)) {
             finish(token, outcome("unsupported", perm, "Location services are off."));
             return;
         }
@@ -285,10 +298,15 @@ public final class BackgroundLocation {
             finish(token, outcome("denied", perm, "Always location permission is required for background updates."));
             return;
         }
+        if (MediaPlaybackService.isActiveOrPending()) {
+            finish(token, outcome("failed", perm,
+                    "Stop active background audio playback before starting background location updates."));
+            return;
+        }
         String accuracy = request.optString("accuracy");
         if (accuracy.isEmpty()) accuracy = "balanced";
         boolean precise = hasFineLocation(host);
-        String provider = DeviceLocation.selectProvider(manager, precise, accuracy);
+        String provider = DeviceLocation.selectProvider(appManager, precise, accuracy);
         if (provider == null) {
             finish(token, outcome("failed", perm, "No location provider is available."));
             return;
@@ -298,7 +316,6 @@ public final class BackgroundLocation {
         final long interval = request.optInt("intervalMillis");
         final float distance = (float) request.optDouble("distanceFilterMeters", 0.0);
         final String reason = request.optString("reason");
-        final Context appContext = host.getApplicationContext() != null ? host.getApplicationContext() : host;
 
         startingService = true;
         serviceController.setDestroyHook(BackgroundLocation::onServiceDestroyed);
@@ -311,7 +328,10 @@ public final class BackgroundLocation {
             }
             startingService = false;
             if (!promoted) {
-                finish(token, outcome("failed", permission(host, true), "Could not start background location service."));
+                String message = MediaPlaybackService.isActiveOrPending()
+                        ? "Stop active background audio playback before starting background location updates."
+                        : "Could not start background location service.";
+                finish(token, outcome("failed", permission(host, true), message));
                 return;
             }
             String currentPerm = permission(appContext, true);
@@ -320,13 +340,13 @@ public final class BackgroundLocation {
                 finish(token, outcome("denied", currentPerm, "Always location permission is required for background updates."));
                 return;
             }
-            if (!DeviceLocation.locationEnabled(manager)) {
+            if (!DeviceLocation.locationEnabled(appManager)) {
                 stopTracking();
                 finish(token, outcome("unsupported", currentPerm, "Location services are off."));
                 return;
             }
             try {
-                registerUpdates(appContext, manager, chosenProvider, chosenAccuracy, interval, distance);
+                registerUpdates(appContext, appManager, chosenProvider, chosenAccuracy, interval, distance);
             } catch (SecurityException denied) {
                 stopTracking();
                 finish(token, outcome("denied", permission(appContext, true), "Location permission was denied."));
@@ -605,14 +625,20 @@ public final class BackgroundLocation {
             if (closed || waiting) return;
             waiting = true;
             long cursor = generation;
-            waits.execute(() -> {
-                JSONObject reply = closed ? null : send(JSON.object(
-                        "kind", "background-location-interest",
-                        "connection", connection,
-                        "eventGeneration", cursor));
-                JSONObject demand = reply == null ? null : reply.optJSONObject("backgroundLocationWatch");
-                main.execute(() -> interest(demand));
-            });
+            try {
+                waits.execute(() -> {
+                    JSONObject reply = closed ? null : send(JSON.object(
+                            "kind", "background-location-interest",
+                            "connection", connection,
+                            "eventGeneration", cursor));
+                    JSONObject demand = reply == null ? null : reply.optJSONObject("backgroundLocationWatch");
+                    try {
+                        main.execute(() -> interest(demand));
+                    } catch (RejectedExecutionException ignored) {}
+                });
+            } catch (RejectedExecutionException ignored) {
+                waiting = false;
+            }
         }
 
         private void interest(JSONObject demand) {
@@ -643,9 +669,13 @@ public final class BackgroundLocation {
         }
 
         private void detachListener() {
-            lease = null;
-            Runnable previous = unregister;
-            unregister = null;
+            Runnable previous;
+            synchronized (this) {
+                lease = null;
+                requestedDrain = null;
+                previous = unregister;
+                unregister = null;
+            }
             if (previous != null) previous.run();
         }
 
@@ -658,7 +688,18 @@ public final class BackgroundLocation {
                 }
                 draining = true;
             }
-            control.execute(() -> drain(currentLease));
+            submitDrain(currentLease);
+        }
+
+        private void submitDrain(DrainLease targetLease) {
+            try {
+                control.execute(() -> drain(targetLease));
+            } catch (RejectedExecutionException ignored) {
+                synchronized (this) {
+                    draining = false;
+                    requestedDrain = null;
+                }
+            }
         }
 
         private void drain(DrainLease currentLease) {
@@ -683,7 +724,7 @@ public final class BackgroundLocation {
                     requestedDrain = null;
                     draining = next != null;
                 }
-                if (next != null) control.execute(() -> drain(next));
+                if (next != null) submitDrain(next);
             }
         }
 
@@ -697,8 +738,12 @@ public final class BackgroundLocation {
         }
 
         void close() {
-            closed = true;
-            active = false;
+            synchronized (this) {
+                closed = true;
+                active = false;
+                lease = null;
+                requestedDrain = null;
+            }
             detachListener();
         }
     }

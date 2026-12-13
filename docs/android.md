@@ -301,7 +301,13 @@ foreground location first and `ACCESS_BACKGROUND_LOCATION` in a separate step
 background updates requires `always` permission and enabled location services,
 shows an ongoing notification on a low-importance channel (API 26+), and
 buffers up to 64 validated fixes in memory for FIFO drain through
-`nativeui.AppEvents.SubscribeBackgroundLocation()`. See
+`nativeui.AppEvents.SubscribeBackgroundLocation()`. Only one foreground service
+may run or be pending at a time per activity: if a build enables both
+`--android-background-location` and `--android-background-audio`, starting
+`BackgroundLocationService` while `MediaPlaybackService` is active or pending
+(or starting `MediaPlaybackService` while `BackgroundLocationService` is active
+or pending) settles as `failed` without launching a second foreground service;
+stop the active service first. See
 [Background location](location.md#background-location-android-opt-in).
 
 ## Sortable tables

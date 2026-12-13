@@ -421,9 +421,24 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 		}
 	}
 
-	// Status may report BackgroundActive; non-status non-start operations reject BackgroundActive.
+	// Status may report BackgroundActive only when ServicesEnabled && Permission == Always;
+	// non-status non-start operations reject BackgroundActive.
 	if err := (Request{Operation: Status}).Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}); err != nil {
 		t.Fatalf("status with backgroundActive rejected: %v", err)
+	}
+	if err := (Request{Operation: Status}).Accept(Result{Permission: Always, ServicesEnabled: true, Precise: false, BackgroundActive: true}); err != nil {
+		t.Fatalf("status with coarse always and backgroundActive rejected: %v", err)
+	}
+	for _, badStatus := range []Result{
+		{Permission: Always, ServicesEnabled: false, Precise: true, BackgroundActive: true},
+		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, BackgroundActive: true},
+		{Permission: Denied, ServicesEnabled: true, Precise: false, BackgroundActive: true},
+		{Permission: Restricted, ServicesEnabled: true, Precise: false, BackgroundActive: true},
+		{Permission: NotDetermined, ServicesEnabled: true, Precise: false, BackgroundActive: true},
+	} {
+		if (Request{Operation: Status}).Accept(badStatus) == nil {
+			t.Fatalf("status accepted invalid backgroundActive result %+v", badStatus)
+		}
 	}
 	for _, req := range []Request{
 		{Operation: Authorize},

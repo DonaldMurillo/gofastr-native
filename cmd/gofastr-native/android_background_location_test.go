@@ -231,7 +231,7 @@ class BackgroundLocationDispatchAndConnectChecks {
             String op = req.optString("operation");
             return "register-geofence".equals(op) || "remove-geofence".equals(op) || "list-geofences".equals(op);
         }
-        static JSONObject perform(Host host, JSONObject req, boolean enabled, boolean admitted) {
+        static JSONObject perform(Host host, JSONObject req, boolean enabled, boolean backgroundOptIn, boolean admitted) {
             return JSON.object("status", "completed", "route", "geofences");
         }
     }
@@ -500,6 +500,8 @@ public class Context {
     public static final String NOTIFICATION_SERVICE = "notification";
     public static final int MODE_PRIVATE = 0;
     public final LocationManager locationManager = new LocationManager();
+    public boolean nullLocationManager;
+    public Context applicationContext;
     public final NotificationManager notificationManager = new NotificationManager();
     public final Map<String, SharedPreferences> prefs = new HashMap<>();
     public final Set<String> granted = new HashSet<>();
@@ -509,14 +511,14 @@ public class Context {
     public void revoke(String p) { granted.remove(p); }
     public int checkSelfPermission(String p) { return granted.contains(p) ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED; }
     public Object getSystemService(String name) {
-        if (LOCATION_SERVICE.equals(name)) return locationManager;
+        if (LOCATION_SERVICE.equals(name)) return nullLocationManager ? null : locationManager;
         if (NOTIFICATION_SERVICE.equals(name)) return notificationManager;
         return null;
     }
     public SharedPreferences getSharedPreferences(String name, int mode) {
         return prefs.computeIfAbsent(name, k -> new SharedPreferences());
     }
-    public Context getApplicationContext() { return this; }
+    public Context getApplicationContext() { return applicationContext != null ? applicationContext : this; }
     public String getPackageName() { return "dev.gofastr.test"; }
     public PackageManager getPackageManager() { return new PackageManager(); }
     public ComponentName startService(Intent intent) { serviceIntents.add(intent); return new ComponentName(getPackageName(), "BackgroundLocationService"); }
@@ -741,6 +743,18 @@ import org.json.JSONObject;
 public final class Services {
     public static JSONObject outcome(String status, String message) {
         return JSON.object("status", status, "message", message);
+    }
+}`,
+	"MediaPlaybackService.java": `package dev.gofastr.nativeui;
+public final class MediaPlaybackService {
+    public static boolean activeOrPending;
+    static boolean isActiveOrPending() {
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            return activeOrPending;
+        }
+    }
+    static boolean isActiveOrPendingLocked() {
+        return activeOrPending;
     }
 }`,
 	"GofastrActivity.java": `package dev.gofastr.nativeui;

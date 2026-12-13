@@ -213,7 +213,11 @@ public final class DeviceLocation {
         if(permission.equals("denied")){finish(token,outcome("denied",permission,"Location permission was denied."));return;}
         JSONObject location=JSON.object("permission",permission,"servicesEnabled",true,"precise",precise());
         if("status".equals(request.optString("operation")) && host.backgroundLocationEnabled() && BackgroundLocation.isActive()) {
-            GofastrActivity.put(location,"backgroundActive",true);
+            if("always".equals(permission)) {
+                GofastrActivity.put(location,"backgroundActive",true);
+            } else {
+                BackgroundLocation.stopTracking();
+            }
         }
         if(fixes.length()>0)GofastrActivity.put(location,"fixes",fixes);
         finish(token,JSON.object("status","completed","location",location));
