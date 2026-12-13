@@ -270,27 +270,49 @@ struct MobileNotificationRequest: Codable {
     let route: String?
     let date: String?
     let time: String?
+    var `repeat`: String? = nil
+    var actions: [MobileNotificationAction]? = nil
+    var badgeCount: Int? = nil
 
     func validate() throws {
-        guard ["schedule", "cancel", "status"].contains(operation), !identifier.isEmpty,
-              identifier.utf8.count <= 128,
-              identifier.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [46, 95, 58, 45].contains($0) }) else { throw MobileServiceFailure.invalid }
+        guard ["schedule", "cancel", "status"].contains(operation),
+              MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else { throw MobileServiceFailure.invalid }
         if operation == "schedule" {
             guard let title, !title.isEmpty, title.utf8.count <= 200,
-                  !title.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  !title.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
                   (body ?? "").utf8.count <= 65_536, !(body ?? "").contains("\0"),
                   let route, Self.localRoute(route), date != nil, time != nil else { throw MobileServiceFailure.invalid }
-        } else if [title, body, route, date, time].contains(where: { !($0 ?? "").isEmpty }) {
+            if let `repeat`, !`repeat`.isEmpty {
+                throw MobileServiceFailure.unsupported
+            }
+            if let badgeCount {
+                guard (0...MobileNotificationBounds.maxBadgeCount).contains(badgeCount) else { throw MobileServiceFailure.invalid }
+            }
+            if let actions {
+                guard actions.count <= MobileNotificationBounds.maxActions else { throw MobileServiceFailure.invalid }
+                var seen = Set<String>()
+                for action in actions {
+                    guard seen.insert(action.id).inserted else { throw MobileServiceFailure.invalid }
+                    try action.validate()
+                }
+            }
+        } else if [title, body, route, date, time, `repeat`].contains(where: { !($0 ?? "").isEmpty }) ||
+            !(actions ?? []).isEmpty || badgeCount != nil {
             throw MobileServiceFailure.invalid
         }
     }
 
     static func localRoute(_ route: String) -> Bool {
         guard route.hasPrefix("/"), !route.hasPrefix("//"), route.utf8.count <= 4_096,
-              !route.contains("\\"), !route.contains("#"),
-              !route.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !route.contains(" "), !route.contains("\\"), !route.contains("#"),
+              !route.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
               let parts = URLComponents(string: route), parts.scheme == nil, parts.host == nil else { return false }
-        return !parts.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+        let path = parts.path
+        guard !path.contains("//"), !path.contains("?"), !path.contains("#"), !path.contains("\\"),
+              !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return false }
+        if path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) { return false }
+        if let query = parts.query, query.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return false }
+        return true
     }
 
     func scheduledDate(now: Date = Date(), timeZone: TimeZone = .current) throws -> Date {

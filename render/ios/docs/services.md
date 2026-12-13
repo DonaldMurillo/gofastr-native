@@ -281,30 +281,77 @@ the completion revision must both match the local buffer. A read-only retry
 must not apply an older service edit to newer typing. Marked text, secure
 fields and disabled fields retain their existing protections.
 
-## Reminders and notification taps
+## Reminders, actions, inline replies, and badge counts
 
 Schedule parses exact Gregorian `YYYY-MM-DD` / `HH:MM` in `TimeZone.current`.
 Round-tripping the calendar components rejects invalid dates and nonexistent
 DST wall times. A time must be strictly future both before permission and after
 the permission sheet returns. Repeated fall-back times use Calendar's selected
 occurrence. Requests are one-shot `UNCalendarNotificationTrigger`s; permission
-is requested only by schedule. Status and cancellation do not prompt. Status
-returns permission plus `scheduled`/`not scheduled`; cancellation removes the
-identifier's pending and delivered notifications. Identifiers use a private
-`gofastr.notification.` prefix in this app's notification-center namespace.
-If cancellation arrives while UN is adding a request, settlement waits for that
-callback and removes the accepted request before reporting cancellation; a late
-add cannot silently leave a reminder scheduled after a cancelled result.
+is requested only by schedule (requesting `.badge` alongside `.alert` and
+`.sound` when `badgeCount` is set). Status and cancellation do not prompt.
+Status returns permission plus `scheduled`/`not scheduled`; cancellation removes
+the identifier's pending and delivered notifications, its per-reminder
+`UNNotificationCategory`, and its active delivery token. Identifiers use a
+private `gofastr.notification.` prefix in this app's notification-center
+namespace. If cancellation arrives while UN is adding a request, settlement
+waits for that callback and rolls back the accepted request, category, and
+delivery token before reporting cancellation; a late add cannot silently leave
+a reminder scheduled after a cancelled result.
 
-The process-wide `MobileNotificationRouter` owns the UN delegate, forwards
-unrelated notifications to the prior delegate, and routes only default taps
-with a validated local `gofastr.route`. Foreground delivery shows a banner and
-sound, never navigation. Warm and cold taps use the same `openRoute` callback;
-when the callback returns false, the most recent tap is retained and retried
-after activation, renderer appearance, or foreground settlement. Nothing is
-opened merely because a reminder fires. Native renderer construction installs
-the delegate and its existing `openURL(_:)` path handles queued startup routes
-and dirty-editor navigation policy.
+Native UIKit advertises `notification-actions/v1` and `notifications/v1`
+operations `status`, `schedule`, `cancel`, `inline-reply`, and `badge-count`,
+with selective legacy `hello` downgrade when an older Go runtime rejects
+`notification-actions/v1`, `inline-reply`, `badge-count`, or `notifications/v1`
+operations. iOS WKWebView hosts (`nativeServices: false`) omit
+`notification-actions/v1` and refuse reminders containing actions or badge
+counts as `unsupported`.
+
+Scheduled local reminders on UIKit accept up to three actions
+(`notifications.MaxActions`), registered on a per-reminder
+`UNNotificationCategory` (`gofastr.notification.category.<identifier>`) while
+preserving unrelated host categories and other reminders' categories. Regular
+actions register `UNNotificationAction` with `.foreground`; inline-reply
+actions register `UNTextInputNotificationAction` with `.foreground`, using the
+action label as the title and submit button label and `reply.placeholder` as
+the input placeholder. Rescheduling without actions or cancelling removes only
+that reminder's category. `badgeCount` (`0..9999`) sets
+`UNMutableNotificationContent.badge` (including `0` to clear); omitting
+`badgeCount` leaves `badge` unset.
+
+The process-wide `MobileNotificationRouter` owns the UN delegate and shares
+both `didReceive` and scene connection `options.notificationResponse`
+(`GofastrNotifications.handleSceneNotificationResponse(_:)`) through the same
+`MobileNotificationCoordinator`. Remote push notifications continue to enter
+the push inbox only on foreground delivery and default taps; custom actions and
+dismissals forward to the prior delegate and are excluded from the push inbox.
+Local reminder actions and `UNTextInputNotificationResponse` replies are
+verified against the notification's `userInfo` metadata and a durable
+app-private claim store (`Application Support/gofastr-notifications/claims.json`,
+excluded from backup and protected until first device unlock on iOS). Each
+scheduled reminder carries a fresh delivery token; claiming consumes that
+active token and records a bounded delivery digest before emitting any reply,
+so duplicate delegate/scene callbacks, scene reconnects, relaunches,
+cancellations, or stale responses after rescheduling cannot emit a reply twice
+or dismiss a newer reminder. Validated replies queue in a 64-entry FIFO buffer
+for cold-launch delivery and flush as `notification-reply` commands as soon as
+`hello` completes (matching `AppEvents.SubscribeNotificationReplies`), while
+routing the action's validated local route through `openRoute`. Blank,
+whitespace-only, control-character, or oversized reply text (`> maxBytes`,
+default 1,024 UTF-8 bytes) is rejected whole after claiming and dismissing the
+notification without emitting a Go event or logging reply text. Storage
+failures fail closed.
+
+Executable macOS Swift tests cover `UNTextInputNotificationAction` and regular
+`UNNotificationAction` category registration and preservation, `badgeCount`
+(`nil`, `0`, positive, and out-of-range rejection), warm and cold inline-reply
+delivery, durable single-delivery deduplication across relaunches and duplicate
+callbacks, stale/cancelled/rescheduled/corrupt-store/malformed/oversized reply
+rejection, mid-flight schedule cancellation rollback, and legacy `hello`
+downgrade. Go tests cover `nativeui` UIKit admission and `notification-reply`
+delivery, `inspect` profile parity, and full iOS Simulator SDK compilation.
+Live APNs/banner interaction, interactive iOS Simulator notification replies,
+physical iPhone testing, and VoiceOver checks are **NOT RUN**.
 
 ## Sharing and clipboard
 
