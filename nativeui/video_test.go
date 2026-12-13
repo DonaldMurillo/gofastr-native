@@ -356,3 +356,167 @@ func TestVideoPictureInPictureNegotiationAndGracefulDegradation(t *testing.T) {
 		t.Fatalf("pip-gated PiP screen = %+v", pipGated)
 	}
 }
+
+func TestVideoPictureInPictureDegradesOnActionAndContinuationReplies(t *testing.T) {
+	ctx := context.Background()
+	app, err := nativeui.New("/",
+		nativeui.Route{
+			Path: "/",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Home",
+					Text:  "Choose a clip",
+					Actions: []nativeui.Action{
+						{ID: "open-video", Label: "Watch"},
+						{ID: "confirm-video", Label: "Confirm Watch"},
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"open-video": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/watch"}}, nil
+				},
+				"confirm-video": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{
+						Presentation: &nativeui.Presentation{
+							ID:    "confirm",
+							Kind:  "dialog",
+							Title: "Open video?",
+							Choices: []nativeui.PresentationChoice{
+								{ID: "go", Label: "Open"},
+							},
+						},
+					}, nil
+				},
+			},
+			Presentations: map[string]nativeui.Respond{
+				"confirm": func(context.Context, nativeui.Request, nativeui.PresentationResult) (nativeui.Result, error) {
+					return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/watch"}}, nil
+				},
+			},
+		},
+		nativeui.Route{
+			Path: "/watch",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Watch",
+					Video: &video.Player{
+						LocalPath:             "clips/intro.mp4",
+						Title:                 "PiP Clip",
+						AllowPictureInPicture: true,
+					},
+				}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	connect := func(ops []string) string {
+		t.Helper()
+		reply := rt.Handle(ctx, nativeui.Command{
+			Version: nativeui.ProtocolVersion,
+			Kind:    "hello",
+			Hello: &nativeui.Hello{
+				Minimum: 1, Maximum: 1, Renderer: "android",
+				Capabilities: map[nativeui.Capability]nativeui.Support{
+					nativeui.CapabilityNavigation:   nativeui.SupportAvailable,
+					nativeui.CapabilityEditor:       nativeui.SupportAvailable,
+					nativeui.CapabilityPresentation: nativeui.SupportAvailable,
+					nativeui.CapabilityVideo:        nativeui.SupportAvailable,
+				},
+				Operations: map[nativeui.Capability][]string{nativeui.CapabilityVideo: ops},
+			},
+		})
+		if reply.Error != nil {
+			t.Fatalf("hello failed: %+v", reply.Error)
+		}
+		return reply.Connection
+	}
+
+	checkActionAndRespond := func(name string, ops []string, wantPiP bool) {
+		t.Run(name, func(t *testing.T) {
+			conn := connect(ops)
+			opened := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: conn, Route: "/"})
+			if opened.Error != nil {
+				t.Fatalf("open failed: %+v", opened.Error)
+			}
+
+			// Direct action() reply (initial + replay) returns Response.Screen adapted for contract.
+			actCmd := nativeui.Command{
+				Version:    nativeui.ProtocolVersion,
+				Kind:       "action",
+				Connection: conn,
+				Instance:   opened.Instance,
+				RequestID:  "req-open-video",
+				Action:     "open-video",
+			}
+			for _, pass := range []string{"initial", "replay"} {
+				reply := rt.Handle(ctx, actCmd)
+				if reply.Error != nil || reply.Response == nil || reply.Response.Screen == nil || reply.Response.Screen.Video == nil {
+					t.Fatalf("action %s reply missing video screen: %+v", pass, reply)
+				}
+				if reply.Response.Screen.Video.AllowPictureInPicture != wantPiP {
+					t.Fatalf("action %s AllowPictureInPicture = %t, want %t", pass, reply.Response.Screen.Video.AllowPictureInPicture, wantPiP)
+				}
+				if !wantPiP {
+					wire, err := json.Marshal(reply.Response.Screen.Video)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(string(wire), "allowPictureInPicture") {
+						t.Fatalf("action %s wire JSON leaked allowPictureInPicture: %s", pass, wire)
+					}
+				}
+			}
+			completed := rt.Handle(ctx, nativeui.Command{
+				Version: nativeui.ProtocolVersion, Kind: "complete", Connection: conn, Instance: opened.Instance, RequestID: "req-open-video",
+			})
+			if completed.Error != nil {
+				t.Fatalf("complete open-video failed: %+v", completed.Error)
+			}
+
+			// Presentation continuation respond() reply (initial + replay) also adapts Response.Screen.
+			confirmAct := rt.Handle(ctx, nativeui.Command{
+				Version: nativeui.ProtocolVersion, Kind: "action", Connection: conn, Instance: opened.Instance,
+				RequestID: "req-confirm-video", Action: "confirm-video",
+			})
+			if confirmAct.Error != nil {
+				t.Fatalf("confirm-video action failed: %+v", confirmAct.Error)
+			}
+			confirmDone := rt.Handle(ctx, nativeui.Command{
+				Version: nativeui.ProtocolVersion, Kind: "complete", Connection: conn, Instance: opened.Instance, RequestID: "req-confirm-video",
+			})
+			if confirmDone.Error != nil || confirmDone.PresentationID == "" {
+				t.Fatalf("confirm-video complete failed: %+v", confirmDone)
+			}
+			respondCmd := nativeui.Command{
+				Version:        nativeui.ProtocolVersion,
+				Kind:           "respond",
+				Connection:     conn,
+				Instance:       opened.Instance,
+				RequestID:      "req-respond-video",
+				PresentationID: confirmDone.PresentationID,
+				Choice:         "go",
+			}
+			for _, pass := range []string{"initial", "replay"} {
+				reply := rt.Handle(ctx, respondCmd)
+				if reply.Error != nil || reply.Response == nil || reply.Response.Screen == nil || reply.Response.Screen.Video == nil {
+					t.Fatalf("respond %s reply missing video screen: %+v", pass, reply)
+				}
+				if reply.Response.Screen.Video.AllowPictureInPicture != wantPiP {
+					t.Fatalf("respond %s AllowPictureInPicture = %t, want %t", pass, reply.Response.Screen.Video.AllowPictureInPicture, wantPiP)
+				}
+			}
+		})
+	}
+
+	checkActionAndRespond("without picture-in-picture", []string{video.PlayLocal, video.PlayStream, video.Seek}, false)
+	checkActionAndRespond("with picture-in-picture", []string{video.PlayLocal, video.PlayStream, video.Seek, video.PictureInPicture}, true)
+}

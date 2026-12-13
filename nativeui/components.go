@@ -563,3 +563,12 @@ func adaptScreenForContract(contract Contract, screen *Screen) {
 		screen.Video = &player
 	}
 }
+
+func adaptResponseForContract(contract Contract, response *Response) {
+	if response == nil || response.Screen == nil {
+		return
+	}
+	screen := *response.Screen
+	adaptScreenForContract(contract, &screen)
+	response.Screen = &screen
+}

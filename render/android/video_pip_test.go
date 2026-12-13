@@ -60,6 +60,7 @@ func TestAndroidVideoPictureInPictureJVM(t *testing.T) {
 
 	pipMethods := javaSectionBetween(t, activity, "    boolean isActivityInPictureInPictureMode() {", "    @Override public void onPictureInPictureModeChanged(")
 	pipChanged := javaSectionBetween(t, activity, "    void handlePictureInPictureModeChanged(boolean entering) {", "    private void lockProtectedFrames() {")
+	framePipLayout := javaSectionBetween(t, activity, "        void enterPictureInPictureLayout(VideoPlayer player) {", "        void build() {")
 	frameSuspend := javaSectionBetween(t, activity, "        void suspend() {", "        void dispose() {")
 	connectMethods := javaSectionBetween(t, activity, "    private JSONObject connect(", "    private JSONObject request(")
 
@@ -82,7 +83,11 @@ import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Handler;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -132,6 +137,7 @@ public class VideoPipHarness extends Activity {
     boolean videoPictureInPictureAllowed = true;
     boolean inPictureInPictureMode;
     VideoPlayer pipOwner;
+    Frame pipFrame;
     Frame current;
     final LinearLayout bar = new LinearLayout(this);
     final LinearLayout tabs = new LinearLayout(this);
@@ -159,7 +165,7 @@ public class VideoPipHarness extends Activity {
     void toolbar() {
         toolbarCalls++;
         tabs.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
-        if (inPictureInPictureMode) bar.setVisibility(View.GONE);
+        bar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
     }
 
     JSONObject command(JSONObject request) throws Exception {
@@ -194,17 +200,60 @@ public class VideoPipHarness extends Activity {
         if (current != null) current.suspend(false);
     }
 
+    void simulateShow(Frame next) {
+        if (current != null && current != next) {
+            if (pipOwner != null && current.video == pipOwner) {
+                clearVideoPictureInPictureOwner(pipOwner);
+            } else if (current.pipIsolated) {
+                current.exitPictureInPictureLayout(current.video);
+            }
+            if (current.scroll != null) {
+                current.scrollY = current.scroll.getScrollY();
+            }
+            current.suspend(false);
+        }
+        current = next;
+        toolbar();
+    }
+
     class Frame {
         JSONObject screen = new JSONObject();
+        int scrollY;
         boolean retired;
         boolean modal;
         boolean componentsVisible = true;
+        ScrollView scroll = new ScrollView(VideoPipHarness.this);
+        LinearLayout content = new LinearLayout(VideoPipHarness.this);
+        LinearLayout rows = new LinearLayout(VideoPipHarness.this);
+        LinearLayout media = new LinearLayout(VideoPipHarness.this);
         Legacy legacy;
         RevealedRow revealedRow;
         VideoPlayer video;
+        boolean pipIsolated;
+        int pipSavedScrollY;
+        int pipContentPadLeft, pipContentPadTop, pipContentPadRight, pipContentPadBottom;
+        ViewGroup.LayoutParams pipContentLayoutParams, pipMediaLayoutParams, pipVideoLayoutParams;
+        final IdentityHashMap<View, Integer> pipHiddenViews = new IdentityHashMap<>();
         final Map<String, ComponentSlot> components = new LinkedHashMap<>();
         final Map<String, FormControls.SecureTextControl> secureControls = new LinkedHashMap<>();
 
+        Frame() {
+            content.setPadding(40, 24, 40, 56);
+            scroll.addView(content, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            content.addView(rows, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            content.addView(media, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        void mountVideo(VideoPlayer player) {
+            this.video = player;
+            media.addView(player.view(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+` + framePipLayout + `
 ` + frameSuspend + `
     }
 
@@ -276,7 +325,7 @@ public class VideoPipHarness extends Activity {
         host.current = frame;
         VideoPlayer player = new VideoPlayer(host, appDir, new Handler(), pipConfig,
                 event -> host.emittedEvents.add(event.toString()), host.videoPipHost);
-        frame.video = player;
+        frame.mountVideo(player);
         player.resume();
         player.videoSurface().dispatchSurfaceCreated();
         MediaPlayer mp = MediaPlayer.latest;
@@ -384,14 +433,389 @@ public class VideoPipHarness extends Activity {
                 "inline player with allowPictureInPicture=false entered PiP");
         inlinePlayer.release();
 
-        // Disposed player cannot enter PiP and clears ownership cleanly.
+        // Disposed player cannot enter PiP and clears ownership cleanly while preserving OS PiP chrome state.
         frame.video = player;
         check(player.enterPictureInPicture(), "enter PiP before dispose failed");
         host.handlePictureInPictureModeChanged(true);
+        int eventsBeforeRelease = host.emittedEvents.size();
         player.release();
-        check(host.pipOwner == null && !host.inPictureInPictureMode && !player.enterPictureInPicture(),
+        check(host.pipOwner == null && host.pipFrame == null
+                && !player.isInPictureInPictureMode() && !player.enterPictureInPicture(),
                 "disposed player did not clear PiP owner or allowed re-entry");
+        check(host.inPictureInPictureMode && host.bar.visibility == View.GONE && host.tabs.visibility == View.GONE,
+                "release() must NOT clear OS PiP state or reveal Activity bar/tabs while OS PiP is active");
+        check(host.emittedEvents.size() > eventsBeforeRelease
+                && !new JSONObject(host.emittedEvents.get(host.emittedEvents.size() - 1)).optBoolean("pictureInPicture", true),
+                "release() during PiP did not emit pictureInPicture=false");
+        host.pipMode = false;
+        host.handlePictureInPictureModeChanged(false);
+        check(!host.inPictureInPictureMode && host.bar.visibility == View.VISIBLE && host.tabs.visibility == View.VISIBLE,
+                "exiting OS PiP after release() did not restore Activity bar/tabs");
         detached.release();
+
+        // 6. Separate OS PiP state from active video PiP owner across all revocation triggers.
+        // 6a. Go updates allowPictureInPicture: false on the same source while in OS PiP.
+        {
+            VideoPipHarness h = new VideoPipHarness(new AudioManager());
+            Frame f = h.new Frame();
+            TextView heading = new TextView(h);
+            f.content.addView(heading, 0);
+            f.scroll.scrollTo(0, 180);
+            h.current = f;
+            VideoPlayer p = new VideoPlayer(h, appDir, new Handler(), pipConfig,
+                    ev -> h.emittedEvents.add(ev.toString()), h.videoPipHost);
+            f.mountVideo(p);
+            p.resume();
+            p.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer mp6 = MediaPlayer.latest;
+            mp6.dispatchPrepared(15000);
+            p.play();
+
+            check(p.enterPictureInPicture(), "6a enter PiP failed");
+            h.handlePictureInPictureModeChanged(true);
+            check(h.inPictureInPictureMode && h.pipOwner == p && p.isInPictureInPictureMode()
+                    && heading.visibility == View.GONE && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "6a PiP active state mismatch");
+            int beforeRevoke = h.emittedEvents.size();
+            p.update(inlineConfig); // same source, allowPictureInPicture: false
+            check(!p.isInPictureInPictureMode() && h.pipOwner == null && h.pipFrame == null,
+                    "6a allowPictureInPicture=false did not exit PiP on VideoPlayer");
+            check(p.titleView().visibility == View.VISIBLE && p.controlsBar().visibility == View.VISIBLE
+                    && p.seekBar().visibility == View.VISIBLE && p.pictureInPictureButton().visibility == View.GONE,
+                    "6a allowPictureInPicture=false did not restore player controls");
+            check(p.videoSurface().getLayoutParams().height == 440,
+                    "6a allowPictureInPicture=false did not restore dp(220) inline surface height");
+            check(heading.visibility == View.VISIBLE && f.scroll.getScrollY() == 180,
+                    "6a allowPictureInPicture=false did not restore sibling content and saved scrollY");
+            check(h.emittedEvents.size() > beforeRevoke
+                    && !new JSONObject(h.emittedEvents.get(h.emittedEvents.size() - 1)).optBoolean("pictureInPicture", true),
+                    "6a allowPictureInPicture=false did not emit pictureInPicture=false");
+            check(h.inPictureInPictureMode && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "6a allowPictureInPicture=false must keep Activity bar/tabs hidden while OS PiP is still active");
+            h.toolbar();
+            check(h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "6a toolbar() during active OS PiP revealed bar/tabs");
+            h.pipMode = false;
+            h.handlePictureInPictureModeChanged(false);
+            check(!h.inPictureInPictureMode && h.bar.visibility == View.VISIBLE && h.tabs.visibility == View.VISIBLE,
+                    "6a exiting OS PiP did not restore bar/tabs");
+            p.release();
+        }
+
+        // 6b. Frame switch while in OS PiP revokes old owner cleanly and keeps bar/tabs hidden until OS PiP exits.
+        {
+            VideoPipHarness h = new VideoPipHarness(new AudioManager());
+            Frame f1 = h.new Frame();
+            TextView intro = new TextView(h);
+            f1.content.addView(intro, 0);
+            f1.scroll.scrollTo(0, 220);
+            h.current = f1;
+            VideoPlayer p1 = new VideoPlayer(h, appDir, new Handler(), pipConfig,
+                    ev -> h.emittedEvents.add(ev.toString()), h.videoPipHost);
+            f1.mountVideo(p1);
+            p1.resume();
+            p1.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer.latest.dispatchPrepared(10000);
+            p1.play();
+
+            check(p1.enterPictureInPicture(), "6b enter PiP failed");
+            h.handlePictureInPictureModeChanged(true);
+            int beforeSwitch = h.emittedEvents.size();
+            Frame f2 = h.new Frame();
+            h.simulateShow(f2);
+            check(h.current == f2 && h.pipOwner == null && h.pipFrame == null && !p1.isInPictureInPictureMode(),
+                    "6b frame switch did not revoke PiP owner");
+            check(p1.controlsBar().visibility == View.VISIBLE && p1.videoSurface().getLayoutParams().height == 440,
+                    "6b frame switch did not restore player controls and dp(220) surface height");
+            check(intro.visibility == View.VISIBLE && f1.scrollY == 220 && f1.scroll.getScrollY() == 220,
+                    "6b frame switch did not restore sibling visibility and pre-PiP scrollY");
+            check(h.emittedEvents.size() > beforeSwitch
+                    && !new JSONObject(h.emittedEvents.get(h.emittedEvents.size() - 1)).optBoolean("pictureInPicture", true),
+                    "6b frame switch did not emit pictureInPicture=false");
+            check(h.inPictureInPictureMode && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "6b frame switch must keep OS PiP active and bar/tabs hidden until OS PiP exits");
+            h.pipMode = false;
+            h.handlePictureInPictureModeChanged(false);
+            check(!h.inPictureInPictureMode && h.bar.visibility == View.VISIBLE && h.tabs.visibility == View.VISIBLE,
+                    "6b OS PiP exit did not restore bar/tabs");
+            p1.release();
+        }
+
+        // 6c. Runtime error (failRuntime) and invalid config (failConfig) while in OS PiP.
+        {
+            VideoPipHarness h = new VideoPipHarness(new AudioManager());
+            Frame f = h.new Frame();
+            TextView intro = new TextView(h);
+            f.content.addView(intro, 0);
+            f.scroll.scrollTo(0, 145);
+            h.current = f;
+            VideoPlayer p = new VideoPlayer(h, appDir, new Handler(), pipConfig,
+                    ev -> h.emittedEvents.add(ev.toString()), h.videoPipHost);
+            f.mountVideo(p);
+            p.resume();
+            p.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer mpErr = MediaPlayer.latest;
+            mpErr.dispatchPrepared(10000);
+            p.play();
+
+            check(p.enterPictureInPicture(), "6c enter PiP failed");
+            h.handlePictureInPictureModeChanged(true);
+            int beforeErr = h.emittedEvents.size();
+            mpErr.dispatchError(MediaPlayer.MEDIA_ERROR_SERVER_DIED, 0);
+            check(VideoPlayer.STATE_ERROR.equals(p.state()) && !p.isInPictureInPictureMode()
+                    && h.pipOwner == null && h.pipFrame == null,
+                    "6c failRuntime did not clear PiP owner/state");
+            check(p.controlsBar().visibility == View.VISIBLE && p.statusView().visibility == View.VISIBLE
+                    && p.videoSurface().getLayoutParams().height == 440,
+                    "6c failRuntime did not restore controls, error status, and dp(220) surface height");
+            check(intro.visibility == View.VISIBLE && f.scroll.getScrollY() == 145,
+                    "6c failRuntime did not restore sibling content and saved scrollY");
+            JSONObject errEv = new JSONObject(h.emittedEvents.get(h.emittedEvents.size() - 1));
+            check(h.emittedEvents.size() > beforeErr && VideoPlayer.STATE_ERROR.equals(errEv.optString("state"))
+                    && !errEv.optBoolean("pictureInPicture", true),
+                    "6c failRuntime did not emit error with pictureInPicture=false");
+            check(h.inPictureInPictureMode && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "6c failRuntime must keep OS PiP active and bar/tabs hidden until OS PiP exits");
+            h.pipMode = false;
+            h.handlePictureInPictureModeChanged(false);
+            check(!h.inPictureInPictureMode && h.bar.visibility == View.VISIBLE && h.tabs.visibility == View.VISIBLE,
+                    "6c OS PiP exit did not restore bar/tabs");
+
+            // Now test failConfig while in OS PiP.
+            p.update(pipConfig);
+            MediaPlayer.latest.dispatchPrepared(10000);
+            p.play();
+            f.scroll.scrollTo(0, 95);
+            check(p.enterPictureInPicture(), "6c re-enter PiP before failConfig failed");
+            h.handlePictureInPictureModeChanged(true);
+            p.update(new JSONObject("{\"streamUrl\":\"http://insecure.example.com/clip.mp4\"}"));
+            check(VideoPlayer.STATE_ERROR.equals(p.state()) && !p.isInPictureInPictureMode() && h.pipOwner == null
+                    && p.controlsBar().visibility == View.VISIBLE && p.videoSurface().getLayoutParams().height == 440
+                    && intro.visibility == View.VISIBLE && f.scroll.getScrollY() == 95
+                    && h.inPictureInPictureMode && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "6c failConfig during OS PiP did not cleanly exit player PiP while keeping OS PiP chrome hidden");
+            h.pipMode = false;
+            h.handlePictureInPictureModeChanged(false);
+            p.release();
+        }
+
+        // 6d. Privacy protection added to screen while in OS PiP revokes PiP cleanly.
+        {
+            VideoPipHarness h = new VideoPipHarness(new AudioManager());
+            Frame f = h.new Frame();
+            TextView intro = new TextView(h);
+            f.content.addView(intro, 0);
+            f.scroll.scrollTo(0, 110);
+            h.current = f;
+            VideoPlayer p = new VideoPlayer(h, appDir, new Handler(), pipConfig,
+                    ev -> h.emittedEvents.add(ev.toString()), h.videoPipHost);
+            f.mountVideo(p);
+            p.resume();
+            p.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer.latest.dispatchPrepared(10000);
+            p.play();
+            check(p.enterPictureInPicture(), "6d enter PiP failed");
+            h.handlePictureInPictureModeChanged(true);
+            f.screen.put("protection", new JSONObject("{\"lockRoute\":\"/lock\"}"));
+            f.restorePictureInPictureHiddenViews();
+            f.syncPictureInPictureLayout();
+            check(h.pipOwner == null && !p.isInPictureInPictureMode() && !f.pipIsolated
+                    && intro.visibility == View.VISIBLE && f.scroll.getScrollY() == 110
+                    && h.inPictureInPictureMode && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "6d adding privacy protection did not revoke PiP while keeping OS PiP chrome hidden");
+            h.pipMode = false;
+            h.handlePictureInPictureModeChanged(false);
+            p.release();
+        }
+
+        // 7. Policy gates in handlePictureInPictureModeChanged(true) fallback and shouldPreserveVideoForPictureInPicture.
+        {
+            // 7a. Fallback when pipOwner == null must refuse every ineligible case and emit NO pictureInPicture:true.
+            for (String mode : new String[]{"disallowed", "modal", "protected", "activity-disallowed", "error", "ended", "loading", "released"}) {
+                VideoPipHarness h = new VideoPipHarness(new AudioManager());
+                Frame f = h.new Frame();
+                TextView sibling = new TextView(h);
+                f.content.addView(sibling, 0);
+                h.current = f;
+                JSONObject cfg = "disallowed".equals(mode) ? inlineConfig : pipConfig;
+                VideoPlayer p = new VideoPlayer(h, appDir, new Handler(), cfg,
+                        ev -> h.emittedEvents.add(ev.toString()), h.videoPipHost);
+                f.mountVideo(p);
+                p.resume();
+                p.videoSurface().dispatchSurfaceCreated();
+                if (!"loading".equals(mode)) {
+                    MediaPlayer.latest.dispatchPrepared(10000);
+                    p.play();
+                }
+                if ("modal".equals(mode)) f.modal = true;
+                if ("protected".equals(mode)) f.screen.put("protection", new JSONObject("{\"lockRoute\":\"/lock\"}"));
+                if ("activity-disallowed".equals(mode)) h.videoPictureInPictureAllowed = false;
+                if ("error".equals(mode)) MediaPlayer.latest.dispatchError(MediaPlayer.MEDIA_ERROR_SERVER_DIED, 0);
+                if ("ended".equals(mode)) MediaPlayer.latest.dispatchCompletion();
+                if ("released".equals(mode)) p.release();
+
+                h.pipOwner = null;
+                int before = h.emittedEvents.size();
+                h.pipMode = true;
+                h.handlePictureInPictureModeChanged(true);
+                check(h.inPictureInPictureMode && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                        "7a mode=" + mode + " must still hide Activity bar/tabs for OS PiP");
+                check(h.pipOwner == null && !p.isInPictureInPictureMode() && !f.pipIsolated && sibling.visibility == View.VISIBLE,
+                        "7a mode=" + mode + " must refuse PiP fallback adoption");
+                for (int i = before; i < h.emittedEvents.size(); i++) {
+                    check(!new JSONObject(h.emittedEvents.get(i)).optBoolean("pictureInPicture", false),
+                            "7a mode=" + mode + " emitted pictureInPicture=true for ineligible player");
+                }
+                h.pipMode = false;
+                h.handlePictureInPictureModeChanged(false);
+                p.release();
+            }
+
+            // 7b. shouldPreserveVideoForPictureInPicture must enforce ALL gates identically to enterPictureInPicture.
+            VideoPipHarness h = new VideoPipHarness(new AudioManager());
+            Frame f = h.new Frame();
+            h.current = f;
+            VideoPlayer p = new VideoPlayer(h, appDir, new Handler(), pipConfig, null, h.videoPipHost);
+            f.mountVideo(p);
+            p.resume();
+            p.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer.latest.dispatchPrepared(10000);
+            p.play();
+            h.pipOwner = p;
+            h.pipFrame = f;
+            h.inPictureInPictureMode = true;
+            h.pipMode = true;
+            check(h.shouldPreserveVideoForPictureInPicture(f), "7b eligible player should be preserved");
+
+            f.modal = true;
+            check(!h.shouldPreserveVideoForPictureInPicture(f), "7b modal frame must NOT be preserved");
+            f.modal = false;
+
+            h.videoPictureInPictureAllowed = false;
+            check(!h.shouldPreserveVideoForPictureInPicture(f), "7b videoPictureInPictureAllowed=false must NOT be preserved");
+            h.videoPictureInPictureAllowed = true;
+
+            f.screen.put("protection", new JSONObject("{\"lockRoute\":\"/lock\"}"));
+            check(!h.shouldPreserveVideoForPictureInPicture(f), "7b protected frame must NOT be preserved");
+            f.screen = new JSONObject();
+
+            // Force allowPictureInPicture=false while checking gate directly.
+            VideoPlayer inlineP = new VideoPlayer(h, appDir, new Handler(), inlineConfig, null, h.videoPipHost);
+            f.video = inlineP;
+            inlineP.resume();
+            inlineP.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer.latest.dispatchPrepared(10000);
+            inlineP.play();
+            h.pipOwner = inlineP;
+            check(!h.shouldPreserveVideoForPictureInPicture(f), "7b allowPictureInPicture=false must NOT be preserved");
+
+            inlineP.release();
+            p.release();
+        }
+
+        // 8. Surface isolation, MATCH_PARENT sizing, scroll preservation, and in-PiP screen updates.
+        {
+            VideoPipHarness h = new VideoPipHarness(new AudioManager());
+            Frame f = h.new Frame();
+            TextView formField = new TextView(h);
+            TextView listRow = new TextView(h);
+            TextView hiddenDetails = new TextView(h);
+            hiddenDetails.setVisibility(View.GONE);
+            TextView mediaSibling = new TextView(h);
+            f.content.addView(formField, 0);
+            f.rows.addView(listRow);
+            f.content.addView(hiddenDetails);
+            f.media.addView(mediaSibling);
+            f.scroll.scrollTo(0, 340);
+            h.current = f;
+
+            VideoPlayer p = new VideoPlayer(h, appDir, new Handler(), pipConfig,
+                    ev -> h.emittedEvents.add(ev.toString()), h.videoPipHost);
+            f.mountVideo(p);
+            p.resume();
+            p.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer mp8 = MediaPlayer.latest;
+            mp8.dispatchPrepared(20000);
+            p.play();
+            mp8.position = 7500;
+            check(p.videoSurface().getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT
+                    && p.videoSurface().getLayoutParams().height == 440,
+                    "8 initial inline surface height must be dp(220)=440");
+
+            // Enter PiP: siblings hidden, surface MATCH_PARENT x MATCH_PARENT, MediaPlayer untouched!
+            check(p.enterPictureInPicture(), "8 enter PiP failed");
+            h.handlePictureInPictureModeChanged(true);
+            check(mp8.releaseCount == 0 && MediaPlayer.latest == mp8 && mp8.playing && mp8.position == 7500,
+                    "8 entering PiP detached/recreated MediaPlayer or lost playback position");
+            check(formField.visibility == View.GONE && f.rows.visibility == View.GONE
+                    && hiddenDetails.visibility == View.GONE && mediaSibling.visibility == View.GONE,
+                    "8 entering PiP did not hide sibling content");
+            check(f.content.getPaddingLeft() == 0 && f.content.getPaddingTop() == 0
+                    && f.content.getPaddingRight() == 0 && f.content.getPaddingBottom() == 0,
+                    "8 entering PiP did not clear content padding");
+            check(f.content.getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT
+                    && f.content.getLayoutParams().height == ViewGroup.LayoutParams.MATCH_PARENT
+                    && f.media.getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT
+                    && f.media.getLayoutParams().height == ViewGroup.LayoutParams.MATCH_PARENT
+                    && p.view().getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT
+                    && p.view().getLayoutParams().height == ViewGroup.LayoutParams.MATCH_PARENT
+                    && p.videoSurface().getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT
+                    && p.videoSurface().getLayoutParams().height == ViewGroup.LayoutParams.MATCH_PARENT,
+                    "8 entering PiP did not size container chain and videoSurface to MATCH_PARENT x MATCH_PARENT");
+            check(f.scroll.getScrollY() == 0 && f.pipSavedScrollY == 340,
+                    "8 entering PiP did not save scrollY=340 and scroll to 0");
+
+            // Screen update arriving while in PiP (same video stays eligible, new sibling added).
+            f.restorePictureInPictureHiddenViews();
+            TextView lateRichText = new TextView(h);
+            f.content.addView(lateRichText);
+            p.update(new JSONObject("{\"localPath\":\"clips/intro.mp4\",\"title\":\"Updated In PiP\",\"allowPictureInPicture\":true}"));
+            f.syncPictureInPictureLayout();
+            check(lateRichText.visibility == View.GONE && formField.visibility == View.GONE && f.rows.visibility == View.GONE
+                    && p.videoSurface().getLayoutParams().height == ViewGroup.LayoutParams.MATCH_PARENT
+                    && mp8.releaseCount == 0 && f.pipSavedScrollY == 340,
+                    "8 screen update during PiP broke surface isolation or lost saved scrollY");
+
+            // Exit PiP: restore siblings (keeping originally GONE view GONE), dp(220) height, padding, and scrollY=340!
+            h.pipMode = false;
+            h.handlePictureInPictureModeChanged(false);
+            check(mp8.releaseCount == 0 && mp8.playing && mp8.position == 7500,
+                    "8 exiting PiP interrupted playback");
+            check(formField.visibility == View.VISIBLE && f.rows.visibility == View.VISIBLE
+                    && lateRichText.visibility == View.VISIBLE && mediaSibling.visibility == View.VISIBLE
+                    && hiddenDetails.visibility == View.GONE,
+                    "8 exiting PiP did not restore sibling visibilities accurately");
+            check(f.content.getPaddingLeft() == 40 && f.content.getPaddingTop() == 24
+                    && f.content.getPaddingRight() == 40 && f.content.getPaddingBottom() == 56,
+                    "8 exiting PiP did not restore content padding");
+            check(f.content.getLayoutParams().height == ViewGroup.LayoutParams.WRAP_CONTENT
+                    && f.media.getLayoutParams().height == ViewGroup.LayoutParams.WRAP_CONTENT
+                    && p.view().getLayoutParams().height == ViewGroup.LayoutParams.WRAP_CONTENT
+                    && p.videoSurface().getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT
+                    && p.videoSurface().getLayoutParams().height == 440,
+                    "8 exiting PiP did not restore inline WRAP_CONTENT and dp(220)=440 video surface height");
+            check(f.scroll.getScrollY() == 340,
+                    "8 exiting PiP did not restore saved scrollY=340, got " + f.scroll.getScrollY());
+
+            // Screen update while in PiP that REMOVES the video restores inline layout while keeping bar/tabs hidden.
+            f.scroll.scrollTo(0, 260);
+            check(p.enterPictureInPicture(), "8 re-enter PiP before removal failed");
+            h.handlePictureInPictureModeChanged(true);
+            f.restorePictureInPictureHiddenViews();
+            p.release();
+            f.media.removeView(p.view());
+            f.video = null;
+            f.syncPictureInPictureLayout();
+            check(!f.pipIsolated && h.pipOwner == null && formField.visibility == View.VISIBLE
+                    && f.rows.visibility == View.VISIBLE && mediaSibling.visibility == View.VISIBLE
+                    && hiddenDetails.visibility == View.GONE && f.scroll.getScrollY() == 260
+                    && h.inPictureInPictureMode && h.bar.visibility == View.GONE && h.tabs.visibility == View.GONE,
+                    "8 removing video during PiP did not cleanly restore inline layout and scrollY");
+            h.pipMode = false;
+            h.handlePictureInPictureModeChanged(false);
+            check(h.bar.visibility == View.VISIBLE && h.tabs.visibility == View.VISIBLE,
+                    "8 OS PiP exit after video removal did not restore bar/tabs");
+        }
 
         Files.write(eventsOut.toPath(), String.join("\n", host.emittedEvents).getBytes(StandardCharsets.UTF_8));
     }
@@ -725,6 +1149,8 @@ public class MediaPlayer {
     public int duration, position, videoWidth = 640, videoHeight = 360, releaseCount;
     public boolean playing;
     public OnPreparedListener preparedListener;
+    public OnCompletionListener completionListener;
+    public OnErrorListener errorListener;
     private boolean prepared;
     public MediaPlayer() { latest = this; }
     public void setAudioAttributes(AudioAttributes attributes) {}
@@ -732,8 +1158,8 @@ public class MediaPlayer {
     public void setDisplay(SurfaceHolder holder) {}
     public void setScreenOnWhilePlaying(boolean on) {}
     public void setOnPreparedListener(OnPreparedListener listener) { preparedListener = listener; }
-    public void setOnCompletionListener(OnCompletionListener listener) {}
-    public void setOnErrorListener(OnErrorListener listener) {}
+    public void setOnCompletionListener(OnCompletionListener listener) { completionListener = listener; }
+    public void setOnErrorListener(OnErrorListener listener) { errorListener = listener; }
     public void setOnVideoSizeChangedListener(OnVideoSizeChangedListener listener) {}
     public void prepareAsync() {}
     public void start() { if (!prepared) throw new IllegalStateException(); playing = true; }
@@ -752,9 +1178,38 @@ public class MediaPlayer {
         this.prepared = true;
         if (preparedListener != null) preparedListener.onPrepared(this);
     }
+    public void dispatchCompletion() {
+        this.playing = false;
+        if (completionListener != null) completionListener.onCompletion(this);
+    }
+    public void dispatchError(int what, int extra) {
+        this.playing = false;
+        if (errorListener != null) errorListener.onError(this, what, extra);
+    }
 }`,
 	"android/view/Gravity.java": `package android.view;
-public final class Gravity { public static final int CENTER_VERTICAL = 16, CENTER_HORIZONTAL = 1; }`,
+public final class Gravity {
+    public static final int NO_GRAVITY = 0, CENTER_VERTICAL = 16, CENTER_HORIZONTAL = 1, CENTER = 17;
+}`,
+	"android/view/ViewGroup.java": `package android.view;
+import android.content.Context;
+import java.util.ArrayList;
+import java.util.List;
+public class ViewGroup extends View {
+    public static class LayoutParams {
+        public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+        public int width, height;
+        public LayoutParams(int w, int h) { this.width = w; this.height = h; }
+    }
+    public final List<View> children = new ArrayList<>();
+    public ViewGroup(Context context) { super(context); }
+    public int getChildCount() { return children.size(); }
+    public View getChildAt(int index) { return children.get(index); }
+    public void addView(View child) { children.add(child); }
+    public void addView(View child, int index) { children.add(index, child); }
+    public void addView(View child, LayoutParams params) { child.setLayoutParams(params); children.add(child); }
+    public void removeView(View child) { children.remove(child); }
+}`,
 	"android/view/View.java": `package android.view;
 import android.content.Context;
 public class View {
@@ -765,8 +1220,11 @@ public class View {
     public boolean enabled = true;
     public CharSequence contentDescription;
     public OnClickListener clickListener;
+    public ViewGroup.LayoutParams layoutParams;
+    public int paddingLeft, paddingTop, paddingRight, paddingBottom;
     public View(Context context) {}
     public void setTag(Object tag) {}
+    public int getVisibility() { return visibility; }
     public void setVisibility(int visibility) { this.visibility = visibility; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public void setContentDescription(CharSequence desc) { this.contentDescription = desc; }
@@ -774,30 +1232,53 @@ public class View {
     public void setAccessibilityLiveRegion(int mode) {}
     public void setOnClickListener(OnClickListener listener) { this.clickListener = listener; }
     public void performClick() { if (enabled && clickListener != null) clickListener.onClick(this); }
+    public ViewGroup.LayoutParams getLayoutParams() { return layoutParams; }
+    public void setLayoutParams(ViewGroup.LayoutParams params) { this.layoutParams = params; }
+    public void setPadding(int left, int top, int right, int bottom) {
+        this.paddingLeft = left; this.paddingTop = top; this.paddingRight = right; this.paddingBottom = bottom;
+    }
+    public int getPaddingLeft() { return paddingLeft; }
+    public int getPaddingTop() { return paddingTop; }
+    public int getPaddingRight() { return paddingRight; }
+    public int getPaddingBottom() { return paddingBottom; }
+    public boolean post(Runnable action) { if (action != null) action.run(); return true; }
     public void requestLayout() {}
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {}
     public int getMeasuredWidth() { return 0; }
     public int getMeasuredHeight() { return 0; }
     protected void setMeasuredDimension(int width, int height) {}
 }`,
+	"android/widget/FrameLayout.java": `package android.widget;
+import android.content.Context;
+import android.view.ViewGroup;
+public class FrameLayout extends ViewGroup {
+    public static class LayoutParams extends ViewGroup.LayoutParams {
+        public LayoutParams(int w, int h) { super(w, h); }
+    }
+    public FrameLayout(Context context) { super(context); }
+}`,
+	"android/widget/ScrollView.java": `package android.widget;
+import android.content.Context;
+public class ScrollView extends FrameLayout {
+    private int scrollX, scrollY;
+    public ScrollView(Context context) { super(context); }
+    public int getScrollX() { return scrollX; }
+    public int getScrollY() { return scrollY; }
+    public void scrollTo(int x, int y) { this.scrollX = x; this.scrollY = y; }
+}`,
 	"android/widget/LinearLayout.java": `package android.widget;
 import android.content.Context;
-import android.view.View;
-import java.util.ArrayList;
-import java.util.List;
-public class LinearLayout extends View {
+import android.view.ViewGroup;
+public class LinearLayout extends ViewGroup {
     public static final int HORIZONTAL = 0, VERTICAL = 1;
-    public static class LayoutParams {
-        public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+    public static class LayoutParams extends ViewGroup.LayoutParams {
         public int gravity;
-        public LayoutParams(int w, int h) {}
+        public LayoutParams(int w, int h) { super(w, h); }
     }
-    public final List<View> children = new ArrayList<>();
+    public int gravity;
     public LinearLayout(Context context) { super(context); }
     public void setOrientation(int orientation) {}
-    public void setGravity(int gravity) {}
-    public void addView(View child) { children.add(child); }
-    public void addView(View child, LayoutParams params) { children.add(child); }
+    public void setGravity(int gravity) { this.gravity = gravity; }
 }`,
 	"android/widget/TextView.java": `package android.widget;
 import android.content.Context;

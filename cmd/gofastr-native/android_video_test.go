@@ -879,7 +879,26 @@ public class MediaPlayer {
 }`,
 	"android/view/Gravity.java": `package android.view;
 public final class Gravity {
-    public static final int CENTER_VERTICAL = 16, CENTER_HORIZONTAL = 1;
+    public static final int NO_GRAVITY = 0, CENTER_VERTICAL = 16, CENTER_HORIZONTAL = 1, CENTER = 17;
+}`,
+	"android/view/ViewGroup.java": `package android.view;
+import android.content.Context;
+import java.util.ArrayList;
+import java.util.List;
+public class ViewGroup extends View {
+    public static class LayoutParams {
+        public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+        public int width, height;
+        public LayoutParams(int w, int h) { this.width = w; this.height = h; }
+    }
+    public final List<View> children = new ArrayList<>();
+    public ViewGroup(Context context) { super(context); }
+    public int getChildCount() { return children.size(); }
+    public View getChildAt(int index) { return children.get(index); }
+    public void addView(View child) { children.add(child); }
+    public void addView(View child, int index) { children.add(index, child); }
+    public void addView(View child, LayoutParams params) { child.setLayoutParams(params); children.add(child); }
+    public void removeView(View child) { children.remove(child); }
 }`,
 	"android/view/View.java": `package android.view;
 import android.content.Context;
@@ -892,8 +911,10 @@ public class View {
     public boolean enabled = true;
     public CharSequence contentDescription;
     public OnClickListener clickListener;
+    public ViewGroup.LayoutParams layoutParams;
     public View(Context context) {}
     public void setTag(Object tag) { this.tag = tag; }
+    public int getVisibility() { return visibility; }
     public void setVisibility(int visibility) { this.visibility = visibility; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public void setContentDescription(CharSequence desc) { this.contentDescription = desc; }
@@ -901,6 +922,8 @@ public class View {
     public void setAccessibilityLiveRegion(int mode) {}
     public void setOnClickListener(OnClickListener listener) { this.clickListener = listener; }
     public void performClick() { if (enabled && clickListener != null) clickListener.onClick(this); }
+    public ViewGroup.LayoutParams getLayoutParams() { return layoutParams; }
+    public void setLayoutParams(ViewGroup.LayoutParams params) { this.layoutParams = params; }
     public void requestLayout() {}
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {}
     public int getMeasuredWidth() { return 0; }
@@ -910,23 +933,17 @@ public class View {
 	"android/widget/LinearLayout.java": `package android.widget;
 import android.content.Context;
 import android.view.View;
-import java.util.ArrayList;
-import java.util.List;
-public class LinearLayout extends View {
+import android.view.ViewGroup;
+public class LinearLayout extends ViewGroup {
     public static final int HORIZONTAL = 0, VERTICAL = 1;
-    public static class LayoutParams {
-        public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+    public static class LayoutParams extends ViewGroup.LayoutParams {
         public int gravity;
-        public LayoutParams(int w, int h) {}
+        public LayoutParams(int w, int h) { super(w, h); }
     }
-    public final List<View> children = new ArrayList<>();
+    public int gravity;
     public LinearLayout(Context context) { super(context); }
     public void setOrientation(int orientation) {}
-    public void setGravity(int gravity) {}
-    public void addView(View child) { children.add(child); }
-    public void addView(View child, int index) { children.add(index, child); }
-    public void addView(View child, LayoutParams params) { children.add(child); }
-    public void removeView(View child) { children.remove(child); }
+    public void setGravity(int gravity) { this.gravity = gravity; }
 }`,
 	"android/widget/TextView.java": `package android.widget;
 import android.content.Context;

@@ -775,6 +775,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		} else {
 			response := previous.response
 			response.Service = actionService(response.Service, session.contract.Renderer)
+			adaptResponseForContract(session.contract, &response)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		reply.Editor = runtime.editorState(session)
@@ -894,6 +895,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	}
 	observed := record.response
 	observed.Service = actionService(observed.Service, session.contract.Renderer)
+	adaptResponseForContract(session.contract, &observed)
 	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }
@@ -1042,7 +1044,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	if record.response.Navigation != nil && (record.response.Navigation.Kind == "push" || record.response.Navigation.Kind == "sheet") {
 		response.Screen = nil
 	}
-	adaptScreenForContract(session.contract, response.Screen)
+	adaptResponseForContract(session.contract, &response)
 	for name, present := range map[string]bool{"share": response.Share != "", "haptic": response.Haptic != "", "navigation": response.Navigation != nil, "announcement": response.Announcement != ""} {
 		if present && record.effectIDs[name] == "" {
 			record.effectIDs[name] = runtimeID()
