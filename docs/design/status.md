@@ -243,31 +243,41 @@ refusal. Optimized iOS Simulator library compilation and linking (including
 Interactive iOS Simulator runs, physical iOS device / TestFlight / App Store
 review prompt presentation, and VoiceOver checks are **NOT RUN**.
 
-## Android NFC NDEF tag reading
+## Android NFC NDEF tag reading and writing
 
-Native Android builds can opt into foreground read-only
-[NFC NDEF tag reading](../nfc.md) with `--android-nfc`. Capability discovery
-advertises `nfc/v1` and `read-ndef` only when the build opts in and NFC hardware
-is present, without prompting or requiring NFC to be enabled in system settings.
-Requests require an explicit, non-committing screen action and enforce bounded
-timeout, record count, per-record size, and a 16 KiB combined payload cap. Tag
-identifiers are opaque and scoped to the app process.
+Native Android builds can opt into foreground
+[NFC NDEF tag reading and writing](../nfc.md) with `--android-nfc`. Capability
+discovery advertises `nfc/v1` with `read-ndef` and `write-ndef` only when the
+build opts in and NFC hardware is present, without prompting or requiring NFC to
+be enabled in system settings; older Go runtimes that reject `write-ndef`
+receive a selective `hello` downgrade that strips only `write-ndef` while
+keeping `read-ndef`. Requests require an explicit, non-committing screen action
+(continuations and file drops are refused), withhold write payloads from
+unadmitted `action` replies, enforce bounded timeout, record count, per-record
+size, and a 16 KiB combined payload cap, and keep writes non-destructive
+(never locking tags read-only). Tag identifiers are opaque and scoped to the app
+process.
 
-Go checks cover `device/nfc` contract bounds, capability negotiation, operation
-discovery, `Requires`, admission, non-committing action guards, one-shot
-settlement outcomes, replay rejection, and oversized/invalid result rejection.
-Controlled JVM checks cover `NfcReader`, NDEF record decoding (UTF-8 and UTF-16
-Text, URI prefix table, absolute URI, MIME, external, unknown), malformed and
-oversized payload rejection, missing hardware, disabled NFC, tag I/O errors,
-`disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose, and
-legacy-hello fallback in `GofastrActivity.connect`. Late callbacks skip tag I/O if
-first delivered after retirement, even after a new request starts. Cancellation
-during connect closes the connection without reading NDEF. Both tag call boundaries,
-`connect()` and `getNdefMessage()`, are covered by JVM tests that pause the NFC
+Go checks cover `device/nfc` read and write contract bounds, strict JSON wire
+decoding, capability negotiation, independent `read-ndef` and `write-ndef`
+operation discovery, `Requires`, admission, non-committing action, continuation
+and file-drop guards, one-shot settlement outcomes, replay rejection, and
+oversized/invalid result rejection. Controlled JVM checks cover `NfcReader`,
+NDEF record encoding and round-trip decoding (UTF-8 and UTF-16 Text, longest-match
+URI prefix table, absolute URI, MIME, external, unknown on read), writable `Ndef`
+tag writes, `NdefFormatable` format-and-write (`formatted: true`), read-only and
+insufficient-capacity tag refusal, non-NDEF tag refusal, malformed and oversized
+request/payload rejection, missing hardware, disabled NFC, tag I/O and format
+errors, `disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose,
+and selective legacy-hello downgrade in `GofastrActivity.connect`. Late callbacks
+skip tag I/O if first delivered after retirement, even after a new request starts.
+Cancellation during connect closes the connection without reading, writing, or
+formatting NDEF. Every tag call boundary (`connect()`, `getNdefMessage()`,
+`writeNdefMessage()`, and `format()`) is covered by JVM tests that pause the NFC
 callback and verify that neither call can start after cancellation settles. The
-native Android renderer compiled against the Android SDK and generated Go bindings.
-Physical Android NFC hardware, Android emulator runtime, and TalkBack checks are
-**NOT RUN**.
+native Android renderer compiled against the Android SDK and generated Go
+bindings. Physical Android NFC tag hardware, Android emulator runtime, and
+TalkBack checks are **NOT RUN**.
 
 ## Android passkeys
 

@@ -92,8 +92,9 @@ func TestAndroidNFCHostOwnership(t *testing.T) {
 		{"owner loss", string(services), "void ownerLost(", "void save(", "nfc.ownerLost(owner)"},
 		{"dispose", string(services), "void dispose()", "void activityResult(", "nfc.dispose()"},
 		{"hello caps", string(activity), "Map<String,String> caps =", "Map<String,List<String>> operations =", `caps.put(NfcReader.CAPABILITY, nfc ? "available" : "unavailable")`},
-		{"hello ops", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(", `operations.put(NfcReader.CAPABILITY, Collections.singletonList(NfcReader.READ_NDEF))`},
-		{"legacy connect", string(activity), "private JSONObject connect(", "private JSONObject request(", `omitUnknownCapability(hello, NfcReader.CAPABILITY, message)`},
+		{"hello ops", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(", `operations.put(NfcReader.CAPABILITY, NfcReader.operations())`},
+		{"legacy connect capability", string(activity), "private JSONObject connect(", "private JSONObject request(", `omitUnknownCapability(hello, NfcReader.CAPABILITY, message)`},
+		{"legacy connect write-ndef", string(activity), "private JSONObject connect(", "private JSONObject request(", `omitCapabilityOperation(hello, NfcReader.CAPABILITY, nfcOps, NfcReader.WRITE_NDEF)`},
 		{"frame disposal", string(activity), "void dispose() {", "}", "services.ownerLost(this)"},
 		{"current frame", string(activity), "private void apply(Frame ", "private void ack(", `services.run(service,admittedAction,f==current?f:null,`},
 	} {
@@ -145,6 +146,14 @@ class NfcLegacyHelloChecks {
         JSONObject hello = request.getJSONObject("hello");
         if (mode == 3 && hello.has("operations")) throw new Exception("nativeui: invalid command");
         JSONObject caps = hello.getJSONObject("capabilities");
+        JSONObject ops = hello.optJSONObject("operations");
+        if (mode == 7) return JSON.object("error", JSON.object("message", "nativeui: invalid operation \"write-ndef\" for capability \"nfc/v1\""));
+        if (mode == 6 && ops != null && ops.has("nfc/v1") && ((List<?>) ops.get("nfc/v1")).contains("write-ndef")) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid operation for capability \"nfc/v1\""));
+        }
+        if (mode == 5 && ops != null && ops.has("nfc/v1") && ((List<?>) ops.get("nfc/v1")).contains("write-ndef")) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid operation \"write-ndef\" for capability \"nfc/v1\""));
+        }
         if (mode == 4 && caps.has("lifecycle/v1")) return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"lifecycle/v1\""));
         if (mode == 2) return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"nfc/v1\""));
         if (mode == 1 && caps.has("nfc/v1")) return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"nfc/v1\""));
@@ -156,7 +165,7 @@ class NfcLegacyHelloChecks {
         NfcLegacyHelloChecks older = new NfcLegacyHelloChecks(1);
         JSONObject accepted = older.connect(
                 Map.of("navigation/v1", "available", "nfc/v1", "available"),
-                Map.of("nfc/v1", List.of("read-ndef"), "deviceinfo/v1", List.of("info")));
+                Map.of("nfc/v1", List.of("read-ndef", "write-ndef"), "deviceinfo/v1", List.of("info")));
         if (older.calls != 2 || accepted.getJSONObject("capabilities").has("nfc/v1") || accepted.getJSONObject("operations").has("nfc/v1")) {
             throw new AssertionError("legacy retry did not cleanly omit nfc/v1: " + accepted);
         }
@@ -174,7 +183,7 @@ class NfcLegacyHelloChecks {
         NfcLegacyHelloChecks oldest = new NfcLegacyHelloChecks(3);
         JSONObject minimal = oldest.connect(
                 Map.of("navigation/v1", "available", "nfc/v1", "available"),
-                Map.of("nfc/v1", List.of("read-ndef")));
+                Map.of("nfc/v1", List.of("read-ndef", "write-ndef")));
         if (oldest.calls != 2 || minimal.getJSONObject("capabilities").has("nfc/v1") || minimal.has("operations")) {
             throw new AssertionError("oldest fallback kept nfc/v1 or operations: " + minimal);
         }
@@ -183,9 +192,40 @@ class NfcLegacyHelloChecks {
         NfcLegacyHelloChecks preLifecycle = new NfcLegacyHelloChecks(4);
         JSONObject downgraded = preLifecycle.connect(
                 Map.of("navigation/v1", "available", "lifecycle/v1", "available", "nfc/v1", "available"),
-                Map.of("nfc/v1", List.of("read-ndef"), "deviceinfo/v1", List.of("info", "battery", "locale")));
+                Map.of("nfc/v1", List.of("read-ndef", "write-ndef"), "deviceinfo/v1", List.of("info", "battery", "locale")));
         if (preLifecycle.calls != 2 || downgraded.getJSONObject("capabilities").has("nfc/v1") || downgraded.getJSONObject("operations").has("nfc/v1")) {
             throw new AssertionError("lifecycle fallback kept nfc/v1: " + downgraded);
+        }
+
+        // Older Go runtime supporting read-ndef only rejects write-ndef specifically -> strips only write-ndef.
+        NfcLegacyHelloChecks readOnlySpecific = new NfcLegacyHelloChecks(5);
+        JSONObject downgradedSpecific = readOnlySpecific.connect(
+                Map.of("navigation/v1", "available", "nfc/v1", "available"),
+                Map.of("nfc/v1", List.of("read-ndef", "write-ndef"), "deviceinfo/v1", List.of("info")));
+        if (readOnlySpecific.calls != 2
+                || !"available".equals(downgradedSpecific.getJSONObject("capabilities").get("nfc/v1"))
+                || !List.of("read-ndef").equals(downgradedSpecific.getJSONObject("operations").get("nfc/v1"))) {
+            throw new AssertionError("selective write-ndef downgrade (specific) failed: " + downgradedSpecific);
+        }
+
+        // Older Go runtime rejecting write-ndef with generic nfc/v1 op error -> strips only write-ndef.
+        NfcLegacyHelloChecks readOnlyGeneric = new NfcLegacyHelloChecks(6);
+        JSONObject downgradedGeneric = readOnlyGeneric.connect(
+                Map.of("navigation/v1", "available", "nfc/v1", "available"),
+                Map.of("nfc/v1", List.of("read-ndef", "write-ndef")));
+        if (readOnlyGeneric.calls != 2
+                || !"available".equals(downgradedGeneric.getJSONObject("capabilities").get("nfc/v1"))
+                || !List.of("read-ndef").equals(downgradedGeneric.getJSONObject("operations").get("nfc/v1"))) {
+            throw new AssertionError("selective write-ndef downgrade (generic) failed: " + downgradedGeneric);
+        }
+
+        // Broken peer always returning invalid write-ndef error terminates after stripping once.
+        NfcLegacyHelloChecks brokenWrite = new NfcLegacyHelloChecks(7);
+        JSONObject brokenWriteReply = brokenWrite.connect(
+                Map.of("navigation/v1", "available", "nfc/v1", "available"),
+                Map.of("nfc/v1", List.of("read-ndef", "write-ndef")));
+        if (brokenWrite.calls != 2 || !brokenWriteReply.has("error")) {
+            throw new AssertionError("broken write-ndef retry did not terminate: calls=" + brokenWrite.calls + " reply=" + brokenWriteReply);
         }
     }
     `+connect+"\n}")
@@ -303,8 +343,10 @@ class NfcHelloAdvertisementChecks {
     static class NfcReader {
         static final String CAPABILITY = "nfc/v1";
         static final String READ_NDEF = "read-ndef";
+        static final String WRITE_NDEF = "write-ndef";
         static boolean hardwareAvailable;
         static boolean available(Object host) { return hardwareAvailable; }
+        static List<String> operations() { return List.of(READ_NDEF, WRITE_NDEF); }
     }
     static class ThermalStatus { static boolean available(Object host) { return false; } }
     static class WindowBrightness {
@@ -347,8 +389,8 @@ class NfcHelloAdvertisementChecks {
             if (!"available".equals(caps.get(NfcReader.CAPABILITY))) {
                 throw new AssertionError("expected nfc/v1 available, got " + caps.get(NfcReader.CAPABILITY));
             }
-            if (!List.of(NfcReader.READ_NDEF).equals(operations.get(NfcReader.CAPABILITY))) {
-                throw new AssertionError("expected nfc/v1 read-ndef op, got " + operations.get(NfcReader.CAPABILITY));
+            if (!List.of(NfcReader.READ_NDEF, NfcReader.WRITE_NDEF).equals(operations.get(NfcReader.CAPABILITY))) {
+                throw new AssertionError("expected nfc/v1 read-ndef and write-ndef ops, got " + operations.get(NfcReader.CAPABILITY));
             }
         } else {
             if (!"unavailable".equals(caps.get(NfcReader.CAPABILITY))) {
@@ -434,14 +476,18 @@ class NfcHelloAdvertisementChecks {
 				if contract.Capabilities[nativeui.CapabilityNFC] != nativeui.SupportAvailable {
 					t.Fatalf("expected nfc/v1 available, got %q", contract.Capabilities[nativeui.CapabilityNFC])
 				}
-				if !hasKey || !slices.Equal(ops, []string{nfc.ReadNDEF}) || contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF) != nativeui.SupportAvailable {
-					t.Fatalf("expected nfc/v1 read-ndef operation, got key=%t ops=%v", hasKey, ops)
+				if !hasKey || !slices.Equal(ops, []string{nfc.ReadNDEF, nfc.WriteNDEF}) ||
+					contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF) != nativeui.SupportAvailable ||
+					contract.OperationSupport(nativeui.CapabilityNFC, nfc.WriteNDEF) != nativeui.SupportAvailable {
+					t.Fatalf("expected nfc/v1 read-ndef and write-ndef operations, got key=%t ops=%v", hasKey, ops)
 				}
 			} else {
 				if contract.Capabilities[nativeui.CapabilityNFC] != nativeui.SupportUnavailable {
 					t.Fatalf("expected nfc/v1 unavailable, got %q", contract.Capabilities[nativeui.CapabilityNFC])
 				}
-				if hasKey || contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF) != nativeui.SupportUnavailable {
+				if hasKey ||
+					contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF) != nativeui.SupportUnavailable ||
+					contract.OperationSupport(nativeui.CapabilityNFC, nfc.WriteNDEF) != nativeui.SupportUnavailable {
 					t.Fatalf("unavailable nfc/v1 must not advertise operations: key=%t ops=%v", hasKey, ops)
 				}
 			}
@@ -464,27 +510,39 @@ func TestAndroidNFCProvider(t *testing.T) {
 			imports.WriteString(line + "\n")
 		}
 	}
-	imports.WriteString("import java.util.ArrayList;\nimport java.util.List;\n")
+	imports.WriteString("import java.util.ArrayList;\n")
 	_, body, ok := strings.Cut(string(production), "final class NfcReader")
 	if !ok {
 		t.Fatal("missing NfcReader adapter")
 	}
 	source := imports.String() + string(fixture) + "\nfinal class NfcReader" + body
-	for _, group := range []string{"provider", "lifecycle", "cancel-during-connect"} {
+	for _, group := range []string{
+		"provider",
+		"lifecycle",
+		"cancel-during-connect",
+		"write-provider",
+		"write-lifecycle",
+		"write-cancel-during-connect",
+		"format-cancel-during-connect",
+	} {
 		t.Run(group, func(t *testing.T) {
 			runAndroidJavaFixture(t, "NfcReaderFixture", source, group)
 		})
 	}
-	for _, tc := range []struct{ group, call string }{
-		{"cancel-before-connect", "ndef.connect();"},
-		{"cancel-before-read", "message = ndef.getNdefMessage();"},
+	for _, tc := range []struct{ group, hook, call string }{
+		{"cancel-before-connect", "ndef.beforeIO.run();", "ndef.connect();"},
+		{"cancel-before-read", "ndef.beforeIO.run();", "message = ndef.getNdefMessage();"},
+		{"write-cancel-before-connect", "writable.beforeIO.run();", "writable.connect();"},
+		{"write-cancel-before-write", "writable.beforeIO.run();", "writable.writeNdefMessage(task.write.message);"},
+		{"format-cancel-before-connect", "formatable.beforeIO.run();", "formatable.connect();"},
+		{"format-cancel-before-format", "formatable.beforeIO.run();", "formatable.format(task.write.message);"},
 	} {
 		t.Run(tc.group, func(t *testing.T) {
 			if strings.Count(body, tc.call) != 1 {
 				t.Fatalf("expected one call site for %s", tc.call)
 			}
 			// Pause after the production retirement check, immediately before NFC I/O.
-			paused := strings.Replace(body, tc.call, "ndef.beforeIO.run();\n            "+tc.call, 1)
+			paused := strings.Replace(body, tc.call, tc.hook+"\n            "+tc.call, 1)
 			runAndroidJavaFixture(t, "NfcReaderFixture", imports.String()+string(fixture)+"\nfinal class NfcReader"+paused, tc.group)
 		})
 	}
