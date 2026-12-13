@@ -73,8 +73,8 @@ func TestLibraryContractAndLint(t *testing.T) {
 	if def.Manifest.Android == nil || def.Manifest.Android.Factory != "GofastrWallet" {
 		t.Fatalf("unexpected android manifest: %+v", def.Manifest.Android)
 	}
-	if def.Manifest.HasIOS() || def.Manifest.HasWebView() {
-		t.Fatalf("manifest should declare Android only until other adapters exist: %+v", def.Manifest)
+	if !def.Manifest.HasIOS() || def.Manifest.IOS.Factory != "GofastrWallet" || def.Manifest.HasWebView() {
+		t.Fatalf("expected native wallet adapters only: %+v", def.Manifest)
 	}
 	if def.RequiresExplicitAction == nil {
 		t.Fatal("wallet definition must declare RequiresExplicitAction")
@@ -1001,7 +1001,7 @@ func TestEndToEndNativeUIAdmission(t *testing.T) {
 		t.Fatalf("cancel settlement failed: reply=%+v status=%q", doneCancel, lastStatus)
 	}
 
-	// 5. Renderer without gofastr.wallet/v1 (e.g. iOS / WebView) settles unsupported cleanly
+	// 5. Renderer without gofastr.wallet/v1 (e.g. WebView) settles unsupported cleanly
 	noWallet := nativeuitest.Open(t, app, "/", "uikit")
 	issuedNoWallet := noWallet.Action("pay", nil)
 	if issuedNoWallet.Error != nil {

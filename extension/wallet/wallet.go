@@ -2,14 +2,13 @@
 // for bounded wallet payment flows with typed readiness, cancellation,
 // completion, and sensitive-result handling.
 //
-// Currently this package ships a native Android provider seam (Google Pay via
-// GofastrWallet.installProvider). There is no iOS / Apple Pay adapter yet; iOS
-// and WebView hosts settle wallet requests as unsupported.
+// UIKit uses PassKit with a merchant ID and name configured in the app bundle.
+// Android hosts supply Google Pay via GofastrWallet.installProvider.
+// WebView hosts settle wallet requests as unsupported.
 //
-// Completing a wallet payment sheet returns an opaque payment token (TokenJSON)
-// for the application's own backend or payment service provider (PSP) to
-// authorize and capture. Completing the wallet sheet is not server-side payment
-// settlement.
+// Apple Pay completes only after the host's processor approves authorization.
+// Google Pay returns a token for the application's backend to authorize.
+// Neither result confirms capture.
 package wallet
 
 import (
@@ -17,7 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"regexp"
 	"slices"
@@ -196,15 +194,16 @@ type Request struct {
 	TimeoutMillis int        `json:"timeoutMillis,omitempty"`
 }
 
-// PaymentResult carries the sensitive payment token produced by a completed
-// wallet payment sheet. Completing the sheet does not settle funds; pass
-// TokenJSON to the application's own backend or PSP to authorize and capture.
+// PaymentResult reports processor approval for Apple Pay or a sensitive
+// Google Pay token for backend authorization. Never authorize an approved
+// payment again. Consult the processor for capture and settlement status.
 // Last4 is card data and applications should not persist it.
 type PaymentResult struct {
-	Provider  Provider `json:"provider"`
-	TokenJSON string   `json:"tokenJSON"`
-	Network   Network  `json:"network"`
-	Last4     string   `json:"last4,omitempty"`
+	Provider            Provider `json:"provider"`
+	ProcessorAuthorized bool     `json:"processorAuthorized,omitempty"`
+	TokenJSON           string   `json:"tokenJSON,omitempty"`
+	Network             Network  `json:"network"`
+	Last4               string   `json:"last4,omitempty"`
 }
 
 // Result is the typed payload decoded from nativeui.ServiceResult.Extension
@@ -216,7 +215,7 @@ type Result struct {
 	Payment   *PaymentResult `json:"payment,omitempty"`
 }
 
-//go:embed gofastr-native.extension.json GofastrWallet.java WalletPolicy.java
+//go:embed gofastr-native.extension.json GofastrWallet.java WalletPolicy.java GofastrWallet.swift
 var assets embed.FS
 
 // Definition validates cfg once at registration time and returns the compiled
@@ -415,7 +414,11 @@ func (res Result) Validate() error {
 		if !validActiveProvider(res.Payment.Provider) {
 			return errors.New("wallet: invalid payment provider")
 		}
-		if !validJSONObject(res.Payment.TokenJSON) {
+		if res.Payment.Provider == ProviderApplePay {
+			if !res.Payment.ProcessorAuthorized || res.Payment.TokenJSON != "" || res.Payment.Last4 != "" {
+				return errors.New("wallet: invalid Apple Pay authorization")
+			}
+		} else if res.Payment.ProcessorAuthorized || !validJSONObject(res.Payment.TokenJSON) {
 			return errors.New("wallet: invalid payment token")
 		}
 		if !validNetwork(res.Payment.Network) {
@@ -591,17 +594,6 @@ func validJSONObject(raw string) bool {
 	if len(raw) == 0 || len(raw) > MaxTokenJSONBytes || !utf8.ValidString(raw) || strings.ContainsRune(raw, '\x00') {
 		return false
 	}
-	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
-		return false
-	}
-	dec := json.NewDecoder(strings.NewReader(trimmed))
-	var obj map[string]json.RawMessage
-	if err := dec.Decode(&obj); err != nil || obj == nil {
-		return false
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		return false
-	}
-	return true
+	trimmed := strings.TrimLeft(raw, " \t\r\n")
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(raw))
 }
