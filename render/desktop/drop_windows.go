@@ -126,13 +126,14 @@ func (w *gpuWindow) updateFileDrops() {
 	}
 	if w.drops.hwnd == 0 {
 		ebiten.RunOnMainThread(func() {
-			if hwnd := findGPUWindow(); hwnd != 0 {
-				w.drops.attach(hwnd, ebiten.ScheduleFrame)
+			if hwnd := w.windowHWND(); hwnd != 0 {
+				w.drops.attach(hwnd, w.wakeFrame)
 			}
 		})
 	}
 	if event := w.drops.take(); event.drop != nil && w.openChoice == "" && w.openMenu == "" {
 		event.drop(event.path)
+		w.visualDirty = true
 	}
 }
 
@@ -148,6 +149,6 @@ func (w *gpuWindow) publishFileDrops() {
 
 func (w *gpuWindow) closeFileDrops() {
 	if w.drops.hwnd != 0 {
-		ebiten.RunOnMainThread(w.drops.close)
+		runMainOrFallback(w.drops.close)
 	}
 }

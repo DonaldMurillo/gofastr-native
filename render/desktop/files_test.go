@@ -140,3 +140,93 @@ func TestScreenFileActions(t *testing.T) {
 		t.Fatal("GPU window without a chooser accepted a file request")
 	}
 }
+
+func TestAsyncFileDialogShutdownSettlesCancellation(t *testing.T) {
+	t.Run("cancels in-flight chooser and drops post-shutdown work", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		dialogs := fileDialogs{
+			async: true,
+			choose: func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+				close(entered)
+				<-release
+				return "", nativeui.EffectCancelled
+			},
+			close: func() { close(release) },
+		}
+		w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), nil, nil, dialogs, nil)
+		var result nativeui.FileResult
+		var replies int
+		var timerFired bool
+		var latePostRan bool
+		done := make(chan error, 1)
+		go func() {
+			done <- w.runWindow(context.Background(), func(context.Context, func() View, <-chan struct{}) error {
+				w.After(20*time.Millisecond, func() { timerFired = true })
+				w.File(nativeui.FileRequest{Pick: &files.Pick{Title: "Open", MaxBytes: 16}}, func(reply nativeui.FileResult) {
+					result = reply
+					replies++
+				})
+				<-entered
+				return nil
+			})
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("window shutdown hung waiting for async file dialog")
+		}
+		if result.Status != nativeui.EffectCancelled {
+			t.Fatalf("async file status = %q, want %q", result.Status, nativeui.EffectCancelled)
+		}
+		w.post(func() { latePostRan = true })
+		time.Sleep(40 * time.Millisecond)
+		w.drain()
+		if replies != 1 {
+			t.Fatalf("async chooser settled %d times, want once", replies)
+		}
+		if timerFired {
+			t.Fatal("cancelled window timer fired after shutdown")
+		}
+		if latePostRan {
+			t.Fatal("post-shutdown callback ran after stopServices")
+		}
+	})
+
+	t.Run("completed chooser during shutdown downgrades to cancelled without starting transfer", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		dialogs := fileDialogs{
+			async: true,
+			choose: func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+				close(entered)
+				<-release
+				return filepath.Join(t.TempDir(), "late.txt"), nativeui.EffectCompleted
+			},
+			close: func() { close(release) },
+		}
+		startedTransfer := false
+		run := func(work func() func()) {
+			startedTransfer = true
+			work()()
+		}
+		w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), run, nil, dialogs, nil)
+		var result nativeui.FileResult
+		err := w.runWindow(context.Background(), func(context.Context, func() View, <-chan struct{}) error {
+			w.File(nativeui.FileRequest{Pick: &files.Pick{Title: "Open", MaxBytes: 16}}, func(reply nativeui.FileResult) {
+				result = reply
+			})
+			<-entered
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != nativeui.EffectCancelled || startedTransfer {
+			t.Fatalf("late completion during shutdown: status=%q startedTransfer=%v", result.Status, startedTransfer)
+		}
+	})
+}

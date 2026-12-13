@@ -61,6 +61,15 @@ func (p *previewTextures) release(key mediaImage) {
 	delete(p.items, key)
 }
 
+func (p *previewTextures) releaseAll() {
+	for key, item := range p.items {
+		if item.image != nil {
+			item.image.Deallocate()
+		}
+		delete(p.items, key)
+	}
+}
+
 func (w *gpuWindow) drawMediaCard(p gpuPainter, box image.Rectangle, card mediaCard, focused bool) {
 	outline := border
 	if focused {

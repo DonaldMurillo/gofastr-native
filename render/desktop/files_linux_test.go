@@ -67,7 +67,6 @@ func TestPortalWindowShutdownCancelsStalledHello(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("window shutdown waited for a stalled D-Bus Hello")
 	}
-	w.drain()
 	if result.Status != nativeui.EffectCancelled {
 		t.Fatalf("file status = %q, want cancellation", result.Status)
 	}

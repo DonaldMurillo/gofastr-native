@@ -4430,6 +4430,27 @@ replacement and destruction, ordered copies, scratch cleanup after a later
 file fails, and revocation during Open and after the copy. Manual multi-file
 Open, graphics hardware, and accessibility acceptance were NOT RUN.
 
+Windows GPU advertises `secondary-windows/v1` when its Windows multi-window
+host is wired and downgrades cleanly against older Go runtimes that reject it.
+Unwired single-window GPU hosts, macOS GPU and Linux GPU do not advertise
+`secondary-windows/v1`. Up to eight secondary windows can be open or opening at
+once via `Action.WindowRoute`. Each secondary window runs its own
+`nativeframe.Controller` session, navigation stack, draft and unresolved-save
+close guard, shortcuts, menu bar, file drop target and DirectX offscreen
+surface presented to a Win32 window, while sharing the host keep-awake group.
+Re-requesting an open route brings its existing window forward without
+duplicating it. Closing one window disconnects only that window; the primary
+window can close first while secondary windows stay open, and the app stops
+only when the last open window closes. Go tests on Windows checked capability
+advertisement and legacy `hello` downgrade, route validation and the 8-window
+cap, independent drafts/sheets/close guards, retained non-dirty service errors
+not trapping close, real Win32 HWND/input/DIB/file-drop/timer teardown across
+reopen cycles, and a DirectX multi-window check
+(`GOFASTR_DESKTOP_SECONDARY_GPU_TEST=1`) rendering a secondary surface and
+keeping it alive after primary close until the last window closed. Interactive
+desktop multi-window inspection, Narrator/UI Automation screen-reader
+verification, and macOS/Linux GPU secondary windows were NOT RUN.
+
 Checked on an Apple silicon Mac by running the Notes example in the
 window and driving it with key events sent to its process:
 - The tabs, toolbar, search box, filters and the empty list showed.

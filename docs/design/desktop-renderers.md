@@ -346,11 +346,12 @@ after typing stops, and sends `leave` before a dirty form closes.
 Commands run one at a time off
 the window thread, in the order they were made.
 
-### Secondary windows on Win32
+### Secondary windows on Windows
 
 Use a screen action with `WindowRoute` to open a registered literal route.
-The action takes no Go handler. Win32, AppKit and GTK show it after negotiating
-`secondary-windows/v1`. Other renderers omit the action.
+The action takes no Go handler. Win32, Windows GPU, AppKit and GTK show it
+after negotiating `secondary-windows/v1`. macOS GPU, Linux GPU and other
+renderers omit the action.
 
 ```go
 nativeui.Action{ID: "draft-window", Label: "Open draft in new window", Primary: true, WindowRoute: "/gallery/draft"}
@@ -365,6 +366,18 @@ window closes the secondary through its draft prompt before stopping the
 app. Keep Editing cancels the close. The notification-area icon and its
 menu belong to the primary window, so a screen's `NotificationAreaMenu`
 entries appear only while it is open there.
+
+Windows GPU advertises `secondary-windows/v1` when its Windows multi-window
+host is wired and downgrades cleanly if an older Go runtime rejects it. Up to
+eight secondary windows can be open or opening at once. Invoking the same
+route brings its existing window forward even after navigation, and a failed
+open releases its slot and runtime connection. Each window owns an independent
+`nativeframe.Controller` session (navigation stack, drafts, sheets, dialogs,
+close guards, shortcuts, menu bar, file drops and GPU offscreen surface
+presented to its Win32 window) and shares the host's keep-awake group. The
+primary window can close first while secondary windows remain open; the app
+stops only after the last open window closes. The notification-area icon stays
+with the primary window.
 
 ### Reorder a list with the keyboard
 
