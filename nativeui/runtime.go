@@ -905,6 +905,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil || request.Passkey != nil ||
 		withholdNotificationAttachment(request) ||
+		withholdNFCWrite(request) ||
 		request.Speech != nil && (request.Speech.Policy == speech.RequireOnDevice || renderer == "uikit") ||
 		withholdClipboard(request) ||
 		renderer == "appkit" && request.Share != nil) {
@@ -996,7 +997,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		session.appendRevision = command.Revision
 	}
 	record.settled = true
-	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) {
+	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) || withholdNFCWrite(record.response.Service) {
 		record.admittingService = true
 		defer func() {
 			record.admittingService = false

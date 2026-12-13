@@ -240,7 +240,7 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 	if result.Service != nil && result.Service.NFC != nil {
 		definition, err := availableAction(screen, action, request.Values)
 		if err != nil || definition.Commit {
-			return Response{}, errors.New("nativeui: NFC tag reading requires a non-committing action")
+			return Response{}, errors.New("nativeui: NFC requires a non-committing action")
 		}
 	}
 	if result.Service != nil && result.Service.Passkey != nil {
@@ -383,7 +383,7 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 			}
 		}
 		if result.Service.NFC != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
-			return Response{}, errors.New("nativeui: NFC tag reading requires an explicit action that preserves the screen and editor")
+			return Response{}, errors.New("nativeui: NFC requires an explicit action that preserves the screen and editor")
 		}
 		if result.Service.Passkey != nil && (result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: passkey requests cannot commit or clear editor state")
