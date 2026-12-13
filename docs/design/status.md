@@ -568,8 +568,14 @@ zero-dependency native Android 14+ (API 34+) Health Connect adapter
 passes foreground action admission to the adapter before authorization.
 The Android build requires an app-owned privacy policy activity and generates
 the protected Health Connect alias. Capability discovery reports `unavailable`
-on Android < 14 or when `HealthConnectManager` is absent. See
-[health data service extension](../health.md).
+on Android < 14 or when `HealthConnectManager` is absent.
+
+UIKit provides read-only HealthKit access for the same four types. Apps
+must supply the HealthKit entitlement and `NSHealthShareUsageDescription`.
+HealthKit hides read decisions, so `status` and `authorize` report
+`unavailable` for read scopes even when records are visible. Write scopes
+are unavailable and writes return `unsupported`. See the
+[HealthKit setup and read semantics](../health.md#uikit-healthkit-adapter).
 
 Go tests verify extension contract registration (`extensiontest.Check` and
 `extensionlint`), request and result validation across all four operations and
@@ -579,8 +585,13 @@ settlement after pause, filtering heart-rate samples to the requested window,
 heart-rate read dispatch across provider pages and its 16-page limit, and
 builder inputs for weight and heart rate. Android SDK checks compile the adapter
 and the app-owned activity and link the generated manifest.
-Android emulator runs, Health Connect runtime, physical devices, TalkBack,
-and VoiceOver are **NOT RUN**.
+Swift policy tests exercise request bounds, sample projection and cancellation.
+Go decodes the Swift results for a heart-rate point at the window start
+and a sleep stage ending at the cutoff, both with fractional seconds.
+The macOS job includes a HealthKit compilation check against the iOS SDK
+and UIKit host. HealthKit authorization and reads on the iOS simulator and
+a physical iPhone are **NOT RUN**. Android emulator runs, Health Connect
+runtime, physical devices, TalkBack and VoiceOver are **NOT RUN**.
 
 ## Android USB and serial accessories extension
 
@@ -2257,8 +2268,14 @@ from a preselected grid to a flat list with no selection binding displays all
 129 rows and that tapping the last row pushes its destination. A
 [mounted UIKit simulator test](../../render/ios/docs/presentation.md#validation)
 checks that Select supplements the system Back button on a pushed grid,
-interactive pop is enabled, and an ordinary action and refresh do not rewrite
-the Back visibility or title. Manual edge swipes, physical iOS device checks,
+interactive pop is enabled when idle, and actions, including Save, block
+navigation without rewriting unchanged Back visibility or titles. Compact
+and standard layouts on the iOS 26.5 simulator also cover retained sort
+buttons, selection after a Dynamic Type change during Save, reorder actions
+and native drag handles on reused cells after fast and delayed refreshes,
+blocked moves during reads and saves, stale read cancellation, dirty draft
+confirmation and checkpoint recovery.
+iOS 27 runtime checks, manual edge swipes, physical iOS device checks,
 VoiceOver, and Dynamic Type visual checks are **NOT RUN** for these changes.
 
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
@@ -2322,7 +2339,7 @@ a source file. Private-desktop Win32 tests cover folder import, sheet
 focus/draft preservation, mid-copy cancellation, and owner destruction.
 Interactive Windows folder picker UI dialogs and screen-reader checks were
 **NOT RUN**. See
-[import a folder on Windows](../files-services.md#import-a-folder-on-windows).
+[import a folder](../files-services.md#import-a-folder).
 
 Win32 advertises `read` and `write` for `clipboard/v1` and `open` for
 `open-url/v1`. An explicit action can read or copy up to 64 KiB of UTF-8
@@ -4273,7 +4290,8 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   NOT RUN.
   The macOS GPU host reports file requests as unavailable. The Linux GPU host
   uses XDG Desktop Portal (`org.freedesktop.portal.FileChooser`) when available
-  on the session bus (see [Linux GPU window](#linux-gpu-window)).
+  on the session bus. Version 3 or later adds `folder-import`
+  (see [Linux GPU window](#linux-gpu-window)).
 - The Windows GPU host advertises `files/v1` operation `drop`.
   `Screen.FileDropAction` names a declared non-commit action that returns
   `FileRequest.StreamPick`. The pane or modal sheet receiving the drop
@@ -4718,13 +4736,14 @@ Portal interactive file chooser runs under Wayland or X11.
 
 ### File chooser over XDG Desktop Portal
 
-The Linux GPU host implements `files/v1` (bounded Open and Save, single-file
-`stream`, and `multi-import`) over `org.freedesktop.portal.FileChooser` in pure
+The Linux GPU host implements `files/v1` (bounded Open and Save, `stream`,
+`multi-import` and `folder-import`) over `org.freedesktop.portal.FileChooser` in pure
 Go using `github.com/godbus/dbus/v5` with `CGO_ENABLED=0`. Startup discovery
 has a two-second budget and uses an existing local Unix session bus. A running
 or activatable portal frontend must return a `FileChooser` version of at
 least 1 before the renderer advertises `files/v1`. The version lookup does not
-open a dialog. The `linux-gpu-portal` inspect profile models a positive probe.
+open a dialog. Version 3 or later adds `folder-import` to the advertised
+operations. The `linux-gpu-portal` inspect profile models this version.
 Each dialog runs off the UI thread, subscribes to
 `org.freedesktop.portal.Request.Response` before calling `OpenFile` or
 `SaveFile`, sanitizes `SaveFile` `current_name`, maps extension and MIME
@@ -4738,11 +4757,31 @@ operation map still receives the bounded file capability. Linux imports
 open the selected path in nonblocking mode and check that the opened file
 is regular before reading. A FIFO without a writer cannot stall teardown.
 
+For [folder import](../files-services.md#import-a-folder), `OpenFile`
+requests a single directory. The host rejects nonlocal authorities and
+opens each path component relative to its parent without following links.
+The scan accepts at most 8,192 entries and four subdirectory levels. It
+checks file identity and size again at copy time. Each chunk counts toward
+the per-file and batch budgets. Only a complete batch reaches the
+continuation, sorted by relative POSIX name. A changed screen revision,
+cancellation or failed copy revokes the batch. A pending or unknown save
+blocks committing imports. The runtime checks before issuing a ticket
+and again before handing files to the continuation. If delivery times out,
+the desktop requests completion with the ticket ID. The runtime revokes an
+unclaimed batch or returns the recorded result without repeating the import.
+
 Portable unit tests (`files_portal_test.go`) check prompt-free availability
 discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
 response handling, mismatched portal request paths, strict `file://` URI
 decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
-bounded, streamed, and multi-file transfers through `screens` and `hostfiles`.
+bounded, streamed, multi-file and folder imports. Tests cover FileChooser
+versions 0 through 4, Unicode extension matching and stale revisions.
+If the binding times out while an import handler is running, **Check result**
+reads the same receipt again. Tests hold the handler open, then verify that
+it runs once and both file and folder pickers work after settlement.
+Linux tests check D-Bus directory option encoding, link and special file
+rejection, overflow, mid-copy growth and cancellation. They check for open
+snapshot descriptors after rollback.
 Linux socket tests stall D-Bus authentication and `Hello` to check startup
 and window shutdown. They also verify `Request.Close` on an established
 connection after cancellation. A Linux window shutdown test selects a FIFO

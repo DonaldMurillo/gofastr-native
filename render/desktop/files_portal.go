@@ -16,6 +16,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 )
 
 const (
@@ -56,6 +57,7 @@ type portalOpenOptions struct {
 	HandleToken string
 	Modal       bool
 	Multiple    bool
+	Directory   bool
 	Filters     []portalFilter
 }
 
@@ -93,39 +95,42 @@ type portalRequestClient interface {
 	Close() error
 }
 
-// portalAvailable checks the FileChooser version on a running or activatable
+// portalFileChooserVersion checks the FileChooser version on a running or activatable
 // portal frontend. Reading the property does not open a dialog.
-func portalAvailable(ctx context.Context, connect func(context.Context) (portalProbeClient, error)) bool {
+func portalFileChooserVersion(ctx context.Context, connect func(context.Context) (portalProbeClient, error)) uint32 {
 	if connect == nil || ctx == nil || ctx.Err() != nil {
-		return false
+		return 0
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, portalProbeTimeout)
 	defer cancel()
 	client, err := connect(probeCtx)
 	if err != nil || client == nil {
-		return false
+		return 0
 	}
 	defer client.Close()
 
 	owned, err := client.NameHasOwner(probeCtx, portalBusName)
 	if err != nil {
-		return false
+		return 0
 	}
 	if !owned {
 		names, err := client.ListActivatableNames(probeCtx)
 		if err != nil || !slices.Contains(names, portalBusName) {
-			return false
+			return 0
 		}
 	}
 	version, err := client.FileChooserVersion(probeCtx)
-	return err == nil && version >= 1 && probeCtx.Err() == nil
+	if err != nil || probeCtx.Err() != nil {
+		return 0
+	}
+	return version
 }
 
-func buildPortalFileDialogs(ctx context.Context, available bool, connect func(context.Context) (portalRequestClient, error)) fileDialogs {
-	if !available || connect == nil {
+func buildPortalFileDialogs(ctx context.Context, version uint32, connect func(context.Context) (portalRequestClient, error)) fileDialogs {
+	if version == 0 || connect == nil {
 		return fileDialogs{}
 	}
-	return newPortalFileChooser(ctx, connect).dialogs()
+	return newPortalFileChooser(ctx, connect).dialogs(version)
 }
 
 // portalFileChooser drives org.freedesktop.portal.FileChooser dialogs tied to
@@ -156,14 +161,19 @@ func newPortalFileChooser(ctx context.Context, connect func(context.Context) (po
 	}
 }
 
-func (c *portalFileChooser) dialogs() fileDialogs {
-	return fileDialogs{
+func (c *portalFileChooser) dialogs(version uint32) fileDialogs {
+	dialogs := fileDialogs{
 		choose:         c.choose,
 		chooseStream:   c.chooseStream,
 		chooseMultiple: c.chooseMultiple,
 		async:          true,
 		close:          c.close,
 	}
+	// FileChooser.OpenFile gained the directory option in version 3.
+	if version >= 3 {
+		dialogs.transferFolder = winhost.TransferPortalFolderImport
+	}
+	return dialogs
 }
 
 func (c *portalFileChooser) close() {
@@ -180,7 +190,7 @@ func (c *portalFileChooser) close() {
 
 func (c *portalFileChooser) trackMultiTicket(id string) bool {
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || filebridge.Check(id) != nil {
 		c.mu.Unlock()
 		return false
 	}
@@ -194,7 +204,7 @@ func (c *portalFileChooser) trackMultiTicket(id string) bool {
 }
 
 func (c *portalFileChooser) choose(request nativeui.FileRequest) (string, nativeui.EffectStatus) {
-	if request.MultiPick != nil {
+	if request.MultiPick != nil || request.FolderPick != nil {
 		return "", nativeui.EffectFailed
 	}
 	paths, status := c.runDialog("", request)
@@ -207,6 +217,14 @@ func (c *portalFileChooser) choose(request nativeui.FileRequest) (string, native
 func (c *portalFileChooser) chooseStream(id string, request nativeui.FileRequest) (string, nativeui.EffectStatus) {
 	if request.MultiPick != nil {
 		return "", nativeui.EffectFailed
+	}
+	if request.FolderPick != nil {
+		if request.FolderPick.Validate() != nil {
+			return "", nativeui.EffectFailed
+		}
+		if !c.trackMultiTicket(id) {
+			return "", nativeui.EffectCancelled
+		}
 	}
 	paths, status := c.runDialog(id, request)
 	if status != nativeui.EffectCompleted {
@@ -263,6 +281,15 @@ func buildPortalDialogSpec(request nativeui.FileRequest, token string) (portalDi
 				Multiple:    false,
 				Filters:     portalFiltersForExtensions(request.StreamPick.Extensions),
 			},
+		}, true
+	case request.FolderPick != nil:
+		if request.FolderPick.Validate() != nil {
+			return portalDialogSpec{}, false
+		}
+		return portalDialogSpec{
+			title:    request.FolderPick.Title,
+			maxFiles: 1,
+			openOpts: portalOpenOptions{HandleToken: token, Modal: true, Directory: true},
 		}, true
 	case request.MultiPick != nil:
 		if request.MultiPick.Validate() != nil {
@@ -651,7 +678,12 @@ func decodePortalFileURI(raw string) (string, error) {
 	if strings.ContainsAny(raw, "?#") {
 		return "", errors.New("portal: file URI contains a query or fragment delimiter")
 	}
-	_, rawPath, _ := strings.Cut(authorityAndPath, "/")
+	authority, rawPath, _ := strings.Cut(authorityAndPath, "/")
+	// Check the raw authority before percent decoding or Unicode case mapping.
+	if strings.ContainsFunc(authority, func(r rune) bool { return r > unicode.MaxASCII }) ||
+		(authority != "" && strings.ToLower(authority) != "localhost") {
+		return "", errors.New("portal: remote file URI host is not allowed")
+	}
 	// RFC 8089 uses RFC 3986 path characters. Parse validates the percent escapes.
 	if strings.ContainsFunc(rawPath, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
@@ -661,13 +693,7 @@ func decodePortalFileURI(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", err
-	}
-	if u.Scheme != "file" || u.Opaque != "" || u.User != nil {
-		return "", errors.New("portal: unsupported file URI components")
-	}
-	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-		return "", errors.New("portal: remote file URI host is not allowed")
+		return "", errors.New("portal: malformed file URI")
 	}
 	lowerEscaped := strings.ToLower(u.EscapedPath())
 	if strings.Contains(lowerEscaped, "%00") || strings.Contains(lowerEscaped, "%2f") {
@@ -675,7 +701,7 @@ func decodePortalFileURI(raw string) (string, error) {
 	}
 	decoded := u.Path
 	if !strings.HasPrefix(decoded, "/") || strings.HasPrefix(decoded, "//") ||
-		strings.HasSuffix(decoded, "/") || strings.ContainsRune(decoded, '\x00') {
+		path.Clean(decoded) != decoded || decoded == "/" || strings.ContainsRune(decoded, '\x00') {
 		return "", errors.New("portal: file URI must decode to an absolute local file path")
 	}
 	return decoded, nil
