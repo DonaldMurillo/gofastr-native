@@ -99,7 +99,10 @@ func (w *screens) File(request nativeui.FileRequest, answer func(nativeui.FileRe
 	go func() {
 		defer w.fileWorkers.Done()
 		path, status := w.fileDialogs.choose(request)
-		w.post(func() { finish(path, status) })
+		w.postWork(screensWork{
+			done:   func() { finish(path, status) },
+			cancel: func() { finish("", nativeui.EffectCancelled) },
+		})
 	}()
 }
 
@@ -162,7 +165,10 @@ func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer fun
 	go func() {
 		defer w.fileWorkers.Done()
 		path, status := choose()
-		w.post(func() { finish(path, status) })
+		w.postWork(screensWork{
+			done:   func() { finish(path, status) },
+			cancel: func() { finish("", nativeui.EffectCancelled) },
+		})
 	}()
 }
 
@@ -202,7 +208,10 @@ func (w *screens) streamMultipleFiles(id string, request nativeui.FileRequest, a
 	go func() {
 		defer w.fileWorkers.Done()
 		paths, status := w.fileDialogs.chooseMultiple(id, request)
-		w.post(func() { handle(paths, status) })
+		w.postWork(screensWork{
+			done:   func() { handle(paths, status) },
+			cancel: func() { handle(nil, nativeui.EffectCancelled) },
+		})
 	}()
 }
 

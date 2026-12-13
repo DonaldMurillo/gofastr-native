@@ -121,11 +121,15 @@ func (w *screens) stopServices() error {
 	w.speechWorkers.Wait()
 	w.mu.Lock()
 	w.closed = true
-	timers = w.timers
-	w.timers = nil
+	pending := w.posted
+	w.posted = nil
 	w.mu.Unlock()
-	for _, cancel := range timers {
-		cancel()
+	// Workers have finished posting. Deliver picker cancellations on the
+	// window's thread before disconnecting, even without another frame.
+	for _, work := range pending {
+		if work.cancel != nil {
+			work.cancel()
+		}
 	}
 	return w.controller.Shutdown()
 }
@@ -199,7 +203,7 @@ type screens struct {
 	newSpeaker     func(context.Context) func(context.Context, speech.Request, func(nativeui.ServiceResult))
 
 	mu        sync.Mutex
-	posted    []func()
+	posted    []screensWork
 	timers    map[uint64]func()
 	nextTimer uint64
 
@@ -224,6 +228,11 @@ type screens struct {
 	// key of the control that had the focus then.
 	relaid  bool
 	focused string
+}
+
+type screensWork struct {
+	done   func()
+	cancel func()
 }
 
 type screensAsk struct {
@@ -309,14 +318,23 @@ func newScreensWithHost(app nativeframe.App, dir string, run nativeframe.Runner,
 
 // post runs done on the window thread at the next view.
 func (w *screens) post(done func()) {
+	w.postWork(screensWork{done: done})
+}
+
+// Only picker workers post cancellation callbacks, before decrementing
+// fileWorkers. Closing can therefore collect them after waiting for workers.
+func (w *screens) postWork(work screensWork) {
 	w.mu.Lock()
-	if w.closed {
+	if w.closed || (w.stopping && work.cancel == nil) {
 		w.mu.Unlock()
 		return
 	}
-	w.posted = append(w.posted, done)
+	w.posted = append(w.posted, work)
+	stopping := w.stopping
 	w.mu.Unlock()
-	w.signal()
+	if !stopping {
+		w.signal()
+	}
 }
 
 func (w *screens) signal() {
@@ -336,8 +354,8 @@ func (w *screens) drain() {
 		if len(next) == 0 {
 			return
 		}
-		for _, done := range next {
-			done()
+		for _, work := range next {
+			work.done()
 		}
 	}
 }
