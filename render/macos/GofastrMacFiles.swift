@@ -38,6 +38,43 @@ enum MacFiles: Decodable {
         }
     }
 
+    struct FolderPick: Decodable {
+        static let maxFolderFiles = 32
+        static let maxFolderDepth = 4
+        static let maxFolderFileBytes: Int64 = 64 << 20
+        static let maxFolderTotalBytes: Int64 = 256 << 20
+
+        let title: String
+        let extensions: [String]?
+        let maxFiles: Int
+        let maxBytes: Int64
+        let maxTotalBytes: Int64
+        let recursive: Bool?
+
+        var isRecursive: Bool { recursive ?? false }
+
+        func suffixes() throws -> [String] {
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTitle.isEmpty,
+                  title.utf8.count <= 200,
+                  title.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                  (1...Self.maxFolderFiles).contains(maxFiles),
+                  (1...Self.maxFolderFileBytes).contains(maxBytes),
+                  maxTotalBytes >= maxBytes,
+                  maxTotalBytes <= Self.maxFolderTotalBytes else {
+                throw MacFileAccess.Failure.invalid
+            }
+            let suffixes = extensions ?? []
+            guard suffixes.count <= 16,
+                  suffixes.allSatisfy({ suffix in
+                      MacBookmarkStore.isValidExtensionSuffix(suffix) && suffix == suffix.lowercased()
+                  }) else {
+                throw MacFileAccess.Failure.invalid
+            }
+            return suffixes
+        }
+    }
+
     struct Export: Decodable {
         let name: String
         let data: String
@@ -81,13 +118,13 @@ enum MacFiles: Decodable {
 
     struct ListBookmarks: Decodable {}
 
-    case pick(Pick), export(Export), streamPick(Pick), multiPick(MultiPick), streamExport(StreamExport),
+    case pick(Pick), export(Export), streamPick(Pick), multiPick(MultiPick), folderPick(FolderPick), streamExport(StreamExport),
          pickBookmark(PickBookmark), reopenBookmark(ReopenBookmark), forgetBookmark(ForgetBookmark), listBookmarks(ListBookmarks),
          unsupported, invalid
 
     var isStream: Bool {
         switch self {
-        case .streamPick, .multiPick, .streamExport: return true
+        case .streamPick, .multiPick, .folderPick, .streamExport: return true
         default: return false
         }
     }
@@ -101,7 +138,7 @@ enum MacFiles: Decodable {
 
     var usesStreamBridge: Bool {
         switch self {
-        case .streamPick, .multiPick, .streamExport, .reopenBookmark: return true
+        case .streamPick, .multiPick, .folderPick, .streamExport, .reopenBookmark: return true
         default: return false
         }
     }
@@ -123,6 +160,7 @@ enum MacFiles: Decodable {
         case .export: self = (try? values.decode(Export.self, forKey: .export)).map(Self.export) ?? .invalid
         case .streamPick: self = (try? values.decode(Pick.self, forKey: .streamPick)).map(Self.streamPick) ?? .invalid
         case .multiPick: self = (try? values.decode(MultiPick.self, forKey: .multiPick)).map(Self.multiPick) ?? .invalid
+        case .folderPick: self = (try? values.decode(FolderPick.self, forKey: .folderPick)).map(Self.folderPick) ?? .invalid
         case .streamExport: self = (try? values.decode(StreamExport.self, forKey: .streamExport)).map(Self.streamExport) ?? .invalid
         case .pickBookmark: self = (try? values.decode(PickBookmark.self, forKey: .pickBookmark)).map(Self.pickBookmark) ?? .invalid
         case .reopenBookmark: self = (try? values.decode(ReopenBookmark.self, forKey: .reopenBookmark)).map(Self.reopenBookmark) ?? .invalid
@@ -395,6 +433,7 @@ final class MacFilePanel {
     func show(_ request: MacFiles, on owner: NSWindow?, stream: MacFileStream? = nil,
               bookmarkStore: MacBookmarkStore? = nil,
               bookmarksSupported: Bool = true,
+              folderImportSupported: Bool = true,
               onEndSheet: (() -> Void)? = nil,
               done: @escaping (MacFileOutcome, MacBookmarkRollbackGuard?) -> Void) {
         guard let owner, owner.attachedSheet == nil, !isBusy else {
@@ -438,6 +477,22 @@ final class MacFilePanel {
             transfer = { urls in
                 try stream.readMultiple(urls, suffixes: suffixes, maxFiles: pick.maxFiles,
                                         maxBytes: pick.maxBytes, maxTotalBytes: pick.maxTotalBytes)
+            }
+        case .folderPick(let pick):
+            guard folderImportSupported, let stream, stream.supportsMultiImport else {
+                stream?.discard()
+                return done(.unsupported, nil)
+            }
+            guard let suffixes = try? pick.suffixes() else {
+                stream.discard()
+                return done(.failed, nil)
+            }
+            panel = folderOpenPanel(title: pick.title)
+            maxSelection = 1
+            copyTitle = "Importing Folder…"
+            transfer = { urls in
+                guard urls.count == 1 else { throw MacFileAccess.Failure.invalid }
+                return try MacFolderImport.transfer(urls[0], pick: pick, suffixes: suffixes, stream: stream)
             }
         case .export(let export):
             guard MacFileAccess.isLeafName(export.name) else { return done(.failed, nil) }
@@ -596,6 +651,17 @@ final class MacFilePanel {
         picker.allowsMultipleSelection = multiple
         picker.resolvesAliases = false
         picker.allowedContentTypes = types
+        return picker
+    }
+
+    private func folderOpenPanel(title: String) -> NSOpenPanel {
+        let picker = NSOpenPanel()
+        picker.title = title
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.allowsMultipleSelection = false
+        picker.resolvesAliases = false
+        picker.treatsFilePackagesAsDirectories = false
         return picker
     }
 
