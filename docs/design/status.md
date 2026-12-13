@@ -26,7 +26,7 @@ and the [implementation log](agent-notes.md).
 | Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions). |
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
 | macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
-| Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total, and [persistent document bookmarks](#windows-persistent-document-bookmarks). |
+| Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total, [persistent document bookmarks](#windows-persistent-document-bookmarks), and [streamed outgoing file shares](#windows-streamed-outgoing-file-shares) (`sharing/v1` `stream-files`, up to 64 MiB combined). |
 | macOS AppKit | [Persistent document bookmarks](#macos-appkit-persistent-document-bookmarks) (`files/v1` `bookmarks`) with `O_NOFOLLOW` descriptor streaming and rollback on teardown. |
 
 On Windows, private file writes retry sharing violations during atomic
@@ -35,6 +35,44 @@ cancellation and preservation of the original file under a persistent lock.
 
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
+
+## Windows streamed outgoing file shares
+
+`device/sharing`, `nativeui`, `render/nativeframe`, `render/internal/winhost`,
+Win32 (`render/windows`), and Windows GPU (`render/desktop`) support streamed
+outgoing file shares under `sharing/v1` (`stream-files`). `sharing.Request`
+adds bounded `StreamFiles []sharing.StreamFile` (`json:"streamFiles,omitempty"`)
+built from live `*files.Handle` snapshots (`sharing.StreamFileFromHandle`), up
+to `sharing.MaxFiles` (4) non-duplicate files and `files.MaxStreamBytes`
+(64 MiB combined), rejecting mixed inline `Files` and `StreamFiles` as well as
+arbitrary OS paths or remote URLs.
+
+`nativeui` validates `sharing/v1` operations in `Negotiate` while preserving
+legacy renderers, strips `stream-files` during `hello` on renderers other than
+`win32` and `gpu`, withholds streamed shares behind `actionService` and
+`complete`, requires an explicit non-committing screen action, verifies every
+requested handle belongs to the current session's active snapshot table before
+admission, passes validated handles once in process through `internal/sharebridge`
+without leaking OS paths or bytes onto JSON, enforces one-shot settlement with
+replay rejection, and cancels/revokes active claims on privacy lock, close,
+draft superseding, or disconnect. Non-Windows GPU (Linux and macOS) omits
+`stream-files`. On Windows, `winhost.StreamFileSharer` streams snapshots off
+the UI thread in 32 KiB chunks into hardened, pinned, fixed-drive staging
+subdirectories (`gofastr-native-outgoing/share-<rand>/<index>/<name>`),
+hands them to `IDataTransferManagerInterop` (`DataPackage.SetStorageItems`),
+and removes staged files cleanly on completion (in tests), cancellation,
+failure, revocation, privacy lock, or window teardown without leaking file
+handles. See [Streamed file sharing on Windows](device-services.md#streamed-file-sharing-on-windows).
+
+Go checks (`GOWORK=off`) cover `device/sharing` validation and JSON wire
+round-trips, `nativeui` negotiation/stripping/ownership/admission/revocation
+tests, `render/nativeframe` lifecycle and legacy `hello` downgrade,
+`render/internal/winhost` > 1 MiB chunked staging, WinRT `DataPackage`
+round-trip, cancellation, and teardown cleanup, `render/windows` and
+`render/desktop` end-to-end multi-MiB streaming and cleanup, non-Windows GPU
+omission, cross-OS Linux/macOS compilation, and `cmd/gofastr-native` inspect
+profile parity. Live Windows Share UI picker presentation, recipient app
+handoff, and Narrator/UI Automation checks are **NOT RUN**.
 
 ## Independent native chart
 
@@ -172,6 +210,39 @@ to settle the final file or presentation task without evicting prior requests.
 Go command tests, an Android JVM dialog fixture and a Mac Catalyst command
 test cover these cases. Interactive device and accessibility checks for these
 changes: **NOT RUN**.
+
+## UIKit multi-select mixed photo and video picking
+
+Native iOS UIKit advertises `photos/v1` `pick-media` when `GofastrIOSFileStreams`
+(`files/v1` `stream`) is wired (preserving `library` alongside `pick-media` when
+`extension/photos` is installed), with selective legacy `hello` downgrade that
+strips only `pick-media` against older Go runtimes and runtime gating via
+`MobileHost.supportsMediaPick`. iOS WKWebView hosts and builds without streamed
+files never advertise `pick-media`. `GofastrMediaPicker.swift` uses
+`PHPickerViewController` (`selection = .ordered`, `selectionLimit = maxItems`,
+kind-filtered) behind an injectable presenter seam, reads and streams provider
+temporary files off the main thread before `loadFileRepresentation`'s completion
+handler returns, enforces 1:1 ISO-BMFF `ftyp` and EBML WebM validation parity
+with `device/photos/media.go`, streams videos in bounded chunks directly from
+`O_NOFOLLOW`-validated regular-file descriptors into `iosfilebind`, validates
+photo headers and dimensions unconditionally (even with `MaxImageDimension ==
+0`), converts HEIC/HEIF photos and normalizes JPEG/PNG photos via ImageIO to
+strip EXIF/GPS/camera metadata, rolls back the whole batch on any failure,
+cancellation, backgrounding, owner loss, or privacy lock, and keeps OS paths
+and `PHAsset` identifiers off the wire. See
+[UIKit mixed photo and video picking](../../render/ios/docs/files.md#mixed-photo-and-video-picking-photosv1-pick-media).
+
+Go checks cover `nativeui` `"uikit"` admission and renderer gating,
+continuation/file-drop refusal, `revokedExport.settle` media rejection, forged
+item rejection, and `inspect` profile parity. Executable macOS Swift and Mac
+Catalyst UIKit checks cover `hello` downgrade, ISO-BMFF/EBML parity,
+unconditional photo validation, HEIC-to-JPEG normalization with metadata
+stripping, ordered mixed multi-chunk streaming through real `iosfilebind` and
+`nativeui.Runtime`, byte/count bounds, cancellation/background/owner-loss/
+privacy-lock scratch cleanup, and zero-warning iOS Simulator SDK compilation.
+Interactive iOS Simulator and physical iPhone `PHPickerViewController` runs,
+iCloud Photos downloads, HEIC/ProRes camera roll assets, and VoiceOver checks
+are **NOT RUN**.
 
 ## UIKit multi-file streamed import
 
@@ -453,6 +524,50 @@ and inspect profiles match renderer declarations. Android emulator runtime
 checks, physical-device GPS/geofence transition tests, reboot/package-replace
 runtime checks, Android 10+ background delivery tests, and TalkBack checks are
 **NOT RUN**.
+
+## Android background location
+
+`device/location`, `nativeui`, and opt-in native Android builds
+(`--location --location-usage "<purpose>" --android-background-location`)
+support bounded background location updates under `location/v1`
+(`authorize-background`, `start-background`, `stop-background`,
+`observe-background`). Default builds and foreground-only `--location` builds
+omit `ACCESS_BACKGROUND_LOCATION`, `FOREGROUND_SERVICE`,
+`FOREGROUND_SERVICE_LOCATION`, and `BackgroundLocationService` and do not
+advertise background location operations.
+
+The Android adapter uses standard Android `LocationManager` and a non-exported
+`BackgroundLocationService` (`android:foregroundServiceType="location"`,
+API 29+/34+ `ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION`, API 26+
+`NotificationChannel`) with zero Play Services dependencies. On API 29+,
+`authorize-background` acquires foreground location first and requests
+`ACCESS_BACKGROUND_LOCATION` in a separate step, reporting `always` only when
+both are granted (or when foreground location is granted on API 24–28 in an
+opted-in build). `start-background` requires `always` permission and enabled
+location services, validates bounded interval (`5000`–`3600000` ms), distance
+filter (`0`–`50000` m), and rationale (`<= 200` UTF-8 bytes), buffers up to 64
+validated fixes in a ring buffer (dropping oldest on overflow), and delivers
+fixes through `nativeui.AppEvents.SubscribeBackgroundLocation()`. Stopping,
+runtime permission revocation, fatal provider disablement, or service
+destruction removes `LocationManager` updates and stops the foreground service.
+See [background location](../location.md#background-location-android-opt-in).
+
+Go checks cover `device/location` bounds, fix validation, and acceptance;
+`nativeui` operation negotiation, withholding across `actionService`,
+`Runtime.complete`, and post-admission cleanup, non-committing explicit action
+enforcement, continuation/file-drop refusal, one-shot settlement, replay
+rejection, and bounded `AppEvents` delivery; and `cmd/gofastr-native` flag
+validation, opt-in manifest/activity generation, permission deduplication, and
+release reports. Controlled JVM checks cover `BackgroundLocation.java`,
+`BackgroundLocationService.java`, `DeviceLocation.java`, `Services.run`
+dispatch, and `GofastrActivity.connect` selective legacy `hello` downgrade
+(dropping only background location operations while keeping foreground and
+geofence operations intact), plus API 24–28 and API 29+/34+ permission flows,
+foreground service lifecycle, ring-buffer overflow, revocation/provider-failure
+teardown, and relay drain. All `render/android/*.java` sources compiled against
+the Android SDK with API-gated nested helpers verified via `javap -v`. Live
+Android device or emulator background tracking, OS permission settings
+redirect, process-restart survival, and TalkBack checks are **NOT RUN**.
 
 ## Android background audio and OS media controls
 

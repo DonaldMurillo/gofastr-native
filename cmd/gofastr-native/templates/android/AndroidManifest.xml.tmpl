@@ -32,11 +32,13 @@
     <uses-feature android:name="android.hardware.camera.ar" android:required="false" />{{end}}
 {{if .AndroidDeclaresCamera}}    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />{{end}}
-{{if .Location}}    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+{{if or .Location .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />{{end}}
+{{if .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />{{end}}
 {{if and .SecureStorage .BiometricUsage}}    <uses-permission android:name="android.permission.USE_BIOMETRIC" />{{end}}
-{{if .AndroidBackgroundAudio}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />{{end}}
+{{if or .AndroidBackgroundAudio .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />{{end}}
+{{if .AndroidBackgroundAudio}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />{{end}}
+{{if .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />{{end}}
 {{with .AndroidUSBReceiverPermission}}    <permission android:name="{{xml .}}" android:protectionLevel="signature" />
     <uses-permission android:name="{{xml .}}" />
 {{end}}{{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
@@ -197,6 +199,7 @@
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
 {{end}}{{if .AndroidBackgroundAudio}}        <service android:name="dev.gofastr.nativeui.MediaPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+{{end}}{{if .AndroidBackgroundLocation}}        <service android:name="dev.gofastr.nativeui.BackgroundLocationService" android:exported="false" android:foregroundServiceType="location" />
 {{end}}{{.LibraryComponents}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
 {{end}}{{with .AndroidHealthRationaleClass}}        <activity android:name="{{xml .}}" android:exported="false" />
         <activity-alias android:name=".ViewHealthPermissionUsage" android:targetActivity="{{xml .}}"

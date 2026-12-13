@@ -104,6 +104,15 @@ the foreground slot with other pickers and presentations. The adapters move
 bytes in buffers of at most 32 KiB. Only operation metadata and a task ID pass
 through the command JSON. The app never receives a selected path or provider URI.
 
+To share imported `*files.Handle` snapshots larger than 1 MiB without loading
+them into JSON or RAM, check
+`contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareStreamFiles)`
+and pass `sharing.StreamFileFromHandle(handle)` entries in
+`sharing.Request.StreamFiles` (up to `sharing.MaxFiles` files and
+`files.MaxStreamBytes`, 64 MiB combined). Win32 and Windows GPU support
+streamed outgoing file shares; see
+[Streamed file sharing on Windows](design/device-services.md#streamed-file-sharing-on-windows).
+
 UIKit uses a Files folder picker for streamed exports. Dismissing it leaves
 the source unopened. After selection, UIKit stages the copy in the chosen
 folder and publishes it under `Name` after a clean copy and close. An existing

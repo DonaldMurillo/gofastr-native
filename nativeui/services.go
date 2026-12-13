@@ -192,6 +192,9 @@ func (request ServiceRequest) Validate() error {
 	case request.Notification != nil:
 		return request.Notification.Validate()
 	case request.Share != nil:
+		if len(request.Share.StreamFiles) != 0 && request.Commit {
+			return errors.New("nativeui: streamed file sharing cannot commit editor state")
+		}
 		return request.Share.Validate()
 	case request.Print != nil:
 		if request.Commit {
@@ -230,6 +233,9 @@ func (request ServiceRequest) Validate() error {
 	case request.Location != nil:
 		if request.Location.IsGeofence() && request.Commit {
 			return errors.New("nativeui: geofence operations cannot commit editor state")
+		}
+		if request.Location.IsBackground() && request.Commit {
+			return errors.New("nativeui: background location operations cannot commit editor state")
 		}
 		return request.Location.Validate()
 	case request.Authentication != nil:

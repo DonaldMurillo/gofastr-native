@@ -36,6 +36,7 @@ type AppEvents struct {
 	audioInterruption   audioInterruptionStream
 	motion              motionEvents
 	geofences           eventQueue[location.GeofenceEvent]
+	backgroundLocation  eventQueue[location.Fix]
 	notificationReplies eventQueue[notifications.Reply]
 	mediaControls       mediaControlEvents
 }
@@ -145,6 +146,31 @@ func (events *AppEvents) SubscribeGeofences() (<-chan location.GeofenceEvent, fu
 	}
 }
 
+// SubscribeBackgroundLocation receives validated background location fixes from
+// a supporting native Android renderer, including buffered fixes drained after
+// reconnecting. Up to 64 fixes are buffered per subscriber; if a slow reader
+// falls behind, the oldest buffered fix is dropped. Cancel discards pending
+// fixes and closes the channel. Cancel is safe to call twice.
+func (events *AppEvents) SubscribeBackgroundLocation() (<-chan location.Fix, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := events.backgroundLocation.subscribe(events.closed)
+	events.updateBackgroundLocationDemand()
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		events.backgroundLocation.cancel(ch)
+		events.updateBackgroundLocationDemand()
+	}
+}
+
+func (events *AppEvents) updateBackgroundLocationDemand() {
+	active := len(events.backgroundLocation.subscribers) > 0
+	for _, source := range events.sources {
+		source.backgroundLocation.update(active, false)
+	}
+}
+
 // Close cancels all subscriptions and releases the attached native event
 // sources. It is safe to call twice. A new startup uses a new AppEvents.
 func (events *AppEvents) Close() {
@@ -173,6 +199,7 @@ func (events *AppEvents) Close() {
 		events.audioInterruption.cancel(ch)
 	}
 	events.geofences.close()
+	events.backgroundLocation.close()
 	events.notificationReplies.close()
 	events.mediaControls.close()
 	events.motion.close()
@@ -304,19 +331,20 @@ func (stream *eventQueue[T]) close() {
 }
 
 type appEventSource struct {
-	phase             LifecycleState
-	audioResumed      bool
-	network           *appEventWatch
-	battery           *appEventWatch
-	locale            *appEventWatch
-	thermal           *appEventWatch
-	audioRoute        *appEventWatch
-	audioInterruption *appEventWatch
-	motion            *motionSource
-	geofences         *appEventWatch
-	mediaControls     *appEventWatch
-	publication       string
-	mediaUpdate       *mediaControlsPending
+	phase              LifecycleState
+	audioResumed       bool
+	network            *appEventWatch
+	battery            *appEventWatch
+	locale             *appEventWatch
+	thermal            *appEventWatch
+	audioRoute         *appEventWatch
+	audioInterruption  *appEventWatch
+	motion             *motionSource
+	geofences          *appEventWatch
+	backgroundLocation *appEventWatch
+	mediaControls      *appEventWatch
+	publication        string
+	mediaUpdate        *mediaControlsPending
 }
 
 type appEventWatch struct {
@@ -350,6 +378,9 @@ func (source *appEventSource) close() {
 	}
 	if source.geofences != nil {
 		close(source.geofences.changed)
+	}
+	if source.backgroundLocation != nil {
+		close(source.backgroundLocation.changed)
 	}
 	if source.mediaControls != nil {
 		close(source.mediaControls.changed)
@@ -394,6 +425,12 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 		}
 		if contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable {
 			source.geofences = newAppEventWatch()
+		}
+		if contract.OperationSupport(CapabilityLocation, string(location.ObserveBackground)) == SupportAvailable {
+			source.backgroundLocation = newAppEventWatch()
+			if len(events.backgroundLocation.subscribers) > 0 {
+				source.backgroundLocation.watch = NetworkWatch{Generation: 2, Active: true}
+			}
 		}
 		if contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
 			source.mediaControls = newAppEventWatch()
@@ -497,7 +534,7 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 	}
 	switch command.Kind {
 	case "network-interest", "battery-interest", "thermal-interest", "locale-interest",
-		"audio-route-interest", "audio-interruption-interest", "geofence-interest":
+		"audio-route-interest", "audio-interruption-interest", "geofence-interest", "background-location-interest":
 		return events.interest(ctx, command, reply)
 	}
 	events.mu.Lock()
@@ -613,6 +650,16 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			return reply
 		}
 		events.geofences.offer(*command.GeofenceEvent)
+	case "background-location-fix":
+		if !source.backgroundLocation.accepts(command.EventGeneration) {
+			reply.Error = commandFailure("stale", "This background location observation has ended.")
+			return reply
+		}
+		if command.BackgroundLocationFix == nil || command.BackgroundLocationFix.Validate() != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid background location fix.")
+			return reply
+		}
+		events.backgroundLocation.offer(*command.BackgroundLocationFix)
 	case "events-close":
 		events.removeSource(command.Connection)
 	}
@@ -645,6 +692,8 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 		observation, name, unavailable = source.audioInterruption, "audio interruption", "Audio interruption observation is unavailable."
 	case "geofence-interest":
 		observation, name, unavailable = source.geofences, "geofence", "Geofence events are unavailable."
+	case "background-location-interest":
+		observation, name, unavailable = source.backgroundLocation, "background location", "Background location events are unavailable."
 	}
 	if observation == nil {
 		reply.Error = commandFailure("unsupported", unavailable)
@@ -690,6 +739,9 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 	case "geofence-interest":
 		watch := GeofenceWatch(observation.watch)
 		reply.GeofenceWatch = &watch
+	case "background-location-interest":
+		watch := BackgroundLocationWatch(observation.watch)
+		reply.BackgroundLocationWatch = &watch
 	default:
 		watch := observation.watch
 		reply.NetworkWatch = &watch

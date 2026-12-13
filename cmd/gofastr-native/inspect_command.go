@@ -108,7 +108,7 @@ func inspectProfiles() []inspectProfile {
 	}
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
 	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"table", "grid", "rich-text", "sectioned-list", "list-reorder",
+		"table", "grid", "rich-text", "sectioned-list", "list-reorder", "photos",
 		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review")
 	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
@@ -148,6 +148,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityAudio):         {audio.SelectRoute},
 			string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileBookmarkOperation},
+			string(nativeui.CapabilityPhotos):        {photos.PickMedia},
 			string(nativeui.CapabilityNetwork):       {network.Status},
 			string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"},
 			string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
@@ -214,7 +215,7 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilityFiles):      {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
 				string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 				string(nativeui.CapabilityOpenURL):    {links.OpenOperation},
-				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles, sharing.ShareStreamFiles},
 				string(nativeui.CapabilityKeepAwake):  {keepawake.Set},
 				string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale)},
 			}

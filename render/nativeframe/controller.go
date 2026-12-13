@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -206,6 +207,7 @@ type Controller struct {
 	servicePending    bool
 	closeAfterService func()
 	ocr               *textRecognition
+	streamShare       *streamShareTask
 	services          DesktopServices
 	status            string
 	started           bool
@@ -367,6 +369,19 @@ func omitLegacyOperation(hello *nativeui.Hello, reply nativeui.Reply) bool {
 	if reply.Error == nil || reply.Error.Code != "protocol" {
 		return false
 	}
+	if ops := hello.Operations[nativeui.CapabilitySharing]; slices.Contains(ops, sharing.ShareStreamFiles) {
+		switch reply.Error.Message {
+		case fmt.Sprintf("nativeui: invalid operation %q for capability %q", sharing.ShareStreamFiles, nativeui.CapabilitySharing),
+			fmt.Sprintf("nativeui: invalid operation for capability %q", nativeui.CapabilitySharing):
+			filtered := slices.DeleteFunc(slices.Clone(ops), func(op string) bool { return op == sharing.ShareStreamFiles })
+			if len(filtered) == 0 {
+				delete(hello.Operations, nativeui.CapabilitySharing)
+			} else {
+				hello.Operations[nativeui.CapabilitySharing] = filtered
+			}
+			return true
+		}
+	}
 	ops := hello.Operations[nativeui.CapabilityFiles]
 	if !slices.Contains(ops, nativeui.FileBookmarkOperation) {
 		return false
@@ -457,6 +472,9 @@ func (c *Controller) Shutdown() error {
 	c.cancelService()
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
+	}
+	if c.streamShare != nil {
+		c.closeSession(c.streamShare.owner)
 	}
 	if c.speech != nil {
 		c.closeSession(c.speech.owner)
@@ -843,6 +861,11 @@ func (c *Controller) CloseWithCancel(proceed, cancelled func()) {
 	if c.ocr != nil {
 		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
 		c.CancelTextRecognition()
+		return
+	}
+	if c.streamShare != nil {
+		c.waiting = func() { c.CloseWithCancel(proceed, cancelled) }
+		c.CancelStreamShare()
 		return
 	}
 	if c.speech != nil {
@@ -1569,6 +1592,11 @@ func (c *Controller) CloseSheet() {
 		c.CancelTextRecognition()
 		return
 	}
+	if c.streamShare != nil {
+		c.waiting = c.CloseSheet
+		c.CancelStreamShare()
+		return
+	}
 	if c.speech != nil {
 		c.waiting = c.CloseSheet
 		c.CancelSpeech()
@@ -2043,6 +2071,10 @@ func (c *Controller) closeSession(s *session) {
 	if c.ocr != nil && c.ocr.owner == s {
 		c.busy, c.servicePending = false, false
 		c.stopTextRecognition()
+	}
+	if c.streamShare != nil && c.streamShare.owner == s {
+		c.busy, c.servicePending = false, false
+		c.stopStreamShare()
 	}
 	if c.serviceOwner == s {
 		c.cancelService()

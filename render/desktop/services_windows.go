@@ -44,8 +44,17 @@ func (w *screens) ownerWindow() uintptr {
 	return findGPUWindow()
 }
 
-func (w *screens) platformServices(context.Context) nativeframe.DesktopServices {
-	return platformServicesFor(w.ownerWindow, w.keepAwake, w.post)
+func (w *screens) platformServices(ctx context.Context) nativeframe.DesktopServices {
+	services := platformServicesFor(w.ownerWindow, w.keepAwake, w.post)
+	if services.ShareStreamFiles != nil {
+		withOwner := func(use func(uintptr)) {
+			ebiten.RunOnMainThread(func() { use(w.ownerWindow()) })
+		}
+		services.ShareStreamFiles = winhost.StreamFileSharer(ctx, withOwner, w.post, winhost.ShareStreamOptions{
+			Workers: &w.serviceWorkers,
+		})
+	}
+	return services
 }
 
 func platformPDFDecoder() pdfDecoder { return winhost.DecodePDF }

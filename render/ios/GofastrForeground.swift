@@ -6,6 +6,12 @@ protocol MobileForegroundTask: AnyObject {
     func finish(restoreFocus: Bool, completion: @escaping () -> Void)
 }
 
+protocol MobileStreamForegroundTask: MobileForegroundTask {
+    func isStreamOwned(by controller: UIViewController) -> Bool
+    func suspendForBackground()
+    func cancelStream()
+}
+
 final class MobileForegroundCoordinator {
     private var active: MobileForegroundTask?
     private weak var owner: UIViewController?
@@ -17,6 +23,10 @@ final class MobileForegroundCoordinator {
     private let serviceWireQueue: DispatchQueue
     private let serviceRunnerQueue: DispatchQueue?
     private let clipboardAdapter: MobileClipboardAdapter?
+    #if canImport(UIKit)
+    var mediaPickerPresenter: MobileMediaPickerPresenting?
+    var mediaVideoMetadataProber: ((URL) -> MobileMediaVideoMetadata?)?
+    #endif
 
     init(serviceWireQueue: DispatchQueue? = nil, serviceRunnerQueue: DispatchQueue? = nil,
          clipboardAdapter: MobileClipboardAdapter? = nil) {
@@ -85,11 +95,11 @@ final class MobileForegroundCoordinator {
     }
 
     func suspendFileStreams() {
-        (active as? MobileFileTask)?.suspendForBackground()
+        (active as? MobileStreamForegroundTask)?.suspendForBackground()
     }
 
     func cancelFileStream(ownedBy source: UIViewController) {
-        guard let task = active as? MobileFileTask, task.isStreamOwned(by: source) else { return }
+        guard let task = active as? MobileStreamForegroundTask, task.isStreamOwned(by: source) else { return }
         task.cancelStream()
     }
 
@@ -140,8 +150,27 @@ final class MobileForegroundCoordinator {
               fileStreams: GofastrIOSFileStreams? = nil,
               bookmarkStore: MobileBookmarkStore?,
               bookmarksSupported: Bool,
+              mediaPickSupported: Bool = false,
               respond: @escaping (MobileFileResult, MobileBookmarkRollbackGuard?) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
+        if let mediaPick = model.mediaPick {
+            #if canImport(UIKit)
+            guard mediaPickSupported, let fileStreams else {
+                respond(MobileFileResult(status: .unsupported), nil)
+                return true
+            }
+            return present(MobileMediaPickTask(mediaPick, identifier: identifier, source: source, focus: focus,
+                                               fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(),
+                                               presenter: mediaPickerPresenter,
+                                               videoMetadataProber: mediaVideoMetadataProber,
+                                               respond: { result in respond(result, nil) }), from: source, focus: focus)
+            #else
+            _ = mediaPick
+            _ = mediaPickSupported
+            respond(MobileFileResult(status: .unsupported), nil)
+            return true
+            #endif
+        }
         if let operation = model.operation {
             guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileExtensionQueue, respond: { result in
                 respond(result, nil)
