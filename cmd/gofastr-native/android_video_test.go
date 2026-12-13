@@ -950,9 +950,11 @@ import android.content.Context;
 import android.view.View;
 public class TextView extends View {
     public CharSequence text = "";
+    public int maxLines = Integer.MAX_VALUE;
     public TextView(Context context) { super(context); }
     public void setText(CharSequence text) { this.text = text; }
     public void setTextSize(float size) {}
+    public void setMaxLines(int maxLines) { this.maxLines = maxLines; }
 }`,
 	"android/widget/Button.java": `package android.widget;
 import android.content.Context;
