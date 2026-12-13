@@ -439,9 +439,10 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 			t.Fatalf("Go sharing contract rejected Swift clipboard files result: %v", err)
 		}
 		docs := command.ServiceResult.Clipboard.Files
-		if len(docs) != 2 ||
+		if len(docs) != 3 ||
 			docs[0].Name != "note.txt" || docs[0].MediaType != "text/plain" || string(docs[0].Data) != "alpha doc" ||
-			docs[1].Name != "note.txt" || docs[1].MediaType != "text/plain" || string(docs[1].Data) != "beta doc" {
+			docs[1].Name != "note.txt" || docs[1].MediaType != "text/plain" || string(docs[1].Data) != "beta doc" ||
+			docs[2].Name != "\u0301leading-combining.txt" || docs[2].MediaType != "text/plain" || string(docs[2].Data) != "combining doc" {
 			t.Fatalf("unexpected decoded clipboard files: %+v", docs)
 		}
 	})

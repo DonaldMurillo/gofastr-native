@@ -957,12 +957,43 @@ func checkClipboardFileServices(in dir: URL) throws {
     let fiveRead = try readFiles()
     expect(fiveRead.status == .failed && fiveRead.wire["clipboard"] == nil, ">4 files rejected with failed")
 
-    // Finder file-reference URL works cleanly.
-    let refURL = (fiveURLs[0] as NSURL).fileReferenceURL()!
-    seedURLs([refURL])
+    // Genuine Finder file-reference URL (file:///.file/id=...) reads regular files and rejects symlinks and deleted targets.
+    func makeFileReferenceURLString(for url: URL) -> String {
+        var err: Unmanaged<CFError>?
+        let cfRef = CFURLCreateFileReferenceURL(kCFAllocatorDefault, url as CFURL, &err)?.takeRetainedValue()
+        expect(cfRef != nil, "CFURLCreateFileReferenceURL succeeded for \(url.path)")
+        let raw = CFURLGetString(cfRef!) as String
+        expect(raw.hasPrefix("file:///.file/id="), "CFURLCreateFileReferenceURL returned genuine file-reference URL: \(raw)")
+        expect((cfRef! as NSURL).isFileReferenceURL(), "file-reference NSURL reports isFileReferenceURL() == true")
+        return raw
+    }
+    let refRaw = makeFileReferenceURLString(for: fiveURLs[0])
+    board.clearContents()
+    expect(board.setString(refRaw, forType: .fileURL), "seed genuine file-reference URL")
+    expect(board.string(forType: .fileURL)?.hasPrefix("file:///.file/id=") == true,
+           "pasteboard retains genuine file:///.file/id= string")
     let refRead = try readFiles()
     expect(refRead.status == .completed && refRead.clipboardFiles == [.init(name: "f1.txt", mediaType: "text/plain", data: Data("file 1".utf8))],
-           "Finder file-reference URL reads cleanly")
+           "genuine Finder file-reference URL reads cleanly")
+
+    let refSymFile = fixtures.appendingPathComponent("ref-link.txt")
+    try fm.createSymbolicLink(at: refSymFile, withDestinationURL: fiveURLs[0])
+    let refSymRaw = makeFileReferenceURLString(for: refSymFile)
+    board.clearContents()
+    expect(board.setString(refSymRaw, forType: .fileURL), "seed symlink file-reference URL")
+    let refSymRead = try readFiles()
+    expect(refSymRead.status == .failed && refSymRead.wire["clipboard"] == nil,
+           "symlink file-reference URL rejected with failed")
+
+    let refDeletedFile = fixtures.appendingPathComponent("ref-deleted.txt")
+    try Data("ephemeral".utf8).write(to: refDeletedFile)
+    let refDeletedRaw = makeFileReferenceURLString(for: refDeletedFile)
+    try fm.removeItem(at: refDeletedFile)
+    board.clearContents()
+    expect(board.setString(refDeletedRaw, forType: .fileURL), "seed deleted file-reference URL")
+    let refDeletedRead = try readFiles()
+    expect(refDeletedRead.status == .failed && refDeletedRead.wire["clipboard"] == nil,
+           "deleted file-reference URL rejected with failed")
 
     // >1 MiB combined (single file and multi-file) rejected with failed.
     let overSingle = fixtures.appendingPathComponent("over.bin")
@@ -995,18 +1026,87 @@ func checkClipboardFileServices(in dir: URL) throws {
     seedURLs([symFile])
     expect(try readFiles().status == .failed, "symlink rejected with failed")
 
-    // FIFO rejected immediately without hanging (O_NONBLOCK + lstat/fstat).
+    // FIFO rejected immediately without hanging (O_NONBLOCK + fstatat/fstat).
     let fifoURL = fixtures.appendingPathComponent("pipe.fifo")
     expect(mkfifo(fifoURL.path, 0o600) == 0, "create FIFO fixture")
     seedURLs([fifoURL])
     expect(try readFiles().status == .failed, "FIFO rejected immediately without hanging")
 
-    // Non-file:// URL under .fileURL and remote host file:// URL rejected with failed.
-    for badURL in ["https://example.org/doc.txt", "file://remote.example/share/doc.txt", "not a url"] {
+    // Intermediate directory symlink (both direct parent and ancestor) rejected with failed.
+    let realDir = fixtures.appendingPathComponent("real-dir", isDirectory: true)
+    let nestedRealDir = realDir.appendingPathComponent("nested", isDirectory: true)
+    try fm.createDirectory(at: nestedRealDir, withIntermediateDirectories: true)
+    let secretFile = realDir.appendingPathComponent("secret.txt")
+    let deepSecretFile = nestedRealDir.appendingPathComponent("deep.txt")
+    try Data("secret payload".utf8).write(to: secretFile)
+    try Data("deep secret payload".utf8).write(to: deepSecretFile)
+    let symDir = fixtures.appendingPathComponent("symlink-dir", isDirectory: true)
+    try fm.createSymbolicLink(at: symDir, withDestinationURL: realDir)
+    seedURLs([symDir.appendingPathComponent("secret.txt")])
+    let symDirRead = try readFiles()
+    expect(symDirRead.status == .failed && symDirRead.wire["clipboard"] == nil,
+           "intermediate directory symlink rejected with failed")
+    seedURLs([symDir.appendingPathComponent("nested/deep.txt")])
+    let nestedSymDirRead = try readFiles()
+    expect(nestedSymDirRead.status == .failed && nestedSymDirRead.wire["clipboard"] == nil,
+           "nested intermediate directory symlink rejected with failed")
+
+    // Legitimate files under /tmp/... and FileManager.default.temporaryDirectory (macOS root symlinks) and file://localhost/... still pass.
+    let tmpFilename = "gofastr-clip-tmp-\(UUID().uuidString).txt"
+    let tmpFilePath = "/tmp/" + tmpFilename
+    let tmpPayload = Data("tmp system symlink payload".utf8)
+    try tmpPayload.write(to: URL(fileURLWithPath: tmpFilePath))
+    defer { try? fm.removeItem(atPath: tmpFilePath) }
+    board.clearContents()
+    expect(board.setString("file://" + tmpFilePath, forType: .fileURL), "seed /tmp file URL")
+    let tmpRead = try readFiles()
+    expect(tmpRead.status == .completed && tmpRead.clipboardFiles == [.init(name: tmpFilename, mediaType: "text/plain", data: tmpPayload)],
+           "legitimate file under /tmp/... is accepted")
+
+    let tempDirFilename = "gofastr-clip-tempdir-\(UUID().uuidString).txt"
+    let tempDirURL = fm.temporaryDirectory.appendingPathComponent(tempDirFilename, isDirectory: false)
+    let tempDirPayload = Data("temporaryDirectory payload".utf8)
+    try tempDirPayload.write(to: tempDirURL)
+    defer { try? fm.removeItem(at: tempDirURL) }
+    seedURLs([tempDirURL])
+    let tempDirRead = try readFiles()
+    expect(tempDirRead.status == .completed && tempDirRead.clipboardFiles == [.init(name: tempDirFilename, mediaType: "text/plain", data: tempDirPayload)],
+           "legitimate file under temporaryDirectory is accepted")
+
+    board.clearContents()
+    expect(board.setString("file://localhost" + fiveURLs[0].path, forType: .fileURL), "seed file://localhost URL")
+    let localhostRead = try readFiles()
+    expect(localhostRead.status == .completed && localhostRead.clipboardFiles == [.init(name: "f1.txt", mediaType: "text/plain", data: Data("file 1".utf8))],
+           "canonical file://localhost URL is accepted")
+
+    // Non-file:// URLs, remote hosts, and non-canonical file:// URLs (user@, :port, ?query, #fragment, ., .., //, trailing /) rejected with failed.
+    let validFilePath = fiveURLs[0].path
+    let validDirPath = fixtures.path
+    let validDirName = fixtures.lastPathComponent
+    for badURL in [
+        "https://example.org/doc.txt",
+        "file://remote.example/share/doc.txt",
+        "not a url",
+        "file:" + validFilePath,
+        "file://user@localhost" + validFilePath,
+        "file://user:pass@localhost" + validFilePath,
+        "file://localhost:8080" + validFilePath,
+        "file://localhost:" + validFilePath,
+        "file://" + validFilePath + "?foo=bar",
+        "file://" + validFilePath + "?",
+        "file://" + validFilePath + "#frag",
+        "file://" + validFilePath + "#",
+        "file://" + validDirPath + "/../" + validDirName + "/f1.txt",
+        "file://" + validDirPath + "/./f1.txt",
+        "file://" + validDirPath + "/%2e%2e/" + validDirName + "/f1.txt",
+        "file://" + validDirPath + "/%2e/f1.txt",
+        "file://" + validDirPath + "//f1.txt",
+        "file://" + validFilePath + "/",
+    ] {
         board.clearContents()
         expect(board.setString(badURL, forType: .fileURL), "seed bad fileURL \(badURL)")
         let badRead = try readFiles()
-        expect(badRead.status == .failed && badRead.wire["clipboard"] == nil, "non-local/non-file URL \(badURL) rejected with failed")
+        expect(badRead.status == .failed && badRead.wire["clipboard"] == nil, "non-local/non-canonical file URL \(badURL) rejected with failed")
     }
 
     // Mixed pasteboard (file URL + text-only item) rejected with failed.
@@ -1030,15 +1130,21 @@ func checkClipboardFileServices(in dir: URL) throws {
         .init(name: "file-2", mediaType: "application/octet-stream", data: Data("ideo".utf8)),
     ], "Unicode-whitespace-only filenames fall back to file-1 and file-2")
 
-    // Unicode filename round-trips cleanly.
+    // Unicode and leading combining-mark filenames round-trip cleanly.
+    let combiningName = "\u{0301}leading-combining.txt"
+    let bareCombiningName = "\u{0308}"
     let unicodeWrite = try writeFiles([
         ["name": "caf\u{00E9}.txt", "mediaType": "text/plain", "data": firstBytes.base64EncodedString()],
+        ["name": combiningName, "mediaType": "text/plain", "data": secondBytes.base64EncodedString()],
+        ["name": bareCombiningName, "mediaType": "application/octet-stream", "data": fourthBytes.base64EncodedString()],
     ])
-    expect(unicodeWrite.status == .completed, "Unicode filename write-files succeeds")
+    expect(unicodeWrite.status == .completed, "Unicode and leading combining-mark write-files succeeds")
     let unicodeRead = try readFiles()
     expect(unicodeRead.status == .completed && unicodeRead.clipboardFiles == [
         .init(name: "caf\u{00E9}.txt", mediaType: "text/plain", data: firstBytes),
-    ], "Unicode filename round-trips cleanly")
+        .init(name: combiningName, mediaType: "text/plain", data: secondBytes),
+        .init(name: bareCombiningName, mediaType: "application/octet-stream", data: fourthBytes),
+    ], "Unicode and leading combining-mark filenames round-trip cleanly")
 
     // Unreadable regular file reports denied (when running non-root).
     if geteuid() != 0 {
@@ -1060,6 +1166,8 @@ func checkClipboardFileWiring(in dir: URL, resultFile: URL) throws {
     let stagingRoot = dir.appendingPathComponent("wiring-clipboard-staging", isDirectory: true)
     let alphaBytes = Data("alpha doc".utf8)
     let betaBytes = Data("beta doc".utf8)
+    let combiningName = "\u{0301}leading-combining.txt"
+    let combiningBytes = Data("combining doc".utf8)
     let log = FileWireLog()
     let releaseLate = DispatchSemaphore(value: 0)
     let requests: [String: [String: Any]] = [
@@ -1068,6 +1176,7 @@ func checkClipboardFileWiring(in dir: URL, resultFile: URL) throws {
             "files": [
                 ["name": "note.txt", "mediaType": "text/plain", "data": alphaBytes.base64EncodedString()],
                 ["name": "note.txt", "mediaType": #"text/plain; note="a;b""#, "data": betaBytes.base64EncodedString()],
+                ["name": combiningName, "mediaType": "text/plain", "data": combiningBytes.base64EncodedString()],
             ],
         ]],
         "read-files": ["id": "read-files", "clipboard": ["operation": "read-files"]],
@@ -1179,8 +1288,9 @@ func checkClipboardFileWiring(in dir: URL, resultFile: URL) throws {
            readDocs == [
                ["name": "note.txt", "mediaType": "text/plain", "data": alphaBytes.base64EncodedString()],
                ["name": "note.txt", "mediaType": "text/plain", "data": betaBytes.base64EncodedString()],
+               ["name": combiningName, "mediaType": "text/plain", "data": combiningBytes.base64EncodedString()],
            ] && pasteboardAccesses == 2,
-           "read-files returned exact duplicate-name batch once across ack recovery")
+           "read-files returned exact duplicate-name and leading-combining batch once across ack recovery")
     expect(host.firstResponder === body && body.selectedRange() == selection && body.string == "Unsaved files draft",
            "read-files preserves draft, selection and focus")
 
