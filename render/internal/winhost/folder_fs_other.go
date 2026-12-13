@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package winhost
 
@@ -74,4 +74,15 @@ func (dir *folderDir) openSource(name string) (*os.File, error) {
 
 func isReparsePoint(info os.FileInfo) bool {
 	return info != nil && info.Mode()&os.ModeSymlink != 0
+}
+
+func (dir *folderDir) makeShareDir(name string, allowExisting bool) (*folderDir, error) {
+	if err := dir.root.Mkdir(name, 0700); err != nil && !(allowExisting && os.IsExist(err)) {
+		return nil, err
+	}
+	return dir.openDir(name)
+}
+
+func (dir *folderDir) createShareFile(name string) (*os.File, error) {
+	return dir.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 }

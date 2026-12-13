@@ -267,11 +267,15 @@ or as cancelled if revocation wins. Selected paths stay in UIKit.
 See [UIKit typed files adapter](../render/ios/docs/files.md).
 
 <a id="import-a-folder-on-windows"></a>
+<a id="import-a-folder-on-windows-or-android"></a>
 
-## Import a folder on Windows or Android
+## Import a folder
 
 Win32, Windows GPU and native Android support `FileFolderImportOperation`
-(`folder-import`) alongside `stream` under `files/v1`. Check `nativeui.RendererContract(ctx)` and
+(`folder-import`) alongside `stream` under `files/v1`. Linux GPU advertises it
+when the XDG Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
+Versions 1 and 2 still support Open, Save, streams and multi-file import.
+Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation)`
 for `nativeui.SupportAvailable` before offering a folder import action.
 
@@ -313,12 +317,22 @@ rejects size mismatches. Cancelling the picker or progress dialog, pausing
 during the scan or copy, losing the screen, or encountering a provider
 error discards the whole batch.
 
+Linux GPU requests one directory with `OpenFile` and `directory=true`.
+It accepts a local `file://` URI with an empty authority or ASCII
+`localhost` in any letter case. It opens each component relative to its
+parent directory descriptor without following links. The host filters files
+by extension during the scan using Unicode case folding. A recursive Linux
+import fails if it encounters a directory beyond level 4. Windows skips
+deeper directories. Both hosts scan at most 8,192 entries, including files
+excluded by the extension filter.
+
 Windows opens the native folder chooser via `IFileOpenDialog`
 (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
-parented to the owning window or modal sheet, then scans and copies matching
-files off the UI thread behind a cancellable progress dialog. The host never
-exposes OS folder paths to Go. Symlinks, Windows reparse points, directory
-cycles, non-regular files, empty folders (or folders with zero matching files),
+parented to the owning window or modal sheet.
+
+Linux GPU and Windows scan and copy matching files off the UI thread behind a
+cancellable progress dialog. OS folder paths stay in the host. Symlinks,
+Windows reparse points, directory cycles, non-regular files, empty selections,
 over-count batches, oversized files, combined-byte overflow, changed file
 identity or size, and cancellations fail the whole batch and release earlier
 snapshots. Windows requires a read handle that excludes writes and renames
@@ -329,9 +343,13 @@ deterministically by relative POSIX name, reusing the multi-import ownership
 and revocation model. Cancelling, failing, or closing the owning window or
 sheet revokes pending snapshots and preserves unsaved form drafts and focus.
 
+An edit that supersedes the screen revision before the folder copy settles
+cancels the import and preserves the newer draft.
+
 Persistent document grants are specific to native Android.
-[Resumable transfers](resumable-transfers.md) run in the
-app process; they do not provide background recovery after process death.
+[Resumable transfers](resumable-transfers.md) run in the app process on
+native Android and UIKit. After a restart, query `status` and explicitly
+`resume` paused work. No system background job continues the transfer.
 
 ## File cards in a screen
 
@@ -637,6 +655,16 @@ operation.
   `file-result` requires the issuing connection, screen, request identity, and
   that exact pending ID. There is one foreground slot per connection, shared
   with alerts/dialogs/sheets. Close/expiry releases it.
+- A committing import requires a resolved save outcome at ticket issuance
+  and when the result arrives. A pending or unknown save returns
+  `save_pending` or `save_unknown` and releases any staged files.
+  Unsaved edits alone do not block an import.
+- The desktop controller includes the `fileId` in `complete`. If the result
+  never arrived, the runtime releases the matching unclaimed task and its
+  snapshots. If the handler is still running, the controller keeps the
+  request ID and file ID and checks again automatically. Select **Check
+  result** or call `Controller.Complete()` to check sooner. Both paths
+  retry `complete` without sending `file-result` again.
 - Accepted results are deduplicated by request identity plus content fingerprint.
   Only `complete` may be retried to observe settlement. Changed input under an
   existing identity is rejected; an accepted continuation never executes twice

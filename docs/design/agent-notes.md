@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-12 - Streaming a short checkpoint response on macOS
+- Scope: [UIKit transfers](../resumable-transfers.md#platform-support-and-verification), `TestIOSTransfersSwiftPolicy`.
+- Trigger: the intercepted `/checkpoint` response waits for three bytes to be saved before finishing, but Foundation buffered the untyped body until completion.
+- Approach: set `Content-Type: application/octet-stream` on that response so the test can block the next manifest write after progress is saved.
+- Evidence: on macOS, the untyped response and data callbacks arrived only after `urlProtocolDidFinishLoading`. With the header, the running checkpoint recorded three bytes before completion.
+- Next time: check the response type before increasing a timeout for a held `URLProtocol` response.
+
 ## 2026-12-12 - WKWebView provisional navigation
 - Scope: [iOS WebView bridge](../webview-hosting.md#ios-simulator-verification).
 - Trigger: the previous page can still send messages after provisional start, even when the URL already matches the destination.
@@ -34,6 +41,15 @@
 - Approach: wait for the visible table to contain its row and for the renderer to be idle. Select the row in that same table.
 - Evidence: `TestRendererCompilesAndDecides` passed with `GOWORK=off go test -count=1 ./render/macos/...` on Apple silicon.
 - Next time: wait for the control being exercised, not just the request log.
+
+## 2026-12-12 - UIKit navigation during requests
+- Scope: [mounted navigation checks](../../render/ios/docs/presentation.md#validation).
+- Trigger: a clean Save briefly installed Leave and rewrote Back visibility even though the final navigation item looked correct.
+- Approach: lock the top bar and pop gestures independently of Back visibility. Reuse menus, unchanged rows and sort buttons instead of rebuilding them for a busy transition.
+- Reuse: derive selection and reorder actions from row data and negotiated capabilities. Guard activation separately. Track the loading footer by read revision, independently of row equality.
+- Drag handles: UIKit omits native grips on cells configured while moves are blocked. Track that reuse and reload after unlocking, not on every title change. A true `canMoveRowAt` after settlement does not prove the grip is mounted.
+- Evidence: `TestNavigationAndSheetsUIKitMounted` observes item writes and checks control identity, Dynamic Type during Save, row reuse during refresh and stale cancellation in compact and standard layouts.
+- Next time: enter Reorder before refreshing, scroll 0 → 70 → 0 with layout at each stop, and count the first cell's native grip after both fast and delayed replies.
 
 ## 2026-12-11 - UIKit reorder toolbar identity
 - Scope: [UIKit list controls](../../render/ios/docs/components.md).
