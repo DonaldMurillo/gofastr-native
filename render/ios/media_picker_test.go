@@ -624,6 +624,24 @@ enum MediaPickerPolicyChecks {
     static func main() throws {
         let outDir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 
+        // Report supported video metadata independently of invalid fields.
+        do {
+            let size = CGSize(width: -1920, height: 1080)
+            let dimensionsOnly = MobileMediaVideoMetadata(width: 1920, height: 1080, durationMillis: 0)
+            let durationOnly = MobileMediaVideoMetadata(width: 0, height: 0, durationMillis: 1200)
+            let maxSeconds = Double(MobileMediaPick.maxDurationMillis) / 1_000
+            precondition(MobileMediaVideoMetadata.bounded(durationSeconds: maxSeconds, transformedSize: size) ==
+                MobileMediaVideoMetadata(width: 1920, height: 1080, durationMillis: MobileMediaPick.maxDurationMillis))
+            for seconds: Double in [maxSeconds + 1, Double(Int64.max), .greatestFiniteMagnitude, .infinity, .nan] {
+                precondition(MobileMediaVideoMetadata.bounded(durationSeconds: seconds, transformedSize: size) == dimensionsOnly)
+            }
+            for dimension: CGFloat in [CGFloat(MobileMediaPick.maxMediaDimension + 1), CGFloat(Int.max), .infinity, .nan] {
+                precondition(MobileMediaVideoMetadata.bounded(durationSeconds: 1.2, transformedSize: CGSize(width: dimension, height: 1080)) == durationOnly)
+                precondition(MobileMediaVideoMetadata.bounded(durationSeconds: 1.2, transformedSize: CGSize(width: 1920, height: dimension)) == durationOnly)
+            }
+            precondition(MobileMediaVideoMetadata.bounded(durationSeconds: .nan, transformedSize: .zero) == nil)
+        }
+
         // 1. MobileHelloNegotiation selective downgrade for photos/v1 pick-media.
         do {
             // 1a. Pick-media only: downgrading strips photos/v1 ops AND sets photos/v1 unavailable, preserving files/v1.
