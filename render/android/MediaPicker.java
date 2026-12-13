@@ -21,6 +21,7 @@ import org.json.JSONObject;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,7 +43,7 @@ final class MediaPicker {
     static final int MAX_MEDIA_DIMENSION = 16384;
     static final long MAX_DURATION_MILLIS = 24L * 60L * 60L * 1000L;
     static final int MAX_NAME_BYTES = 200;
-    private static final int SNIFF_MIN_BYTES = 12;
+    private static final int SNIFF_MIN_BYTES = 64;
 
     static final class VideoMetadata {
         final int width;
@@ -302,19 +303,64 @@ final class MediaPicker {
             return "image/webp";
         }
         if (isIsoFtyp(data, len)) {
-            if (data[8] == 'q' && data[9] == 't' && data[10] == ' ' && data[11] == ' ') {
-                return "video/quicktime";
+            // Use the major brand. HEIF and AVIF can list generic compatible brands.
+            // Keep this list in sync with device/photos/media.go.
+            switch (new String(data, 8, 4, StandardCharsets.US_ASCII)) {
+                case "qt  ":
+                    return "video/quicktime";
+                case "isom": case "iso2": case "iso3": case "iso4": case "iso5":
+                case "iso6": case "iso7": case "iso8": case "iso9":
+                case "mp41": case "mp42": case "avc1": case "M4V ": case "MSNV":
+                    return "video/mp4";
+                default:
+                    return null;
             }
-            return "video/mp4";
         }
-        if (len >= 4
-                && (data[0] & 0xFF) == 0x1A
-                && (data[1] & 0xFF) == 0x45
-                && (data[2] & 0xFF) == 0xDF
-                && (data[3] & 0xFF) == 0xA3) {
-            return "video/webm";
+        return hasWebMDocType(data, Math.min(len, SNIFF_MIN_BYTES)) ? "video/webm" : null;
+    }
+
+    private static boolean hasWebMDocType(byte[] data, int len) {
+        if (len < 5 || int32BE(data, 0) != 0x1a45dfa3) return false;
+        ByteBuffer header = ByteBuffer.wrap(data, 4, len - 4);
+        long length = readEbmlVInt(header);
+        if (length < 0 || length > header.remaining()) return false;
+        header.limit(header.position() + (int) length);
+
+        boolean found = false;
+        while (header.hasRemaining()) {
+            int startId = header.position();
+            long id = readEbmlVInt(header);
+            int idWidth = header.position() - startId;
+            if (id < 0 || idWidth > 4) return false;
+            long size = readEbmlVInt(header);
+            if (size < 0 || size > header.remaining()) return false;
+
+            // VINT decoding strips the width marker bit from the two-byte 0x4282 ID.
+            if (idWidth == 2 && id == 0x282) {
+                if (found || size != 4 || header.getInt(header.position()) != 0x7765626d) return false;
+                found = true;
+            }
+            header.position(header.position() + (int) size);
         }
-        return null;
+        return found;
+    }
+
+    private static long readEbmlVInt(ByteBuffer header) {
+        if (!header.hasRemaining()) return -1;
+        int first = header.get() & 0xff;
+        if (first == 0) return -1;
+        int mask = 0x80;
+        int width = 1;
+        while ((first & mask) == 0) {
+            mask >>>= 1;
+            width++;
+        }
+        if (width - 1 > header.remaining()) return -1;
+        long value = first & (mask - 1);
+        for (int i = 1; i < width; i++) {
+            value = (value << 8) | (header.get() & 0xff);
+        }
+        return value;
     }
 
     private static boolean isIsoFtyp(byte[] data, int len) {
@@ -969,10 +1015,11 @@ final class MediaPicker {
                                             height = dims[1];
                                         }
                                     }
+                                    if (width < 1 || height < 1) {
+                                        throw new IOException("Selected photo dimensions are invalid");
+                                    }
                                     if (request.maxImageDimension > 0
-                                            && (width < 1 || height < 1
-                                                    || width > request.maxImageDimension
-                                                    || height > request.maxImageDimension)) {
+                                            && (width > request.maxImageDimension || height > request.maxImageDimension)) {
                                         throw new IOException("Selected photo exceeds dimension limit");
                                     }
                                 }

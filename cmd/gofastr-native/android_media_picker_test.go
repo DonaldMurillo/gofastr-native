@@ -252,7 +252,7 @@ func TestAndroidMediaPickerBehaviorJVM(t *testing.T) {
 	copy(movBytes[4:8], "ftyp")
 	copy(movBytes[8:12], "qt  ")
 
-	webmBytes := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}
+	webmBytes := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}
 
 	dir := t.TempDir()
 	files := map[string]string{}
@@ -855,7 +855,7 @@ public final class AndroidMediaPickerChecks {
         resolver.put(u5, ProviderItem.video("movie.mov", "video/quicktime", MOV, new MediaPicker.VideoMetadata(1280, 720, 1500)));
         resolver.put(u6, ProviderItem.of("stream.webm", "application/octet-stream", WEBM)); // octet-stream resolved by magic bytes
 
-        FakeBridge bridge = new FakeBridge(32); // small chunk exercises multi-chunk streaming!
+        FakeBridge bridge = new FakeBridge(64); // small chunk exercises multi-chunk streaming!
         FakeHost host = new FakeHost(resolver);
         MediaPicker picker = new MediaPicker(bridge, host);
         Object owner = new Object();
@@ -897,6 +897,35 @@ public final class AndroidMediaPickerChecks {
     }
 
     static void testRejectionsAndCleanup() {
+        // ISO-BMFF images can advertise generic ISO compatibility, but are not videos.
+        for (String brand : List.of("heic", "avif", "M4A ", "zzzz")) {
+            byte[] content = Arrays.copyOf(MP4, MP4.length);
+            System.arraycopy(brand.getBytes(StandardCharsets.US_ASCII), 0, content, 8, 4);
+            System.arraycopy("isom".getBytes(StandardCharsets.US_ASCII), 0, content, 16, 4);
+            check(MediaPicker.sniffMediaType(content, content.length) == null, "non-video brand admitted: " + brand);
+        }
+
+        byte[] matroska = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, (byte) 0x8b, 0x42, (byte) 0x82, (byte) 0x88,
+                'm', 'a', 't', 'r', 'o', 's', 'k', 'a'};
+        check(MediaPicker.sniffMediaType(matroska, matroska.length) == null, "Matroska must not be reported as WebM");
+        check(MediaPicker.sniffMediaType(WEBM, 4) == null, "a truncated EBML header must be rejected");
+
+        for (byte[] content : List.of(Arrays.copyOf(JPG, 3), Arrays.copyOf(WEBP, 12))) {
+            FakeResolver r = new FakeResolver();
+            Uri uri = Uri.content("bad/truncated");
+            r.put(uri, ProviderItem.of("truncated", "image/jpeg", content));
+            FakeBridge b = new FakeBridge(64);
+            FakeHost h = new FakeHost(r);
+            MediaPicker p = new MediaPicker(b, h);
+            List<JSONObject> out = new ArrayList<>();
+            p.start("truncated", pickJson("Photos", List.of("photo"), 1, 1 << 20, 1 << 20, 0), true, new Object(), out::add);
+            p.onActivityResult(Activity.RESULT_OK, Intent.withData(uri));
+            p.resume();
+            h.drain();
+            check(out.size() == 1 && "failed".equals(out.get(0).optString("status")), "invalid photo must fail without a dimension cap");
+            check(b.finishMultiCalls == 0 && b.releasedIds.contains("truncated") && b.files.isEmpty(), "invalid photo must release staged data");
+        }
+
         // 1. Disallowed kind: MP4 disguised as image/jpeg on photo-only request.
         {
             FakeResolver r = new FakeResolver();
