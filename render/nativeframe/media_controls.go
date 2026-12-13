@@ -23,7 +23,9 @@ type mediaControlsRelay struct {
 	waiting  bool
 	gen      uint64
 	lease    uint64
-	sendCh   chan nativeui.Command
+	resultCh chan nativeui.Command
+	eventCh  chan nativeui.Command
+	stopCh   chan struct{}
 	sendDone chan struct{}
 }
 
@@ -34,24 +36,43 @@ func (r *mediaControlsRelay) isClosed() bool {
 	return closed
 }
 
-func (r *mediaControlsRelay) enqueue(cmd nativeui.Command, lease uint64, checkLease bool) {
+// enqueueEvent queues a remote transport command on the bounded event channel,
+// dropping only the oldest queued transport event if full so OS callbacks never
+// block and update acknowledgements are never evicted.
+func (r *mediaControlsRelay) enqueueEvent(cmd nativeui.Command, lease uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || (checkLease && r.lease != lease) {
+	if r.closed || r.lease != lease {
 		return
 	}
 	select {
-	case r.sendCh <- cmd:
+	case r.eventCh <- cmd:
 	default:
-		// Bounded queue: drop oldest queued command so callbacks never block the OS thread.
 		select {
-		case <-r.sendCh:
+		case <-r.eventCh:
 		default:
 		}
 		select {
-		case r.sendCh <- cmd:
+		case r.eventCh <- cmd:
 		default:
 		}
+	}
+}
+
+// enqueueResult queues a media-controls-result acknowledgement on a lossless
+// path separate from droppable transport events.
+func (r *mediaControlsRelay) enqueueResult(cmd nativeui.Command) {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	stopCh := r.stopCh
+	resultCh := r.resultCh
+	r.mu.Unlock()
+	select {
+	case resultCh <- cmd:
+	case <-stopCh:
 	}
 }
 
@@ -75,15 +96,38 @@ func (c *Controller) startMediaControls() {
 		return
 	}
 	relay := &mediaControlsRelay{
-		sendCh:   make(chan nativeui.Command, 32),
+		resultCh: make(chan nativeui.Command, 4),
+		eventCh:  make(chan nativeui.Command, 32),
+		stopCh:   make(chan struct{}),
 		sendDone: make(chan struct{}),
 	}
 	c.mediaRelay = relay
 	app := c.app
 	go func() {
 		defer close(relay.sendDone)
-		for cmd := range relay.sendCh {
-			_, _ = call(app, cmd)
+		for {
+			// Prioritize lossless update acknowledgements ahead of transport events.
+			select {
+			case cmd := <-relay.resultCh:
+				_, _ = call(app, cmd)
+				continue
+			default:
+			}
+			select {
+			case cmd := <-relay.resultCh:
+				_, _ = call(app, cmd)
+			case cmd := <-relay.eventCh:
+				_, _ = call(app, cmd)
+			case <-relay.stopCh:
+				for {
+					select {
+					case cmd := <-relay.resultCh:
+						_, _ = call(app, cmd)
+					default:
+						return
+					}
+				}
+			}
 		}
 	}()
 	c.pollMediaControls(relay)
@@ -151,13 +195,13 @@ func (c *Controller) mediaControlsReplied(relay *mediaControlsRelay, reply nativ
 			gen := watch.Generation
 			c.services.MediaControls.Observe(func(event mediacontrols.ControlEvent) {
 				ev := event
-				relay.enqueue(nativeui.Command{
+				relay.enqueueEvent(nativeui.Command{
 					Version:         nativeui.ProtocolVersion,
 					Kind:            "media-controls-event",
 					Connection:      conn,
 					EventGeneration: gen,
 					MediaControl:    &ev,
-				}, currentLease, true)
+				}, currentLease)
 			})
 		} else {
 			c.services.MediaControls.Observe(nil)
@@ -166,13 +210,13 @@ func (c *Controller) mediaControlsReplied(relay *mediaControlsRelay, reply nativ
 
 	if update := reply.MediaControlsUpdate; update != nil && c.mediaControlsUpdates && c.services.MediaControls != nil {
 		outcome := c.services.MediaControls.Update(update.Publication, update.Request)
-		relay.enqueue(nativeui.Command{
+		relay.enqueueResult(nativeui.Command{
 			Version:       nativeui.ProtocolVersion,
 			Kind:          "media-controls-result",
 			Connection:    c.connection,
 			MediaUpdateID: update.ID,
 			ServiceResult: &outcome,
-		}, 0, false)
+		})
 	}
 	c.pollMediaControls(relay)
 }
@@ -191,7 +235,7 @@ func (c *Controller) stopMediaControls() {
 	if !relay.closed {
 		relay.closed = true
 		relay.lease++
-		close(relay.sendCh)
+		close(relay.stopCh)
 	}
 	relay.mu.Unlock()
 	if c.connected != "" {

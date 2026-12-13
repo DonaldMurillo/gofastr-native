@@ -331,3 +331,40 @@ func TestMediaControlsRoundTripUpdatesAndShutdown(t *testing.T) {
 		t.Fatal("Shutdown did not close MediaControlsService")
 	}
 }
+
+func TestMediaControlsRelayPreservesUpdateResultUnderEventFlood(t *testing.T) {
+	relay := &mediaControlsRelay{
+		resultCh: make(chan nativeui.Command, 4),
+		eventCh:  make(chan nativeui.Command, 32),
+		stopCh:   make(chan struct{}),
+		sendDone: make(chan struct{}),
+	}
+	relay.lease = 1
+	resultCmd := nativeui.Command{
+		Version:       nativeui.ProtocolVersion,
+		Kind:          "media-controls-result",
+		Connection:    "conn-1",
+		MediaUpdateID: "upd-1",
+		ServiceResult: &nativeui.ServiceResult{Status: nativeui.EffectCompleted},
+	}
+	relay.enqueueResult(resultCmd)
+	// Flood more than the 32-entry event buffer without draining.
+	for i := 1; i <= 64; i++ {
+		ev := mediacontrols.ControlEvent{Command: mediacontrols.ActionNext, TimestampNanos: int64(i)}
+		relay.enqueueEvent(nativeui.Command{
+			Version:         nativeui.ProtocolVersion,
+			Kind:            "media-controls-event",
+			Connection:      "conn-1",
+			EventGeneration: 1,
+			MediaControl:    &ev,
+		}, 1)
+	}
+	select {
+	case got := <-relay.resultCh:
+		if got.Kind != "media-controls-result" || got.MediaUpdateID != "upd-1" {
+			t.Fatalf("result command = %+v, want upd-1", got)
+		}
+	default:
+		t.Fatal("event flood evicted media-controls-result acknowledgement")
+	}
+}
