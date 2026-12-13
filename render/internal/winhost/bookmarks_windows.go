@@ -31,7 +31,8 @@ const (
 )
 
 var (
-	bookmarkStoreMu sync.Mutex
+	bookmarkStoreMu    sync.Mutex
+	bookmarkCreateFile = windows.CreateFile
 
 	errCorruptBookmarkStore = errors.New("bookmarks: corrupt store")
 	errReparsePoint         = errors.New("bookmarks: reparse point refused")
@@ -83,11 +84,15 @@ func CreateBookmark(ctx context.Context, dataDir, selectedPath string, pick file
 	if dataDir == "" || selectedPath == "" || pick.Validate() != nil {
 		return nativeui.FileResult{Status: nativeui.EffectFailed}
 	}
-	name := filepath.Base(selectedPath)
+	extPath, err := normalizePickerPath(selectedPath)
+	if err != nil {
+		return nativeui.FileResult{Status: nativeui.EffectFailed}
+	}
+	name := filepath.Base(extPath[4:])
 	if !utf8.ValidString(name) || strings.ContainsRune(name, ':') {
 		return nativeui.FileResult{Status: nativeui.EffectFailed}
 	}
-	h, info, finalPath, err := openRegularFileNoFollow(selectedPath, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	h, info, finalPath, err := openRegularFileNoFollow(extPath, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
 	if err != nil {
 		if isAccessDenied(err) {
 			return nativeui.FileResult{Status: nativeui.EffectDenied, GrantStatus: files.BookmarkRevoked}
@@ -481,7 +486,7 @@ func loadBookmarkEntriesLocked(dataDir string) ([]storedBookmark, error) {
 }
 
 func validateStoredBookmark(entry storedBookmark) error {
-	if !entry.HasIdentity || !utf8.ValidString(entry.Path) || !strings.HasPrefix(entry.Path, `\\?\`) || !utf8.ValidString(entry.Name) || strings.ContainsRune(entry.Name, ':') {
+	if !entry.HasIdentity || !isCanonicalLocalExtendedPath(entry.Path) || !utf8.ValidString(entry.Name) || strings.ContainsRune(entry.Name, ':') {
 		return errCorruptBookmarkStore
 	}
 	b := files.Bookmark{
@@ -533,7 +538,7 @@ func openRegularFileNoFollow(path string, access, share uint32) (windows.Handle,
 	if err != nil {
 		return windows.InvalidHandle, windows.ByHandleFileInformation{}, "", err
 	}
-	h, err := windows.CreateFile(
+	h, err := bookmarkCreateFile(
 		name16,
 		access,
 		share,
@@ -574,24 +579,136 @@ func openRegularFileNoFollow(path string, access, share uint32) (windows.Handle,
 }
 
 func toExtendedPath(path string) (string, error) {
-	if path == "" || strings.ContainsRune(path, 0) {
-		return "", errNotRegularFile
-	}
-	lower := strings.ToLower(path)
-	if strings.HasPrefix(lower, `\\.\`) || strings.HasPrefix(lower, `\\?\pipe\`) || strings.HasPrefix(lower, `\\?\global\`) {
-		return "", errNotRegularFile
-	}
 	if strings.HasPrefix(path, `\\?\`) {
+		if !isCanonicalLocalExtendedPath(path) {
+			return "", errNotRegularFile
+		}
 		return path, nil
+	}
+	return normalizePickerPath(path)
+}
+
+func normalizePickerPath(path string) (string, error) {
+	if path == "" || !utf8.ValidString(path) {
+		return "", errNotRegularFile
+	}
+	for _, r := range path {
+		if r < 0x20 || r == 0x7f {
+			return "", errNotRegularFile
+		}
+	}
+	// Reject extended, device, NT, UNC, and root-relative inputs (\\?\, \\.\, \??\, \\server\share, //...).
+	if strings.HasPrefix(path, `\`) || strings.HasPrefix(path, `/`) {
+		return "", errNotRegularFile
+	}
+	// Permit only a single drive colon at index 1 followed by a path separator;
+	// reject drive-relative paths ("C:file.txt") and NTFS Alternate Data Streams.
+	rest := path
+	if len(path) >= 2 && isASCIILetter(path[0]) && path[1] == ':' {
+		if len(path) < 3 || (path[2] != '\\' && path[2] != '/') {
+			return "", errNotRegularFile
+		}
+		if strings.ContainsRune(path[2:], ':') {
+			return "", errNotRegularFile
+		}
+		rest = path[3:]
+	} else if strings.ContainsRune(path, ':') {
+		return "", errNotRegularFile
+	}
+	// Reject components with trailing dots or spaces before filepath.Abs (GetFullPathName
+	// silently strips trailing dots/spaces on Windows).
+	for _, seg := range strings.FieldsFunc(rest, func(r rune) bool { return r == '\\' || r == '/' }) {
+		if seg == "." || seg == ".." {
+			continue
+		}
+		last := seg[len(seg)-1]
+		if last == '.' || last == ' ' {
+			return "", errNotRegularFile
+		}
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
-	if unc, ok := strings.CutPrefix(abs, `\\`); ok {
-		return `\\?\UNC\` + unc, nil
+	if len(abs) < 4 || !isASCIILetter(abs[0]) || abs[1] != ':' || abs[2] != '\\' {
+		return "", errNotRegularFile
 	}
-	return `\\?\` + abs, nil
+	if abs[0] >= 'a' && abs[0] <= 'z' {
+		abs = string(abs[0]-('a'-'A')) + abs[1:]
+	}
+	ext := `\\?\` + abs
+	if !isCanonicalLocalExtendedPath(ext) {
+		return "", errNotRegularFile
+	}
+	return ext, nil
+}
+
+// isCanonicalLocalExtendedPath accepts only canonical local DOS-drive extended
+// paths of the form `\\?\<DriveLetter>:\<seg>(\<seg>)*` matching the output of
+// GetFinalPathNameByHandle(..., FILE_NAME_NORMALIZED|VOLUME_NAME_DOS) for local
+// volumes. It rejects NT/device/UNC/volume namespaces, relative dot segments,
+// forward slashes, alternate data streams, control/illegal characters, trailing
+// dots or spaces in components, and reserved DOS device names.
+func isCanonicalLocalExtendedPath(p string) bool {
+	if len(p) < 8 || len(p) > 32767 || !utf8.ValidString(p) {
+		return false
+	}
+	if !strings.HasPrefix(p, `\\?\`) {
+		return false
+	}
+	if !isASCIILetter(p[4]) || p[5] != ':' || p[6] != '\\' {
+		return false
+	}
+	rest := p[7:]
+	if rest == "" || strings.ContainsAny(rest, `/:`) {
+		return false
+	}
+	for _, seg := range strings.Split(rest, `\`) {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		last := seg[len(seg)-1]
+		if last == '.' || last == ' ' {
+			return false
+		}
+		for _, r := range seg {
+			if isInvalidWindowsSegmentRune(r) {
+				return false
+			}
+		}
+		if isReservedWindowsDeviceName(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+func isInvalidWindowsSegmentRune(r rune) bool {
+	if r < 0x20 || r == 0x7f {
+		return true
+	}
+	switch r {
+	case '<', '>', ':', '"', '/', '\\', '|', '?', '*':
+		return true
+	}
+	return false
+}
+
+func isReservedWindowsDeviceName(seg string) bool {
+	base := seg
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	base = strings.TrimRight(base, " ")
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL", "CLOCK$",
+		"COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"COM¹", "COM²", "COM³",
+		"LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+		"LPT¹", "LPT²", "LPT³":
+		return true
+	}
+	return false
 }
 
 func finalPathByHandle(h windows.Handle) (string, error) {
@@ -606,7 +723,7 @@ func finalPathByHandle(h windows.Handle) (string, error) {
 		}
 		if int(n) < len(buf) {
 			p := windows.UTF16ToString(buf[:n])
-			if !strings.HasPrefix(p, `\\?\`) {
+			if !isCanonicalLocalExtendedPath(p) {
 				return "", errNotRegularFile
 			}
 			return p, nil

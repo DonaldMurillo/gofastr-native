@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,4 +149,169 @@ func TestGPUAsyncBookmarkPickShutdownRollsBack(t *testing.T) {
 	if string(raw) != `{"status":"cancelled"}` {
 		t.Fatalf("unexpected cancelled wire payload: %s", raw)
 	}
+}
+
+func TestGPUBookmarkPickDroppedOnStopServicesRollsBack(t *testing.T) {
+	t.Run("queued completion dropped by stopServices rolls back once", func(t *testing.T) {
+		const createdID = "bm-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		created := make(chan struct{})
+		var mu sync.Mutex
+		var forgot []string
+		dialogs := fileDialogs{
+			choose: func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+				return filepath.Join(t.TempDir(), "doc.txt"), nativeui.EffectCompleted
+			},
+			bookmarks: &bookmarkHandlers{
+				canAdd: func(string) bool { return true },
+				create: func(context.Context, string, string, files.PickBookmark) nativeui.FileResult {
+					defer close(created)
+					return nativeui.FileResult{
+						Status:      nativeui.EffectCompleted,
+						GrantStatus: files.BookmarkActive,
+						Bookmark:    &files.Bookmark{ID: createdID, Name: "doc.txt", MediaType: "text/plain", Size: 4},
+					}
+				},
+				forget: func(_ context.Context, _ string, f files.ForgetBookmark) nativeui.FileResult {
+					mu.Lock()
+					forgot = append(forgot, f.BookmarkID)
+					mu.Unlock()
+					return nativeui.FileResult{Status: nativeui.EffectCompleted, GrantStatus: files.BookmarkRevoked}
+				},
+			},
+		}
+		w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), nil, nil, dialogs, nil)
+		var got nativeui.FileResult
+		var answered atomic.Int32
+		w.StreamFile("pick-id", nativeui.FileRequest{PickBookmark: &files.PickBookmark{Title: "Pin", MaxBytes: 64}}, func(res nativeui.FileResult) {
+			got = res
+			answered.Add(1)
+		})
+		select {
+		case <-created:
+		case <-time.After(2 * time.Second):
+			t.Fatal("bookmark create worker did not complete")
+		}
+		// Wait for worker to enqueue completion before stopping without draining frames.
+		w.fileWorkers.Wait()
+		if err := w.stopServices(); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		gotForgot := append([]string(nil), forgot...)
+		mu.Unlock()
+		if len(gotForgot) != 1 || gotForgot[0] != createdID {
+			t.Fatalf("forgot = %v, want [%s]", gotForgot, createdID)
+		}
+		if answered.Load() != 1 || got.Status != nativeui.EffectCancelled || got.Bookmark != nil {
+			t.Fatalf("answered=%d got=%+v, want single cancelled result without bookmark", answered.Load(), got)
+		}
+	})
+
+	t.Run("in-flight create racing with stopServices rolls back once", func(t *testing.T) {
+		const createdID = "bm-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var mu sync.Mutex
+		var forgot []string
+		dialogs := fileDialogs{
+			choose: func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+				return filepath.Join(t.TempDir(), "doc.txt"), nativeui.EffectCompleted
+			},
+			bookmarks: &bookmarkHandlers{
+				canAdd: func(string) bool { return true },
+				create: func(context.Context, string, string, files.PickBookmark) nativeui.FileResult {
+					close(entered)
+					<-release
+					return nativeui.FileResult{
+						Status:      nativeui.EffectCompleted,
+						GrantStatus: files.BookmarkActive,
+						Bookmark:    &files.Bookmark{ID: createdID, Name: "doc.txt", MediaType: "text/plain", Size: 4},
+					}
+				},
+				forget: func(_ context.Context, _ string, f files.ForgetBookmark) nativeui.FileResult {
+					mu.Lock()
+					forgot = append(forgot, f.BookmarkID)
+					mu.Unlock()
+					return nativeui.FileResult{Status: nativeui.EffectCompleted, GrantStatus: files.BookmarkRevoked}
+				},
+			},
+		}
+		w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), nil, nil, dialogs, nil)
+		var got nativeui.FileResult
+		var answered atomic.Int32
+		w.StreamFile("pick-id", nativeui.FileRequest{PickBookmark: &files.PickBookmark{Title: "Pin", MaxBytes: 64}}, func(res nativeui.FileResult) {
+			got = res
+			answered.Add(1)
+		})
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("bookmark create worker did not start")
+		}
+		stopDone := make(chan error, 1)
+		go func() { stopDone <- w.stopServices() }()
+		// Wait until stopServices has set stopping before releasing create.
+		deadline := time.Now().Add(2 * time.Second)
+		for !w.isClosed() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		close(release)
+		select {
+		case err := <-stopDone:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("stopServices did not complete")
+		}
+		mu.Lock()
+		gotForgot := append([]string(nil), forgot...)
+		mu.Unlock()
+		if len(gotForgot) != 1 || gotForgot[0] != createdID {
+			t.Fatalf("forgot = %v, want [%s]", gotForgot, createdID)
+		}
+		if answered.Load() != 1 || got.Status != nativeui.EffectCancelled || got.Bookmark != nil {
+			t.Fatalf("answered=%d got=%+v, want single cancelled result without bookmark", answered.Load(), got)
+		}
+	})
+
+	t.Run("normal delivery does not roll back", func(t *testing.T) {
+		const createdID = "bm-cccccccccccccccccccccccccccccccc"
+		var forgotCalls atomic.Int32
+		dialogs := fileDialogs{
+			choose: func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+				return filepath.Join(t.TempDir(), "doc.txt"), nativeui.EffectCompleted
+			},
+			bookmarks: &bookmarkHandlers{
+				canAdd: func(string) bool { return true },
+				create: func(context.Context, string, string, files.PickBookmark) nativeui.FileResult {
+					return nativeui.FileResult{
+						Status:      nativeui.EffectCompleted,
+						GrantStatus: files.BookmarkActive,
+						Bookmark:    &files.Bookmark{ID: createdID, Name: "doc.txt", MediaType: "text/plain", Size: 4},
+					}
+				},
+				forget: func(_ context.Context, _ string, _ files.ForgetBookmark) nativeui.FileResult {
+					forgotCalls.Add(1)
+					return nativeui.FileResult{Status: nativeui.EffectCompleted, GrantStatus: files.BookmarkRevoked}
+				},
+			},
+		}
+		w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), nil, nil, dialogs, nil)
+		var got nativeui.FileResult
+		w.StreamFile("pick-id", nativeui.FileRequest{PickBookmark: &files.PickBookmark{Title: "Pin", MaxBytes: 64}}, func(res nativeui.FileResult) {
+			got = res
+		})
+		w.fileWorkers.Wait()
+		w.drain()
+		if err := w.stopServices(); err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != nativeui.EffectCompleted || got.Bookmark == nil || got.Bookmark.ID != createdID {
+			t.Fatalf("normal delivery got = %+v", got)
+		}
+		if forgotCalls.Load() != 0 {
+			t.Fatalf("normal delivery unexpectedly rolled back %d times", forgotCalls.Load())
+		}
+	})
 }

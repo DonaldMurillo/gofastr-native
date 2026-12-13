@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -222,38 +223,62 @@ func (w *fileWindow) bookmarkFile(owner uintptr, id string, request nativeui.Fil
 			return
 		}
 		dataDir := w.dataDir
-		w.runner(func() func() {
+		w.fileWorkers.Add(1)
+		go func() {
+			defer w.fileWorkers.Done()
 			result := winhost.CreateBookmark(ctx, dataDir, selectedPath, pick)
-			if ctx.Err() != nil && result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
-				_ = winhost.ForgetBookmark(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: result.Bookmark.ID})
+			var mu sync.Mutex
+			var createdID string
+			var settled bool
+			if result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
+				createdID = result.Bookmark.ID
+			}
+			rollback := func() {
+				mu.Lock()
+				id := createdID
+				if settled || id == "" {
+					mu.Unlock()
+					return
+				}
+				settled = true
+				mu.Unlock()
+				_ = winhost.ForgetBookmark(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: id})
+			}
+			if ctx.Err() != nil {
+				rollback()
 				result = nativeui.FileResult{Status: nativeui.EffectCancelled}
 			}
-			return func() {
+			w.postCancelable(func() {
 				ownerReleased := streamsByOwner[owner] != task
 				if !ownerReleased {
 					releaseStreamFile(owner)
 					w.restoreFileFocus(owner, focus)
 				} else {
-					if result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
-						_ = winhost.ForgetBookmark(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: result.Bookmark.ID})
-					}
+					rollback()
 					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
 				}
 				if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+					mu.Lock()
+					settled = true
+					mu.Unlock()
 					answer(result)
+				} else {
+					rollback()
 				}
-			}
-		})
+			}, rollback)
+		}()
 	case request.ListBookmarks != nil, request.ForgetBookmark != nil:
 		dataDir := w.dataDir
-		w.runner(func() func() {
+		w.fileWorkers.Add(1)
+		go func() {
+			defer w.fileWorkers.Done()
 			var result nativeui.FileResult
 			if request.ListBookmarks != nil {
 				result = winhost.ListBookmarks(ctx, dataDir)
 			} else {
 				result = winhost.ForgetBookmark(ctx, dataDir, *request.ForgetBookmark)
 			}
-			return func() {
+			w.post(func() {
 				ownerReleased := streamsByOwner[owner] != task
 				if !ownerReleased {
 					releaseStreamFile(owner)
@@ -263,8 +288,8 @@ func (w *fileWindow) bookmarkFile(owner uintptr, id string, request nativeui.Fil
 				if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
 					answer(result)
 				}
-			}
-		})
+			})
+		}()
 	case request.ReopenBookmark != nil:
 		defer cancel()
 		focus := focused()
