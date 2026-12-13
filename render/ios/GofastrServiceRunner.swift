@@ -136,6 +136,9 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 if request.passkey != nil, !allowPasskeys {
                     throw MobileServiceFailure.unsupported
                 }
+                if !allowNativeServices, request.clipboard?.requiresForegroundAdmission == true {
+                    throw MobileServiceFailure.unsupported
+                }
                 if !allowNativeServices, let notification = request.notification,
                    !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil {
                     throw MobileServiceFailure.unsupported
@@ -415,6 +418,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             clipboard,
             admittedAction: admittedAction,
             allowImage: nativeServices,
+            allowFiles: nativeServices,
             isActive: { [weak self] in self?.settlement.active == token },
             offMain: { [queue] work in queue.async(execute: work) },
             onMain: { work in DispatchQueue.main.async(execute: work) }
@@ -743,6 +747,35 @@ private final class GofastrSystemPasteboard: MobilePasteboard {
         } else {
             UIPasteboard.general.string = text
         }
+    }
+
+    var itemCount: Int {
+        UIPasteboard.general.numberOfItems
+    }
+
+    func itemTypes(at index: Int) -> [String] {
+        guard index >= 0, index < UIPasteboard.general.numberOfItems,
+              let sets = UIPasteboard.general.types(forItemSet: IndexSet(integer: index)),
+              let types = sets.first else {
+            return []
+        }
+        return types
+    }
+
+    func itemSuggestedNames() -> [String?] {
+        UIPasteboard.general.itemProviders.map(\.suggestedName)
+    }
+
+    func data(forPasteboardType type: String, at index: Int) -> Data? {
+        guard index >= 0, index < UIPasteboard.general.numberOfItems,
+              let values = UIPasteboard.general.data(forPasteboardType: type, inItemSet: IndexSet(integer: index)) else {
+            return nil
+        }
+        return values.first
+    }
+
+    func setItems(_ items: [[String: Data]]) {
+        UIPasteboard.general.setItems(items.map { $0 as [String: Any] }, options: [:])
     }
 }
 

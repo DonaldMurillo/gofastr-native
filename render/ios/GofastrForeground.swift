@@ -256,7 +256,7 @@ final class MobileServiceTask: MobileForegroundTask {
 
     func cancelClipboardImage(from source: UIViewController?) -> Bool {
         guard !reported, source == nil || self.source === source,
-              model.clipboard?.isImageOperation == true else { return false }
+              model.clipboard?.requiresForegroundAdmission == true else { return false }
         reported = true
         runner.cancel()
         // A removed screen releases its Go service when the session closes.
