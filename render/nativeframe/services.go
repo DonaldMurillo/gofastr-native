@@ -8,6 +8,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
@@ -62,6 +63,8 @@ type DesktopServices struct {
 	// NetworkStatus takes a network snapshot off the window thread and
 	// answers once on the controller's thread.
 	NetworkStatus func(answer func(network.Result, error))
+	// MediaControls publishes Now Playing state and observes OS transport commands.
+	MediaControls MediaControlsService
 }
 
 func (services DesktopServices) advertise(hello *nativeui.Hello) {
@@ -128,6 +131,11 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 	if services.NetworkStatus != nil {
 		add(nativeui.CapabilityNetwork, network.Status)
+	}
+	if services.MediaControls != nil && (hello.Renderer == "win32" || hello.Renderer == "gpu") {
+		add(nativeui.CapabilityMediaControls, string(mediacontrols.Publish))
+		add(nativeui.CapabilityMediaControls, string(mediacontrols.Clear))
+		add(nativeui.CapabilityMediaControls, mediacontrols.ObserveControls)
 	}
 }
 
@@ -414,6 +422,14 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 			return
 		}
 		c.performKeepAwake(s, *service.KeepAwake, answer)
+		return
+	}
+	if service.MediaControls != nil {
+		if err := service.Validate(); err != nil {
+			answer(nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "The device service request is invalid."})
+			return
+		}
+		c.performMediaControls(*service.MediaControls, answer)
 		return
 	}
 	if service.Speech != nil {
