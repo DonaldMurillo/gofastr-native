@@ -81,7 +81,7 @@ protocol MobilePasteboard: AnyObject {
     func setString(_ text: String)
     var itemCount: Int { get }
     func itemTypes(at index: Int) -> [String]
-    func itemSuggestedName(at index: Int) -> String?
+    func itemSuggestedNames() -> [String?]
     func data(forPasteboardType type: String, at index: Int) -> Data?
     func setItems(_ items: [[String: Data]])
 }
@@ -231,6 +231,8 @@ enum MobileClipboardFiles {
         UTType.rtfd.identifier,
         UTType.flatRTFD.identifier,
         UTType.html.identifier,
+        UTType.webArchive.identifier,
+        "public.xhtml",
     ]
 
     private static let preferredFileTypeIdentifiers: [String] = [
@@ -441,6 +443,7 @@ enum MobileClipboardFiles {
             return mapped
         }
         if let ut = UTType(mimeType: base),
+           !ut.isDynamic,
            ut != .item,
            ut != .content,
            !isForbiddenTypeIdentifier(ut.identifier),
@@ -464,7 +467,7 @@ enum MobileClipboardFiles {
         return defaultMediaType
     }
 
-    static func classifyItem(types: [String], suggestedName: String?) -> ItemClassification {
+    static func classifyItem(types: [String]) -> ItemClassification {
         guard !types.isEmpty else { return .nonFile }
         for type in types {
             if isForbiddenTypeIdentifier(type) {
@@ -475,8 +478,7 @@ enum MobileClipboardFiles {
         let hasFilenameType = typeSet.contains(filenameTypeIdentifier)
         let hasURLNameType = typeSet.contains(urlNameTypeIdentifier)
         let hasMediaType = typeSet.contains(mediaTypeIdentifier)
-        let hasSuggestedName = suggestedName.map { !trimUnicodeSpace($0).isEmpty } ?? false
-        let hasMetadata = hasFilenameType || hasURLNameType || hasMediaType || hasSuggestedName
+        let hasMetadata = hasFilenameType || hasMediaType
 
         for preferred in preferredFileTypeIdentifiers where typeSet.contains(preferred) {
             return .file(typeIdentifier: preferred, hasFilenameType: hasFilenameType, hasURLNameType: hasURLNameType, hasMediaType: hasMediaType)
@@ -770,14 +772,13 @@ final class MobileClipboardAdapter {
             return
         }
         let scanCount = min(count, MobileClipboardFiles.maxPasteboardScan)
-        var selected: [(index: Int, typeIdentifier: String, hasFilenameType: Bool, hasURLNameType: Bool, hasMediaType: Bool, suggestedName: String?)] = []
+        var selected: [(index: Int, typeIdentifier: String, hasFilenameType: Bool, hasURLNameType: Bool, hasMediaType: Bool)] = []
         selected.reserveCapacity(min(count, MobileClipboardFiles.maxFiles))
         var sawFile = false
         var invalidItem = false
         for index in 0..<scanCount {
             let types = pasteboard.itemTypes(at: index)
-            let suggestedName = pasteboard.itemSuggestedName(at: index)
-            switch MobileClipboardFiles.classifyItem(types: types, suggestedName: suggestedName) {
+            switch MobileClipboardFiles.classifyItem(types: types) {
             case .forbidden:
                 invalidItem = true
             case .nonFile:
@@ -789,7 +790,7 @@ final class MobileClipboardAdapter {
                 if selected.count >= MobileClipboardFiles.maxFiles {
                     invalidItem = true
                 } else {
-                    selected.append((index, typeIdentifier, hasFilenameType, hasURLNameType, hasMediaType, suggestedName))
+                    selected.append((index, typeIdentifier, hasFilenameType, hasURLNameType, hasMediaType))
                 }
             }
             if invalidItem { break }
@@ -810,6 +811,14 @@ final class MobileClipboardAdapter {
         var remaining = MobileClipboardFiles.maxTotalBytes
         var staged: [StagedReadItem] = []
         staged.reserveCapacity(selected.count)
+        var cachedSuggestedNames: [String?]?
+        func suggestedName(at index: Int) -> String? {
+            if cachedSuggestedNames == nil {
+                cachedSuggestedNames = pasteboard.itemSuggestedNames()
+            }
+            guard let names = cachedSuggestedNames, index >= 0, index < names.count else { return nil }
+            return names[index]
+        }
         for item in selected {
             guard let raw = pasteboard.data(forPasteboardType: item.typeIdentifier, at: item.index) else {
                 completion(MobileServiceResult(status: "denied", message: "Clipboard file access was denied or unavailable."))
@@ -820,13 +829,17 @@ final class MobileClipboardAdapter {
                 return
             }
             remaining -= raw.count
-            var rawName: String? = item.suggestedName
+            var rawName: String?
             if item.hasFilenameType {
                 if let nameData = pasteboard.data(forPasteboardType: MobileClipboardFiles.filenameTypeIdentifier, at: item.index),
                    let decodedName = String(bytes: nameData, encoding: .utf8), !decodedName.isEmpty {
                     rawName = decodedName
                 }
-            } else if item.hasURLNameType, rawName == nil {
+            }
+            if rawName == nil, let suggested = suggestedName(at: item.index), !suggested.isEmpty {
+                rawName = suggested
+            }
+            if rawName == nil, item.hasURLNameType {
                 if let nameData = pasteboard.data(forPasteboardType: MobileClipboardFiles.urlNameTypeIdentifier, at: item.index),
                    let decodedName = String(bytes: nameData, encoding: .utf8), !decodedName.isEmpty {
                     rawName = decodedName

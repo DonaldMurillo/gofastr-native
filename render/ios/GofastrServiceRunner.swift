@@ -762,10 +762,8 @@ private final class GofastrSystemPasteboard: MobilePasteboard {
         return types
     }
 
-    func itemSuggestedName(at index: Int) -> String? {
-        let providers = UIPasteboard.general.itemProviders
-        guard index >= 0, index < providers.count else { return nil }
-        return providers[index].suggestedName
+    func itemSuggestedNames() -> [String?] {
+        UIPasteboard.general.itemProviders.map(\.suggestedName)
     }
 
     func data(forPasteboardType type: String, at index: Int) -> Data? {

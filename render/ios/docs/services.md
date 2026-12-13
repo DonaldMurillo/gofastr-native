@@ -418,13 +418,20 @@ or writing OS file paths. Writes validate leaf filenames (at most 200 UTF-8
 bytes, rejecting `/`, `\`, `:`, control characters, `.`, `..`, and Go
 `unicode.IsSpace`-blank names), RFC 2045 media types (normalized to concrete
 base types), and strict base64 payloads off the main thread before mapping each
-file to a concrete `UTType` and calling `UIPasteboard.general.setItems(_:options:)`
-with raw bytes plus leaf-filename and media-type metadata. Reads inspect item
-types and `NSItemProvider.suggestedName` metadata before calling
+file to a concrete non-dynamic `UTType` (falling back to `public.data` for
+unregistered MIME types) and calling `UIPasteboard.general.setItems(_:options:)`
+with raw bytes plus leaf-filename and media-type metadata. Reads pre-inspect
+metadata-only `numberOfItems` and `types(forItemSet:)` before accessing
+`UIPasteboard.general.itemProviders` or calling
 `UIPasteboard.general.data(forPasteboardType:inItemSet:)`, returning
-`unsupported` for empty, bare plain-text, or web-URL pasteboards, `failed` for
-`public.file-url`, directory, symlink, alias, package, bundle, mixed, 0-byte,
->4-item, or >1 MiB pasteboards, and `denied` if `UIPasteboard` withholds data,
+`unsupported` with zero data or `itemProviders` reads for empty, bare
+plain-text, rich-text (`public.rtf`, `public.html`, `com.apple.webarchive`,
+`public.xhtml`), or web-URL (`public.url`, `public.url-name`) pasteboards,
+`failed` with zero data or `itemProviders` reads for `public.file-url`,
+directory, symlink, alias, package, bundle, mixed, or >4-item pasteboards,
+`failed` for 0-byte or >1 MiB pasteboards, and `denied` if `UIPasteboard`
+withholds data, reading `NSItemProvider.suggestedName` at most once per call
+only after pre-inspection succeeds for items lacking explicit filename metadata
 while sanitizing filenames and synthesizing defaults such as `clipboard-1.pdf`
 when a pasteboard item lacks a valid name.
 A background transition invalidates pending clipboard image and file replies

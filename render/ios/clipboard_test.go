@@ -340,7 +340,7 @@ final class MockPasteboard: MobilePasteboard {
 
     var itemCount: Int { items.isEmpty ? 0 : 1 }
     func itemTypes(at index: Int) -> [String] { index == 0 ? Array(items.keys) : [] }
-    func itemSuggestedName(at index: Int) -> String? { nil }
+    func itemSuggestedNames() -> [String?] { [] }
     func data(forPasteboardType type: String, at index: Int) -> Data? {
         guard index == 0 else { return nil }
         return data(forPasteboardType: type)
