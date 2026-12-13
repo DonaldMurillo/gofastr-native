@@ -10,36 +10,41 @@ import (
 
 const mediaControlsChannelCapacity = 16
 
-// MediaControlsPublication identifies the Android session that completed a
-// background publication. Keep it with the player to update Now Playing while
-// hidden, including after a remote command or audio focus loss.
+// MediaControlsPublication identifies the renderer session that completed an
+// active Now Playing publication. Keep it with the player to update Now Playing
+// asynchronously, including after a remote transport command or audio focus
+// change. On Android, updates must retain BackgroundAudio; on Windows desktop
+// renderers, BackgroundAudio is optional.
 type MediaControlsPublication struct {
-	events     *AppEvents
-	connection string
-	id         string
+	events                 *AppEvents
+	connection             string
+	id                     string
+	requireBackgroundAudio bool
 }
 
-type mediaControlsUpdate struct {
+// MediaControlsUpdate carries one live Now Playing update or clear issued by
+// Go through MediaControlsPublication.Update.
+type MediaControlsUpdate struct {
 	ID          string                `json:"id"`
 	Publication string                `json:"publication"`
 	Request     mediacontrols.Request `json:"request"`
 }
 
 type mediaControlsPending struct {
-	update    mediaControlsUpdate
+	update    MediaControlsUpdate
 	result    chan ServiceResult
 	delivered bool
 }
 
 // Update publishes a new state or clears this publication. It cannot start a
-// new session. Pass BackgroundAudio for publish requests to keep the session
-// available while hidden. Update waits for the Android outcome. If ctx ends
-// after delivery, Android may already have applied the request.
+// new session. On Android, pass BackgroundAudio for publish requests to keep
+// the session available while hidden. Update waits for the renderer outcome.
+// If ctx ends after delivery, the renderer may already have applied the request.
 func (publication *MediaControlsPublication) Update(ctx context.Context, request mediacontrols.Request) (ServiceResult, error) {
 	if err := request.Validate(); err != nil {
 		return ServiceResult{}, err
 	}
-	if request.Operation == mediacontrols.Publish && !request.BackgroundAudio {
+	if publication != nil && publication.requireBackgroundAudio && request.Operation == mediacontrols.Publish && !request.BackgroundAudio {
 		return ServiceResult{}, errors.New("nativeui: a background media update must retain background audio")
 	}
 	if err := ctx.Err(); err != nil {
@@ -61,7 +66,7 @@ func (publication *MediaControlsPublication) Update(ctx context.Context, request
 	}
 	request.AllowedActions = slices.Clone(request.AllowedActions)
 	pending := &mediaControlsPending{
-		update: mediaControlsUpdate{ID: runtimeID(), Publication: publication.id, Request: request},
+		update: MediaControlsUpdate{ID: runtimeID(), Publication: publication.id, Request: request},
 		result: make(chan ServiceResult, 1),
 	}
 	source.mediaUpdate = pending
@@ -95,13 +100,18 @@ func (events *AppEvents) mediaControlsPublication(connection, id string) *MediaC
 	if id == "" {
 		return nil
 	}
-	return &MediaControlsPublication{events: events, connection: connection, id: id}
+	return &MediaControlsPublication{
+		events:                 events,
+		connection:             connection,
+		id:                     id,
+		requireBackgroundAudio: source.requireBackgroundAudio,
+	}
 }
 
 // SubscribeMediaControls receives bounded remote transport commands from
-// lock-screen, media notification, or headset controls while a supporting
-// native Android renderer is connected (including in the background when
-// background audio is active). A slow reader drops the oldest queued command.
+// OS media controls (such as Android lock-screen/notification/headset controls
+// or Windows System Media Transport Controls) while a supporting renderer is
+// connected. A slow reader drops the oldest queued command.
 // Cancel drains pending commands and closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeMediaControls() (<-chan mediacontrols.ControlEvent, func()) {
 	events.mu.Lock()

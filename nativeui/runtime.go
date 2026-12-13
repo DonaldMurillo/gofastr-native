@@ -320,6 +320,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.DraftNumbers = contract.Capabilities[CapabilityNumberField] == SupportAvailable
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		android := contract.Renderer == "android"
+		mediaControlsRenderer := android || contract.Renderer == "win32" || contract.Renderer == "gpu"
 		notificationExtras := android || contract.Renderer == "uikit"
 		androidOrWebView := android || contract.Renderer == "webview"
 		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
@@ -391,19 +392,22 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					contract.Operations[CapabilityLocation] = operations
 				}
 			}
-			if operations := contract.Operations[CapabilityMediaControls]; len(operations) > 0 {
-				operations = slices.DeleteFunc(operations, func(operation string) bool {
-					return operation == mediacontrols.ObserveControls || !android
-				})
-				if len(operations) == 0 {
-					delete(contract.Operations, CapabilityMediaControls)
-				} else {
-					contract.Operations[CapabilityMediaControls] = operations
-				}
-			}
 			delete(contract.Operations, CapabilityMotion)
 			if contract.Capabilities[CapabilityMotion] == SupportAvailable || contract.Capabilities[CapabilityMotion] == SupportFallback {
 				contract.Capabilities[CapabilityMotion] = SupportUnavailable
+			}
+		}
+		if operations := contract.Operations[CapabilityMediaControls]; len(operations) > 0 {
+			operations = slices.DeleteFunc(operations, func(operation string) bool {
+				if !mediaControlsRenderer {
+					return true
+				}
+				return operation == mediacontrols.ObserveControls && !reply.AppEvents
+			})
+			if len(operations) == 0 {
+				delete(contract.Operations, CapabilityMediaControls)
+			} else {
+				contract.Operations[CapabilityMediaControls] = operations
 			}
 		}
 		reply.ThermalEvents = reply.AppEvents && android &&
@@ -415,7 +419,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable
 		reply.BackgroundLocationEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityLocation, string(location.ObserveBackground)) == SupportAvailable
-		reply.MediaControlEvents = reply.AppEvents && android &&
+		reply.MediaControlEvents = reply.AppEvents && mediaControlsRenderer &&
 			contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
 		reply.MediaControlsUpdates = reply.MediaControlEvents &&
 			contract.OperationSupport(CapabilityMediaControls, string(mediacontrols.Publish)) == SupportAvailable &&
