@@ -127,6 +127,7 @@ public class NotificationChannel {
 --- android/graphics/Bitmap.java
 package android.graphics;
 public class Bitmap {
+    public enum Config { ARGB_8888 }
     private final int width, height;
     public Bitmap(int width, int height) { this.width = width; this.height = height; }
     public int getWidth() { return width; }
@@ -139,6 +140,7 @@ public class BitmapFactory {
     public static class Options {
         public boolean inJustDecodeBounds;
         public int inSampleSize = 1;
+        public Bitmap.Config inPreferredConfig;
         public int outWidth, outHeight;
         public String outMimeType;
     }
