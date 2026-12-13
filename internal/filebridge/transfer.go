@@ -34,9 +34,11 @@ type Handle struct {
 }
 
 type blob struct {
-	id   string
-	mu   sync.Mutex
-	file *os.File
+	id          string
+	mu          sync.Mutex
+	file        *os.File
+	nextWatcher uint64
+	watchers    map[uint64]func()
 }
 
 // HandleID returns the opaque process-local identifier for an imported handle,
@@ -56,6 +58,44 @@ func HandleActive(h *Handle) bool {
 	h.blob.mu.Lock()
 	defer h.blob.mu.Unlock()
 	return h.blob.file != nil
+}
+
+// HandleOnRevoke registers fn to run once when h is revoked by Close.
+// If h is already inactive or revoked, fn runs immediately and the returned
+// stop function is a no-op. Calling stop unregisters fn if it has not fired.
+func HandleOnRevoke(h *Handle, fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	if h == nil || h.blob == nil || h.blob.id == "" {
+		fn()
+		return func() {}
+	}
+	b := h.blob
+	b.mu.Lock()
+	if b.file == nil {
+		b.mu.Unlock()
+		fn()
+		return func() {}
+	}
+	b.nextWatcher++
+	id := b.nextWatcher
+	if b.watchers == nil {
+		b.watchers = make(map[uint64]func())
+	}
+	b.watchers[id] = fn
+	b.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			delete(b.watchers, id)
+			if len(b.watchers) == 0 {
+				b.watchers = nil
+			}
+			b.mu.Unlock()
+		})
+	}
 }
 
 // SameHandle reports whether a and b reference the same underlying snapshot.
@@ -88,12 +128,18 @@ func (h *Handle) Close() error {
 		return nil
 	}
 	h.blob.mu.Lock()
-	defer h.blob.mu.Unlock()
 	if h.blob.file == nil {
+		h.blob.mu.Unlock()
 		return nil
 	}
 	err := h.blob.file.Close()
 	h.blob.file = nil
+	watchers := h.blob.watchers
+	h.blob.watchers = nil
+	h.blob.mu.Unlock()
+	for _, fn := range watchers {
+		fn()
+	}
 	if err != nil {
 		return errTransfer
 	}

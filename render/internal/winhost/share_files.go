@@ -21,6 +21,8 @@ import (
 
 const shareFileLifetime = 15 * time.Minute
 
+var testOnStreamChunk func(index int, sf sharing.StreamFile, chunk int)
+
 // Windows device names remain reserved here with or without an extension,
 // including when filename validation runs on a different host.
 func validShareFilenames(documents []files.Document) bool {
@@ -230,7 +232,7 @@ func stageStreamShareFiles(ctx context.Context, temp string, streamFiles []shari
 	var totalCopied int64
 	paths := make([]string, 0, len(streamFiles))
 	for i, sf := range streamFiles {
-		path, err := s.writeStream(ctx, batch, strconv.Itoa(i), sf, buf, &totalCopied)
+		path, err := s.writeStream(ctx, batch, i, sf, buf, &totalCopied)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -240,7 +242,7 @@ func stageStreamShareFiles(ctx context.Context, temp string, streamFiles []shari
 	return s, paths, nil
 }
 
-func (s *stagedShare) writeStream(ctx context.Context, batch *folderDir, index string, sf sharing.StreamFile, buf []byte, totalCopied *int64) (string, error) {
+func (s *stagedShare) writeStream(ctx context.Context, batch *folderDir, index int, sf sharing.StreamFile, buf []byte, totalCopied *int64) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -251,7 +253,7 @@ func (s *stagedShare) writeStream(ctx context.Context, batch *folderDir, index s
 	if err != nil {
 		return "", err
 	}
-	dir, err := s.pin(batch.makeShareDir(index, false))
+	dir, err := s.pin(batch.makeShareDir(strconv.Itoa(index), false))
 	if err != nil {
 		_ = reader.Close()
 		return "", err
@@ -263,6 +265,7 @@ func (s *stagedShare) writeStream(ctx context.Context, batch *folderDir, index s
 	}
 	var fileCopied int64
 	var copyErr error
+	chunk := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			copyErr = err
@@ -280,6 +283,10 @@ func (s *stagedShare) writeStream(ctx context.Context, batch *folderDir, index s
 			}
 			fileCopied += int64(n)
 			*totalCopied += int64(n)
+			chunk++
+			if hook := testOnStreamChunk; hook != nil {
+				hook(index, sf, chunk)
+			}
 		}
 		if readErr == io.EOF {
 			break

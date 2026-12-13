@@ -199,6 +199,9 @@ func (s *windowShare) show() nativeui.EffectStatus {
 	if int32(hr) < 0 {
 		return shareLaunchFailure(hr)
 	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return nativeui.EffectCancelled
+	}
 	return ""
 }
 
@@ -327,7 +330,7 @@ func (s *windowShare) close() bool {
 	s.title, s.text = "", ""
 	s.answer = nil
 	offer, offeredDir := s.offer, s.offeredDir
-	keepOfferedFiles := s.result == "" || s.result == nativeui.EffectCompleted
+	keepOfferedFiles := s.keepOfferedFilesLocked()
 	s.offer, s.offeredDir = nil, nil
 	canceled, completed := s.canceled, s.completed
 	s.canceled, s.completed = shareSubscription{}, shareSubscription{}
@@ -404,11 +407,12 @@ func (s *windowShare) provide(args *shareCOM) {
 	completed := s.watch(data, &iidPackageCompletion, packageAddShareCompleted, iidShareCompleted, nativeui.EffectCompleted)
 	s.mu.Lock()
 	if s.closed {
+		keep := s.keepOfferedFilesLocked()
 		s.mu.Unlock()
 		canceled.close()
 		completed.close()
 		if offer != nil {
-			retireStagedShare(offer.dir, true)
+			retireStagedShare(offer.dir, keep)
 			offer.dir = nil
 		}
 		return
@@ -461,6 +465,10 @@ func (s *windowShare) watch(data *shareCOM, iid *windows.GUID, slot int, handler
 		return events.subscribe(slot, handler, func(*shareCOM) { s.observe(status) })
 	}
 	return shareSubscription{}
+}
+
+func (s *windowShare) keepOfferedFilesLocked() bool {
+	return (s.result == "" || s.result == nativeui.EffectCompleted) && (s.ctx == nil || s.ctx.Err() == nil)
 }
 
 func (s *windowShare) observe(status nativeui.EffectStatus) {

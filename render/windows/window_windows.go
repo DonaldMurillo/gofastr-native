@@ -1882,8 +1882,8 @@ func (w *window) requestClose() {
 }
 
 func (w *window) busyForClose() bool {
-	// CloseWithCancel can cancel active recognition or speech and resume closing.
-	return w.controller != nil && w.controller.Busy() && !w.controller.RecognizingText() && !w.controller.SpeakingText()
+	// CloseWithCancel can cancel active recognition, speech, or streamed sharing and resume closing.
+	return w.controller != nil && w.controller.Busy() && !w.controller.RecognizingText() && !w.controller.SpeakingText() && !w.controller.SharingStreamFiles()
 }
 
 func (w *window) checkClose(proceed, cancelled func()) {
