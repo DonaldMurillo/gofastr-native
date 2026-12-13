@@ -324,7 +324,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		notificationExtras := android || contract.Renderer == "uikit"
 		androidOrWebView := android || contract.Renderer == "webview"
 		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
-		streamShare := contract.Renderer == "win32" || contract.Renderer == "gpu"
+		streamShare := android || contract.Renderer == "win32" || contract.Renderer == "gpu"
 		if ops := contract.Operations[CapabilitySharing]; len(ops) > 0 && !streamShare {
 			ops = slices.DeleteFunc(ops, func(op string) bool {
 				return op == sharing.ShareStreamFiles

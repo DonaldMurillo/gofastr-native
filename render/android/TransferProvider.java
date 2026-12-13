@@ -19,7 +19,12 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Grants access only to bounded, private, randomly named transfer directories. */
 public final class TransferProvider extends ContentProvider {
     private static final String CLIPBOARD_PREFIX = "cb-";
+    private static final String SHARE_PREFIX = "sh-";
+    private static final long SHARE_TTL_MS = 15 * 60 * 1000L;
+    private static final int MAX_SHARE_DIRS = 8;
+    private static final long MAX_SHARE_CACHE_BYTES = 128L << 20;
     private static final Map<String, String> CLIPBOARD_TYPES = new ConcurrentHashMap<>();
+    private static final Map<String, String> SHARE_TYPES = new ConcurrentHashMap<>();
 
     private static File root(Context context) { return new File(context.getCacheDir(),"mobile-transfers"); }
     static String authority(Context context) { return context.getPackageName()+".transfers"; }
@@ -44,10 +49,122 @@ public final class TransferProvider extends ContentProvider {
         if (ClipboardText.isBlankName(name) || name.indexOf(':') >= 0) throw new IOException("Invalid transfer name");
         return createInternal(context, name, CLIPBOARD_PREFIX, mediaType);
     }
+    static File createShareDirectory(Context context, long plannedBytes) throws IOException {
+        if (plannedBytes < 0 || plannedBytes > (64L << 20)) throw new IOException("Invalid streamed share budget");
+        clean(context);
+        sweepShareCache(context, plannedBytes);
+        File rootDir = root(context);
+        if (!rootDir.exists() && !rootDir.mkdirs() && !rootDir.isDirectory()) {
+            throw new IOException("Cannot create transfer root");
+        }
+        File directory = new File(rootDir, SHARE_PREFIX + UUID.randomUUID().toString());
+        if (!directory.mkdirs()) throw new IOException("Cannot create private share transfer");
+        File canonicalRoot = rootDir.getCanonicalFile();
+        File canonicalDir = directory.getCanonicalFile();
+        if (!canonicalDir.getParentFile().equals(canonicalRoot)) {
+            directory.delete();
+            throw new IOException("Invalid share transfer path");
+        }
+        return directory;
+    }
+    static File createShareFile(Context context, File shareDir, int index, String name, String mediaType) throws IOException {
+        if (shareDir == null || index < 0 || index >= 4) throw new IOException("Invalid share file slot");
+        if (!validShareFileName(name)) throw new IOException("Invalid transfer name");
+        File canonicalRoot = root(context).getCanonicalFile();
+        File canonicalShare = shareDir.getCanonicalFile();
+        if (!canonicalRoot.equals(canonicalShare.getParentFile()) || !canonicalShare.getName().matches("sh-[a-f0-9-]{36}")) {
+            throw new IOException("Invalid share directory");
+        }
+        File slotDir = new File(canonicalShare, Integer.toString(index));
+        if (!slotDir.exists() && !slotDir.mkdirs() && !slotDir.isDirectory()) {
+            throw new IOException("Cannot create share slot directory");
+        }
+        File canonicalSlot = slotDir.getCanonicalFile();
+        File file = new File(canonicalSlot, name);
+        File canonicalFile = file.getCanonicalFile();
+        if (!canonicalShare.equals(canonicalSlot.getParentFile()) || !canonicalSlot.equals(canonicalFile.getParentFile())) {
+            throw new IOException("Invalid transfer path");
+        }
+        if (mediaType != null && !mediaType.isEmpty()) {
+            SHARE_TYPES.put(canonicalShare.getName() + "/" + index, mediaType);
+        }
+        return file;
+    }
+    static Uri shareUri(Context context, File shareDir, int index, String name) {
+        return new Uri.Builder()
+            .scheme("content")
+            .authority(authority(context))
+            .appendPath(shareDir.getName())
+            .appendPath(Integer.toString(index))
+            .appendPath(name)
+            .build();
+    }
+    static void removeShareDirectory(File shareDir) {
+        if (shareDir == null) return;
+        String prefix = shareDir.getName() + "/";
+        for (String key : new ArrayList<>(SHARE_TYPES.keySet())) {
+            if (key.startsWith(prefix)) SHARE_TYPES.remove(key);
+        }
+        deleteRecursive(shareDir);
+    }
+    static boolean validShareFileName(String name) {
+        if (name == null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length > 200
+                || name.contains("/") || name.contains("\\") || name.indexOf(':') >= 0
+                || name.equals(".") || name.equals("..")
+                || ClipboardText.isBlankName(name) || hasControlOrSurrogate(name)) {
+            return false;
+        }
+        return true;
+    }
+    private static void sweepShareCache(Context context, long plannedBytes) {
+        File[] directories = root(context).listFiles();
+        if (directories == null) return;
+        List<File> shareDirs = new ArrayList<>();
+        long totalBytes = 0;
+        for (File directory : directories) {
+            if (directory.getName().startsWith(SHARE_PREFIX)) {
+                shareDirs.add(directory);
+                totalBytes += directorySize(directory);
+            }
+        }
+        if (shareDirs.size() < MAX_SHARE_DIRS && totalBytes + plannedBytes <= MAX_SHARE_CACHE_BYTES) {
+            return;
+        }
+        shareDirs.sort(Comparator.comparingLong(File::lastModified));
+        int remaining = shareDirs.size();
+        for (File directory : shareDirs) {
+            if (remaining < MAX_SHARE_DIRS && totalBytes + plannedBytes <= MAX_SHARE_CACHE_BYTES) {
+                break;
+            }
+            long size = directorySize(directory);
+            removeShareDirectory(directory);
+            remaining--;
+            totalBytes = Math.max(0L, totalBytes - size);
+        }
+    }
+    private static long directorySize(File node) {
+        if (node == null || !node.exists()) return 0L;
+        if (node.isFile()) return node.length();
+        File[] children = node.listFiles();
+        if (children == null) return 0L;
+        long total = 0L;
+        for (File child : children) total += directorySize(child);
+        return total;
+    }
+    private static void deleteRecursive(File node) {
+        if (node == null || !node.exists()) return;
+        if (node.isDirectory()) {
+            File[] children = node.listFiles();
+            if (children != null) {
+                for (File child : children) deleteRecursive(child);
+            }
+        }
+        node.delete();
+    }
     private static File createInternal(Context context,String name,String prefix,String mediaType) throws IOException {
         if(name==null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length>200 || name.contains("/") || name.contains("\\") || name.equals(".") || name.equals("..") || hasControlOrSurrogate(name))throw new IOException("Invalid transfer name");
         clean(context);File[] existing=root(context).listFiles();long total=0;int count=0;
-        if(existing!=null)for(File directory:existing){File[] files=directory.listFiles();if(files!=null)for(File file:files){count++;total+=file.length();}}
+        if(existing!=null)for(File directory:existing){if(directory.getName().startsWith(SHARE_PREFIX))continue;File[] files=directory.listFiles();if(files!=null)for(File file:files){count++;total+=file.length();}}
         if(count>=64 || total>=32L<<20)throw new IOException("Private transfer storage is full");
         File directory=new File(root(context),prefix+UUID.randomUUID().toString());
         if(!directory.mkdirs())throw new IOException("Cannot create private transfer");
@@ -84,8 +201,16 @@ public final class TransferProvider extends ContentProvider {
     }
     static void clean(Context context) {
         File[] directories=root(context).listFiles();if(directories==null)return;
-        long before=System.currentTimeMillis()-24*60*60*1000L;
-        for(File directory:directories)if(directory.lastModified()<before){File[] files=directory.listFiles();if(files!=null)for(File f:files)f.delete();CLIPBOARD_TYPES.remove(directory.getName());directory.delete();}
+        long now=System.currentTimeMillis();
+        long before=now-24*60*60*1000L;
+        long shareBefore=now-SHARE_TTL_MS;
+        for(File directory:directories){
+            if(directory.getName().startsWith(SHARE_PREFIX)){
+                if(directory.lastModified()<shareBefore)removeShareDirectory(directory);
+                continue;
+            }
+            if(directory.lastModified()<before){File[] files=directory.listFiles();if(files!=null)for(File f:files)f.delete();CLIPBOARD_TYPES.remove(directory.getName());directory.delete();}
+        }
     }
     static void remove(File file) {
         if(file!=null){
@@ -96,22 +221,38 @@ public final class TransferProvider extends ContentProvider {
     }
     private File resolve(Uri uri) throws FileNotFoundException {
         List<String> parts=uri.getPathSegments();
-        if(parts.size()!=2 || !parts.get(0).matches("(?:cb-)?[a-f0-9-]{36}"))throw new FileNotFoundException();
-        try {
-            File directory=new File(root(getContext()),parts.get(0)).getCanonicalFile();
-            File file=new File(directory,parts.get(1)).getCanonicalFile();
-            if(!file.getParentFile().equals(directory) || !directory.getParentFile().equals(root(getContext()).getCanonicalFile()))throw new FileNotFoundException();
-            return file;
-        }catch(IOException e){throw new FileNotFoundException();}
+        if(parts.size()==2 && parts.get(0).matches("(?:cb-)?[a-f0-9-]{36}")){
+            try {
+                File directory=new File(root(getContext()),parts.get(0)).getCanonicalFile();
+                File file=new File(directory,parts.get(1)).getCanonicalFile();
+                if(!file.getParentFile().equals(directory) || !directory.getParentFile().equals(root(getContext()).getCanonicalFile()))throw new FileNotFoundException();
+                return file;
+            }catch(IOException e){throw new FileNotFoundException();}
+        }
+        if(parts.size()==3 && parts.get(0).matches("sh-[a-f0-9-]{36}") && parts.get(1).matches("[0-3]")){
+            try {
+                File canonicalRoot=root(getContext()).getCanonicalFile();
+                File shareDir=new File(canonicalRoot,parts.get(0)).getCanonicalFile();
+                File slotDir=new File(shareDir,parts.get(1)).getCanonicalFile();
+                File file=new File(slotDir,parts.get(2)).getCanonicalFile();
+                if(!shareDir.getParentFile().equals(canonicalRoot) || !slotDir.getParentFile().equals(shareDir) || !file.getParentFile().equals(slotDir))throw new FileNotFoundException();
+                return file;
+            }catch(IOException e){throw new FileNotFoundException();}
+        }
+        throw new FileNotFoundException();
     }
     @Override public boolean onCreate(){return true;}
     @Override public String getType(Uri uri){
         if(uri==null)return "application/octet-stream";
         List<String> parts=uri.getPathSegments();
         if(parts!=null && parts.size()==2){String recorded=CLIPBOARD_TYPES.get(parts.get(0));if(recorded!=null)return recorded;}
+        if(parts!=null && parts.size()==3 && parts.get(0).startsWith(SHARE_PREFIX)){
+            String recorded=SHARE_TYPES.get(parts.get(0)+"/"+parts.get(1));
+            if(recorded!=null)return recorded;
+        }
         String extension=MimeTypeMap.getFileExtensionFromUrl(uri.toString());
-        if((extension==null || extension.isEmpty()) && parts!=null && parts.size()==2){
-            String name=parts.get(1);int dot=name.lastIndexOf('.');
+        if((extension==null || extension.isEmpty()) && parts!=null && !parts.isEmpty()){
+            String name=parts.get(parts.size()-1);int dot=name.lastIndexOf('.');
             if(dot>0 && dot<name.length()-1)extension=name.substring(dot+1);
         }
         String lower=extension==null?"":extension.toLowerCase(Locale.ROOT);
@@ -135,6 +276,7 @@ public final class TransferProvider extends ContentProvider {
         File file=resolve(uri);
         if(!mode.equals("r") && "clipboard.png".equals(file.getName()))throw new FileNotFoundException();
         if(!mode.equals("r") && file.getParentFile().getName().startsWith(CLIPBOARD_PREFIX))throw new FileNotFoundException();
+        if(!mode.equals("r") && file.getParentFile().getParentFile()!=null && file.getParentFile().getParentFile().getName().startsWith(SHARE_PREFIX))throw new FileNotFoundException();
         int flags=mode.equals("r")?ParcelFileDescriptor.MODE_READ_ONLY:ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_READ_WRITE|ParcelFileDescriptor.MODE_TRUNCATE;
         return ParcelFileDescriptor.open(file,flags);
     }

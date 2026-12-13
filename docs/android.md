@@ -172,9 +172,17 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
 - [App window brightness](#app-window-brightness) is a temporary override for
   the focused activity window. It needs no build flag or permission.
 - [Clipboard reads and writes](#clipboard) and rich sharing require an admitted
-  Go action. Sharing uses private, randomly named content URIs with temporary
-  grants. Transfer storage is capped and old transfers expire after 24 hours.
-  Closing the share sheet does not prove recipient delivery.
+  Go action. Sharing uses private, randomly named `TransferProvider` content
+  URIs with temporary read grants; inline document shares stay within 1 MiB,
+  while [streamed outgoing file shares](design/device-services.md#streamed-file-sharing-on-windows)
+  (`sharing/v1` `stream-files`, advertised when `streambind` and
+  `TransferProvider` are available) stream up to four imported `*files.Handle`
+  snapshots (up to 64 MiB combined) off the main thread in 32 KiB chunks into
+  per-index read-only staging directories with immediate cleanup on failure,
+  cancellation, pause during staging, privacy lock, or source-handle revocation,
+  and 15-minute bounded cache retention after chooser handoff. Inline transfer
+  storage is capped and old transfers expire after 24 hours. Closing the share
+  sheet does not prove recipient delivery.
 - Calendar `edit` requests open the installed calendar editor without calendar
   permission and report closure with the save outcome unknown. Build with
   `--calendar` for authorization status, bounded event reads, writable calendar

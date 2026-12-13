@@ -321,6 +321,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if (services.supportsFolderImport()) fileOps.add(FolderImport.OPERATION);
                     operations.put("files/v1", fileOps);
                 }
+                operations.put(StreamShare.CAPABILITY, services.sharingOperations());
                 applyPasskeySupport(caps, operations);
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -684,6 +685,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             services.cancelDocumentScan();
             services.cancelContacts();
             services.cancelPrint();
+            services.cancelStreamShare();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -850,6 +852,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         List<String> fileOps = operations.get("files/v1");
+        List<String> sharingOps = operations.get("sharing/v1");
         List<String> clipboardOps = operations.get("clipboard/v1");
         List<String> notificationOps = operations.get("notifications/v1");
         List<String> videoOps = operations.get(VideoPlayer.CAPABILITY);
@@ -923,6 +926,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if ((invalid || "nativeui: folder import requires streamed files".equals(message))
                             && fileOps.contains("folder-import")) {
                         fileOps = omitFileOperation(hello, fileOps, "folder-import");
+                    sharingOps = omitCapabilityOperation(hello, "sharing/v1", sharingOps, "stream-files");
                         continue;
                     }
                     if (invalid && fileOps.contains("bookmarks")) {
@@ -934,6 +938,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         fileOps = omitFileOperation(hello, fileOps, "multi-import");
                         continue;
                     }
+                }
+                if (sharingOps != null && sharingOps.contains("stream-files")
+                        && ("nativeui: invalid operation \"stream-files\" for capability \"sharing/v1\"".equals(message)
+                            || "nativeui: invalid operation for capability \"sharing/v1\"".equals(message)
+                            || "nativeui: invalid operations for capability \"sharing/v1\"".equals(message))) {
+                    sharingOps = omitCapabilityOperation(hello, "sharing/v1", sharingOps, "stream-files");
+                    continue;
                 }
                 if (clipboardOps != null
                         && ("nativeui: invalid operation for capability \"clipboard/v1\"".equals(message)
@@ -1053,6 +1064,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     fileOps = omitFileOperation(hello, fileOps, "bookmarks");
                     fileOps = omitFileOperation(hello, fileOps, "multi-import");
                     fileOps = omitFileOperation(hello, fileOps, "folder-import");
+                    sharingOps = omitCapabilityOperation(hello, "sharing/v1", sharingOps, "stream-files");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "attachment");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "inline-reply");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "badge-count");
@@ -1634,6 +1646,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             services.files(id, files, false, null, result -> mutate(f, "file-result", JSON.object("fileId", id, "fileResult", result), null, null, null));
             return;
         }
+        if (!foreground && StreamShare.handles(service)) {
+            String id = reply.optString("serviceId");
+            services.cancelUnstartedStreamShare(id);
+            settleService(f, id, Services.outcome("cancelled", "File sharing cancelled."));
+            return;
+        }
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
@@ -1663,7 +1681,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(service!=null) {
             JSONObject brightness = service.optJSONObject("brightness");
             String id = reply.optString("serviceId");
-            if (brightness == null) {
+            if (StreamShare.handles(service)) {
+                services.runStreamShare(id, service.optJSONObject("share"), admittedAction, f==current?f:null, result ->
+                    settleService(f, id, result));
+            } else if (brightness == null) {
                 Long lease = service.has("orientation")
                     ? (orientationForeground(f) ? orientationLease : ScreenOrientation.INELIGIBLE)
                     : null;

@@ -69,6 +69,7 @@ class PrivacyLock {
     void cancelDocumentScan() {}
     void cancelContacts() {}
     void cancelPrint() {}
+    void cancelStreamShare() {}
     ArrayList<Frame> stack() { return stacks.get("root"); }
     void show(Frame frame) {}
     void shortCall(JSONObject request, Consumer<JSONObject> reply) {}

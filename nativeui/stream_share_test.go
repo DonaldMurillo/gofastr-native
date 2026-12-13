@@ -80,7 +80,7 @@ func TestStreamShareNegotiationAndRendererStripping(t *testing.T) {
 			t.Fatalf("hello for %s failed: %+v", renderer, reply)
 		}
 		wantSupport := SupportUnavailable
-		if renderer == "win32" || renderer == "gpu" {
+		if renderer == "android" || renderer == "win32" || renderer == "gpu" {
 			wantSupport = SupportAvailable
 		}
 		if got := reply.Contract.OperationSupport(CapabilitySharing, sharing.ShareStreamFiles); got != wantSupport {
@@ -138,7 +138,7 @@ func TestStreamShareAdmissionOwnershipAndSettlement(t *testing.T) {
 	const largeSize = files.MaxBytes + 256*1024 // 1.25 MiB
 	largePayload := bytes.Repeat([]byte{0x42, 0x7f, 0x00, 0x99}, largeSize/4)
 
-	for _, renderer := range []string{"win32", "gpu"} {
+	for _, renderer := range []string{"android", "win32", "gpu"} {
 		t.Run(renderer, func(t *testing.T) {
 			ctx := t.Context()
 			var imported *files.Handle
@@ -376,7 +376,27 @@ func TestStreamShareAdmissionOwnershipAndSettlement(t *testing.T) {
 			_ = serviceCommand(t, ctx, rt, chainRes)
 			chainNext = false
 
-			// 7. Revoking/closing handle between action and complete refuses admission.
+			// 7. File-drop record is refused before admission.
+			dropRev := uint64(4)
+			rt.mu.Lock()
+			sess := rt.sessions[inst1]
+			rt.mu.Unlock()
+			dropReply := Reply{Response: &Response{}}
+			sess.mu.Lock()
+			rt.presentService(ctx, sess, &runtimeAction{
+				sourceAction: "share",
+				dropRevision: &dropRev,
+				response: Response{Service: &ServiceRequest{
+					ID:    "share",
+					Share: &sharing.Request{StreamFiles: shareTargets},
+				}},
+			}, Command{Kind: "complete", Connection: conn1, Instance: inst1, Revision: 4}, &dropReply)
+			sess.mu.Unlock()
+			if dropReply.Error == nil || dropReply.Error.Code != "invalid_request" || dropReply.ServiceID != "" {
+				t.Fatalf("file-drop streamed share was not refused: %+v", dropReply)
+			}
+
+			// 8. Revoking/closing handle between action and complete refuses admission.
 			revAct := Command{Kind: "action", Connection: conn1, Instance: inst1, RequestID: "rev", Action: "share", Revision: 5, Values: map[string]string{"body": "newer draft"}}
 			if reply := serviceCommand(t, ctx, rt, revAct); reply.Error != nil {
 				t.Fatalf("rev action: %+v", reply.Error)
@@ -450,80 +470,108 @@ func TestStreamShareRevokedOnPrivacyLockAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hello := serviceCommand(t, ctx, rt, Command{
-		Kind: "hello",
-		Hello: &Hello{
-			Minimum: 1, Maximum: 1, Renderer: "win32",
-			Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
-				CapabilityPrivacy: SupportAvailable, CapabilityFiles: SupportAvailable,
-				CapabilitySharing: SupportAvailable,
-			},
-			Operations: map[Capability][]string{
-				CapabilityFiles:   {FileStreamOperation},
-				CapabilitySharing: {sharing.ShareText, sharing.ShareFiles, sharing.ShareStreamFiles},
-			},
-		},
-	})
-	opened := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/vault"})
-	if opened.Error != nil {
-		t.Fatalf("open vault: %+v", opened.Error)
-	}
-	importStreamHandleOnSession(t, rt, hello.Connection, opened.Instance, "v1", "secret.pdf", "application/pdf", []byte("%PDF-1.4\nsecret"))
-	h1 := imported
-	t.Cleanup(func() { h1.Close() })
+	for _, renderer := range []string{"android", "win32"} {
+		t.Run(renderer, func(t *testing.T) {
+			hello := serviceCommand(t, ctx, rt, Command{
+				Kind: "hello",
+				Hello: &Hello{
+					Minimum: 1, Maximum: 1, Renderer: renderer,
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+						CapabilityPrivacy: SupportAvailable, CapabilityFiles: SupportAvailable,
+						CapabilitySharing: SupportAvailable,
+					},
+					Operations: map[Capability][]string{
+						CapabilityFiles:   {FileStreamOperation},
+						CapabilitySharing: {sharing.ShareText, sharing.ShareFiles, sharing.ShareStreamFiles},
+					},
+				},
+			})
+			opened := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/vault"})
+			if opened.Error != nil {
+				t.Fatalf("open vault: %+v", opened.Error)
+			}
+			importStreamHandleOnSession(t, rt, hello.Connection, opened.Instance, "v1-"+renderer, "secret.pdf", "application/pdf", []byte("%PDF-1.4\nsecret"))
+			h1 := imported
+			t.Cleanup(func() { h1.Close() })
 
-	act := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "s1", Action: "share"}
-	serviceCommand(t, ctx, rt, act)
-	act.Kind = "complete"
-	admitted := serviceCommand(t, ctx, rt, act)
-	if admitted.Error != nil || admitted.ServiceID == "" {
-		t.Fatalf("vault share not admitted: %+v", admitted)
-	}
-	opCtx, _, ok := sharebridge.Take(admitted.ServiceID)
-	if !ok {
-		t.Fatal("sharebridge.Take failed")
-	}
+			act := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "s1", Action: "share"}
+			serviceCommand(t, ctx, rt, act)
+			act.Kind = "complete"
+			admitted := serviceCommand(t, ctx, rt, act)
+			if admitted.Error != nil || admitted.ServiceID == "" {
+				t.Fatalf("vault share not admitted: %+v", admitted)
+			}
+			opCtx, _, ok := sharebridge.Take(admitted.ServiceID)
+			if !ok {
+				t.Fatal("sharebridge.Take failed")
+			}
 
-	// Lock the connection -> bridge context must cancel immediately and late service-result expires.
-	if lock := serviceCommand(t, ctx, rt, Command{Kind: "lock", Connection: hello.Connection}); lock.Error != nil {
-		t.Fatalf("lock: %+v", lock.Error)
-	}
-	if opCtx.Err() == nil {
-		t.Fatal("privacy lock did not cancel active streamed share context")
-	}
-	late := serviceCommand(t, ctx, rt, Command{
-		Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, RequestID: "late",
-		ServiceID: admitted.ServiceID, ServiceResult: &ServiceResult{Status: EffectCompleted},
-	})
-	if late.Error == nil || late.Error.Code != "expired" {
-		t.Fatalf("late result after privacy lock: %+v", late)
-	}
+			// Lock the connection -> bridge context must cancel immediately and late service-result expires.
+			if lock := serviceCommand(t, ctx, rt, Command{Kind: "lock", Connection: hello.Connection}); lock.Error != nil {
+				t.Fatalf("lock: %+v", lock.Error)
+			}
+			if opCtx.Err() == nil {
+				t.Fatal("privacy lock did not cancel active streamed share context")
+			}
+			late := serviceCommand(t, ctx, rt, Command{
+				Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, RequestID: "late",
+				ServiceID: admitted.ServiceID, ServiceResult: &ServiceResult{Status: EffectCompleted},
+			})
+			if late.Error == nil || late.Error.Code != "expired" {
+				t.Fatalf("late result after privacy lock: %+v", late)
+			}
 
-	// Also verify close cancels active streamed share on a normal screen.
-	opened2 := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/vault"})
-	importStreamHandleOnSession(t, rt, hello.Connection, opened2.Instance, "v2", "secret2.pdf", "application/pdf", []byte("%PDF-1.4\n2"))
-	h2 := imported
-	t.Cleanup(func() { h2.Close() })
-	act2 := Command{Kind: "action", Connection: hello.Connection, Instance: opened2.Instance, RequestID: "s2", Action: "share"}
-	serviceCommand(t, ctx, rt, act2)
-	act2.Kind = "complete"
-	admitted2 := serviceCommand(t, ctx, rt, act2)
-	if admitted2.Error != nil || admitted2.ServiceID == "" {
-		t.Fatalf("second vault share not admitted: %+v", admitted2)
-	}
-	opCtx2, _, ok := sharebridge.Take(admitted2.ServiceID)
-	if !ok {
-		t.Fatal("second sharebridge.Take failed")
-	}
-	if closed := serviceCommand(t, ctx, rt, Command{Kind: "close", Connection: hello.Connection, Instance: opened2.Instance}); closed.Error != nil {
-		t.Fatalf("close: %+v", closed.Error)
-	}
-	if opCtx2.Err() == nil {
-		t.Fatal("session close did not cancel active streamed share context")
-	}
-	// Verify CapabilitySharing operations still include ShareStreamFiles on win32.
-	if !slices.Contains(hello.Contract.Operations[CapabilitySharing], sharing.ShareStreamFiles) {
-		t.Fatalf("win32 contract missing stream-files: %v", hello.Contract.Operations[CapabilitySharing])
+			// Also verify close cancels active streamed share on a normal screen.
+			opened2 := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/vault"})
+			importStreamHandleOnSession(t, rt, hello.Connection, opened2.Instance, "v2-"+renderer, "secret2.pdf", "application/pdf", []byte("%PDF-1.4\n2"))
+			h2 := imported
+			t.Cleanup(func() { h2.Close() })
+			act2 := Command{Kind: "action", Connection: hello.Connection, Instance: opened2.Instance, RequestID: "s2", Action: "share"}
+			serviceCommand(t, ctx, rt, act2)
+			act2.Kind = "complete"
+			admitted2 := serviceCommand(t, ctx, rt, act2)
+			if admitted2.Error != nil || admitted2.ServiceID == "" {
+				t.Fatalf("second vault share not admitted: %+v", admitted2)
+			}
+			opCtx2, _, ok := sharebridge.Take(admitted2.ServiceID)
+			if !ok {
+				t.Fatal("second sharebridge.Take failed")
+			}
+			if closed := serviceCommand(t, ctx, rt, Command{Kind: "close", Connection: hello.Connection, Instance: opened2.Instance}); closed.Error != nil {
+				t.Fatalf("close: %+v", closed.Error)
+			}
+			if opCtx2.Err() == nil {
+				t.Fatal("session close did not cancel active streamed share context")
+			}
+
+			// Also verify disconnect cancels active streamed share.
+			opened3 := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/vault"})
+			importStreamHandleOnSession(t, rt, hello.Connection, opened3.Instance, "v3-"+renderer, "secret3.pdf", "application/pdf", []byte("%PDF-1.4\n3"))
+			h3 := imported
+			t.Cleanup(func() { h3.Close() })
+			act3 := Command{Kind: "action", Connection: hello.Connection, Instance: opened3.Instance, RequestID: "s3", Action: "share"}
+			serviceCommand(t, ctx, rt, act3)
+			act3.Kind = "complete"
+			admitted3 := serviceCommand(t, ctx, rt, act3)
+			if admitted3.Error != nil || admitted3.ServiceID == "" {
+				t.Fatalf("third vault share not admitted: %+v", admitted3)
+			}
+			opCtx3, _, ok := sharebridge.Take(admitted3.ServiceID)
+			if !ok {
+				t.Fatal("third sharebridge.Take failed")
+			}
+			if disc := serviceCommand(t, ctx, rt, Command{Kind: "disconnect", Connection: hello.Connection}); disc.Error != nil {
+				t.Fatalf("disconnect: %+v", disc.Error)
+			}
+			if opCtx3.Err() == nil {
+				t.Fatal("disconnect did not cancel active streamed share context")
+			}
+
+			// Verify CapabilitySharing operations still include ShareStreamFiles on renderer.
+			if !slices.Contains(hello.Contract.Operations[CapabilitySharing], sharing.ShareStreamFiles) {
+				t.Fatalf("%s contract missing stream-files: %v", renderer, hello.Contract.Operations[CapabilitySharing])
+			}
+		})
 	}
 }
