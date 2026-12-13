@@ -41,8 +41,7 @@ enum MacFolderImport {
         let leafName: String
         let relativePath: String
         let mediaType: String
-        let identity: FileIdentity
-        let size: Int64
+        let snapshot: MacFileStream.DescriptorSnapshot
     }
 
     /// Scans `rootURL` according to `pick`, verifies every security invariant and
@@ -100,11 +99,18 @@ enum MacFolderImport {
             try stream.finishMultiImport()
             return .imported
         } catch {
-            stream.discard()
+            var mappedError = error
             if stream.isCancelled {
-                throw CocoaError(.userCancelled)
+                mappedError = CocoaError(.userCancelled)
+            } else {
+                do {
+                    try stream.checkTransferActive()
+                } catch {
+                    mappedError = CocoaError(.userCancelled)
+                }
             }
-            throw error
+            stream.discard()
+            throw mappedError
         }
     }
 
@@ -128,7 +134,7 @@ enum MacFolderImport {
         }
 
         let normalizedPath = "/" + components.joined(separator: "/")
-        let rootFlags = entryResourceFlags(path: normalizedPath, isDirectory: true)
+        let rootFlags = try entryResourceFlags(path: normalizedPath, isDirectory: true)
         guard !rootFlags.isPackage, !rootFlags.isAlias else {
             throw MacFileAccess.Failure.invalid
         }
@@ -137,30 +143,28 @@ enum MacFolderImport {
         guard rootFD >= 0 else {
             throw mapPOSIXError(errno)
         }
+        var keepOpen = false
+        defer { if !keepOpen { Darwin.close(rootFD) } }
 
         var st = stat()
         guard fstat(rootFD, &st) == 0 else {
-            let code = errno
-            Darwin.close(rootFD)
-            throw mapPOSIXError(code)
+            throw mapPOSIXError(errno)
         }
         guard (st.st_mode & S_IFMT) == S_IFDIR,
               st.st_dev == lst.st_dev,
               st.st_ino == lst.st_ino else {
-            Darwin.close(rootFD)
             throw MacFileAccess.Failure.invalid
         }
 
         guard let canonical = canonicalPath(forFD: rootFD) else {
-            Darwin.close(rootFD)
             throw MacFileAccess.Failure.invalid
         }
-        let canonicalFlags = entryResourceFlags(path: canonical, isDirectory: true)
+        let canonicalFlags = try entryResourceFlags(path: canonical, isDirectory: true)
         guard !canonicalFlags.isPackage, !canonicalFlags.isAlias else {
-            Darwin.close(rootFD)
             throw MacFileAccess.Failure.invalid
         }
 
+        keepOpen = true
         return OpenedDirectory(
             fd: rootFD,
             canonicalPath: canonical,
@@ -238,7 +242,7 @@ enum MacFolderImport {
                 let relName = relDir.isEmpty ? name : relDir + "/" + name
 
                 if kind == S_IFDIR {
-                    let flags = entryResourceFlags(path: childCanonical, isDirectory: true)
+                    let flags = try entryResourceFlags(path: childCanonical, isDirectory: true)
                     if flags.isAlias {
                         throw MacFileAccess.Failure.invalid
                     }
@@ -273,8 +277,10 @@ enum MacFolderImport {
                         throw MacFileAccess.Failure.invalid
                     }
 
-                    let resolvedCanonical = canonicalPath(forFD: childFD) ?? childCanonical
-                    let verifiedFlags = entryResourceFlags(path: resolvedCanonical, isDirectory: true)
+                    guard let resolvedCanonical = canonicalPath(forFD: childFD) else {
+                        throw MacFileAccess.Failure.invalid
+                    }
+                    let verifiedFlags = try entryResourceFlags(path: resolvedCanonical, isDirectory: true)
                     if verifiedFlags.isAlias {
                         throw MacFileAccess.Failure.invalid
                     }
@@ -298,7 +304,7 @@ enum MacFolderImport {
                     // Reject FIFOs, sockets, device nodes, and any other non-regular entries.
                     throw MacFileAccess.Failure.invalid
                 }
-                let fileFlags = entryResourceFlags(path: childCanonical, isDirectory: false)
+                let fileFlags = try entryResourceFlags(path: childCanonical, isDirectory: false)
                 guard !fileFlags.isAlias, !fileFlags.isPackage else {
                     throw MacFileAccess.Failure.invalid
                 }
@@ -310,7 +316,8 @@ enum MacFolderImport {
                     throw MacFileAccess.Failure.invalid
                 }
                 let mediaType = validatedMediaType(forFileName: name)
-                let size = Int64(lst.st_size)
+                let snapshot = MacFileStream.DescriptorSnapshot(stat: lst)
+                let size = snapshot.size
                 guard size >= 0, size <= pick.maxBytes else {
                     throw MacFileAccess.Failure.tooLarge
                 }
@@ -326,8 +333,7 @@ enum MacFolderImport {
                     leafName: name,
                     relativePath: relName,
                     mediaType: mediaType,
-                    identity: FileIdentity(device: Int64(lst.st_dev), inode: UInt64(lst.st_ino)),
-                    size: size
+                    snapshot: snapshot
                 ))
                 totalBytes += size
             }
@@ -415,46 +421,53 @@ enum MacFolderImport {
         remainingTotal: Int64,
         stream: MacFileStream
     ) throws -> Int64 {
-        guard entry.size >= 0, entry.size <= maxBytes, entry.size <= remainingTotal else {
+        let size = entry.snapshot.size
+        guard size >= 0, size <= maxBytes, size <= remainingTotal else {
             throw MacFileAccess.Failure.tooLarge
         }
         return try withVerifiedAncestors(rootFD: rootFD, ancestors: entry.ancestors[...]) { leafDirFD in
-            var lst = stat()
-            guard fstatat(leafDirFD, entry.leafName, &lst, AT_SYMLINK_NOFOLLOW) == 0 else {
-                throw mapPOSIXError(errno)
-            }
-            guard (lst.st_mode & S_IFMT) == S_IFREG,
-                  Int64(lst.st_dev) == entry.identity.device,
-                  UInt64(lst.st_ino) == entry.identity.inode,
-                  Int64(lst.st_size) == entry.size else {
+            guard let leafDirCanonical = canonicalPath(forFD: leafDirFD) else {
                 throw MacFileAccess.Failure.invalid
             }
-
-            let fd = Darwin.openat(leafDirFD, entry.leafName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else {
-                throw mapPOSIXError(errno)
-            }
-            defer { Darwin.close(fd) }
-
-            var st = stat()
-            guard fstat(fd, &st) == 0 else {
-                throw mapPOSIXError(errno)
-            }
-            guard (st.st_mode & S_IFMT) == S_IFREG,
-                  Int64(st.st_dev) == entry.identity.device,
-                  UInt64(st.st_ino) == entry.identity.inode,
-                  Int64(st.st_size) == entry.size else {
-                throw MacFileAccess.Failure.invalid
-            }
-
+            let targetPath = leafDirCanonical == "/" ? "/" + entry.leafName : leafDirCanonical + "/" + entry.leafName
+            let targetURL = URL(fileURLWithPath: targetPath, isDirectory: false)
             do {
-                return try stream.importValidatedDescriptor(
-                    fd,
-                    name: entry.relativePath,
-                    mediaType: entry.mediaType,
-                    expectedSize: entry.size,
-                    maxBytes: maxBytes
-                )
+                return try stream.coordinateRead(at: targetURL) { _ in
+                    try stream.checkTransferActive()
+                    var lst = stat()
+                    guard fstatat(leafDirFD, entry.leafName, &lst, AT_SYMLINK_NOFOLLOW) == 0 else {
+                        throw mapPOSIXError(errno)
+                    }
+                    guard (lst.st_mode & S_IFMT) == S_IFREG,
+                          MacFileStream.DescriptorSnapshot(stat: lst) == entry.snapshot else {
+                        throw MacFileAccess.Failure.invalid
+                    }
+
+                    let fd = Darwin.openat(leafDirFD, entry.leafName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                    guard fd >= 0 else {
+                        throw mapPOSIXError(errno)
+                    }
+                    defer { Darwin.close(fd) }
+
+                    var st = stat()
+                    guard fstat(fd, &st) == 0 else {
+                        throw mapPOSIXError(errno)
+                    }
+                    guard (st.st_mode & S_IFMT) == S_IFREG,
+                          MacFileStream.DescriptorSnapshot(stat: st) == entry.snapshot else {
+                        throw MacFileAccess.Failure.invalid
+                    }
+                    try verifyRegularFileDescriptor(fd)
+
+                    return try stream.importValidatedDescriptor(
+                        fd,
+                        name: entry.relativePath,
+                        mediaType: entry.mediaType,
+                        expectedSize: size,
+                        maxBytes: maxBytes,
+                        expectedSnapshot: entry.snapshot
+                    )
+                }
             } catch {
                 // Re-map Go-side bridge cancellation into CocoaError.userCancelled.
                 try stream.checkTransferActive()
@@ -529,12 +542,46 @@ enum MacFolderImport {
         return MacBookmarkStore.splitCanonicalAbsolutePath(path) != nil ? path : nil
     }
 
-    private static func entryResourceFlags(path: String, isDirectory: Bool) -> (isPackage: Bool, isAlias: Bool) {
+    static func entryResourceFlags(path: String, isDirectory: Bool) throws -> (isPackage: Bool, isAlias: Bool) {
         let url = URL(fileURLWithPath: path, isDirectory: isDirectory)
-        guard let values = try? url.resourceValues(forKeys: [.isPackageKey, .isAliasFileKey]) else {
-            return (false, false)
+        let values = try url.resourceValues(forKeys: [.isPackageKey, .isAliasFileKey])
+        guard let isPackage = values.isPackage, let isAlias = values.isAliasFile else {
+            throw MacFileAccess.Failure.invalid
         }
-        return (values.isPackage == true, values.isAliasFile == true)
+        return (isPackage, isAlias)
+    }
+
+    static func verifyRegularFileDescriptor(_ fd: Int32) throws {
+        try rejectFinderAliasXattr(on: fd)
+        guard let fdCanonical = canonicalPath(forFD: fd) else {
+            throw MacFileAccess.Failure.invalid
+        }
+        let flags = try entryResourceFlags(path: fdCanonical, isDirectory: false)
+        guard !flags.isAlias, !flags.isPackage else {
+            throw MacFileAccess.Failure.invalid
+        }
+    }
+
+    static func rejectFinderAliasXattr(on fd: Int32) throws {
+        var finderInfo = [UInt8](repeating: 0, count: 32)
+        let length = finderInfo.withUnsafeMutableBytes { raw -> Int in
+            fgetxattr(fd, "com.apple.FinderInfo", raw.baseAddress, raw.count, 0, 0)
+        }
+        if length < 0 {
+            let code = errno
+            if code == ENOATTR || code == ENOTSUP {
+                return
+            }
+            throw mapPOSIXError(code)
+        }
+        guard length >= 10 else {
+            throw MacFileAccess.Failure.invalid
+        }
+        let finderFlags = (UInt16(finderInfo[8]) << 8) | UInt16(finderInfo[9])
+        let kIsAliasFlag: UInt16 = 0x8000
+        if (finderFlags & kIsAliasFlag) != 0 {
+            throw MacFileAccess.Failure.invalid
+        }
     }
 
     static func isValidEntrySegment(_ name: String) -> Bool {

@@ -49,6 +49,10 @@ func TestFolderImportWiringGuards(t *testing.T) {
 		{"opens subdirectories with O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC", string(folderSource), "Darwin.openat(dirFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)"},
 		{"enumerates via fdopendir", string(folderSource), "fdopendir(dupFD)"},
 		{"opens regular files with O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC", string(folderSource), "Darwin.openat(leafDirFD, entry.leafName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)"},
+		{"coordinates folder-file reads with NSFileCoordinator", string(folderSource), "stream.coordinateRead(at: targetURL)"},
+		{"re-verifies opened descriptor for Finder alias xattr", string(folderSource), `fgetxattr(fd, "com.apple.FinderInfo",`},
+		{"entryResourceFlags fails closed on metadata errors", string(folderSource), "func entryResourceFlags(path: String, isDirectory: Bool) throws"},
+		{"captures and re-verifies descriptor mtime and ctime across copy", string(streamsSource), "st.st_mtimespec.tv_sec"},
 		{"configures NSOpenPanel for directories without treating packages as folders", string(filesSource), "picker.canChooseFiles = false\n        picker.canChooseDirectories = true\n        picker.allowsMultipleSelection = false\n        picker.resolvesAliases = false\n        picker.treatsFilePackagesAsDirectories = false"},
 		{"exposes checkTransferActive and finishMultiImport on MacFileStream", string(streamsSource), "func finishMultiImport() throws"},
 		{"advertises folder-import when finishMultiImport is bound", string(macSource), `operations["files/v1"]?.append("folder-import")`},
@@ -164,13 +168,19 @@ final class MemoryMultiBridge {
     var cancelled: Set<String> = []
     var released: Set<String> = []
     var finishMultiCalls: [String] = []
+    var finishedFileNames: [String: [String]] = [:]
     var sawMainThread = false
+
+    func markGoCancelled(_ id: String) {
+        lock.withLock { _ = cancelled.insert(id) }
+    }
 
     func makeStreams(
         chunkSize: Int = 32 << 10,
         includeMultiImport: Bool = true,
         onBegin: ((String, String) -> Void)? = nil,
         onWrite: ((String, Data) -> Void)? = nil,
+        onFinishMulti: ((String) throws -> Void)? = nil,
         onCancel: ((String) -> Void)? = nil,
         onRelease: ((String) -> Void)? = nil
     ) -> GofastrMacFileStreams {
@@ -209,11 +219,15 @@ final class MemoryMultiBridge {
                         throw CocoaError(.fileWriteUnknown)
                     }
                     self.staged[id, default: []].append(item)
+                    self.finishedFileNames[id, default: []].append(item.name)
                 }
             },
             finishMultiImport: includeMultiImport ? { [weak self] id in
                 guard let self else { return }
                 if Thread.isMainThread { self.lock.withLock { self.sawMainThread = true } }
+                if let onFinishMulti {
+                    try onFinishMulti(id)
+                }
                 try self.lock.withLock {
                     if self.cancelled.contains(id) || self.released.contains(id) {
                         throw CocoaError(.userCancelled)
@@ -245,6 +259,10 @@ final class MemoryMultiBridge {
         )
     }
 
+    func finishedFiles(for id: String) -> [String] {
+        lock.withLock { finishedFileNames[id] ?? [] }
+    }
+
     func committedItems(for id: String) -> [(name: String, mediaType: String, data: Data)]? {
         lock.withLock { committed[id] }
     }
@@ -273,9 +291,10 @@ func runFolderTransfer(
     id: String,
     scratchDir: URL,
     onBegin: ((String, String) -> Void)? = nil,
-    onWrite: ((String, Data) -> Void)? = nil
+    onWrite: ((String, Data) -> Void)? = nil,
+    onFinishMulti: ((String) throws -> Void)? = nil
 ) -> MacFileOutcome {
-    let streams = bridge.makeStreams(onBegin: onBegin, onWrite: onWrite)
+    let streams = bridge.makeStreams(onBegin: onBegin, onWrite: onWrite, onFinishMulti: onFinishMulti)
     let stream = MacFileStream(streams, id: id, directory: scratchDir.path)
     let queue = DispatchQueue(label: "test.folder.worker")
     let done = DispatchSemaphore(value: 0)
@@ -291,6 +310,33 @@ func runFolderTransfer(
     }
     expect(done.wait(timeout: .now() + 10) == .success, "folder transfer finished for " + id)
     return outcome
+}
+
+final class ObservingFilePresenter: NSObject, NSFilePresenter {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue: OperationQueue
+    private let lock = NSLock()
+    private var readerRelinquishes = 0
+    private var readerReacquires = 0
+
+    init(url: URL) {
+        self.presentedItemURL = url
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        self.presentedItemOperationQueue = q
+        super.init()
+    }
+
+    func relinquishPresentedItem(toReader reader: @escaping ((() -> Void)?) -> Void) {
+        lock.withLock { readerRelinquishes += 1 }
+        reader { [weak self] in
+            self?.lock.withLock { self?.readerReacquires += 1 }
+        }
+    }
+
+    func counts() -> (relinquishes: Int, reacquires: Int) {
+        lock.withLock { (readerRelinquishes, readerReacquires) }
+    }
 }
 
 func checkFlatAndRecursive(in base: URL) throws {
@@ -554,7 +600,232 @@ func checkSecurity(in base: URL) throws {
     expect(bridge.committedItems(for: "sec-growth") == nil && bridge.wasReleased("sec-growth") && !bridge.hasStaged(for: "sec-growth"),
            "mid-copy growth discarded earlier snapshot")
 
-    // 11. Zero leaked file descriptors across all security runs.
+    // 11. Fail-closed entryResourceFlags rejects missing paths instead of returning (false, false).
+    var missingFlagsThrew = false
+    do {
+        _ = try MacFolderImport.entryResourceFlags(
+            path: base.appendingPathComponent("does-not-exist-fail-closed.txt").path,
+            isDirectory: false
+        )
+    } catch {
+        missingFlagsThrew = true
+    }
+    expect(missingFlagsThrew, "entryResourceFlags fails closed when resource values cannot be read")
+
+    // 12. Real Finder alias file (bookmark file) rejected during scan, via TOCTOU swap, and directly on fd.
+    let aliasTarget = outside.appendingPathComponent("secret.txt")
+    let aliasData = try aliasTarget.bookmarkData(
+        options: .suitableForBookmarkFile,
+        includingResourceValuesForKeys: nil,
+        relativeTo: nil
+    )
+
+    // 12a. Real Finder alias present during scan -> rejected whole-batch with zero staged files.
+    let aliasScanRoot = base.appendingPathComponent("alias-scan-root", isDirectory: true)
+    try writeTree(aliasScanRoot, ["a.txt": Data("ok".utf8)])
+    let scanAliasURL = aliasScanRoot.appendingPathComponent("alias.txt")
+    try URL.writeBookmarkData(aliasData, to: scanAliasURL)
+    let aliasScanOutcome = runFolderTransfer(aliasScanRoot, pick: pick, bridge: bridge, id: "sec-alias-scan", scratchDir: scratch)
+    expect(aliasScanOutcome == .failed, "real Finder alias inside folder rejected during scan")
+    expect(bridge.committedItems(for: "sec-alias-scan") == nil &&
+           bridge.finishCount(for: "sec-alias-scan") == 0 &&
+           bridge.wasReleased("sec-alias-scan") &&
+           !bridge.hasStaged(for: "sec-alias-scan"),
+           "Finder alias scan rejection left zero staged files")
+
+    // 12b. Direct descriptor verification rejects real Finder alias fd and kIsAlias com.apple.FinderInfo xattr.
+    let aliasFD = Darwin.open(scanAliasURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    expect(aliasFD >= 0, "opened real Finder alias file for descriptor verification")
+    defer { if aliasFD >= 0 { Darwin.close(aliasFD) } }
+    var descriptorAliasRejected = false
+    do {
+        try MacFolderImport.verifyRegularFileDescriptor(aliasFD)
+    } catch {
+        descriptorAliasRejected = true
+    }
+    expect(descriptorAliasRejected, "verifyRegularFileDescriptor rejected real Finder alias descriptor")
+
+    let xattrAliasURL = base.appendingPathComponent("xattr-alias.txt")
+    try Data("pretend-regular".utf8).write(to: xattrAliasURL)
+    var finderInfo = [UInt8](repeating: 0, count: 32)
+    finderInfo[8] = 0x80 // kIsAlias (0x8000 big-endian in finderFlags bytes 8..9)
+    finderInfo[9] = 0x00
+    let setRes = finderInfo.withUnsafeBytes { raw -> Int32 in
+        setxattr(xattrAliasURL.path, "com.apple.FinderInfo", raw.baseAddress, raw.count, 0, 0)
+    }
+    expect(setRes == 0, "set com.apple.FinderInfo kIsAlias xattr on test file")
+    let xattrFD = Darwin.open(xattrAliasURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    expect(xattrFD >= 0, "opened kIsAlias xattr file")
+    defer { if xattrFD >= 0 { Darwin.close(xattrFD) } }
+    var xattrAliasRejected = false
+    do {
+        try MacFolderImport.rejectFinderAliasXattr(on: xattrFD)
+    } catch {
+        xattrAliasRejected = true
+    }
+    expect(xattrAliasRejected, "rejectFinderAliasXattr rejected descriptor with com.apple.FinderInfo kIsAlias bit")
+
+    // 12c. Real Finder alias swapped in between Phase 1 scan and Phase 2 copy (TOCTOU) -> rejected whole-batch.
+    let aliasToctouRoot = base.appendingPathComponent("alias-toctou-root", isDirectory: true)
+    try writeTree(aliasToctouRoot, ["a.txt": Data("early".utf8), "b.txt": Data("victim".utf8)])
+    let toctouTarget = aliasToctouRoot.appendingPathComponent("b.txt")
+    let aliasToctouOutcome = runFolderTransfer(
+        aliasToctouRoot,
+        pick: pick,
+        bridge: bridge,
+        id: "sec-alias-toctou",
+        scratchDir: scratch,
+        onBegin: { _, name in
+            if name == "a.txt" {
+                try? FileManager.default.removeItem(at: toctouTarget)
+                try? URL.writeBookmarkData(aliasData, to: toctouTarget)
+            }
+        }
+    )
+    expect(aliasToctouOutcome == .failed, "TOCTOU swap of regular file to real Finder alias rejected")
+    expect(bridge.committedItems(for: "sec-alias-toctou") == nil &&
+           bridge.finishCount(for: "sec-alias-toctou") == 0 &&
+           bridge.wasReleased("sec-alias-toctou") &&
+           !bridge.hasStaged(for: "sec-alias-toctou"),
+           "TOCTOU Finder alias swap left zero staged files")
+
+    // 13. Multi-chunk same-size in-place overwrite during copy -> rejected before finishImport with zero staged files.
+    let overwriteRoot = base.appendingPathComponent("overwrite-root", isDirectory: true)
+    let multiChunkPayload = Data((0..<((64 << 10) + 19)).map { UInt8(truncatingIfNeeded: $0) })
+    try writeTree(overwriteRoot, [
+        "a.txt": Data("earlier-staged".utf8),
+        "big.txt": multiChunkPayload,
+    ])
+    let bigPick = MacFiles.FolderPick(
+        title: "Multi-Chunk Import",
+        extensions: [".txt"],
+        maxFiles: 4,
+        maxBytes: Int64(multiChunkPayload.count) + 64,
+        maxTotalBytes: Int64(multiChunkPayload.count) + 1024,
+        recursive: false
+    )
+    let bigURL = overwriteRoot.appendingPathComponent("big.txt")
+    let overwriteLock = NSLock()
+    var currentFile = ""
+    var mutatedInPlace = false
+    let overwriteOutcome = runFolderTransfer(
+        overwriteRoot,
+        pick: bigPick,
+        bridge: bridge,
+        id: "sec-same-size-overwrite",
+        scratchDir: scratch,
+        onBegin: { _, name in
+            overwriteLock.withLock { currentFile = name }
+        },
+        onWrite: { _, _ in
+            let shouldMutate = overwriteLock.withLock { () -> Bool in
+                guard currentFile == "big.txt", !mutatedInPlace else { return false }
+                mutatedInPlace = true
+                return true
+            }
+            guard shouldMutate else { return }
+            let wfd = Darwin.open(bigURL.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+            if wfd >= 0 {
+                defer { Darwin.close(wfd) }
+                var st = stat()
+                let hasStat = fstat(wfd, &st) == 0
+                let patch: [UInt8] = [0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE]
+                _ = patch.withUnsafeBytes { raw in
+                    Darwin.pwrite(wfd, raw.baseAddress!, raw.count, 0)
+                }
+                if hasStat {
+                    let bumped = timespec(tv_sec: st.st_mtimespec.tv_sec + 2, tv_nsec: st.st_mtimespec.tv_nsec)
+                    var times = [st.st_atimespec, bumped]
+                    _ = futimens(wfd, &times)
+                }
+            }
+        }
+    )
+    expect(overwriteLock.withLock { mutatedInPlace }, "same-size in-place overwrite hook fired during multi-chunk copy")
+    expect(overwriteOutcome == .failed, "multi-chunk same-size in-place overwrite failed whole batch")
+    expect(!bridge.finishedFiles(for: "sec-same-size-overwrite").contains("big.txt"),
+           "same-size overwritten file did not reach finishImport")
+    expect(bridge.committedItems(for: "sec-same-size-overwrite") == nil &&
+           bridge.finishCount(for: "sec-same-size-overwrite") == 0 &&
+           bridge.wasReleased("sec-same-size-overwrite") &&
+           !bridge.hasStaged(for: "sec-same-size-overwrite"),
+           "same-size overwrite left zero staged files")
+
+    // 14. 8,192-entry scan cap overflow rejected cleanly with zero staged files.
+    let capRoot = base.appendingPathComponent("scan-cap-root", isDirectory: true)
+    try FileManager.default.createDirectory(at: capRoot, withIntermediateDirectories: true)
+    let capDirFD = Darwin.open(capRoot.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    expect(capDirFD >= 0, "opened scan cap directory")
+    defer { if capDirFD >= 0 { Darwin.close(capDirFD) } }
+    for idx in 0..<(MacFolderImport.maxEntriesVisited + 1) {
+        let name = idx == 0 ? "match.txt" : "e\(idx).bin"
+        let cfd = Darwin.openat(capDirFD, name, O_CREAT | O_WRONLY | O_CLOEXEC, 0o600)
+        expect(cfd >= 0, "created scan-cap fixture entry \(idx)")
+        Darwin.close(cfd)
+    }
+    let capOutcome = runFolderTransfer(capRoot, pick: pick, bridge: bridge, id: "sec-scan-cap", scratchDir: scratch)
+    expect(capOutcome == .failed, "8,192-entry scan cap overflow failed cleanly")
+    expect(bridge.committedItems(for: "sec-scan-cap") == nil &&
+           bridge.finishCount(for: "sec-scan-cap") == 0 &&
+           bridge.wasReleased("sec-scan-cap") &&
+           !bridge.hasStaged(for: "sec-scan-cap"),
+           "scan cap overflow left zero staged files")
+
+    // 15. NSFileCoordinator read coordination is exercised on folder-file copies.
+    let coordRoot = base.appendingPathComponent("coord-root", isDirectory: true)
+    try writeTree(coordRoot, ["coordinated.txt": Data("coordinated-bytes".utf8)])
+    let coordFileURL = coordRoot.appendingPathComponent("coordinated.txt").standardizedFileURL.resolvingSymlinksInPath()
+    let presenter = ObservingFilePresenter(url: coordFileURL)
+    NSFileCoordinator.addFilePresenter(presenter)
+    defer { NSFileCoordinator.removeFilePresenter(presenter) }
+    let coordOutcome = runFolderTransfer(coordRoot, pick: pick, bridge: bridge, id: "sec-coordinated", scratchDir: scratch)
+    expect(coordOutcome == .imported, "coordinated folder-file copy succeeded")
+    let coordCounts = presenter.counts()
+    expect(coordCounts.relinquishes >= 1 && coordCounts.reacquires >= 1,
+           "NSFileCoordinator coordinated read on folder file (relinquishes=\(coordCounts.relinquishes), reacquires=\(coordCounts.reacquires))")
+    expect((bridge.committedItems(for: "sec-coordinated") ?? []).first?.data == Data("coordinated-bytes".utf8),
+           "coordinated folder-file bytes match")
+
+    // 16. Go-side cancellation right before finishMultiImport maps to .cancelled (while real error stays .failed).
+    let cancelFinishRoot = base.appendingPathComponent("cancel-finish-root", isDirectory: true)
+    try writeTree(cancelFinishRoot, ["a.txt": Data("ok".utf8)])
+    let goCancelOutcome = runFolderTransfer(
+        cancelFinishRoot,
+        pick: pick,
+        bridge: bridge,
+        id: "sec-go-cancel-finish",
+        scratchDir: scratch,
+        onFinishMulti: { id in
+            bridge.markGoCancelled(id)
+            throw NSError(domain: "Bridge", code: 4, userInfo: [NSLocalizedDescriptionKey: "transfer closed by runtime"])
+        }
+    )
+    expect(goCancelOutcome == .cancelled,
+           "Go-side cancellation right before finishMultiImport mapped to .cancelled (got \(goCancelOutcome))")
+    expect(bridge.committedItems(for: "sec-go-cancel-finish") == nil &&
+           bridge.finishCount(for: "sec-go-cancel-finish") == 0 &&
+           bridge.wasReleased("sec-go-cancel-finish") &&
+           !bridge.hasStaged(for: "sec-go-cancel-finish"),
+           "Go-side cancellation before finishMultiImport cleaned up staged files")
+
+    let realFailOutcome = runFolderTransfer(
+        cancelFinishRoot,
+        pick: pick,
+        bridge: bridge,
+        id: "sec-real-fail-finish",
+        scratchDir: scratch,
+        onFinishMulti: { _ in
+            throw NSError(domain: "Bridge", code: 4, userInfo: [NSLocalizedDescriptionKey: "disk full"])
+        }
+    )
+    expect(realFailOutcome == .failed,
+           "non-cancellation finishMultiImport error remained .failed (got \(realFailOutcome))")
+    expect(bridge.committedItems(for: "sec-real-fail-finish") == nil &&
+           bridge.wasReleased("sec-real-fail-finish") &&
+           !bridge.hasStaged(for: "sec-real-fail-finish"),
+           "non-cancellation finishMultiImport error cleaned up staged files")
+
+    // 17. Zero leaked file descriptors across all security runs.
     let fdAfter = openFDCount()
     if fdBefore >= 0 && fdAfter >= 0 {
         expect(fdAfter <= fdBefore + 4, "no leaked file descriptors (before=\(fdBefore), after=\(fdAfter))")
