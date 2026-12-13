@@ -1143,8 +1143,8 @@ enum IOSNotificationChecks {
         check(center.categories.contains(where: { $0.identifier == "host.other.category" }), "host category clobbered")
         check(center.pendingRequests["gofastr.notification.overlap:1"] != nil && center.pendingRequests["gofastr.notification.overlap:2"] != nil)
 
-        // 10b. Regression: older cancelled schedule's rollback completing AFTER a newer schedule
-        // for the same identifier must NOT disturb the newer notification, category, or active token.
+        // 10b. A newer schedule for the same identifier waits for the older
+        // cancelled schedule to finish its add and rollback.
         let reqFencedOld = MobileNotificationRequest(
             operation: "schedule", identifier: "fenced:1", title: "Old", body: "Old body",
             route: "/messages/old", date: "2030-05-15", time: "09:30",
@@ -1159,39 +1159,40 @@ enum IOSNotificationChecks {
         var pausedOldAdd: ((Error?) -> Void)?
         var pausedOldRequest: UNNotificationRequest?
         center.onAdd = { req, finishAdd in
-            pausedOldRequest = req
-            pausedOldAdd = finishAdd
+            DispatchQueue.main.async {
+                pausedOldRequest = req
+                pausedOldAdd = finishAdd
+            }
         }
-        var oldFencedResult: MobileServiceResult?
-        coordinator.schedule(reqFencedOld, cancellation: fencedCancel, now: { fixedNow }, timeZone: utc) { oldFencedResult = $0 }
+        var settlementOrder: [String] = []
+        coordinator.schedule(reqFencedOld, cancellation: fencedCancel, now: { fixedNow }, timeZone: utc) {
+            settlementOrder.append($0.status)
+        }
         let waitOldAdd = Date().addingTimeInterval(5)
         while pausedOldAdd == nil && Date() < waitOldAdd {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
         check(pausedOldAdd != nil, "old schedule must reach center.add")
         fencedCancel.cancel()
-        // Allow the newer schedule to complete while the old schedule's center.add is still paused.
         center.onAdd = nil
+        let removedPendingBeforeRollback = center.removedPending.count
+        let removedDeliveredBeforeRollback = center.removedDelivered.count
         let newFencedResult: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(reqFencedNew, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(reqFencedNew, beginCommit: {
+                DispatchQueue.main.async { pausedOldAdd?(nil) }
+            }, now: { fixedNow }, timeZone: utc) {
+                settlementOrder.append($0.status)
+                done($0)
+            }
         }
         check(newFencedResult.status == "completed")
+        check(settlementOrder == ["cancelled", "completed"], "new schedule must wait for rollback")
+        check(center.removedPending.count == removedPendingBeforeRollback + 1, "older cancelled add must be removed once")
+        check(center.removedDelivered.count == removedDeliveredBeforeRollback + 1, "older cancelled delivery must be removed once")
         guard let newerFencedRequest = center.pendingRequests["gofastr.notification.fenced:1"] else {
-            preconditionFailure("newer fenced request missing before late rollback")
+            preconditionFailure("newer request missing after rollback")
         }
-        let removedPendingBeforeLateRollback = center.removedPending.count
-        let removedDeliveredBeforeLateRollback = center.removedDelivered.count
-        // Now complete the older paused center.add (cancelled) after the newer schedule committed.
-        pausedOldAdd?(nil)
-        let waitOldDone = Date().addingTimeInterval(5)
-        while oldFencedResult == nil && Date() < waitOldDone {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-        }
-        check(oldFencedResult?.status == "cancelled")
-        check(center.removedPending.count == removedPendingBeforeLateRollback, "fenced late rollback must not remove pending notifications")
-        check(center.removedDelivered.count == removedDeliveredBeforeLateRollback, "fenced late rollback must not remove delivered notifications")
-        // Verify the newer notification, category, and active token survived untouched!
-        check(center.pendingRequests["gofastr.notification.fenced:1"]?.content.title == "New", "late rollback deleted newer pending notification")
+        check(newerFencedRequest.content.title == "New")
         guard let survivingCat = center.categories.first(where: { $0.identifier == "gofastr.notification.category.fenced:1" }) else {
             preconditionFailure("late rollback deleted newer category")
         }
@@ -1223,7 +1224,8 @@ enum IOSNotificationChecks {
             preconditionFailure("newer schedule token must survive older cancelled rollback, got \(freshNewReply)")
         }
 
-        // 10c. Regression: failed reschedule (center.add fails) preserves existing reminder, category, and active reply token.
+        // 10c. Two failed reschedules preserve the last successful reminder,
+        // category, and active reply token.
         let reqExistingFail = MobileNotificationRequest(
             operation: "schedule", identifier: "reschedule:fail", title: "Original", body: "Keep me",
             route: "/messages/keep", date: "2030-05-15", time: "09:30",
@@ -1238,17 +1240,26 @@ enum IOSNotificationChecks {
         }
         let removedPendingBeforeFail = center.removedPending.count
         let removedDeliveredBeforeFail = center.removedDelivered.count
-        // Attempt a reschedule without actions that fails in center.add.
         let reqRescheduleNoActions = MobileNotificationRequest(
             operation: "schedule", identifier: "reschedule:fail", title: "Replacement", body: "Fails",
             route: "/messages/fail", date: "2030-05-15", time: "11:00", actions: nil
         )
-        center.addError = NSError(domain: "test.notifications", code: 500, userInfo: [NSLocalizedDescriptionKey: "Simulated add failure"])
+        let addFailure = NSError(domain: "test.notifications", code: 500, userInfo: [NSLocalizedDescriptionKey: "Simulated add failure"])
+        var firstFailedResult: MobileServiceResult?
+        let failFirst: (Error?) -> Void = awaitMain { entered in
+            center.onAdd = { _, finish in DispatchQueue.main.async { entered(finish) } }
+            coordinator.schedule(reqRescheduleNoActions, now: { fixedNow }, timeZone: utc) { firstFailedResult = $0 }
+        }
+        center.onAdd = nil
+        center.addError = addFailure
         let rFailedReschedule: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(reqRescheduleNoActions, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(reqRescheduleNoActions, beginCommit: {
+                // Give the queued replacement a chance to expose an overlapping add.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { failFirst(addFailure) }
+            }, now: { fixedNow }, timeZone: utc, completion: done)
         }
         center.addError = nil
-        check(rFailedReschedule.status == "failed")
+        check(firstFailedResult?.status == "failed" && rFailedReschedule.status == "failed", "both reschedules must fail in order")
         check(center.removedPending.count == removedPendingBeforeFail, "failed reschedule must not remove existing pending notification")
         check(center.removedDelivered.count == removedDeliveredBeforeFail, "failed reschedule must not remove existing delivered notification")
         check(center.pendingRequests["gofastr.notification.reschedule:fail"]?.content.title == "Original", "existing pending notification lost on failed reschedule")
