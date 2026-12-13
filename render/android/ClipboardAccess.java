@@ -683,16 +683,44 @@ final class ClipboardAccess {
     private static boolean isValidMediaType(String value) {
         if (value == null || value.isEmpty() || !isPlainText(value, MAX_MEDIA_TYPE_BYTES)) return false;
         int semi = value.indexOf(';');
-        String base = (semi >= 0 ? value.substring(0, semi) : value).trim();
+        String base = ClipboardText.trimUnicodeSpace(semi >= 0 ? value.substring(0, semi) : value);
         if (!isValidBaseMediaType(base)) return false;
         if (semi < 0) return true;
-        String rest = value.substring(semi + 1).trim();
-        if (rest.isEmpty()) return false;
-        for (String param : rest.split(";", -1)) {
-            String trimmed = param.trim();
-            int eq = trimmed.indexOf('=');
-            if (eq <= 0 || eq >= trimmed.length() - 1) return false;
-            if (!isMimeToken(trimmed.substring(0, eq).trim())) return false;
+        int len = value.length();
+        int i = semi;
+        while (i < len) {
+            if (value.charAt(i) != ';') return false;
+            i++;
+            i = ClipboardText.skipUnicodeSpace(value, i);
+            if (i >= len) return false;
+            int nameStart = i;
+            while (i < len && isMimeTokenChar(value.charAt(i))) i++;
+            if (i == nameStart) return false;
+            i = ClipboardText.skipUnicodeSpace(value, i);
+            if (i >= len || value.charAt(i) != '=') return false;
+            i++;
+            i = ClipboardText.skipUnicodeSpace(value, i);
+            if (i >= len) return false;
+            if (value.charAt(i) == '"') {
+                i++;
+                boolean closed = false;
+                while (i < len) {
+                    char c = value.charAt(i++);
+                    if (c == '\\') {
+                        if (i >= len) return false;
+                        i++;
+                    } else if (c == '"') {
+                        closed = true;
+                        break;
+                    }
+                }
+                if (!closed) return false;
+            } else {
+                int valStart = i;
+                while (i < len && isMimeTokenChar(value.charAt(i))) i++;
+                if (i == valStart) return false;
+            }
+            i = ClipboardText.skipUnicodeSpace(value, i);
         }
         return true;
     }
@@ -704,11 +732,14 @@ final class ClipboardAccess {
         return isMimeToken(base.substring(0, slash)) && isMimeToken(base.substring(slash + 1));
     }
 
+    private static boolean isMimeTokenChar(char c) {
+        return c > 0x20 && c < 0x7F && "()<>@,;:\\\"/[]?=".indexOf(c) < 0;
+    }
+
     private static boolean isMimeToken(String token) {
         if (token.isEmpty()) return false;
         for (int i = 0; i < token.length(); i++) {
-            char c = token.charAt(i);
-            if (c <= 0x20 || c >= 0x7F || "()<>@,;:\\\"/[]?=".indexOf(c) >= 0) return false;
+            if (!isMimeTokenChar(token.charAt(i))) return false;
         }
         return true;
     }
@@ -782,9 +813,9 @@ final class ClipboardAccess {
                 i++;
             }
         }
-        String trimmed = clean.toString().trim();
-        if (ClipboardText.isBlankName(trimmed) || ".".equals(trimmed) || "..".equals(trimmed)) return fallback;
-        String bounded = boundFilenameUtf8(trimmed, MAX_FILENAME_BYTES).trim();
+        String trimmed = ClipboardText.trimUnicodeSpace(clean.toString());
+        if (trimmed.isEmpty() || ".".equals(trimmed) || "..".equals(trimmed)) return fallback;
+        String bounded = ClipboardText.trimUnicodeSpace(boundFilenameUtf8(trimmed, MAX_FILENAME_BYTES));
         if (!isValidClipboardFilename(bounded)) return fallback;
         return bounded;
     }
@@ -842,7 +873,7 @@ final class ClipboardAccess {
         if (value == null) return "";
         int semi = value.indexOf(';');
         String base = semi >= 0 ? value.substring(0, semi) : value;
-        return base.trim().toLowerCase(Locale.ROOT);
+        return ClipboardText.trimUnicodeSpace(base).toLowerCase(Locale.ROOT);
     }
 
     private static boolean isSupportedImageMime(String type) {

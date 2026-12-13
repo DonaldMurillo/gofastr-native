@@ -346,7 +346,7 @@ public class Uri {
 		"android/database/Cursor.java": `package android.database;
 public interface Cursor extends AutoCloseable {
     boolean moveToFirst();
-    int getColumnIndex(String column);
+    int getColumnIndex(String columnName);
     boolean isNull(int columnIndex);
     String getString(int columnIndex);
     long getLong(int columnIndex);
@@ -361,7 +361,12 @@ public class MatrixCursor implements Cursor {
     public MatrixCursor(String[] columns) { this.columns = columns; }
     public void addRow(Object[] values) { rows.add(values); }
     @Override public boolean moveToFirst() { index = rows.isEmpty() ? -1 : 0; return index == 0; }
-    @Override public int getColumnIndex(String column) { return Arrays.asList(columns).indexOf(column); }
+    @Override public int getColumnIndex(String columnName) {
+        for (int i = 0; i < columns.length; i++) {
+            if (columns[i] != null && columns[i].equals(columnName)) return i;
+        }
+        return -1;
+    }
     @Override public boolean isNull(int c) { return rows.get(index)[c] == null; }
     @Override public String getString(int c) { Object v = rows.get(index)[c]; return v == null ? null : v.toString(); }
     @Override public long getLong(int c) { Object v = rows.get(index)[c]; return v instanceof Number ? ((Number) v).longValue() : 0L; }
@@ -498,6 +503,7 @@ public class ContentResolver {
     public final Map<Uri, String> names = new HashMap<>();
     public final Set<Uri> ignoresProjection = new HashSet<>();
     public final Map<Uri, Long> reportedSizes = new HashMap<>();
+    public final Map<Uri, Supplier<Cursor>> cursors = new HashMap<>();
     public final Map<Uri, Supplier<InputStream>> streams = new HashMap<>();
     public final Map<Uri, RuntimeException> typeErrors = new HashMap<>();
     public final Map<Uri, RuntimeException> queryErrors = new HashMap<>();
@@ -520,6 +526,7 @@ public class ContentResolver {
     public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
         metadataQueries++;
         if (queryErrors.containsKey(uri)) throw queryErrors.get(uri);
+        if (cursors.containsKey(uri)) return cursors.get(uri).get();
         if (names.containsKey(uri) || reportedSizes.containsKey(uri)) {
             String[] cols = ignoresProjection.contains(uri)
                 ? new String[]{"_id", OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}
@@ -756,7 +763,7 @@ public class JSONArray {
 		t.Fatalf("javac clipboard files suite: %v\n%s", err, out)
 	}
 
-	// Build a Go-encoded write-files request to test true Go -> Java -> Go wire parity.
+	// Build Go-encoded write-files requests to test true Go -> Java -> Go wire parity.
 	binary := make([]byte, 256)
 	for i := range binary {
 		binary[i] = byte(i)
@@ -765,13 +772,47 @@ public class JSONArray {
 		{Name: "résumé.txt", MediaType: "text/plain", Data: []byte("héllo from Go\nline 2")},
 		{Name: "report.pdf", MediaType: "application/pdf", Data: append([]byte("%PDF-1.7\n"), binary...)},
 	}
-	wireWrite, err := json.Marshal(sharing.Clipboard{Operation: sharing.ClipboardWriteFiles, Files: roundTripDocs})
+	roundTripWrite := sharing.Clipboard{Operation: sharing.ClipboardWriteFiles, Files: roundTripDocs}
+	if err := roundTripWrite.Validate(); err != nil {
+		t.Fatalf("round-trip write request failed Go validation: %v", err)
+	}
+
+	quotedMediaDocs := []files.Document{
+		{Name: "quoted.txt", MediaType: `text/plain; note="a;b"`, Data: []byte("quoted semicolon value")},
+	}
+	quotedWrite := sharing.Clipboard{Operation: sharing.ClipboardWriteFiles, Files: quotedMediaDocs}
+	if err := quotedWrite.Validate(); err != nil {
+		t.Fatalf("quoted media-type write request failed Go validation: %v", err)
+	}
+
+	unicodeBlankNames := []string{"\u00A0", "\u2003", "\u3000"}
+	unicodeBlankWrites := make([]sharing.Clipboard, 0, len(unicodeBlankNames))
+	for _, blankName := range unicodeBlankNames {
+		req := sharing.Clipboard{
+			Operation: sharing.ClipboardWriteFiles,
+			Files:     []files.Document{{Name: blankName, MediaType: "text/plain", Data: []byte("x")}},
+		}
+		if err := req.Validate(); err == nil {
+			t.Fatalf("Go sharing contract unexpectedly accepted Unicode-whitespace-only name %q", blankName)
+		}
+		unicodeBlankWrites = append(unicodeBlankWrites, req)
+	}
+
+	wireEnvelope, err := json.Marshal(struct {
+		RoundTrip          sharing.Clipboard   `json:"roundTrip"`
+		QuotedMediaType    sharing.Clipboard   `json:"quotedMediaType"`
+		UnicodeBlankWrites []sharing.Clipboard `json:"unicodeBlankWrites"`
+	}{
+		RoundTrip:          roundTripWrite,
+		QuotedMediaType:    quotedWrite,
+		UnicodeBlankWrites: unicodeBlankWrites,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	cmd := exec.Command(java, "-Dfile.encoding=UTF-8", "-cp", classes, "dev.gofastr.nativeui.ClipboardFilesCheck")
-	cmd.Stdin = bytes.NewReader(wireWrite)
+	cmd.Stdin = bytes.NewReader(wireEnvelope)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.Output()
@@ -780,8 +821,8 @@ public class JSONArray {
 	}
 
 	lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 wire JSON outputs (write-files, read-files), got %d:\n%s", len(lines), stdout)
+	if len(lines) != 8 {
+		t.Fatalf("expected 8 wire JSON outputs, got %d:\n%s", len(lines), stdout)
 	}
 
 	var writeResult, readResult nativeui.ServiceResult
@@ -802,6 +843,61 @@ public class JSONArray {
 	}
 	if !reflect.DeepEqual(readResult.Clipboard.Files, roundTripDocs) {
 		t.Fatalf("round-trip documents differed:\ngot:  %+v\nwant: %+v", readResult.Clipboard.Files, roundTripDocs)
+	}
+
+	// Verify quoted-string media type round-trip (text/plain; note="a;b").
+	var quotedWriteResult, quotedReadResult nativeui.ServiceResult
+	if err := json.Unmarshal([]byte(lines[2]), &quotedWriteResult); err != nil {
+		t.Fatalf("unmarshal quoted mediaType write result: %v\n%s", err, lines[2])
+	}
+	if quotedWriteResult.Status != nativeui.EffectCompleted || quotedWriteResult.Clipboard != nil {
+		t.Fatalf("unexpected quoted mediaType write result: %+v", quotedWriteResult)
+	}
+	if err := json.Unmarshal([]byte(lines[3]), &quotedReadResult); err != nil {
+		t.Fatalf("unmarshal quoted mediaType read result: %v\n%s", err, lines[3])
+	}
+	if quotedReadResult.Status != nativeui.EffectCompleted || quotedReadResult.Clipboard == nil {
+		t.Fatalf("unexpected quoted mediaType read result: %+v", quotedReadResult)
+	}
+	if err := (sharing.Clipboard{Operation: sharing.ClipboardReadFiles}).Accept(*quotedReadResult.Clipboard); err != nil {
+		t.Fatalf("Go sharing contract rejected Java quoted mediaType read-files output: %v", err)
+	}
+	wantQuotedRead := []files.Document{
+		{Name: "quoted.txt", MediaType: "text/plain", Data: []byte("quoted semicolon value")},
+	}
+	if !reflect.DeepEqual(quotedReadResult.Clipboard.Files, wantQuotedRead) {
+		t.Fatalf("quoted mediaType round-trip documents differed:\ngot:  %+v\nwant: %+v", quotedReadResult.Clipboard.Files, wantQuotedRead)
+	}
+
+	// Verify Unicode-whitespace-only display names sanitize to Go-acceptable fallbacks ("file-1".."file-3").
+	var unicodeReadResult nativeui.ServiceResult
+	if err := json.Unmarshal([]byte(lines[4]), &unicodeReadResult); err != nil {
+		t.Fatalf("unmarshal unicode whitespace read result: %v\n%s", err, lines[4])
+	}
+	if unicodeReadResult.Status != nativeui.EffectCompleted || unicodeReadResult.Clipboard == nil {
+		t.Fatalf("unexpected unicode whitespace read result: %+v", unicodeReadResult)
+	}
+	if err := (sharing.Clipboard{Operation: sharing.ClipboardReadFiles}).Accept(*unicodeReadResult.Clipboard); err != nil {
+		t.Fatalf("Go sharing contract rejected sanitized unicode whitespace read-files output: %v", err)
+	}
+	wantUnicodeRead := []files.Document{
+		{Name: "file-1", MediaType: "text/plain", Data: []byte("nbsp")},
+		{Name: "file-2", MediaType: "text/plain", Data: []byte("emsp")},
+		{Name: "file-3", MediaType: "text/plain", Data: []byte("ideo")},
+	}
+	if !reflect.DeepEqual(unicodeReadResult.Clipboard.Files, wantUnicodeRead) {
+		t.Fatalf("unicode whitespace read-files documents differed:\ngot:  %+v\nwant: %+v", unicodeReadResult.Clipboard.Files, wantUnicodeRead)
+	}
+
+	// Verify Java rejects Go-encoded Unicode-whitespace-only write-files requests identically to Go.
+	for i, blankName := range unicodeBlankNames {
+		var blankWriteResult nativeui.ServiceResult
+		if err := json.Unmarshal([]byte(lines[5+i]), &blankWriteResult); err != nil {
+			t.Fatalf("unmarshal unicode blank write result %d (%q): %v\n%s", i, blankName, err, lines[5+i])
+		}
+		if blankWriteResult.Status != nativeui.EffectFailed || blankWriteResult.Clipboard != nil {
+			t.Fatalf("expected failed for Unicode-whitespace-only name %q, got %+v", blankName, blankWriteResult)
+		}
 	}
 
 	// Verify full end-to-end settlement against nativeui.Runtime using the android renderer profile.
@@ -935,6 +1031,7 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -1061,6 +1158,19 @@ public class ClipboardFilesCheck {
         check(new ClipboardAccess(exportedProvider, Runnable::run, Runnable::run).operations()
             .equals(List.of("read", "write", "read-image", "write-image", "read-files")), "exported provider");
 
+        // Another provider sharing the authority name (wrong class name or null name) is rejected.
+        Context wrongClassProvider = createContext(cacheDir, true, true, true);
+        wrongClassProvider.packageManager.providers.get("dev.test.transfers").name = "com.other.OtherProvider";
+        check(!TransferProvider.available(wrongClassProvider), "wrong provider class accepted");
+        check(new ClipboardAccess(wrongClassProvider, Runnable::run, Runnable::run).operations()
+            .equals(List.of("read", "write", "read-image", "write-image", "read-files")), "wrong provider class ops");
+
+        Context nullClassProvider = createContext(cacheDir, true, true, true);
+        nullClassProvider.packageManager.providers.get("dev.test.transfers").name = null;
+        check(!TransferProvider.available(nullClassProvider), "null provider class accepted");
+        check(new ClipboardAccess(nullClassProvider, Runnable::run, Runnable::run).operations()
+            .equals(List.of("read", "write", "read-image", "write-image", "read-files")), "null provider class ops");
+
         Context full = createContext(cacheDir, true, true, true);
         check(new ClipboardAccess(full, Runnable::run, Runnable::run).operations()
             .equals(List.of("read", "write", "read-image", "write-image", "read-files", "write-files")), "full ops");
@@ -1085,9 +1195,12 @@ public class ClipboardFilesCheck {
         focused.set(true);
         check(ctx.manager.writes == 0 && countStagedFiles(cacheDir) == 0, "unowned write touched clipboard or disk");
 
-        // Missing provider -> unsupported.
+        // Missing provider or wrong provider class -> unsupported.
         Context noProv = createContext(cacheDir, true, true, false);
         expectStatus(performSync(new ClipboardAccess(noProv, Runnable::run, Runnable::run), single, owner), "unsupported", false);
+        Context wrongProv = createContext(cacheDir, true, true, true);
+        wrongProv.packageManager.providers.get("dev.test.transfers").name = "com.other.OtherProvider";
+        expectStatus(performSync(new ClipboardAccess(wrongProv, Runnable::run, Runnable::run), single, owner), "unsupported", false);
 
         // Invalid batches -> failed without touching clipboard or disk.
         byte[] halfMiB = new byte[512 << 10];
@@ -1109,10 +1222,19 @@ public class ClipboardFilesCheck {
             writeReq(doc("bad.txt", "invalid", new byte[]{1})),
             writeReq(doc("bad.txt", "", new byte[]{1})),
             writeReq(doc("bad.txt", "text/plain;", new byte[]{1})),
+            writeReq(doc("bad.txt", "text/plain; a=b;", new byte[]{1})),
+            writeReq(doc("bad.txt", "text/plain; a=b c", new byte[]{1})),
+            writeReq(doc("bad.txt", "text/plain; note=\"unterminated", new byte[]{1})),
+            writeReq(doc("bad.txt", "text/plain; note=\"a\"extra", new byte[]{1})),
+            writeReq(doc("bad.txt", "text/plain; note=\"a\\", new byte[]{1})),
             writeReq(doc("bad.txt", "text/plain\n", new byte[]{1})),
             writeReq(doc("", "text/plain", new byte[]{1})),
             writeReq(doc("   ", "text/plain", new byte[]{1})),
+            writeReq(doc("\u00A0", "text/plain", new byte[]{1})),
+            writeReq(doc("\u2003", "text/plain", new byte[]{1})),
+            writeReq(doc("\u3000", "text/plain", new byte[]{1})),
             writeReq(doc("\u00a0\u2003\u3000", "text/plain", new byte[]{1})),
+            writeReq(doc(" \u00A0\u2003\u3000 ", "text/plain", new byte[]{1})),
             writeReq(doc(".", "text/plain", new byte[]{1})),
             writeReq(doc("..", "text/plain", new byte[]{1})),
             writeReq(doc("../secret.txt", "text/plain", new byte[]{1})),
@@ -1129,6 +1251,32 @@ public class ClipboardFilesCheck {
             expectStatus(performSync(clipboard, bad, owner), "failed", false);
         }
         check(ctx.manager.writes == 0 && countStagedFiles(cacheDir) == 0, "invalid write-files touched clipboard or disk");
+
+        // TransferProvider.createClipboard directly rejects Unicode-whitespace-only names.
+        for (String blank : new String[]{"\u00A0", "\u2003", "\u3000", " \u00A0\u2003\u3000 "}) {
+            boolean threw = false;
+            try {
+                TransferProvider.createClipboard(ctx, blank, "text/plain");
+            } catch (IOException expected) {
+                threw = true;
+            }
+            check(threw, "TransferProvider.createClipboard accepted Unicode-whitespace-only name");
+        }
+        check(countStagedFiles(cacheDir) == 0, "rejected TransferProvider.createClipboard staged a file");
+
+        // Quoted RFC 2045 parameter values containing semicolons and escapes are accepted.
+        for (String quotedType : new String[]{
+            "text/plain; note=\"a;b\"",
+            "text/plain; note=\"a;b\"; charset=utf-8",
+            "text/plain; note=\"a\\\";b\"",
+            "text/plain; note=\"\"",
+        }) {
+            JSONObject quotedReq = writeReq(doc("quoted.txt", quotedType, "ok".getBytes(StandardCharsets.UTF_8)));
+            expectStatus(performSync(clipboard, quotedReq, owner), "completed", false);
+            check("text/plain".equals(ctx.manager.clip.getDescription().getMimeType(0)), "quoted mime not normalized: " + quotedType);
+        }
+        ctx.manager.writes = 0;
+        ctx.revokedUris.clear();
 
         // Valid 4-file batch at exact 1 MiB limit, with duplicate filenames, UTF-8 name, and mixed MIME types.
         byte[] quarter = new byte[(1 << 20) / 4];
@@ -1382,6 +1530,85 @@ public class ClipboardFilesCheck {
         check("invoice.txt".equals(namedFiles.optJSONObject(0).optString("name")), "ignored provider projection changed display name");
         check("file-2".equals(namedFiles.optJSONObject(1).optString("name")), "Unicode blank display name did not fall back");
 
+        // Unicode-whitespace-only display names fall back to file-1..file-3; leading/trailing Unicode space is trimmed.
+        Uri ws1 = Uri.content("dev.ext", "ws1");
+        Uri ws2 = Uri.content("dev.ext", "ws2");
+        Uri ws3 = Uri.content("dev.ext", "ws3");
+        Uri ws4 = Uri.content("dev.ext", "ws4");
+        ctx.resolver.types.put(ws1, "text/plain");
+        ctx.resolver.names.put(ws1, "\u00A0");
+        ctx.resolver.streams.put(ws1, () -> new ByteArrayInputStream("a".getBytes(StandardCharsets.UTF_8)));
+        ctx.resolver.types.put(ws2, "text/plain");
+        ctx.resolver.names.put(ws2, "\u2003");
+        ctx.resolver.streams.put(ws2, () -> new ByteArrayInputStream("b".getBytes(StandardCharsets.UTF_8)));
+        ctx.resolver.types.put(ws3, "text/plain");
+        ctx.resolver.names.put(ws3, "\u3000");
+        ctx.resolver.streams.put(ws3, () -> new ByteArrayInputStream("c".getBytes(StandardCharsets.UTF_8)));
+        ctx.resolver.types.put(ws4, "text/plain");
+        ctx.resolver.names.put(ws4, "\u00A0trimmed.txt\u2003");
+        ctx.resolver.streams.put(ws4, () -> new ByteArrayInputStream("d".getBytes(StandardCharsets.UTF_8)));
+        ctx.manager.clip = new ClipData(new String[]{"text/plain"},
+            new ClipData.Item(ws1), new ClipData.Item(ws2), new ClipData.Item(ws3), new ClipData.Item(ws4));
+        JSONObject wsOut = performSync(clipboard, readReq, owner);
+        expectStatus(wsOut, "completed", true);
+        JSONArray wsFiles = wsOut.optJSONObject("clipboard").optJSONArray("files");
+        check(wsFiles != null && wsFiles.length() == 4, "expected 4 unicode-space files");
+        check("file-1".equals(wsFiles.optJSONObject(0).optString("name")), "nbsp name: " + wsFiles.optJSONObject(0));
+        check("file-2".equals(wsFiles.optJSONObject(1).optString("name")), "emsp name: " + wsFiles.optJSONObject(1));
+        check("file-3".equals(wsFiles.optJSONObject(2).optString("name")), "ideographic space name: " + wsFiles.optJSONObject(2));
+        check("trimmed.txt".equals(wsFiles.optJSONObject(3).optString("name")), "trimmed unicode space name: " + wsFiles.optJSONObject(3));
+
+        // Provider ignoring projection and returning [_id, _display_name, _size] -> resolves _display_name by index.
+        Uri reorderedUri = Uri.content("dev.ext", "42");
+        ctx.resolver.types.put(reorderedUri, "application/pdf");
+        ctx.resolver.cursors.put(reorderedUri, () -> {
+            MatrixCursor c = new MatrixCursor(new String[]{"_id", OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
+            c.addRow(new Object[]{42, "invoice.pdf", 123L});
+            return c;
+        });
+        ctx.resolver.streams.put(reorderedUri, () -> new ByteArrayInputStream("%PDF-1.7".getBytes(StandardCharsets.UTF_8)));
+        ctx.manager.clip = new ClipData(new String[]{"application/pdf"}, new ClipData.Item(reorderedUri));
+        JSONObject reorderedOut = performSync(clipboard, readReq, owner);
+        expectStatus(reorderedOut, "completed", true);
+        JSONArray reorderedFiles = reorderedOut.optJSONObject("clipboard").optJSONArray("files");
+        check(reorderedFiles != null && reorderedFiles.length() == 1
+            && "invoice.pdf".equals(reorderedFiles.optJSONObject(0).optString("name")),
+            "expected invoice.pdf from column index lookup, got " + reorderedOut);
+
+        // Provider omitting _display_name altogether (and URI without path segment) -> safe fallback file-1, not column 0.
+        Uri omittedColUri = Uri.content("dev.ext");
+        ctx.resolver.types.put(omittedColUri, "text/plain");
+        ctx.resolver.cursors.put(omittedColUri, () -> {
+            MatrixCursor c = new MatrixCursor(new String[]{"_id", OpenableColumns.SIZE});
+            c.addRow(new Object[]{99, 123L});
+            return c;
+        });
+        ctx.resolver.streams.put(omittedColUri, () -> new ByteArrayInputStream("body".getBytes(StandardCharsets.UTF_8)));
+        ctx.manager.clip = new ClipData(new String[]{"text/plain"}, new ClipData.Item(omittedColUri));
+        JSONObject omittedColOut = performSync(clipboard, readReq, owner);
+        expectStatus(omittedColOut, "completed", true);
+        JSONArray omittedColFiles = omittedColOut.optJSONObject("clipboard").optJSONArray("files");
+        check(omittedColFiles != null && omittedColFiles.length() == 1
+            && "file-1".equals(omittedColFiles.optJSONObject(0).optString("name")),
+            "expected file-1 when _display_name column omitted, got " + omittedColOut);
+
+        // Provider returning null in _display_name column (and URI without path segment) -> safe fallback file-1.
+        Uri nullColUri = Uri.content("dev.null");
+        ctx.resolver.types.put(nullColUri, "text/plain");
+        ctx.resolver.cursors.put(nullColUri, () -> {
+            MatrixCursor c = new MatrixCursor(new String[]{"_id", OpenableColumns.DISPLAY_NAME});
+            c.addRow(new Object[]{7, null});
+            return c;
+        });
+        ctx.resolver.streams.put(nullColUri, () -> new ByteArrayInputStream("body".getBytes(StandardCharsets.UTF_8)));
+        ctx.manager.clip = new ClipData(new String[]{"text/plain"}, new ClipData.Item(nullColUri));
+        JSONObject nullColOut = performSync(clipboard, readReq, owner);
+        expectStatus(nullColOut, "completed", true);
+        JSONArray nullColFiles = nullColOut.optJSONObject("clipboard").optJSONArray("files");
+        check(nullColFiles != null && nullColFiles.length() == 1
+            && "file-1".equals(nullColFiles.optJSONObject(0).optString("name")),
+            "expected file-1 when _display_name value is null, got " + nullColOut);
+
         // SecurityException / IOException / null stream / RuntimeException handling without crashing or leaking text.
         Uri deniedOpen = Uri.content("dev.ext", "denied-open");
         ctx.resolver.types.put(deniedOpen, "text/plain");
@@ -1456,13 +1683,46 @@ public class ClipboardFilesCheck {
         ClipboardAccess clipboard = new ClipboardAccess(ctx, Runnable::run, Runnable::run);
         ClipboardAccess.Owner owner = new ClipboardAccess.Owner(() -> true, () -> true);
 
-        JSONObject writeRequest = new JSONObject(goWireInput);
-        JSONObject writeResult = performSync(clipboard, writeRequest, owner);
+        JSONObject envelope = new JSONObject(goWireInput);
+        JSONObject writeResult = performSync(clipboard, envelope.optJSONObject("roundTrip"), owner);
         JSONObject readResult = performSync(clipboard, JSON.object("operation", "read-files"), owner);
+
+        JSONObject quotedWriteResult = performSync(clipboard, envelope.optJSONObject("quotedMediaType"), owner);
+        JSONObject quotedReadResult = performSync(clipboard, JSON.object("operation", "read-files"), owner);
+
+        // Read-files with Unicode-whitespace-only provider display names -> Go validates sanitized wire output.
+        Uri nbspUri = Uri.content("dev.ext", "nbsp");
+        Uri emspUri = Uri.content("dev.ext", "emsp");
+        Uri ideoUri = Uri.content("dev.ext", "ideo");
+        ctx.resolver.types.put(nbspUri, "text/plain");
+        ctx.resolver.names.put(nbspUri, "\u00A0");
+        ctx.resolver.streams.put(nbspUri, () -> new ByteArrayInputStream("nbsp".getBytes(StandardCharsets.UTF_8)));
+        ctx.resolver.types.put(emspUri, "text/plain");
+        ctx.resolver.names.put(emspUri, "\u2003");
+        ctx.resolver.streams.put(emspUri, () -> new ByteArrayInputStream("emsp".getBytes(StandardCharsets.UTF_8)));
+        ctx.resolver.types.put(ideoUri, "text/plain");
+        ctx.resolver.names.put(ideoUri, "\u3000");
+        ctx.resolver.streams.put(ideoUri, () -> new ByteArrayInputStream("ideo".getBytes(StandardCharsets.UTF_8)));
+        ctx.manager.clip = new ClipData(new String[]{"text/plain"},
+            new ClipData.Item(nbspUri), new ClipData.Item(emspUri), new ClipData.Item(ideoUri));
+        JSONObject unicodeReadResult = performSync(clipboard, JSON.object("operation", "read-files"), owner);
+
+        JSONArray blankWrites = envelope.optJSONArray("unicodeBlankWrites");
+        List<JSONObject> blankResults = new ArrayList<>();
+        for (int i = 0; i < blankWrites.length(); i++) {
+            blankResults.add(performSync(clipboard, blankWrites.optJSONObject(i), owner));
+        }
+
         clipboard.dispose();
 
         System.out.println(writeResult.toString());
         System.out.println(readResult.toString());
+        System.out.println(quotedWriteResult.toString());
+        System.out.println(quotedReadResult.toString());
+        System.out.println(unicodeReadResult.toString());
+        for (JSONObject blankResult : blankResults) {
+            System.out.println(blankResult.toString());
+        }
     }
 }
 `
