@@ -1,8 +1,16 @@
 package ios
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,9 +20,89 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func makeIOSNotificationPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(0x20 + x*17), G: uint8(0x60 + y*19), B: 0xaa, A: 0xff})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeIOSNotificationJPEG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			img.Set(x, y, color.RGBA{R: 0xaa, G: uint8(0x40 + x*13), B: uint8(0x20 + y*15), A: 0xff})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makePNGChunk(chunkType string, payload []byte) []byte {
+	var buf bytes.Buffer
+	var lenBytes [4]byte
+	binary.BigEndian.PutUint32(lenBytes[:], uint32(len(payload)))
+	buf.Write(lenBytes[:])
+	buf.WriteString(chunkType)
+	buf.Write(payload)
+	crc := crc32.ChecksumIEEE(append([]byte(chunkType), payload...))
+	var crcBytes [4]byte
+	binary.BigEndian.PutUint32(crcBytes[:], crc)
+	buf.Write(crcBytes[:])
+	return buf.Bytes()
+}
+
+func makePNGHeaderOnly(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	var ihdr [13]byte
+	binary.BigEndian.PutUint32(ihdr[0:4], width)
+	binary.BigEndian.PutUint32(ihdr[4:8], height)
+	ihdr[8] = 8
+	ihdr[9] = 2
+	buf.Write(makePNGChunk("IHDR", ihdr[:]))
+	return buf.Bytes()
+}
+
+func makePNGWithCorruptIDAT(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write(makePNGHeaderOnly(width, height))
+	buf.Write(makePNGChunk("IDAT", []byte{0x78, 0x9c, 0xff, 0xff, 0x00, 0x01}))
+	buf.Write(makePNGChunk("IEND", nil))
+	return buf.Bytes()
+}
+
+func makeJPEGBomb(width, height uint16) []byte {
+	var buf bytes.Buffer
+	// SOI
+	buf.Write([]byte{0xff, 0xd8})
+	// SOF0 (baseline DCT): length=11, precision=8, height, width, 1 component
+	buf.Write([]byte{0xff, 0xc0, 0x00, 0x0b, 0x08})
+	var dims [4]byte
+	binary.BigEndian.PutUint16(dims[0:2], height)
+	binary.BigEndian.PutUint16(dims[2:4], width)
+	buf.Write(dims[:])
+	buf.Write([]byte{0x01, 0x01, 0x11, 0x00})
+	// SOS + minimal entropy bytes + EOI
+	buf.Write([]byte{0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x00, 0xff, 0xd9})
+	return buf.Bytes()
+}
+
 func TestUIKitNotificationReplyDelivery(t *testing.T) {
 	native := readSource(t, Sources, "GofastrNative.swift")
-	ops := []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.InlineReply, notifications.BadgeCount}
+	ops := []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.InlineReply, notifications.BadgeCount, notifications.RichAttachment}
 	wantDecl := `operations["notifications/v1"] = ["` + strings.Join(ops, `", "`) + `"]`
 	if !strings.Contains(native, wantDecl) {
 		t.Fatalf("UIKit notification operations declaration missing %s", wantDecl)
@@ -122,8 +210,8 @@ func TestUIKitNotificationReplyDelivery(t *testing.T) {
 	if _, err := runtime.HandleJSON(ctx, `{"version":1,"kind":"notification-reply","notificationReply":{"extras":"private"}}`); err == nil || strings.Contains(err.Error(), "private") {
 		t.Fatal("accepted or disclosed raw extras")
 	}
-	// Downgraded hello without inline-reply refuses delivery.
-	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityNotifications: {notifications.Status, notifications.Schedule, notifications.Cancel, notifications.BadgeCount}}
+	// Downgraded hello without inline-reply refuses delivery while keeping badge-count and attachment.
+	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityNotifications: {notifications.Status, notifications.Schedule, notifications.Cancel, notifications.BadgeCount, notifications.RichAttachment}}
 	connected = connect()
 	if connected.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.InlineReply) != nativeui.SupportUnavailable {
 		t.Fatal("inline-reply remained available after downgrade")
@@ -131,8 +219,21 @@ func TestUIKitNotificationReplyDelivery(t *testing.T) {
 	if connected.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.BadgeCount) != nativeui.SupportAvailable {
 		t.Fatal("badge-count lost on selective inline-reply downgrade")
 	}
+	if connected.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.RichAttachment) != nativeui.SupportAvailable {
+		t.Fatal("attachment lost on selective inline-reply downgrade")
+	}
 	send(event, false)
-	// Without AppEvents owner, Go strips inline-reply while keeping badge-count.
+	// Downgraded hello without attachment keeps inline-reply and badge-count.
+	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityNotifications: {notifications.Status, notifications.Schedule, notifications.Cancel, notifications.InlineReply, notifications.BadgeCount}}
+	connected = connect()
+	if connected.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.RichAttachment) != nativeui.SupportUnavailable {
+		t.Fatal("attachment remained available after downgrade")
+	}
+	if connected.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.InlineReply) != nativeui.SupportAvailable ||
+		connected.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.BadgeCount) != nativeui.SupportAvailable {
+		t.Fatal("inline-reply or badge-count lost on selective attachment downgrade")
+	}
+	// Without AppEvents owner, Go strips inline-reply while keeping badge-count and attachment.
 	noEventsRuntime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +249,9 @@ func TestUIKitNotificationReplyDelivery(t *testing.T) {
 	if noEventsReply.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.BadgeCount) != nativeui.SupportAvailable {
 		t.Fatal("badge-count must remain available without AppEvents")
 	}
+	if noEventsReply.Contract.OperationSupport(nativeui.CapabilityNotifications, notifications.RichAttachment) != nativeui.SupportAvailable {
+		t.Fatal("attachment must remain available without AppEvents")
+	}
 	log, _ := json.Marshal(traces)
 	if strings.Contains(string(log), "private") {
 		t.Fatal("reply leaked to observer")
@@ -161,6 +265,18 @@ func TestUIKitNotificationsSwiftContracts(t *testing.T) {
 	replyOutPath := filepath.Join(dir, "reply.json")
 	zero := 0
 	seven := 7
+	pngBytes := makeIOSNotificationPNG(t, 12, 8)
+	jpegBytes := makeIOSNotificationJPEG(t, 14, 10)
+	corruptJPEG := append([]byte(nil), jpegBytes...)
+	if len(corruptJPEG) > 32 {
+		// Corrupt entropy bytes while preserving SOI, SOF, SOS, and EOI markers.
+		for i := len(corruptJPEG) - 20; i < len(corruptJPEG)-4; i++ {
+			corruptJPEG[i] = 0x55
+		}
+	}
+	truncatedJPEG := append([]byte(nil), jpegBytes[:len(jpegBytes)/2]...)
+	oversizedPNG := make([]byte, notifications.MaxAttachmentBytes+1)
+	copy(oversizedPNG, pngBytes)
 	fixture := map[string]any{
 		"withActionsAndBadge": nativeui.ServiceRequest{
 			ID: "reminder-reply",
@@ -202,6 +318,51 @@ func TestUIKitNotificationsSwiftContracts(t *testing.T) {
 				Time:       "11:00",
 			},
 		},
+		"withPNGAttachment": nativeui.ServiceRequest{
+			ID: "reminder-png",
+			Notification: &notifications.Request{
+				Operation:  notifications.Schedule,
+				Identifier: "photos:1",
+				Title:      "Photo ready",
+				Body:       "Tap to inspect",
+				Route:      "/photos/1",
+				Date:       "2030-05-15",
+				Time:       "12:00",
+				Attachment: &notifications.Attachment{
+					MediaType: "image/png",
+					Data:      pngBytes,
+					AltText:   "Private receipt thumbnail",
+				},
+			},
+		},
+		"withJPEGAttachment": nativeui.ServiceRequest{
+			ID: "reminder-jpeg",
+			Notification: &notifications.Request{
+				Operation:  notifications.Schedule,
+				Identifier: "photos:2",
+				Title:      "Scan ready",
+				Body:       "Check document",
+				Route:      "/photos/2",
+				Date:       "2030-05-15",
+				Time:       "12:15",
+				Attachment: &notifications.Attachment{
+					MediaType: "image/jpeg",
+					Data:      jpegBytes,
+				},
+			},
+		},
+		"pngBase64":            base64.StdEncoding.EncodeToString(pngBytes),
+		"jpegBase64":           base64.StdEncoding.EncodeToString(jpegBytes),
+		"truncatedPNGBase64":   base64.StdEncoding.EncodeToString(makePNGHeaderOnly(8, 8)),
+		"corruptIDATPNGBase64": base64.StdEncoding.EncodeToString(makePNGWithCorruptIDAT(8, 8)),
+		"bombPNGWidthBase64":   base64.StdEncoding.EncodeToString(makePNGHeaderOnly(notifications.MaxAttachmentDimension+1, 1)),
+		"bombPNGHeightBase64":  base64.StdEncoding.EncodeToString(makePNGHeaderOnly(1, notifications.MaxAttachmentDimension+1)),
+		"bombPNGPixelsBase64":  base64.StdEncoding.EncodeToString(makePNGHeaderOnly(4096, 4096)),
+		"truncatedJPEGBase64":  base64.StdEncoding.EncodeToString(truncatedJPEG),
+		"corruptJPEGBase64":    base64.StdEncoding.EncodeToString(corruptJPEG),
+		"bombJPEGWidthBase64":  base64.StdEncoding.EncodeToString(makeJPEGBomb(notifications.MaxAttachmentDimension+1, 1)),
+		"bombJPEGHeightBase64": base64.StdEncoding.EncodeToString(makeJPEGBomb(1, notifications.MaxAttachmentDimension+1)),
+		"oversizedPNGBase64":   base64.StdEncoding.EncodeToString(oversizedPNG),
 	}
 	data, err := json.Marshal(fixture)
 	if err != nil {
@@ -210,8 +371,8 @@ func TestUIKitNotificationsSwiftContracts(t *testing.T) {
 	if err := os.WriteFile(fixturePath, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	compileRunChecks(t, dir, "ios-notifications-checks", "import Foundation\nimport UserNotifications\n"+draftDTOs(t)+iosNotificationSwiftChecks,
-		"iOS notification Swift checks do not compile", "iOS notification actions, inline reply, badge count, or hello downgrade regression",
+	compileRunChecks(t, dir, "ios-notifications-checks", "import Foundation\nimport UniformTypeIdentifiers\nimport UserNotifications\n"+draftDTOs(t)+iosNotificationSwiftChecks,
+		"iOS notification Swift checks do not compile", "iOS notification actions, inline reply, badge count, attachment, or hello downgrade regression",
 		swiftSources(t, dir, Sources, rendererSourceFiles...), []string{fixturePath, dir, replyOutPath})
 	replyBytes, err := os.ReadFile(replyOutPath)
 	if err != nil {
@@ -524,6 +685,92 @@ enum IOSNotificationRunnerDeallocChecks {
         webviewRunner.perform(requestJSON: plainJSON) { webviewResult = $0 }
         pumpUntil { webviewResult != nil }
         check(center.lastRequestedBadge() == false, "WebView runner must not request .badge on a plain reminder")
+
+        // 4. WebView runner (nativeServices: false) refuses reminder attachments as unsupported BEFORE staging or prompting.
+        let validPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        let attachmentJSON = #"{"id":"s4","notification":{"operation":"schedule","identifier":"att:1","title":"Photo","body":"Preview","route":"/photos/1","date":"2035-06-15","time":"13:00","attachment":{"mediaType":"image/png","data":""# + validPNGBase64 + #"","altText":"Tiny pixel"}}}"#
+        let invalidAttachmentJSON = #"{"id":"s4b","notification":{"operation":"schedule","identifier":"att:bad","title":"Photo","body":"Preview","route":"/photos/1","date":"2035-06-15","time":"13:00","attachment":{"mediaType":"image/png","data":"not-base64"}}}"#
+        let attachmentsDir = workDir.appendingPathComponent("attachments", isDirectory: true)
+        let badgeCallsBeforeWebView = center.requestedIncludeBadge.count
+        var webviewAttResult: String?
+        webviewRunner.perform(requestJSON: attachmentJSON) { webviewAttResult = $0 }
+        pumpUntil { webviewAttResult != nil }
+        let decodedWebViewAtt = try JSONDecoder().decode(MobileServiceResult.self, from: Data(webviewAttResult!.utf8))
+        check(decodedWebViewAtt.status == "unsupported", "WebView must reject notification attachment as unsupported, got \(decodedWebViewAtt.status)")
+        check(center.requestedIncludeBadge.count == badgeCallsBeforeWebView, "WebView attachment refusal must not prompt for authorization")
+        check(!FileManager.default.fileExists(atPath: attachmentsDir.path), "WebView attachment refusal must not create staging directory")
+
+        var webviewBadAttResult: String?
+        webviewRunner.perform(requestJSON: invalidAttachmentJSON) { webviewBadAttResult = $0 }
+        pumpUntil { webviewBadAttResult != nil }
+        let decodedWebViewBadAtt = try JSONDecoder().decode(MobileServiceResult.self, from: Data(webviewBadAttResult!.utf8))
+        check(decodedWebViewBadAtt.status == "unsupported", "WebView must reject invalid attachment as unsupported before decoding, got \(decodedWebViewBadAtt.status)")
+        check(center.requestedIncludeBadge.count == badgeCallsBeforeWebView, "WebView invalid attachment refusal must not prompt")
+
+        // 5. UIKit runner schedules a valid PNG attachment end-to-end, builds real UNNotificationAttachment, and cleans up staging.
+        var capturedAttachmentReq: UNNotificationRequest?
+        var stagedPathSeenInAdd: String?
+        center.onAdd = { req, finish in
+            capturedAttachmentReq = req
+            stagedPathSeenInAdd = req.content.attachments.first?.url.path
+            check(stagedPathSeenInAdd != nil && FileManager.default.fileExists(atPath: stagedPathSeenInAdd!), "staged attachment must exist during center.add")
+            finish(nil)
+        }
+        var uikitAttResult: String?
+        uikitRunner.perform(requestJSON: attachmentJSON) { uikitAttResult = $0 }
+        pumpUntil { uikitAttResult != nil }
+        center.onAdd = nil
+        let decodedUIKitAtt = try JSONDecoder().decode(MobileServiceResult.self, from: Data(uikitAttResult!.utf8))
+        check(decodedUIKitAtt.status == "completed" && decodedUIKitAtt.identifier == "att:1", "UIKit attachment schedule must complete, got \(decodedUIKitAtt)")
+        check(capturedAttachmentReq?.content.attachments.count == 1, "expected 1 UNNotificationAttachment")
+        check(capturedAttachmentReq?.content.attachments.first?.type == "public.png", "expected public.png attachment type")
+        check(stagedPathSeenInAdd != nil && !FileManager.default.fileExists(atPath: stagedPathSeenInAdd!), "unmoved staged attachment must be cleaned up after add completes")
+
+        // 6. Mid-add cancellation + runner deallocation with attachment rolls back notification, category, token, and staged file.
+        let deallocAttJSON = #"{"id":"s5","notification":{"operation":"schedule","identifier":"dealloc:att","title":"Photo Cancel","body":"Preview","route":"/photos/2","date":"2035-06-15","time":"14:00","actions":[{"id":"reply","label":"Reply","route":"/photos/2","reply":{"placeholder":"Reply"}}],"attachment":{"mediaType":"image/png","data":""# + validPNGBase64 + #""}}}"#
+        var pausedAddAtt: ((Error?) -> Void)?
+        var stagedAttPathDealloc: String?
+        center.onAdd = { req, finish in
+            hookLock.lock()
+            stagedAttPathDealloc = req.content.attachments.first?.url.path
+            pausedAddAtt = finish
+            hookLock.unlock()
+        }
+        weak var weakAttRunner: GofastrServiceRunner?
+        do {
+            var attRunner: GofastrServiceRunner? = GofastrServiceRunner(
+                presenter: presenter,
+                openRoute: { _ in false },
+                nativeServices: true,
+                notificationCoordinator: coordinator
+            )
+            weakAttRunner = attRunner
+            attRunner!.perform(requestJSON: deallocAttJSON) { _ in }
+            pumpUntil {
+                hookLock.lock()
+                defer { hookLock.unlock() }
+                return pausedAddAtt != nil
+            }
+            attRunner!.cancel()
+            attRunner = nil
+        }
+        check(weakAttRunner == nil, "runner with attachment must deallocate before add finishes")
+        hookLock.lock()
+        let resumeAddAtt = pausedAddAtt
+        let deallocStagedPath = stagedAttPathDealloc
+        pausedAddAtt = nil
+        hookLock.unlock()
+        resumeAddAtt?(nil)
+        pumpUntil {
+            guard center.hasRemovedPending("gofastr.notification.dealloc:att"),
+                  center.hasRemovedDelivered("gofastr.notification.dealloc:att"),
+                  !center.hasCategory("gofastr.notification.category.dealloc:att"),
+                  let p = deallocStagedPath, !FileManager.default.fileExists(atPath: p) else { return false }
+            let raw = (try? String(contentsOf: claimsURL, encoding: .utf8)) ?? ""
+            return !raw.contains("dealloc:att")
+        }
+        let leftoverDealloc = (try? FileManager.default.contentsOfDirectory(atPath: attachmentsDir.path)) ?? []
+        check(leftoverDealloc.isEmpty, "dealloc rollback leaked attachment files: \(leftoverDealloc)")
     }
 }
 `
@@ -533,6 +780,20 @@ struct NotificationFixtureBundle: Decodable {
     let withActionsAndBadge: MobileServiceRequest
     let badgeZero: MobileServiceRequest
     let plain: MobileServiceRequest
+    let withPNGAttachment: MobileServiceRequest
+    let withJPEGAttachment: MobileServiceRequest
+    let pngBase64: String
+    let jpegBase64: String
+    let truncatedPNGBase64: String
+    let corruptIDATPNGBase64: String
+    let bombPNGWidthBase64: String
+    let bombPNGHeightBase64: String
+    let bombPNGPixelsBase64: String
+    let truncatedJPEGBase64: String
+    let corruptJPEGBase64: String
+    let bombJPEGWidthBase64: String
+    let bombJPEGHeightBase64: String
+    let oversizedPNGBase64: String
 }
 
 final class FakeNotificationCenter: MobileNotificationCenter {
@@ -1359,7 +1620,7 @@ enum IOSNotificationChecks {
         check(boundedQueue.pending.first?.identifier == "messages:5")
         check(boundedQueue.pending.last?.identifier == "messages:\(MobileNotificationBounds.maxPendingReplies + 4)")
 
-        // 12. Legacy hello downgrade for inline-reply, badge-count, notifications/v1, and notification-actions/v1.
+        // 12. Legacy hello downgrade for attachment, inline-reply, badge-count, notifications/v1, and notification-actions/v1.
         let fullCaps: [String: String] = [
             "navigation/v1": "available",
             "editor/v1": "available",
@@ -1369,23 +1630,31 @@ enum IOSNotificationChecks {
             "clipboard/v1": "available"
         ]
         let fullOps: [String: [String]] = [
-            "notifications/v1": ["status", "schedule", "cancel", "inline-reply", "badge-count"],
+            "notifications/v1": ["status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"],
             "clipboard/v1": ["write", "read-image", "write-image"]
         ]
 
-        // 12a. Reject only inline-reply -> keeps badge-count and base ops.
+        // 12a. Reject only attachment -> keeps inline-reply, badge-count, and base ops.
+        var dropAttachment = MobileHelloNegotiation(capabilities: fullCaps, operations: fullOps)
+        check(dropAttachment.downgradeForErrorMessage(#"nativeui: invalid operation "attachment" for capability "notifications/v1""#))
+        check(dropAttachment.operations["notifications/v1"] == ["status", "schedule", "cancel", "inline-reply", "badge-count"])
+        check(dropAttachment.capabilities["notification-actions/v1"] == "available")
+
+        // 12b. Reject only inline-reply -> keeps badge-count, attachment, and base ops.
         var dropInline = MobileHelloNegotiation(capabilities: fullCaps, operations: fullOps)
         check(dropInline.downgradeForErrorMessage(#"nativeui: invalid operation "inline-reply" for capability "notifications/v1""#))
-        check(dropInline.operations["notifications/v1"] == ["status", "schedule", "cancel", "badge-count"])
+        check(dropInline.operations["notifications/v1"] == ["status", "schedule", "cancel", "badge-count", "attachment"])
         check(dropInline.capabilities["notification-actions/v1"] == "available")
 
-        // 12b. Reject only badge-count -> keeps inline-reply and base ops.
+        // 12c. Reject only badge-count -> keeps inline-reply, attachment, and base ops.
         var dropBadge = MobileHelloNegotiation(capabilities: fullCaps, operations: fullOps)
         check(dropBadge.downgradeForErrorMessage(#"nativeui: invalid operation "badge-count" for capability "notifications/v1""#))
-        check(dropBadge.operations["notifications/v1"] == ["status", "schedule", "cancel", "inline-reply"])
+        check(dropBadge.operations["notifications/v1"] == ["status", "schedule", "cancel", "inline-reply", "attachment"])
 
-        // 12c. Generic invalid operation on notifications/v1 -> first drops inline-reply + badge-count, second drops notifications/v1 operations cleanly.
+        // 12d. Generic invalid operation on notifications/v1 -> first drops attachment, then drops inline-reply + badge-count, then drops notifications/v1 operations cleanly.
         var dropNotifOps = MobileHelloNegotiation(capabilities: fullCaps, operations: fullOps)
+        check(dropNotifOps.downgradeForErrorMessage(#"nativeui: invalid operation for capability "notifications/v1""#))
+        check(dropNotifOps.operations["notifications/v1"] == ["status", "schedule", "cancel", "inline-reply", "badge-count"])
         check(dropNotifOps.downgradeForErrorMessage(#"nativeui: invalid operation for capability "notifications/v1""#))
         check(dropNotifOps.operations["notifications/v1"] == ["status", "schedule", "cancel"])
         check(dropNotifOps.downgradeForErrorMessage(#"nativeui: invalid operation for capability "notifications/v1""#))
@@ -1393,20 +1662,268 @@ enum IOSNotificationChecks {
         check(dropNotifOps.capabilities["notifications/v1"] == "available")
         check(!dropNotifOps.downgradeForErrorMessage(#"nativeui: invalid operation for capability "notifications/v1""#), "must terminate")
 
-        // 12d. Reject notification-actions/v1 -> drops capability AND inline-reply, keeping badge-count.
+        // 12e. Reject notification-actions/v1 -> drops capability AND inline-reply, keeping badge-count and attachment.
         var dropActionsCap = MobileHelloNegotiation(capabilities: fullCaps, operations: fullOps)
         check(dropActionsCap.downgradeForErrorMessage(#"nativeui: invalid capability "notification-actions/v1""#))
         check(dropActionsCap.capabilities["notification-actions/v1"] == nil)
         check(dropActionsCap.capabilities["notifications/v1"] == "available")
-        check(dropActionsCap.operations["notifications/v1"] == ["status", "schedule", "cancel", "badge-count"])
+        check(dropActionsCap.operations["notifications/v1"] == ["status", "schedule", "cancel", "badge-count", "attachment"])
 
-        // 12e. Very old Go runtime rejecting unknown command JSON -> drops operations & downgradable capabilities including notification-actions/v1.
+        // 12f. Very old Go runtime rejecting unknown command JSON -> drops operations & downgradable capabilities including notification-actions/v1.
         var veryOld = MobileHelloNegotiation(capabilities: fullCaps, operations: fullOps)
         check(veryOld.downgrade(commandError: "nativeui: invalid command"))
         check(veryOld.operations.isEmpty)
         check(veryOld.capabilities["notification-actions/v1"] == nil)
         check(veryOld.capabilities["notifications/v1"] == "available")
         check(!veryOld.downgrade(commandError: "nativeui: invalid command"))
+
+        // 13. Rich PNG & JPEG notification attachments: wire decode, staging permissions/uniqueness,
+        // UNNotificationAttachment construction, OS move vs unmoved cleanup, validation rejection,
+        // rollback preservation, and orphan sweep.
+        try bundle.withPNGAttachment.validate()
+        try bundle.withJPEGAttachment.validate()
+        let pngReq = bundle.withPNGAttachment.notification!
+        let jpegReq = bundle.withJPEGAttachment.notification!
+        let pngBytes = Data(base64Encoded: bundle.pngBase64)!
+        let jpegBytes = Data(base64Encoded: bundle.jpegBase64)!
+        let attachDir = storeDir.appendingPathComponent("attachments", isDirectory: true)
+
+        // 13a. Valid PNG schedule stages atomically with 0700 dir (excluded from backup), 0600 unique <hash>-<uuid>.png,
+        // passes UTType.png type hint, and cleans up after add completes (both OS-moved and unmoved).
+        let systemMovedDir = workDir.appendingPathComponent("system-moved", isDirectory: true)
+        try FileManager.default.createDirectory(at: systemMovedDir, withIntermediateDirectories: true)
+        var pngStagedURL1: URL?
+        center.onAdd = { req, finish in
+            check(req.content.attachments.count == 1, "PNG schedule must attach 1 UNNotificationAttachment")
+            let att = req.content.attachments[0]
+            check(att.identifier == MobileNotificationBounds.attachmentIdentifier)
+            check(att.type == UTType.png.identifier, "expected public.png, got \(att.type)")
+            let url = att.url
+            pngStagedURL1 = url
+            check(url.lastPathComponent.hasSuffix(".png"))
+            check(url.lastPathComponent.split(separator: "-", maxSplits: 1).first?.count == 16, "filename must start with 16-hex hash prefix")
+            let dirAttrs = try! FileManager.default.attributesOfItem(atPath: attachDir.path)
+            let dirMode = (dirAttrs[.posixPermissions] as! NSNumber).uint16Value & 0o777
+            check(dirMode == 0o700, "staging directory mode must be 0700, got \(String(dirMode, radix: 8))")
+            let dirValues = try! attachDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+            check(dirValues.isExcludedFromBackup == true, "staging directory must be excluded from backup")
+            let fileAttrs = try! FileManager.default.attributesOfItem(atPath: url.path)
+            let fileMode = (fileAttrs[.posixPermissions] as! NSNumber).uint16Value & 0o777
+            check(fileMode == 0o600, "staged file mode must be 0600, got \(String(fileMode, radix: 8))")
+            check((try? Data(contentsOf: url)) == pngBytes, "staged PNG bytes mismatch")
+            // Simulate iOS moving the file into the system notification data store during add.
+            let moved = systemMovedDir.appendingPathComponent(url.lastPathComponent)
+            try! FileManager.default.moveItem(at: url, to: moved)
+            finish(nil)
+        }
+        let rPNG1: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(pngReq, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        center.onAdd = nil
+        check(rPNG1.status == "completed" && rPNG1.identifier == "photos:1")
+        check(pngStagedURL1 != nil && !FileManager.default.fileExists(atPath: pngStagedURL1!.path))
+
+        // 13b. Rescheduling the same reminder with identical PNG uses a distinct filename and cleans up if unmoved.
+        var pngStagedURL2: URL?
+        center.onAdd = { req, finish in
+            let url = req.content.attachments[0].url
+            pngStagedURL2 = url
+            check(url.lastPathComponent != pngStagedURL1?.lastPathComponent, "reschedule must use unique filename")
+            // Leave file unmoved to verify coordinator cleans it up after add completes.
+            finish(nil)
+        }
+        let rPNG2: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(pngReq, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        center.onAdd = nil
+        check(rPNG2.status == "completed")
+        check(pngStagedURL2 != nil && !FileManager.default.fileExists(atPath: pngStagedURL2!.path), "unmoved staged PNG must be removed after add")
+
+        // 13c. Valid JPEG schedule passes UTType.jpeg type hint and stages .jpg file cleanly.
+        var jpegStagedURL: URL?
+        center.onAdd = { req, finish in
+            check(req.content.attachments.count == 1)
+            let att = req.content.attachments[0]
+            check(att.type == UTType.jpeg.identifier, "expected public.jpeg, got \(att.type)")
+            jpegStagedURL = att.url
+            check(att.url.lastPathComponent.hasSuffix(".jpg"))
+            check((try? Data(contentsOf: att.url)) == jpegBytes, "staged JPEG bytes mismatch")
+            finish(nil)
+        }
+        let rJPEG: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(jpegReq, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        center.onAdd = nil
+        check(rJPEG.status == "completed" && rJPEG.identifier == "photos:2")
+        check(jpegStagedURL != nil && !FileManager.default.fileExists(atPath: jpegStagedURL!.path))
+
+        // Verify altText is never persisted to claims.json.
+        let claimsWithAlt = try String(contentsOf: storeDir.appendingPathComponent("claims.json"), encoding: .utf8)
+        check(!claimsWithAlt.contains("Private receipt thumbnail"), "attachment altText leaked to claim store")
+
+        // 13d. Validation rejects invalid MIME, magic mismatch, malformed base64, >1 MiB, >2048x2048 / >4M px,
+        // truncated/corrupt images, invalid altText, and attachments on cancel/status.
+        let invalidAttachments: [(String, MobileNotificationAttachment)] = [
+            ("empty mediaType", MobileNotificationAttachment(mediaType: "", data: bundle.pngBase64)),
+            ("gif mediaType", MobileNotificationAttachment(mediaType: "image/gif", data: bundle.pngBase64)),
+            ("webp mediaType", MobileNotificationAttachment(mediaType: "image/webp", data: bundle.pngBase64)),
+            ("uppercase mediaType", MobileNotificationAttachment(mediaType: "IMAGE/PNG", data: bundle.pngBase64)),
+            ("png as jpeg", MobileNotificationAttachment(mediaType: "image/jpeg", data: bundle.pngBase64)),
+            ("jpeg as png", MobileNotificationAttachment(mediaType: "image/png", data: bundle.jpegBase64)),
+            ("empty base64", MobileNotificationAttachment(mediaType: "image/png", data: "")),
+            ("invalid base64 chars", MobileNotificationAttachment(mediaType: "image/png", data: "not!valid!base64")),
+            ("whitespace in base64", MobileNotificationAttachment(mediaType: "image/png", data: "\n" + bundle.pngBase64)),
+            ("non-canonical trailing base64", MobileNotificationAttachment(mediaType: "image/png", data: "AQ==".replacingOccurrences(of: "Q", with: "R"))),
+            ("oversized >1MiB", MobileNotificationAttachment(mediaType: "image/png", data: bundle.oversizedPNGBase64)),
+            ("plain text as png", MobileNotificationAttachment(mediaType: "image/png", data: Data("not an image".utf8).base64EncodedString())),
+            ("plain text as jpeg", MobileNotificationAttachment(mediaType: "image/jpeg", data: Data("not an image".utf8).base64EncodedString())),
+            ("truncated png", MobileNotificationAttachment(mediaType: "image/png", data: bundle.truncatedPNGBase64)),
+            ("corrupt IDAT png", MobileNotificationAttachment(mediaType: "image/png", data: bundle.corruptIDATPNGBase64)),
+            ("bomb png width", MobileNotificationAttachment(mediaType: "image/png", data: bundle.bombPNGWidthBase64)),
+            ("bomb png height", MobileNotificationAttachment(mediaType: "image/png", data: bundle.bombPNGHeightBase64)),
+            ("bomb png 4096x4096", MobileNotificationAttachment(mediaType: "image/png", data: bundle.bombPNGPixelsBase64)),
+            ("truncated jpeg", MobileNotificationAttachment(mediaType: "image/jpeg", data: bundle.truncatedJPEGBase64)),
+            ("corrupt jpeg", MobileNotificationAttachment(mediaType: "image/jpeg", data: bundle.corruptJPEGBase64)),
+            ("bomb jpeg width", MobileNotificationAttachment(mediaType: "image/jpeg", data: bundle.bombJPEGWidthBase64)),
+            ("bomb jpeg height", MobileNotificationAttachment(mediaType: "image/jpeg", data: bundle.bombJPEGHeightBase64)),
+            ("whitespace altText", MobileNotificationAttachment(mediaType: "image/png", data: bundle.pngBase64, altText: "   ")),
+            ("nbsp altText", MobileNotificationAttachment(mediaType: "image/png", data: bundle.pngBase64, altText: "\u{00a0}")),
+            ("newline altText", MobileNotificationAttachment(mediaType: "image/png", data: bundle.pngBase64, altText: "line1\nline2")),
+            ("nul altText", MobileNotificationAttachment(mediaType: "image/png", data: bundle.pngBase64, altText: "bad\0alt")),
+            ("oversized altText", MobileNotificationAttachment(mediaType: "image/png", data: bundle.pngBase64, altText: String(repeating: "a", count: 201)))
+        ]
+        for (label, badAtt) in invalidAttachments {
+            var badReq = baseSchedule
+            badReq.attachment = badAtt
+            do {
+                try badReq.validate()
+                preconditionFailure("Expected rejection for invalid attachment: \(label)")
+            } catch {}
+        }
+        // Cancel and status reject attachments.
+        for nonScheduleOp in ["cancel", "status"] {
+            let nonSched = MobileNotificationRequest(
+                operation: nonScheduleOp, identifier: "photos:1",
+                title: nil, body: nil, route: nil, date: nil, time: nil,
+                attachment: MobileNotificationAttachment(mediaType: "image/png", data: bundle.pngBase64)
+            )
+            rejects { try nonSched.validate() }
+        }
+
+        // 13e. Invalid attachment fails BEFORE requesting authorization and preserves prior active reminder.
+        let existingAttReminder = MobileNotificationRequest(
+            operation: "schedule", identifier: "att:preserve", title: "Original Attached", body: "Keep",
+            route: "/photos/keep", date: "2030-05-15", time: "09:30",
+            actions: [MobileNotificationAction(id: "reply", label: "Reply", route: "/photos/keep", reply: MobileNotificationReplyInput(placeholder: "Keep"))],
+            attachment: MobileNotificationAttachment(mediaType: "image/png", data: bundle.pngBase64)
+        )
+        let rOrigAtt: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(existingAttReminder, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(rOrigAtt.status == "completed")
+        let origAttPending = center.pendingRequests["gofastr.notification.att:preserve"]!
+        let authCountBeforeInvalid = center.requestedIncludeBadge.count
+        let invalidReschedule = MobileNotificationRequest(
+            operation: "schedule", identifier: "att:preserve", title: "Broken Replacement", body: "Keep",
+            route: "/photos/keep", date: "2030-05-15", time: "09:30",
+            actions: existingAttReminder.actions,
+            attachment: MobileNotificationAttachment(mediaType: "image/png", data: bundle.truncatedPNGBase64)
+        )
+        let rInvalidAtt: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(invalidReschedule, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(rInvalidAtt.status == "failed")
+        check(center.requestedIncludeBadge.count == authCountBeforeInvalid, "invalid attachment must fail before requesting authorization")
+        check(center.pendingRequests["gofastr.notification.att:preserve"]?.content.title == "Original Attached")
+
+        // 13f. UNNotificationAttachment factory failure cleans up staged file and preserves prior active reminder, category, and token.
+        var failedFactoryStagedURL: URL?
+        let failingFactoryCoordinator = MobileNotificationCoordinator(
+            center: center,
+            store: store,
+            tokenFactory: {
+                nextTokenIndex += 1
+                return "tok-\(nextTokenIndex)"
+            },
+            attachmentFactory: { _, url, _ in
+                failedFactoryStagedURL = url
+                check(FileManager.default.fileExists(atPath: url.path), "staged file must exist when attachmentFactory is invoked")
+                throw NSError(domain: "test.attachment", code: 42, userInfo: [NSLocalizedDescriptionKey: "Simulated attachment init failure"])
+            }
+        )
+        let replacementNoActions = MobileNotificationRequest(
+            operation: "schedule", identifier: "att:preserve", title: "Factory Fail Replacement", body: "Keep",
+            route: "/photos/keep", date: "2030-05-15", time: "09:30",
+            actions: nil,
+            attachment: existingAttReminder.attachment
+        )
+        let rFactoryFail: MobileServiceResult = awaitMain { done in
+            failingFactoryCoordinator.schedule(replacementNoActions, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(rFactoryFail.status == "failed")
+        check(failedFactoryStagedURL != nil && !FileManager.default.fileExists(atPath: failedFactoryStagedURL!.path), "staged file must be deleted on attachment init failure")
+        check(center.pendingRequests["gofastr.notification.att:preserve"]?.content.title == "Original Attached")
+        check(center.categories.contains(where: { $0.identifier == "gofastr.notification.category.att:preserve" }))
+
+        // 13g. center.add error with attachment cleans up staged file and preserves prior reminder, category, and active token.
+        var addFailStagedURL: URL?
+        center.onAdd = { req, finish in
+            addFailStagedURL = req.content.attachments.first?.url
+            check(addFailStagedURL != nil && FileManager.default.fileExists(atPath: addFailStagedURL!.path))
+            finish(NSError(domain: "test.notifications", code: 503, userInfo: [NSLocalizedDescriptionKey: "Simulated add error"]))
+        }
+        let rAddFailAtt: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(replacementNoActions, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        center.onAdd = nil
+        check(rAddFailAtt.status == "failed")
+        check(addFailStagedURL != nil && !FileManager.default.fileExists(atPath: addFailStagedURL!.path), "staged file must be deleted on add failure")
+        check(center.pendingRequests["gofastr.notification.att:preserve"]?.content.title == "Original Attached")
+        check(center.categories.contains(where: { $0.identifier == "gofastr.notification.category.att:preserve" }))
+
+        // 13h. Pre-add cancellation with attachment leaves zero staged files and preserves prior reminder, category, and active token.
+        let preCancelAtt = MobileNotificationScheduleCancellation()
+        center.onGetCategories = { snapshot, finish in
+            preCancelAtt.cancel()
+            finish(snapshot)
+        }
+        let rPreCancelAtt: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(replacementNoActions, cancellation: preCancelAtt, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        center.onGetCategories = nil
+        check(rPreCancelAtt.status == "cancelled")
+        check(((try? FileManager.default.contentsOfDirectory(atPath: attachDir.path)) ?? []).isEmpty, "pre-add cancel leaked attachment files")
+        check(center.pendingRequests["gofastr.notification.att:preserve"]?.content.title == "Original Attached")
+        let survivingAttReply: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(
+                remote: false,
+                requestIdentifier: origAttPending.identifier,
+                deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_850),
+                actionIdentifier: "gofastr.notification.action.reply",
+                userText: "Original survives all attachment failures",
+                userInfo: origAttPending.content.userInfo,
+                completion: done
+            )
+        }
+        guard case .handledReply(let attReply) = survivingAttReply, attReply.text == "Original survives all attachment failures" else {
+            preconditionFailure("original active token must survive attachment failures/cancels, got \(survivingAttReply)")
+        }
+
+        // 13i. Orphan sweep removes leftover .tmp-* and unmoved .png/.jpg files on startup and explicit sweep without touching claims.json.
+        let orphanTmp = attachDir.appendingPathComponent(".tmp-crash-leftover")
+        let orphanPNG = attachDir.appendingPathComponent("0123456789abcdef-orphan.png")
+        let orphanJPG = attachDir.appendingPathComponent("fedcba9876543210-orphan.jpg")
+        try Data("partial".utf8).write(to: orphanTmp)
+        try pngBytes.write(to: orphanPNG)
+        try jpegBytes.write(to: orphanJPG)
+        check(FileManager.default.fileExists(atPath: orphanTmp.path))
+        // Startup sweep via fresh coordinator init.
+        let startupSweepCoordinator = makeCoordinator()
+        let _: Void = awaitMain { done in startupSweepCoordinator.sweepOrphanedAttachments { done(()) } }
+        check(!FileManager.default.fileExists(atPath: orphanTmp.path), "orphan .tmp-* not swept")
+        check(!FileManager.default.fileExists(atPath: orphanPNG.path), "orphan .png not swept")
+        check(!FileManager.default.fileExists(atPath: orphanJPG.path), "orphan .jpg not swept")
+        check(FileManager.default.fileExists(atPath: storeDir.appendingPathComponent("claims.json").path), "orphan sweep must not touch claims.json")
     }
 }
 `

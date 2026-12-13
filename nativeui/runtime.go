@@ -293,7 +293,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			ops = slices.DeleteFunc(ops, func(op string) bool {
 				return op == notifications.InlineReply && (!notificationExtras || !reply.AppEvents || contract.Capabilities[CapabilityNotificationActions] != SupportAvailable) ||
 					op == notifications.BadgeCount && !notificationExtras ||
-					op == notifications.RichAttachment && !android
+					op == notifications.RichAttachment && !notificationExtras
 			})
 			if len(ops) == 0 {
 				delete(contract.Operations, CapabilityNotifications)

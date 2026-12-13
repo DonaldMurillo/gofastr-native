@@ -148,7 +148,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
 			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
 			string(nativeui.CapabilityNetwork):       {network.Status},
-			string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel", "inline-reply", "badge-count"},
+			string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"},
 			string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
 			string(nativeui.CapabilityPrint):         {nativeui.PrintPDFOperation},
 			string(nativeui.CapabilityTextToSpeech):  {string(speech.Speak)},

@@ -1004,9 +1004,29 @@ func TestNotificationAttachmentRequiresAdvertisedOperation(t *testing.T) {
 			wantCode:   "unsupported",
 		},
 		{
-			name:       "uikit strips attachment operation and refuses",
+			name:           "uikit with attachment operation PNG",
+			renderer:       "uikit",
+			operations:     []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment:     &notifications.Attachment{MediaType: "image/png", Data: pngBytes, AltText: secretAlt},
+			wantNegotiated: true,
+		},
+		{
+			name:           "uikit with attachment operation JPEG",
+			renderer:       "uikit",
+			operations:     []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment:     &notifications.Attachment{MediaType: "image/jpeg", Data: jpegBytes},
+			wantNegotiated: true,
+		},
+		{
+			name:       "uikit without attachment operation",
 			renderer:   "uikit",
-			operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.InlineReply, notifications.BadgeCount},
+			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
+			wantCode:   "unsupported",
+		},
+		{
+			name:       "uikit without operations map",
+			renderer:   "uikit",
 			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
 			wantCode:   "unsupported",
 		},
@@ -1223,10 +1243,23 @@ func TestNotificationAttachmentCompleteReplayAndPendingInvariants(t *testing.T) 
 			wantCode   string
 		}{
 			{
-				name:       "uikit strips attachment",
-				renderer:   "uikit",
+				name:       "webview strips attachment",
+				renderer:   "webview",
 				operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
 				wantCode:   "unsupported",
+			},
+			{
+				name:       "uikit omits attachment",
+				renderer:   "uikit",
+				operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel},
+				wantCode:   "unsupported",
+			},
+			{
+				name:       "uikit input conflict before admission",
+				renderer:   "uikit",
+				operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+				conflict:   true,
+				wantCode:   "conflict",
 			},
 			{
 				name:       "android omits attachment",

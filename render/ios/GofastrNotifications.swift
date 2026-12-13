@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import UserNotifications
 
 enum MobileNotificationBounds {
@@ -9,6 +11,10 @@ enum MobileNotificationBounds {
     static let maxIdentifierBytes = 128
     static let maxActionIDBytes = 64
     static let maxLabelBytes = 48
+    static let maxAttachmentBytes = 1 << 20
+    static let maxAttachmentDimension = 2048
+    static let maxAttachmentPixels = 4 << 20
+    static let maxAttachmentAltBytes = 200
     static let maxPendingReplies = 64
     static let maxClaimedDeliveries = 128
     static let maxActiveTokens = 256
@@ -16,6 +22,7 @@ enum MobileNotificationBounds {
     static let prefix = "gofastr.notification."
     static let categoryPrefix = "gofastr.notification.category."
     static let actionPrefix = "gofastr.notification.action."
+    static let attachmentIdentifier = "gofastr.notification.attachment"
     static let routeKey = "gofastr.route"
     static let identifierKey = "gofastr.notification.id"
     static let tokenKey = "gofastr.notification.token"
@@ -94,7 +101,332 @@ struct MobileNotificationReply: Codable, Equatable {
     }
 }
 
+struct MobileNotificationAttachment: Codable, Equatable {
+    let mediaType: String
+    let data: String
+    var altText: String? = nil
+
+    enum Format: Equatable {
+        case png
+        case jpeg
+
+        var fileExtension: String {
+            switch self {
+            case .png: return "png"
+            case .jpeg: return "jpg"
+            }
+        }
+
+        var typeIdentifier: String {
+            switch self {
+            case .png: return UTType.png.identifier
+            case .jpeg: return UTType.jpeg.identifier
+            }
+        }
+    }
+
+    struct Validated: Equatable {
+        let format: Format
+        let bytes: Data
+        let width: Int
+        let height: Int
+        let altText: String?
+    }
+
+    private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    private static let crc32Table: [UInt32] = (0..<256).map { index in
+        var crc = UInt32(index)
+        for _ in 0..<8 {
+            crc = (crc & 1) != 0 ? (0xEDB8_8320 ^ (crc >> 1)) : (crc >> 1)
+        }
+        return crc
+    }
+
+    private static func crc32(_ slice: ArraySlice<UInt8>) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in slice {
+            crc = crc32Table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+
+    private static func validDimensions(width: Int, height: Int) -> Bool {
+        width >= 1 && height >= 1 &&
+            width <= MobileNotificationBounds.maxAttachmentDimension &&
+            height <= MobileNotificationBounds.maxAttachmentDimension &&
+            Int64(width) * Int64(height) <= Int64(MobileNotificationBounds.maxAttachmentPixels)
+    }
+
+    private static func parsePNGDimensions(_ data: Data) -> (width: Int, height: Int)? {
+        guard data.count >= 8 else { return nil }
+        let bytes = [UInt8](data)
+        guard bytes.starts(with: pngSignature) else { return nil }
+        func uint32BE(_ index: Int) -> UInt32 {
+            (UInt32(bytes[index]) << 24) | (UInt32(bytes[index + 1]) << 16) |
+            (UInt32(bytes[index + 2]) << 8) | UInt32(bytes[index + 3])
+        }
+        var offset = 8
+        var width = 0
+        var height = 0
+        var seenIHDR = false
+        var seenIDAT = false
+        var seenIEND = false
+        while offset < bytes.count {
+            guard offset + 12 <= bytes.count else { return nil }
+            let length = uint32BE(offset)
+            guard length <= 0x7FFF_FFFF else { return nil }
+            let lengthInt = Int(length)
+            let typeStart = offset + 4
+            let dataStart = offset + 8
+            let crcStart = dataStart + lengthInt
+            guard crcStart + 4 <= bytes.count else { return nil }
+            guard crc32(bytes[typeStart..<crcStart]) == uint32BE(crcStart) else { return nil }
+            let type = uint32BE(typeStart)
+            if !seenIHDR {
+                guard type == 0x4948_4452, lengthInt == 13 else { return nil }
+                let w = uint32BE(dataStart)
+                let h = uint32BE(dataStart + 4)
+                guard w <= UInt32(MobileNotificationBounds.maxAttachmentDimension),
+                      h <= UInt32(MobileNotificationBounds.maxAttachmentDimension),
+                      validDimensions(width: Int(w), height: Int(h)) else { return nil }
+                width = Int(w)
+                height = Int(h)
+                seenIHDR = true
+            } else if type == 0x4948_4452 {
+                return nil
+            } else if type == 0x4944_4154 {
+                seenIDAT = true
+            } else if type == 0x4945_4E44 {
+                guard lengthInt == 0 else { return nil }
+                seenIEND = true
+                offset = crcStart + 4
+                break
+            }
+            offset = crcStart + 4
+        }
+        guard seenIHDR, seenIDAT, seenIEND, offset == bytes.count else { return nil }
+        return (width, height)
+    }
+
+    private static func parseJPEGDimensions(_ data: Data) -> (width: Int, height: Int)? {
+        guard data.count >= 4 else { return nil }
+        let bytes = [UInt8](data)
+        guard bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF else { return nil }
+        let count = bytes.count
+        var offset = 2
+        var width = 0
+        var height = 0
+        var seenSOF = false
+        var seenSOS = false
+        var seenEOI = false
+
+        while offset < count {
+            guard bytes[offset] == 0xFF else { return nil }
+            while offset < count && bytes[offset] == 0xFF {
+                offset += 1
+            }
+            guard offset < count else { return nil }
+            let marker = bytes[offset]
+            offset += 1
+
+            if marker == 0xD9 {
+                seenEOI = true
+                break
+            }
+            if marker == 0x00 || marker == 0xD8 {
+                return nil
+            }
+            if marker == 0x01 || (0xD0...0xD7).contains(marker) {
+                continue
+            }
+            guard offset + 2 <= count else { return nil }
+            let segmentLength = (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
+            guard segmentLength >= 2, offset + segmentLength <= count else { return nil }
+
+            let isSOF = (0xC0...0xC3).contains(marker) || (0xC5...0xC7).contains(marker) ||
+                (0xC9...0xCB).contains(marker) || (0xCD...0xCF).contains(marker)
+            if isSOF {
+                guard !seenSOF, segmentLength >= 8 else { return nil }
+                let h = (Int(bytes[offset + 3]) << 8) | Int(bytes[offset + 4])
+                let w = (Int(bytes[offset + 5]) << 8) | Int(bytes[offset + 6])
+                guard validDimensions(width: w, height: h) else { return nil }
+                width = w
+                height = h
+                seenSOF = true
+            }
+            offset += segmentLength
+
+            if marker == 0xDA {
+                seenSOS = true
+                while offset < count {
+                    if bytes[offset] != 0xFF {
+                        offset += 1
+                        continue
+                    }
+                    var next = offset + 1
+                    while next < count && bytes[next] == 0xFF {
+                        next += 1
+                    }
+                    guard next < count else { return nil }
+                    let scanMarker = bytes[next]
+                    if scanMarker == 0x00 || (0xD0...0xD7).contains(scanMarker) {
+                        offset = next + 1
+                        continue
+                    }
+                    offset = next - 1
+                    break
+                }
+            }
+        }
+        guard seenSOF, seenSOS, seenEOI, offset == count else { return nil }
+        return (width, height)
+    }
+
+    func validate() throws {
+        _ = try validated()
+    }
+
+    func validated() throws -> Validated {
+        let normalizedAlt: String?
+        if let altText, !altText.isEmpty {
+            guard MobileNotificationBounds.validPlainText(altText, maxBytes: MobileNotificationBounds.maxAttachmentAltBytes) else {
+                throw MobileServiceFailure.invalid
+            }
+            normalizedAlt = altText
+        } else {
+            normalizedAlt = nil
+        }
+
+        let format: Format
+        switch mediaType {
+        case "image/png": format = .png
+        case "image/jpeg": format = .jpeg
+        default: throw MobileServiceFailure.invalid
+        }
+
+        let maxEncoded = ((MobileNotificationBounds.maxAttachmentBytes + 2) / 3) * 4
+        guard !data.isEmpty else { throw MobileServiceFailure.invalid }
+        guard data.utf8.count <= maxEncoded else { throw MobileServiceFailure.tooLarge }
+        guard data.utf8.count % 4 == 0,
+              let bytes = Data(base64Encoded: data),
+              !bytes.isEmpty else {
+            throw MobileServiceFailure.invalid
+        }
+        guard bytes.count <= MobileNotificationBounds.maxAttachmentBytes else {
+            throw MobileServiceFailure.tooLarge
+        }
+        guard bytes.base64EncodedString() == data else {
+            throw MobileServiceFailure.invalid
+        }
+
+        let parsedDimensions: (width: Int, height: Int)
+        switch format {
+        case .png:
+            guard let dims = Self.parsePNGDimensions(bytes) else { throw MobileServiceFailure.invalid }
+            parsedDimensions = dims
+        case .jpeg:
+            guard let dims = Self.parseJPEGDimensions(bytes) else { throw MobileServiceFailure.invalid }
+            parsedDimensions = dims
+        }
+
+        let noCache: CFDictionary = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, noCache),
+              CGImageSourceGetType(source) == format.typeIdentifier as CFString,
+              CGImageSourceGetCount(source) >= 1,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, noCache) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width == parsedDimensions.width,
+              height == parsedDimensions.height,
+              Self.validDimensions(width: width, height: height) else {
+            throw MobileServiceFailure.invalid
+        }
+
+        guard let decoded = CGImageSourceCreateImageAtIndex(source, 0, [
+                  kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              decoded.width == width,
+              decoded.height == height,
+              let provider = decoded.dataProvider,
+              let pixels = provider.data,
+              CFDataGetLength(pixels) > 0 else {
+            throw MobileServiceFailure.invalid
+        }
+
+        return Validated(format: format, bytes: bytes, width: width, height: height, altText: normalizedAlt)
+    }
+}
+
+/// Stages validated notification attachment bytes atomically inside a private,
+/// backup-excluded directory with unique filenames so rescheduling or rollback
+/// can never clobber another attachment, and sweeps orphaned staging files.
+struct MobileNotificationAttachmentStore {
+    let directory: URL
+
+    func stage(_ attachment: MobileNotificationAttachment.Validated) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        var dirURL = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dirURL.setResourceValues(values)
+
+        let digest = SHA256.hash(data: attachment.bytes)
+        let hashPrefix = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let unique = UUID().uuidString.lowercased()
+        let tempURL = directory.appendingPathComponent(".tmp-\(unique)", isDirectory: false)
+        let finalURL = directory.appendingPathComponent("\(hashPrefix)-\(unique).\(attachment.format.fileExtension)", isDirectory: false)
+        do {
+            #if os(iOS)
+            try attachment.bytes.write(to: tempURL, options: [.completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try attachment.bytes.write(to: tempURL)
+            #endif
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
+            try fm.moveItem(at: tempURL, to: finalURL)
+            return finalURL
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            try? fm.removeItem(at: finalURL)
+            throw error
+        }
+    }
+
+    func remove(_ url: URL) {
+        let targetParent = url.resolvingSymlinksInPath().deletingLastPathComponent().path
+        let storePath = directory.resolvingSymlinksInPath().path
+        guard targetParent == storePath else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func sweepOrphans() {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []) else {
+            return
+        }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            if name.hasPrefix(".tmp-") || name.hasSuffix(".png") || name.hasSuffix(".jpg") {
+                try? fm.removeItem(at: entry)
+            }
+        }
+    }
+}
+
 enum MobileNotificationBuilder {
+    typealias AttachmentFactory = (String, URL, [AnyHashable: Any]?) throws -> UNNotificationAttachment
+
+    static let defaultAttachmentFactory: AttachmentFactory = { identifier, url, options in
+        try UNNotificationAttachment(identifier: identifier, url: url, options: options)
+    }
+
+    static func attachmentOptions(for format: MobileNotificationAttachment.Format) -> [AnyHashable: Any] {
+        [UNNotificationAttachmentOptionsTypeHintKey: format.typeIdentifier]
+    }
+
     static func categoryIdentifier(for reminderID: String) -> String {
         MobileNotificationBounds.categoryPrefix + reminderID
     }
@@ -134,13 +466,18 @@ enum MobileNotificationBuilder {
         return updated
     }
 
-    static func content(for request: MobileNotificationRequest, token: String) -> UNMutableNotificationContent {
+    static func content(for request: MobileNotificationRequest,
+                        token: String,
+                        attachments: [UNNotificationAttachment] = []) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = request.title ?? ""
         content.body = request.body ?? ""
         content.sound = .default
         if let badgeCount = request.badgeCount {
             content.badge = NSNumber(value: badgeCount)
+        }
+        if !attachments.isEmpty {
+            content.attachments = attachments
         }
         var userInfo: [AnyHashable: Any] = [
             MobileNotificationBounds.routeKey: request.route ?? "",
@@ -491,18 +828,39 @@ final class MobileNotificationCoordinator {
 
     let center: MobileNotificationCenter
     let store: MobileNotificationReplyStore
+    let attachmentStore: MobileNotificationAttachmentStore
     let claimQueue: DispatchQueue
     private let tokenFactory: () -> String
+    private let attachmentFactory: MobileNotificationBuilder.AttachmentFactory
     private let mutationQueue = MobileNotificationSerialQueue()
 
     init(center: MobileNotificationCenter,
          store: MobileNotificationReplyStore,
+         attachmentStore: MobileNotificationAttachmentStore? = nil,
          claimQueue: DispatchQueue = DispatchQueue(label: "gofastr.native.notifications.claims", qos: .userInitiated),
-         tokenFactory: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+         tokenFactory: @escaping () -> String = { UUID().uuidString.lowercased() },
+         attachmentFactory: @escaping MobileNotificationBuilder.AttachmentFactory = MobileNotificationBuilder.defaultAttachmentFactory) {
         self.center = center
         self.store = store
+        self.attachmentStore = attachmentStore ?? MobileNotificationAttachmentStore(
+            directory: store.directory.appendingPathComponent("attachments", isDirectory: true)
+        )
         self.claimQueue = claimQueue
         self.tokenFactory = tokenFactory
+        self.attachmentFactory = attachmentFactory
+        self.sweepOrphanedAttachments()
+    }
+
+    func sweepOrphanedAttachments(completion: (() -> Void)? = nil) {
+        mutationQueue.enqueue { done in
+            self.claimQueue.async {
+                self.attachmentStore.sweepOrphans()
+                if let completion {
+                    DispatchQueue.main.async { completion() }
+                }
+                done()
+            }
+        }
     }
 
     func cancel(_ reminderID: String, completion: @escaping () -> Void) {
@@ -525,6 +883,7 @@ final class MobileNotificationCoordinator {
             }
             self.claimQueue.async {
                 try? self.store.removeActive(identifier: reminderID, matchingToken: matchingToken)
+                self.attachmentStore.sweepOrphans()
                 completion()
             }
         }
@@ -552,78 +911,102 @@ final class MobileNotificationCoordinator {
             completion(MobileServiceResult(status: "failed", message: "Choose a valid future local date and time."))
             return
         }
-        let identifier = MobileNotificationBounds.prefix + request.identifier
-        let includeBadge = requestBadgeAuthorization || request.badgeCount != nil
-        center.requestAuthorization(includeBadge: includeBadge) { granted, error in
-            DispatchQueue.main.async {
-                if cancellation.isCancelled {
-                    completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
-                    return
-                }
-                guard error == nil, granted else {
-                    completion(MobileServiceResult(status: error == nil ? "denied" : "failed",
-                                                   message: error?.localizedDescription,
-                                                   permission: granted ? "granted" : "denied",
-                                                   identifier: request.identifier))
-                    return
-                }
-                let proceed: (String?) -> Void = { badgeDisabledMessage in
+        let startAuthorization: (MobileNotificationAttachment.Validated?) -> Void = { validatedAttachment in
+            if cancellation.isCancelled {
+                completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
+                return
+            }
+            let includeBadge = requestBadgeAuthorization || request.badgeCount != nil
+            self.center.requestAuthorization(includeBadge: includeBadge) { granted, error in
+                DispatchQueue.main.async {
                     if cancellation.isCancelled {
                         completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
                         return
                     }
-                    let date: Date
-                    do { date = try request.scheduledDate(now: now(), timeZone: timeZone) }
-                    catch {
-                        completion(MobileServiceResult(status: "failed", message: "The chosen local time is no longer in the future."))
+                    guard error == nil, granted else {
+                        completion(MobileServiceResult(status: error == nil ? "denied" : "failed",
+                                                       message: error?.localizedDescription,
+                                                       permission: granted ? "granted" : "denied",
+                                                       identifier: request.identifier))
                         return
                     }
-                    let deliveryToken = self.tokenFactory()
-                    let category = MobileNotificationBuilder.category(for: request)
-                    let content = MobileNotificationBuilder.content(for: request, token: deliveryToken)
-                    var calendar = Calendar(identifier: .gregorian)
-                    calendar.timeZone = timeZone
-                    var components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-                    components.calendar = calendar
-                    components.timeZone = timeZone
-                    let notification = UNNotificationRequest(
-                        identifier: identifier,
-                        content: content,
-                        trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-                    )
-                    beginCommit()
-                    self.commitSchedule(
-                        request: request,
-                        deliveryToken: deliveryToken,
-                        category: category,
-                        notification: notification,
-                        badgeDisabledMessage: badgeDisabledMessage,
-                        cancellation: cancellation,
-                        completion: completion
-                    )
-                }
-                if request.badgeCount != nil {
-                    self.center.getNotificationSettings { settings in
-                        DispatchQueue.main.async {
-                            let message = settings.badgeSetting == .enabled ? nil : "Badge display is disabled in system notification settings."
-                            proceed(message)
+                    let proceed: (String?) -> Void = { badgeDisabledMessage in
+                        if cancellation.isCancelled {
+                            completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
+                            return
                         }
+                        let date: Date
+                        do { date = try request.scheduledDate(now: now(), timeZone: timeZone) }
+                        catch {
+                            completion(MobileServiceResult(status: "failed", message: "The chosen local time is no longer in the future."))
+                            return
+                        }
+                        let deliveryToken = self.tokenFactory()
+                        let category = MobileNotificationBuilder.category(for: request)
+                        var calendar = Calendar(identifier: .gregorian)
+                        calendar.timeZone = timeZone
+                        var components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                        components.calendar = calendar
+                        components.timeZone = timeZone
+                        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                        beginCommit()
+                        self.commitSchedule(
+                            request: request,
+                            deliveryToken: deliveryToken,
+                            category: category,
+                            trigger: trigger,
+                            validatedAttachment: validatedAttachment,
+                            badgeDisabledMessage: badgeDisabledMessage,
+                            cancellation: cancellation,
+                            completion: completion
+                        )
                     }
-                } else {
-                    proceed(nil)
+                    if request.badgeCount != nil {
+                        self.center.getNotificationSettings { settings in
+                            DispatchQueue.main.async {
+                                let message = settings.badgeSetting == .enabled ? nil : "Badge display is disabled in system notification settings."
+                                proceed(message)
+                            }
+                        }
+                    } else {
+                        proceed(nil)
+                    }
                 }
             }
+        }
+        if let attachment = request.attachment {
+            DispatchQueue.global(qos: .userInitiated).async {
+                if cancellation.isCancelled {
+                    DispatchQueue.main.async {
+                        completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
+                    }
+                    return
+                }
+                let result = Result { try attachment.validated() }
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let validated):
+                        startAuthorization(validated)
+                    case .failure(let error):
+                        completion(MobileServiceResult(status: "failed", message: error.localizedDescription, identifier: request.identifier))
+                    }
+                }
+            }
+        } else {
+            startAuthorization(nil)
         }
     }
 
     private func commitSchedule(request: MobileNotificationRequest,
                                 deliveryToken: String,
                                 category: UNNotificationCategory?,
-                                notification: UNNotificationRequest,
+                                trigger: UNNotificationTrigger,
+                                validatedAttachment: MobileNotificationAttachment.Validated?,
                                 badgeDisabledMessage: String?,
                                 cancellation: MobileNotificationScheduleCancellation,
                                 completion: @escaping (MobileServiceResult) -> Void) {
         let reminderID = request.identifier
+        let identifier = MobileNotificationBounds.prefix + reminderID
         mutationQueue.enqueue { done in
             let cancelled = MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID)
             let settle: (MobileServiceResult) -> Void = { result in
@@ -645,18 +1028,50 @@ final class MobileNotificationCoordinator {
                         settle(cancelled)
                         return
                     }
+                    self.attachmentStore.sweepOrphans()
+                    var stagedURL: URL? = nil
+                    var attachments: [UNNotificationAttachment] = []
+                    if let validatedAttachment {
+                        do {
+                            let url = try self.attachmentStore.stage(validatedAttachment)
+                            stagedURL = url
+                            if cancellation.isCancelled {
+                                self.attachmentStore.remove(url)
+                                settle(cancelled)
+                                return
+                            }
+                            let options = MobileNotificationBuilder.attachmentOptions(for: validatedAttachment.format)
+                            let built = try self.attachmentFactory(MobileNotificationBounds.attachmentIdentifier, url, options)
+                            attachments = [built]
+                        } catch {
+                            if let stagedURL {
+                                self.attachmentStore.remove(stagedURL)
+                            }
+                            settle(MobileServiceResult(status: "failed", message: "The notification image attachment could not be prepared.", identifier: reminderID))
+                            return
+                        }
+                    }
+                    let cleanupStaged: () -> Void = {
+                        if let stagedURL {
+                            self.attachmentStore.remove(stagedURL)
+                        }
+                    }
                     let undo: () throws -> Void
                     do {
                         undo = try self.store.stageActive(identifier: reminderID, token: deliveryToken)
                     } catch {
+                        cleanupStaged()
                         settle(MobileServiceResult(status: "failed", message: "The reminder state could not be saved.", identifier: reminderID))
                         return
                     }
                     if cancellation.isCancelled {
+                        cleanupStaged()
                         try? undo()
                         settle(cancelled)
                         return
                     }
+                    let content = MobileNotificationBuilder.content(for: request, token: deliveryToken, attachments: attachments)
+                    let notification = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
                     if categoryChanged {
                         self.center.setNotificationCategories(updated)
                     }
@@ -666,6 +1081,7 @@ final class MobileNotificationCoordinator {
                         if let addError {
                             func restoreStore() {
                                 self.claimQueue.async {
+                                    cleanupStaged()
                                     try? undo()
                                     let result = cancellation.isCancelled ? cancelled : MobileServiceResult(
                                         status: "failed", message: addError.localizedDescription, permission: "granted", identifier: reminderID)
@@ -682,7 +1098,16 @@ final class MobileNotificationCoordinator {
                                 restoreStore()
                             }
                         } else if cancellation.isCancelled {
-                            self.removeSchedule(reminderID: reminderID, matchingToken: deliveryToken) { settle(cancelled) }
+                            self.removeSchedule(reminderID: reminderID, matchingToken: deliveryToken) {
+                                cleanupStaged()
+                                settle(cancelled)
+                            }
+                        } else if stagedURL != nil {
+                            self.claimQueue.async {
+                                cleanupStaged()
+                                settle(MobileServiceResult(status: "completed", message: badgeDisabledMessage,
+                                                           permission: "granted", identifier: reminderID))
+                            }
                         } else {
                             settle(MobileServiceResult(status: "completed", message: badgeDisabledMessage,
                                                        permission: "granted", identifier: reminderID))

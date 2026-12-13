@@ -273,6 +273,7 @@ struct MobileNotificationRequest: Codable {
     var `repeat`: String? = nil
     var actions: [MobileNotificationAction]? = nil
     var badgeCount: Int? = nil
+    var attachment: MobileNotificationAttachment? = nil
 
     func validate() throws {
         guard ["schedule", "cancel", "status"].contains(operation),
@@ -296,8 +297,9 @@ struct MobileNotificationRequest: Codable {
                     try action.validate()
                 }
             }
+            try attachment?.validate()
         } else if [title, body, route, date, time, `repeat`].contains(where: { !($0 ?? "").isEmpty }) ||
-            !(actions ?? []).isEmpty || badgeCount != nil {
+            !(actions ?? []).isEmpty || badgeCount != nil || attachment != nil {
             throw MobileServiceFailure.invalid
         }
     }
