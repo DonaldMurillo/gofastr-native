@@ -3,9 +3,9 @@
 // reporting, SHA-256 verification, cancellation, and crash-recovery cleanup.
 //
 // Apps explicitly select Definition with nativeui.NewWithExtensions and build
-// typed service operations with Service. The native Android adapter stores
+// typed service operations with Service. The Android and UIKit adapters store
 // staged partial copies and verified files exclusively inside an app-private
-// directory and never exposes raw OS paths or request headers in results.
+// directory and never expose raw OS paths or request headers in results.
 package transfers
 
 import (
@@ -23,13 +23,13 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
-//go:embed gofastr-native.extension.json GofastrTransfers.java TransferPolicy.java
+//go:embed gofastr-native.extension.json GofastrTransfers.java TransferPolicy.java GofastrTransfers.swift
 var assets embed.FS
 
 // Name is the versioned extension identity and capability name.
 const Name = "gofastr.transfers/v1"
 
-// Transfer limits enforced by both Go policy and the native Android adapter.
+// Transfer limits enforced by Go policy and the native adapters.
 const (
 	MaxActiveTransfers   = 8
 	MaxBytes             = int64(64 << 20) // 64 MiB
@@ -520,7 +520,7 @@ func decodeRequest(operation extension.ServiceOperation) (Request, error) {
 	return req, req.Validate()
 }
 
-// Definition returns the compiled extension definition with embedded Android
+// Definition returns the compiled extension definition with embedded native
 // adapter sources and authoritative Go request/result validation callbacks.
 func Definition() extension.Definition {
 	content, err := assets.ReadFile(extension.ManifestName)
