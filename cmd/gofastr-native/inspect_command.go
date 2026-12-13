@@ -156,7 +156,7 @@ func inspectProfiles() []inspectProfile {
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityNotifications):     {"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"},
-			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions},
+			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute},
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
 			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 			string(nativeui.CapabilityDeviceInfo):        {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), deviceinfo.ObserveBattery, deviceinfo.ObserveLocale},

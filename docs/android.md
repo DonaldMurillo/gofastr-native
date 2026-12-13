@@ -190,10 +190,11 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   explicit action. AAC/M4A recording is foreground-only, bounded by the request
   and the framework's 60 second / 1 MiB ceiling. Notes requests 512 KiB. Cancelled
   or backgrounded recordings do not become attachments.
-- [Audio route and interruption observation](#audio-route-and-interruption-observation)
-  reports the selected media route on Android 13+ and audio focus changes on
-  Android 7.0+. Subscriptions run through `nativeui.AppEvents` while the activity
-  is resumed.
+- [Audio route, interruption observation, and route selection](#audio-route-and-interruption-observation)
+  reports the selected media route on Android 13+, audio focus changes on
+  Android 7.0+, and foreground system output switcher handoff (`select-route`) on
+  Android 14+. Observation subscriptions run through `nativeui.AppEvents` while
+  the activity is resumed; route selection runs as an explicit foreground action.
 - [Speech services](#speech) speak text and transcribe one utterance using
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
@@ -1413,19 +1414,45 @@ teardown runs before directory cleanup.
 Native Android advertises `observe-interruptions` (`audio.ObserveInterruptions`)
 under `nativeui.CapabilityAudio` (`audio/v1`) when `AudioManager` is present.
 Android 13 and later (API 33+) also advertises `observe-route`
-(`audio.ObserveRoute`). Discovery requires no build flag or manifest permission
-and does not query routes or request focus. The separate `record` operation
-(`audio.Record`) requires `--microphone-usage`.
+(`audio.ObserveRoute`). Android 14 and later (API 34+) also advertises
+`select-route` (`audio.SelectRoute`) when `MediaRouter2` is available.
+Discovery requires no build flag or manifest permission and does not query
+routes, request focus, or open the output switcher. The separate `record`
+operation (`audio.Record`) requires `--microphone-usage`. Older Go runtimes
+that reject `select-route` during `hello` downgrade selectively by omitting
+only `select-route` while keeping `record`, `observe-route`, and
+`observe-interruptions`.
 
 Check each operation independently from a screen or action using
 `nativeui.RendererContract(ctx)`:
 
 - `contract.OperationSupport(nativeui.CapabilityAudio, audio.ObserveRoute)`
 - `contract.OperationSupport(nativeui.CapabilityAudio, audio.ObserveInterruptions)`
+- `contract.OperationSupport(nativeui.CapabilityAudio, audio.SelectRoute)`
 - `contract.OperationSupport(nativeui.CapabilityAudio, audio.Record)`
 
 Both observation operations also require the app to pass a `nativeui.AppEvents`
-owner in `RuntimeOptions.Events`.
+owner in `RuntimeOptions.Events`. Foreground route selection (`select-route`)
+is an explicit, non-committing screen action (`Action.Commit: false`) via
+`ServiceRequest.AudioRoute` (`&audio.RouteSelectionRequest{Mode: audio.RouteSelectionSystemPicker}`,
+or empty `Mode` for the default `system-picker`) and does not require
+`AppEvents`.
+
+On Native Android (API 34+), `select-route` runs strictly on the main thread
+for an admitted, foreground, resumed action and calls
+`MediaRouter2.getInstance(context).showSystemOutputSwitcher()`. When Android
+accepts the handoff (`true`), the service settles `completed` with
+`ServiceResult.AudioRoute` containing `HandedOff: true` and an optional coarse
+`Route` snapshot sampled without requesting audio focus. `HandedOff: true`
+confirms only that Android accepted showing the system output switcher; it
+never proves that the user changed outputs, and never exposes hardware MAC
+addresses, Bluetooth names, USB serial numbers, or user-assigned device names.
+When `showSystemOutputSwitcher()` returns `false` or the device is below
+API 34, the service settles `unsupported` without an `audioRoute` payload.
+Background, unadmitted, finishing, or off-main requests settle `cancelled`
+without calling `MediaRouter2`. Live Android 14+ system output switcher UI on
+an emulator or physical device, physical Bluetooth/headset route switching,
+and TalkBack checks are **NOT RUN**.
 
 Use the [app's event owner](mobile-lifecycle.md#foreground-and-background-events)
 to subscribe:

@@ -4,7 +4,9 @@ package audio
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"slices"
 
@@ -30,6 +32,10 @@ const (
 	// media playback); subscribe through nativeui.AppEvents only during active
 	// playback.
 	ObserveInterruptions = "observe-interruptions"
+	// SelectRoute identifies explicit foreground OS audio output route selection
+	// under audio/v1. Native Android supports it on API 34 and later through
+	// MediaRouter2.showSystemOutputSwitcher.
+	SelectRoute = "select-route"
 
 	// MaxRouteOutputs bounds the number of distinct output categories in one Route.
 	MaxRouteOutputs = 10
@@ -132,6 +138,130 @@ func (route Route) Equal(other Route) bool {
 	return route.BluetoothActive == other.BluetoothActive &&
 		route.HasExternalOutput == other.HasExternalOutput &&
 		slices.Equal(route.Outputs, other.Outputs)
+}
+
+// RouteSelectionMode names the foreground audio route selection mode.
+type RouteSelectionMode string
+
+const (
+	// RouteSelectionSystemPicker hands off to the operating system's media output
+	// switcher so the user can choose an audio output route directly.
+	RouteSelectionSystemPicker RouteSelectionMode = "system-picker"
+)
+
+// RouteSelectionRequest asks the host to open the operating system's foreground
+// media output route switcher. An empty Mode defaults to
+// RouteSelectionSystemPicker. It never carries hardware addresses, device IDs,
+// USB serial numbers, or user-assigned device names.
+type RouteSelectionRequest struct {
+	Mode RouteSelectionMode `json:"mode,omitempty"`
+}
+
+// EffectiveMode returns the normalized route selection mode.
+func (request RouteSelectionRequest) EffectiveMode() RouteSelectionMode {
+	if request.Mode == "" {
+		return RouteSelectionSystemPicker
+	}
+	return request.Mode
+}
+
+// Validate checks that the route selection request uses a supported mode.
+func (request RouteSelectionRequest) Validate() error {
+	switch request.EffectiveMode() {
+	case RouteSelectionSystemPicker:
+		return nil
+	default:
+		return errors.New("audio: invalid route selection mode")
+	}
+}
+
+// UnmarshalJSON rejects null, unknown fields, and trailing data.
+func (request *RouteSelectionRequest) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("audio: null route selection request")
+	}
+	var wire struct {
+		Mode RouteSelectionMode `json:"mode,omitempty"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return errors.New("audio: invalid route selection request JSON")
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return errors.New("audio: invalid route selection request JSON")
+	}
+	*request = RouteSelectionRequest{Mode: wire.Mode}
+	return nil
+}
+
+// RouteSelectionResult reports the observed handoff outcome for a completed
+// foreground route selection request.
+//
+// HandedOff being true confirms only that the operating system accepted the
+// request to show its system output switcher. It never proves that the user
+// changed the active audio output route. Route, when present, is a coarse,
+// privacy-safe snapshot of the selected media outputs taken at handoff time
+// without requesting audio focus or exposing hardware addresses or device names.
+type RouteSelectionResult struct {
+	HandedOff bool   `json:"handedOff"`
+	Route     *Route `json:"route,omitempty"`
+}
+
+// Validate checks handoff confirmation and any optional coarse route snapshot.
+func (result RouteSelectionResult) Validate() error {
+	if !result.HandedOff {
+		return errors.New("audio: completed route selection requires handoff confirmation")
+	}
+	if result.Route != nil {
+		if err := result.Route.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Clone returns a copy of result with an independent Route snapshot.
+func (result RouteSelectionResult) Clone() RouteSelectionResult {
+	if result.Route != nil {
+		cloned := result.Route.Clone()
+		result.Route = &cloned
+	}
+	return result
+}
+
+// UnmarshalJSON rejects null, unknown fields (including inside route), and trailing data.
+func (result *RouteSelectionResult) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("audio: null route selection result")
+	}
+	var wire struct {
+		HandedOff bool   `json:"handedOff"`
+		Route     *Route `json:"route,omitempty"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return errors.New("audio: invalid route selection result JSON")
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return errors.New("audio: invalid route selection result JSON")
+	}
+	*result = RouteSelectionResult{
+		HandedOff: wire.HandedOff,
+		Route:     wire.Route,
+	}
+	return nil
+}
+
+// Accept checks a completed route selection result against the request.
+// Non-completed outcomes must not carry a RouteSelectionResult payload;
+// nativeui enforces that separately on ServiceResult.
+func (request RouteSelectionRequest) Accept(result RouteSelectionResult) error {
+	if err := request.Validate(); err != nil {
+		return err
+	}
+	return result.Validate()
 }
 
 // InterruptionKind classifies an audio focus transition.

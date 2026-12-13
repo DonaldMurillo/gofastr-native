@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
 	"github.com/DonaldMurillo/gofastr-native/device/nfc"
@@ -261,6 +262,15 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 	if contract.OperationSupport(CapabilityPhotos, photos.PickMedia) != SupportUnavailable &&
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 		return Contract{}, errors.New("nativeui: media pick requires streamed files")
+	}
+	if ops := contract.Operations[CapabilityAudio]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch operation {
+			case audio.Record, audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute:
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityAudio)
+			}
+		}
 	}
 	if contract.OperationSupport(CapabilityFiles, FileFolderImportOperation) != SupportUnavailable &&
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {

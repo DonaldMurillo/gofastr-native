@@ -346,6 +346,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("unsupported", "Audio recording is unavailable in this build.")
 		return
 	}
+	if definition.AudioRoute != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Audio route selection requires an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityAudio, audio.SelectRoute) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Audio route selection is unavailable in this window.")
+			return
+		}
+	}
 	if definition.KeepAwake != nil && (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu" ||
 		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
 		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
@@ -475,6 +486,12 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		}
 	}
 	if content := command.ServiceResult.BackgroundJob; content != nil {
+		if err := content.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return reply
+		}
+	}
+	if content := command.ServiceResult.AudioRoute; content != nil {
 		if err := content.Validate(); err != nil {
 			reply.Error = commandFailure("validation", err.Error())
 			return reply

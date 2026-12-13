@@ -841,6 +841,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         List<String> motionOps = operations.get(MotionSensors.CAPABILITY);
         List<String> nfcOps = operations.get(NfcReader.CAPABILITY);
         List<String> photoOps = operations.get(PhotoLibrary.CAPABILITY);
+        List<String> audioOps = operations.get(AudioObserver.CAPABILITY);
         try {
             boolean downgradedContacts = false;
             for (;;) {
@@ -884,6 +885,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                             || "nativeui: media pick requires streamed files".equals(message))) {
                     photoOps = omitCapabilityOperation(hello, PhotoLibrary.CAPABILITY, photoOps, PhotoLibrary.PICK_MEDIA);
                     if (photoOps.isEmpty()) advertised.put(PhotoLibrary.CAPABILITY, "unavailable");
+                    continue;
+                }
+                if (audioOps != null && audioOps.contains(AudioObserver.SELECT_ROUTE)
+                        && (("nativeui: invalid operation \"" + AudioObserver.SELECT_ROUTE + "\" for capability \"" + AudioObserver.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operation for capability \"" + AudioObserver.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operations for capability \"" + AudioObserver.CAPABILITY + "\"").equals(message))) {
+                    audioOps = omitAudioOperation(hello, audioOps, AudioObserver.SELECT_ROUTE);
                     continue;
                 }
                 if (fileOps != null) {
@@ -1011,6 +1019,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     hello.getJSONObject("operations").remove("print/v1");
                     advertised.remove("lifecycle/v1");
                     downgradeAudio(hello, operations);
+                    audioOps = null;
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     if (operations.containsKey("location/v1")) hello.getJSONObject("operations").put("location/v1", new JSONArray(Arrays.asList("status", "authorize", "current", "track")));
                     if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
@@ -1076,6 +1085,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (!audioOps.contains("record")) {
             hello.getJSONObject("capabilities").put("audio/v1", "unavailable");
         }
+    }
+    private static List<String> omitAudioOperation(JSONObject hello, List<String> audioOps, String operation) throws Exception {
+        List<String> kept = omitCapabilityOperation(hello, AudioObserver.CAPABILITY, audioOps, operation);
+        if (kept != null && kept.isEmpty()) {
+            hello.getJSONObject("capabilities").put(AudioObserver.CAPABILITY, "unavailable");
+        }
+        return kept;
     }
     private static boolean omitUnknownCapability(JSONObject hello, String capability, String message) throws Exception {
         if (!message.equals("nativeui: invalid capability \"" + capability + "\"")) return false;
@@ -1625,6 +1641,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 return;
             }
         }
+        if (service != null && service.has("audioRoute")) {
+            String id = reply.optString("serviceId");
+            if (frame.retired || !frame.instance.equals(sent.optString("instance")) ||
+                    id.isEmpty() || id.equals(frame.lastAudioRoute)) return;
+            frame.lastAudioRoute = id;
+            // Leaving the foreground invalidates the initiating action even if the activity has resumed.
+            if (!"action".equals(sent.optString("kind")) || frame != current || navigationPending ||
+                    frame.revision != sent.optLong("revision") || actionGeneration != foregroundGeneration ||
+                    !foreground || destroyed || isFinishing()) {
+                settleService(frame, id, AudioObserver.cancelled());
+                return;
+            }
+        }
         apply(frame, response, reply, actionGeneration, generation, brightnessResult, scope, clipboardOwner, orientationLease, orientationReceipt);
     }
     private void settleService(Frame f,String id,JSONObject result) {
@@ -1715,7 +1744,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final class Frame {
         String instance="",dataVersion=""; JSONObject screen,editor,lastError,deferredResponse,deferredReply;
         Map<String,String> values=new LinkedHashMap<>(); long revision; int scrollY;
-        String lastHandoff = "";
+        String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBar;
         ScrollView scroll; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
