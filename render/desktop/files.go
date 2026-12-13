@@ -76,6 +76,9 @@ func (b *multiFileOwnerBook) ticket(owner uintptr) (string, bool) {
 // Disk I/O always runs off the UI thread.
 func (w *screens) File(request nativeui.FileRequest, answer func(nativeui.FileResult)) {
 	finish := func(path string, status nativeui.EffectStatus) {
+		if status == nativeui.EffectCompleted && w.isClosed() {
+			status = nativeui.EffectCancelled
+		}
 		if status != nativeui.EffectCompleted {
 			answer(nativeui.FileResult{Status: status})
 			return
@@ -124,7 +127,7 @@ func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer fun
 		return w.fileDialogs.choose(request)
 	}
 	finish := func(path string, status nativeui.EffectStatus) {
-		if status == nativeui.EffectCompleted && filebridge.Check(id) != nil {
+		if status == nativeui.EffectCompleted && (w.isClosed() || filebridge.Check(id) != nil) {
 			status = nativeui.EffectCancelled
 		}
 		if status != nativeui.EffectCompleted {
@@ -179,7 +182,7 @@ func (w *screens) streamMultipleFiles(id string, request nativeui.FileRequest, a
 		return
 	}
 	handle := func(paths []string, status nativeui.EffectStatus) {
-		if filebridge.Check(id) != nil {
+		if w.isClosed() || filebridge.Check(id) != nil {
 			status = nativeui.EffectCancelled
 		}
 		if status != nativeui.EffectCompleted {

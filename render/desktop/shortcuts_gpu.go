@@ -64,8 +64,10 @@ func singleShortcutKey(keys []ebiten.Key) (ebiten.Key, bool) {
 	found := false
 	for _, pressed := range keys {
 		switch pressed {
-		case ebiten.KeyControlLeft, ebiten.KeyControlRight, ebiten.KeyMetaLeft, ebiten.KeyMetaRight,
-			ebiten.KeyShiftLeft, ebiten.KeyShiftRight:
+		case ebiten.KeyControl, ebiten.KeyControlLeft, ebiten.KeyControlRight,
+			ebiten.KeyMeta, ebiten.KeyMetaLeft, ebiten.KeyMetaRight,
+			ebiten.KeyShift, ebiten.KeyShiftLeft, ebiten.KeyShiftRight,
+			ebiten.KeyAlt, ebiten.KeyAltLeft, ebiten.KeyAltRight:
 			continue
 		}
 		if found {

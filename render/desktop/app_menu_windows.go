@@ -64,13 +64,14 @@ func (w *gpuWindow) appMenuUpdate() {
 	if id != "" {
 		view.action(view.pane.Level, id)
 		w.refresh()
+		w.visualDirty = true
 		ebiten.RunOnMainThread(func() { m.sync(w.current.appMenu) })
 	}
 }
 
 func (w *gpuWindow) appMenuClose() {
 	if w.appMenu.started {
-		ebiten.RunOnMainThread(w.appMenu.detach)
+		runMainOrFallback(w.appMenu.detach)
 	}
 }
 

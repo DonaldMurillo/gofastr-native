@@ -147,8 +147,9 @@ type gpuMultiWindowHost struct {
 	app nativeframe.App
 	dir string
 
-	sessions  gpuWindowSessions
-	keepAwake *winhost.KeepAwakeGroup
+	sessions        gpuWindowSessions
+	keepAwake       *winhost.KeepAwakeGroup
+	keepAwakeClosed bool
 
 	primaryFileCancel context.CancelFunc
 	primaryScreens    *screens
@@ -278,6 +279,11 @@ func (h *gpuMultiWindowHost) openSecondary(requester *screens, route string) {
 	if h.shuttingDown || h.ctx.Err() != nil {
 		return
 	}
+	for _, existing := range slices.Clone(h.secondary) {
+		if !existing.closing && existing.destroyed.Load() {
+			h.closeSecondary(existing)
+		}
+	}
 	h.nextID++
 	id := h.nextID
 	owner, err := h.sessions.reserve(route, id)
@@ -306,8 +312,16 @@ func (h *gpuMultiWindowHost) openSecondary(requester *screens, route string) {
 	var sec *secondaryGPUWindow
 	if h.newWindow != nil {
 		sec, err = h.newWindow(h.app.Name)
+		if err == nil {
+			sec.id = id
+			sec.route = route
+			sec.host = h
+			if sec.destroyedWake == nil {
+				sec.destroyedWake = make(chan struct{}, 1)
+			}
+		}
 	} else {
-		sec, err = h.createSecondaryHWND(h.app.Name)
+		sec, err = h.createSecondaryHWND(id, route, h.app.Name)
 	}
 	if err != nil {
 		h.sessions.release(route)
@@ -316,9 +330,6 @@ func (h *gpuMultiWindowHost) openSecondary(requester *screens, route string) {
 		}
 		return
 	}
-	sec.id = id
-	sec.route = route
-	sec.host = h
 
 	fileCtx, cancelFiles := context.WithCancel(h.ctx)
 	sec.fileCancel = cancelFiles
@@ -373,8 +384,13 @@ func (h *gpuMultiWindowHost) openSecondary(requester *screens, route string) {
 	h.wake()
 }
 
-func (h *gpuMultiWindowHost) createSecondaryHWND(title string) (*secondaryGPUWindow, error) {
-	sec := &secondaryGPUWindow{}
+func (h *gpuMultiWindowHost) createSecondaryHWND(id uintptr, route, title string) (*secondaryGPUWindow, error) {
+	sec := &secondaryGPUWindow{
+		id:            id,
+		route:         route,
+		host:          h,
+		destroyedWake: make(chan struct{}, 1),
+	}
 	var createErr error
 	var clientPx image.Point
 	var dpi uint32 = 96
@@ -414,24 +430,30 @@ func (h *gpuMultiWindowHost) createSecondaryHWND(title string) (*secondaryGPUWin
 	if createErr != nil {
 		return nil, createErr
 	}
+	if sec.hwnd.Load() == 0 {
+		return nil, errors.New("create secondary GPU window: main thread unavailable")
+	}
 	return sec, nil
 }
 
-func (h *gpuMultiWindowHost) Update() error {
+func (h *gpuMultiWindowHost) Update() (err error) {
+	defer func() {
+		if err != nil {
+			h.shutdownAll()
+		}
+	}()
 	if h.ctx.Err() != nil {
-		h.shutdownAll()
 		return ebiten.Termination
 	}
 	if !h.primaryClosed {
 		if h.primary.closeRequested(ebiten.IsWindowBeingClosed()) {
 			h.closePrimary()
 		} else {
-			if err := h.updatePrimaryBody(); err != nil {
-				if errors.Is(err, ebiten.Termination) {
+			if updateErr := h.updatePrimaryBody(); updateErr != nil {
+				if errors.Is(updateErr, ebiten.Termination) {
 					h.closePrimary()
 				} else {
-					h.err = errors.Join(h.err, err)
-					h.shutdownAll()
+					h.err = errors.Join(h.err, updateErr)
 					return h.err
 				}
 			}
@@ -447,11 +469,11 @@ func (h *gpuMultiWindowHost) Update() error {
 		if sec.closing {
 			continue
 		}
-		if err := sec.update(); err != nil {
-			if errors.Is(err, ebiten.Termination) {
+		if updateErr := sec.update(); updateErr != nil {
+			if errors.Is(updateErr, ebiten.Termination) {
 				h.closeSecondary(sec)
 			} else {
-				h.err = errors.Join(h.err, err)
+				h.err = errors.Join(h.err, updateErr)
 				h.closeSecondary(sec)
 			}
 		}
@@ -545,13 +567,29 @@ func (h *gpuMultiWindowHost) shutdownAll() {
 	if !h.primaryClosed {
 		h.closePrimary()
 	}
+	h.closeKeepAwake(h.runMain)
+}
+
+func (h *gpuMultiWindowHost) closeKeepAwake(runMain func(func())) {
+	if h.keepAwake == nil || h.keepAwakeClosed {
+		return
+	}
+	ran := false
+	if runMain != nil {
+		runMain(func() {
+			ran = true
+			if h.keepAwake.Close() {
+				h.keepAwakeClosed = true
+			}
+		})
+	}
+	if !ran && h.keepAwake.Close() {
+		h.keepAwakeClosed = true
+	}
 }
 
 func (h *gpuMultiWindowHost) finish() error {
 	h.shutdownAll()
-	if h.keepAwake != nil {
-		h.runMain(func() { h.keepAwake.Close() })
-	}
 	return errors.Join(h.err, h.sessions.stopApp())
 }
 
@@ -569,6 +607,10 @@ type secondaryGPUWindow struct {
 	route         string
 	host          *gpuMultiWindowHost
 	hwnd          atomic.Uintptr
+	repaint       atomic.Bool
+	destroyed     atomic.Bool
+	destroyedWake chan struct{}
+	hasDIB        atomic.Bool
 	screens       *screens
 	win           *gpuWindow
 	input         *secondaryInput
@@ -629,9 +671,12 @@ func (s *secondaryGPUWindow) watch(wake func()) {
 			s.win.dirty.Store(true)
 			requestFrame()
 		case <-s.win.tooltipWake:
+			s.repaint.Store(true)
+			requestFrame()
+		case <-s.destroyedWake:
 			requestFrame()
 		case <-ticks:
-			if s.win.dirty.Load() {
+			if s.win.dirty.Load() || s.repaint.Load() || s.destroyed.Load() {
 				wake()
 			} else if settle > 0 {
 				settle--
@@ -651,9 +696,20 @@ func (s *secondaryGPUWindow) watch(wake func()) {
 }
 
 func (s *secondaryGPUWindow) update() error {
+	if s.destroyed.Load() {
+		return ebiten.Termination
+	}
 	frame := s.input.snapshot()
 	if s.win.closeRequested(frame.closePending) {
 		return ebiten.Termination
+	}
+	select {
+	case <-s.win.tooltipWake:
+		s.needsDraw = true
+	default:
+	}
+	if s.repaint.Swap(false) {
+		s.needsDraw = true
 	}
 	scale := dpiScale(float64(max(uint32(96), frame.dpi)) / 96.0)
 	if s.win.deviceScale != scale {
@@ -690,6 +746,7 @@ func (s *secondaryGPUWindow) update() error {
 		s.input.setShown(true)
 		s.showWindow(s.host.runMain)
 		s.win.syncWindowVisibility(true)
+		s.host.syncFPSMode()
 	}
 	if s.win.err != nil {
 		return s.win.err
@@ -710,6 +767,10 @@ func (s *secondaryGPUWindow) update() error {
 		s.win.accessibilityUpdate()
 		s.win.appMenuUpdate()
 		s.win.updateFileDrops()
+	}
+	if s.win.visualDirty {
+		s.win.visualDirty = false
+		s.needsDraw = true
 	}
 	return s.win.err
 }
@@ -806,6 +867,7 @@ func (s *secondaryGPUWindow) ensureDIB(size image.Point) bool {
 	s.dibOldObj = oldObj
 	s.dibSize = size
 	s.dibPixels = unsafe.Slice((*byte)(bits), 4*size.X*size.Y)
+	s.hasDIB.Store(true)
 	return true
 }
 
@@ -824,6 +886,7 @@ func (s *secondaryGPUWindow) freeDIB() {
 	}
 	s.dibPixels = nil
 	s.dibSize = image.Point{}
+	s.hasDIB.Store(false)
 }
 
 func (s *secondaryGPUWindow) paintOnMain(hwnd uintptr) {
@@ -863,12 +926,13 @@ func (s *secondaryGPUWindow) showWindow(runMain func(func())) {
 	if s.hwnd.Load() == 0 {
 		return
 	}
+	title := s.win.current.Title
 	runMain(func() {
 		hwnd := s.hwnd.Load()
 		if hwnd == 0 {
 			return
 		}
-		setText(hwnd, s.win.current.Title)
+		setText(hwnd, title)
 		showWindow.Call(hwnd, secSWShowNormal)
 		secBringWindowToTop.Call(hwnd)
 		secSetForeground.Call(hwnd)
@@ -900,16 +964,26 @@ func activateSecondaryWindow(hwnd uintptr) {
 }
 
 func (s *secondaryGPUWindow) destroyNative(runMain func(func())) {
-	if s.hwnd.Load() == 0 {
+	if s.hwnd.Load() == 0 && !s.hasDIB.Load() {
 		return
 	}
-	runMain(func() {
+	destroy := func() {
 		s.freeDIB()
 		if hwnd := s.hwnd.Swap(0); hwnd != 0 {
 			secondaryGPUWindows.Delete(hwnd)
 			destroyWindow.Call(hwnd)
 		}
-	})
+	}
+	ran := false
+	if runMain != nil {
+		runMain(func() {
+			ran = true
+			destroy()
+		})
+	}
+	if !ran {
+		destroy()
+	}
 }
 
 func secKeyHeld(vk uintptr) bool {
@@ -1062,6 +1136,16 @@ func secondaryGPUWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintp
 			s.freeDIB()
 			s.hwnd.Store(0)
 			secondaryGPUWindows.Delete(hwnd)
+			s.destroyed.Store(true)
+			if s.destroyedWake != nil {
+				select {
+				case s.destroyedWake <- struct{}{}:
+				default:
+				}
+			}
+			if s.host != nil && s.host.wake != nil {
+				s.host.wake()
+			}
 		}
 	}
 	result, _, _ := defWindowProc.Call(hwnd, uintptr(msg), wparam, lparam)
