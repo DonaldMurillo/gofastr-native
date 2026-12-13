@@ -401,29 +401,48 @@ failure, explicit cancellation, and late cancelled preparation all clean up
 temporary files. `UIActivityViewController` completion distinguishes completed,
 cancelled, and failed; presenting a sheet is not evidence of sharing. iPad
 popover anchoring uses the presenter. For `clipboard/v1`, native UIKit
-advertises `write`, `read-image`, and `write-image` (with selective legacy
-`hello` downgrade of `read-image` and `write-image` for older Go runtimes).
+advertises `write`, `read-image`, `write-image`, `read-files`, and
+`write-files` (with selective legacy `hello` downgrade stripping rejected file
+operations first, then image operations, for older Go runtimes).
 Plain-text `read` remains unadvertised on UIKit, and iOS WKWebView hosts remain
-text-write-only. Text writes execute only for an explicitly admitted clipboard
+text-write-only (omitting and refusing image and file operations as
+`unsupported`). Text writes execute only for an explicitly admitted clipboard
 request, including intentional clear. `read-image` and `write-image` are
 strictly PNG-only (`public.png`, up to 1 MiB and 2048 pixels per side, checked
 for PNG signature, chunk CRCs, and IHDR bounds before ImageIO decode) and
 require an admitted action on a foreground active scene; non-PNG pasteboards
 return `unsupported` without decoding, and settled write results omit image bytes.
-A background transition invalidates pending clipboard image replies and cancels
-installed image tasks, including tasks that are still queued for runner startup.
-Resuming leaves the old request cancelled. If validation was already in progress,
-its callback cannot write to the pasteboard or return image bytes.
+`read-files` and `write-files` transfer 1–4 nonempty documents up to 1 MiB
+combined decoded bytes on an admitted foreground active scene without exposing
+or writing OS file paths. Writes validate leaf filenames (at most 200 UTF-8
+bytes, rejecting `/`, `\`, `:`, control characters, `.`, `..`, and Go
+`unicode.IsSpace`-blank names), RFC 2045 media types (normalized to concrete
+base types), and strict base64 payloads off the main thread before mapping each
+file to a concrete `UTType` and calling `UIPasteboard.general.setItems(_:options:)`
+with raw bytes plus leaf-filename and media-type metadata. Reads inspect item
+types and `NSItemProvider.suggestedName` metadata before calling
+`UIPasteboard.general.data(forPasteboardType:inItemSet:)`, returning
+`unsupported` for empty, bare plain-text, or web-URL pasteboards, `failed` for
+`public.file-url`, directory, symlink, alias, package, bundle, mixed, 0-byte,
+>4-item, or >1 MiB pasteboards, and `denied` if `UIPasteboard` withholds data,
+while sanitizing filenames and synthesizing defaults such as `clipboard-1.pdf`
+when a pasteboard item lacks a valid name.
+A background transition invalidates pending clipboard image and file replies
+and cancels installed clipboard image/file tasks, including tasks that are still
+queued for runner startup. Resuming leaves the old request cancelled. If
+validation was already in progress, its callback cannot write to the pasteboard
+or return image or file bytes.
 
-Run `GOWORK=off go test ./render/ios -run '^TestClipboardImageUIKitRendererLifecycle$'`
-on macOS with Xcode. The Mac Catalyst check drives the UIKit action, `complete`,
-and `service-result` path for reads and writes, using a controlled backend and
-pasteboard. It checks a delayed reply, cancellation before runner startup,
-and cancellation during PNG validation after a suspend and resume. Keep the
-result reply pending until queued callbacks drain so premature task teardown
-cannot hide a late pasteboard write. Interactive iOS Simulator pasteboard,
-physical iOS device pasteboard permission prompts ("Allow Paste"), and VoiceOver
-for clipboard images are **NOT RUN**.
+Run `GOWORK=off go test ./render/ios -run '^TestClipboard'`
+on macOS with Xcode. The Mac Catalyst lifecycle check drives the UIKit action,
+`complete`, and `service-result` path for both image and file reads and writes,
+using a controlled backend and pasteboard. It checks a delayed reply,
+cancellation before runner startup, and cancellation during off-main validation
+after a suspend and resume. Keep the result reply pending until queued
+callbacks drain so premature task teardown cannot hide a late pasteboard write.
+Interactive iOS Simulator pasteboard, physical iOS device `UIPasteboard`
+paste-permission prompts ("Allow Paste"), cross-app paste, and VoiceOver
+for clipboard images and files are **NOT RUN**.
 
 ## Recording and saved playback
 

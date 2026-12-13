@@ -1424,39 +1424,53 @@ An API 30 VirtualScene emulator verified Place → Cancel and intermittent
 camera tracking. Successful emulator plane detection and anchor placement:
 **NOT RUN**. Physical-device acceptance: **NOT RUN**.
 
-## UIKit PNG clipboard
+## UIKit PNG and file clipboard
 
-Native UIKit advertises `write`, `read-image`, and `write-image` under
-`clipboard/v1`, with selective legacy `hello` downgrade of `read-image` and
-`write-image` for older Go runtimes. Plain-text `read` remains unadvertised on
-UIKit, and iOS WKWebView hosts remain text-write-only. Both image operations
-are strictly PNG-only (`public.png`), bounded to 1 MiB and 2048 pixels per
-side, validating PNG signature, chunk CRCs, and IHDR dimensions before any
-ImageIO decode. `read-image` returns `unsupported` without decoding for empty,
-text-only, JPEG, TIFF, HEIC, file-URL, or custom-UTI pasteboards, and `denied`
-if `UIPasteboard` withholds data for a present `public.png` item. Both
-operations require an admitted foreground active scene action (with Go
-refusing `read-image` from continuations and file drops); background or
+Native UIKit advertises `write`, `read-image`, `write-image`, `read-files`, and
+`write-files` under `clipboard/v1`, with selective legacy `hello` downgrade
+stripping rejected file operations first and then image operations for older Go
+runtimes. Plain-text `read` remains unadvertised on UIKit, and iOS WKWebView
+hosts remain text-write-only (omitting and refusing image and file operations as
+`unsupported`). Both image operations are strictly PNG-only (`public.png`),
+bounded to 1 MiB and 2048 pixels per side, validating PNG signature, chunk CRCs,
+and IHDR dimensions before any ImageIO decode. `read-image` returns `unsupported`
+without decoding for empty, text-only, JPEG, TIFF, HEIC, file-URL, or custom-UTI
+pasteboards, and `denied` if `UIPasteboard` withholds data for a present
+`public.png` item. `read-files` and `write-files` transfer 1–4 nonempty
+documents up to 1 MiB combined decoded bytes using concrete `UTType` items plus
+leaf-filename and media-type metadata via `UIPasteboard.general.setItems(_:options:)`
+and `UIPasteboard.general.data(forPasteboardType:inItemSet:)`, without writing
+or leaking OS file paths, rejecting `public.file-url`, directory, symlink,
+alias, package, bundle, mixed, 0-byte, >4-item, and >1 MiB pasteboards as
+`failed` and empty/plain-text/web-URL pasteboards as `unsupported` with zero
+data reads. All image and file operations require an admitted foreground active
+scene action (with Go refusing continuations and file drops); background or
 unadmitted requests settle as `cancelled` without touching `UIPasteboard`.
 Backgrounding invalidates pending admission replies and cancels an installed
-image task. UIKit can materialize the full pasteboard representation before
-the adapter applies the 1 MiB limit ahead of PNG decoding and transfer.
-Raw image bytes are omitted from pre-admission replies, traces, settled action
-records, and write outcomes. See
-[clipboard images](device-services.md#reading-and-copying-clipboard-images) and
+image or file task. UIKit can materialize the full pasteboard representation
+before the adapter applies the 1 MiB limit ahead of decoding and transfer.
+Raw image and file bytes are omitted from pre-admission replies, traces, settled
+action records, and write outcomes. See
+[clipboard images](device-services.md#reading-and-copying-clipboard-images),
+[clipboard files](device-services.md#reading-and-copying-clipboard-files), and
 [UIKit services](../../render/ios/docs/services.md#sharing-and-clipboard).
 
 Go runtime tests cover UIKit admission, unadvertised refusal, continuation and
-file-drop refusal for `read-image`, and binary image-byte stripping across
-pre-admission replies, unsupported writes, settled replays, and traces.
-Executable Swift fixtures cover `hello` downgrade, PNG round trips, 2048-pixel
-boundaries, trailing-byte trimming, zero-decode `unsupported` non-PNG
-pasteboards, pre-decode rejection of oversized/oversized-IHDR/corrupt headers,
-corrupt `IDAT` failures, non-mutating invalid `write-image` rejections, and
-background/unadmitted/mid-flight cancellation against a mock pasteboard seam.
-Optimized iOS Simulator library compilation/linking also passed. Interactive
-iOS Simulator runs, physical iOS device pasteboard permission prompts
-("Allow Paste"), and VoiceOver: **NOT RUN**.
+file-drop refusal, WebView `unsupported` refusal, and binary image/file-byte
+stripping across pre-admission replies, unsupported writes, settled replays, and
+traces. Executable Swift fixtures cover selective and staged `hello` downgrade,
+PNG and multi-file round trips verified against Go `device/sharing` contracts,
+2048-pixel and 1 MiB boundaries, RFC 2045 parameter normalization, leaf-filename
+sanitization and default-name synthesis (`clipboard-1.pdf` etc.), Go
+`unicode.IsSpace` blank-name rejection, zero-read `unsupported` non-PNG/non-file
+pasteboards, zero-read `failed` file-URL/symlink/directory/mixed/>4-item
+pasteboards, non-mutating invalid write rejections, denied reads, WebView
+refusal, and background/unadmitted/mid-flight cancellation against mock
+pasteboard seams and Mac Catalyst UIKit lifecycle checks. Optimized iOS
+Simulator library compilation/linking also passed with zero warnings in
+`GofastrClipboard.swift`. Interactive iOS Simulator runs, physical iOS device
+`UIPasteboard` paste-permission prompts ("Allow Paste"), cross-app paste, and
+VoiceOver: **NOT RUN**.
 
 ## UIKit augmented reality service
 

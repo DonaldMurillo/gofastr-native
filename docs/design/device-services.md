@@ -239,11 +239,12 @@ bytes out of status messages, diagnostic logs and automatic saves.
 
 ### Reading and copying clipboard files
 
-AppKit, Win32, Windows GPU, and native Android advertise `read-files` and `write-files`
-independently under `clipboard/v1` (on Android, `read-files` requires
-`ClipboardManager` and `ContentResolver`, and `write-files` also requires the
-private `TransferProvider` authority; AppKit and Android `hello` strip only the
-unsupported file operations when connecting to an older Go runtime). Check that
+AppKit, Win32, Windows GPU, native Android, and native iOS UIKit advertise
+`read-files` and `write-files` independently under `clipboard/v1` (on Android,
+`read-files` requires `ClipboardManager` and `ContentResolver`, and
+`write-files` also requires the private `TransferProvider` authority; AppKit,
+Android, and UIKit `hello` strip only the unsupported file operations when
+connecting to an older Go runtime). Check that
 `contract.OperationSupport` for the chosen operation returns
 `nativeui.SupportAvailable`. The runtime refuses fallback support, an absent
 operation, a file drop or a continuation. Discovery never inspects clipboard
@@ -330,6 +331,33 @@ with `lstat`, `URLResourceValues`, `open(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK
 the remaining byte budget, sanitize display names with `"file-1"`..`"file-4"`
 fallbacks, and infer MIME types via `UTType(filenameExtension:)` with
 `application/octet-stream` fallback.
+
+On native iOS UIKit, both `read-files` and `write-files` require an admitted
+explicit screen action on an active foreground scene; background, inactive, or
+unadmitted requests settle as `cancelled` without touching `UIPasteboard`, and
+iOS WKWebView hosts omit and refuse both operations as `unsupported`. Discovery
+never probes `UIPasteboard.general`. Writes validate 1–4 nonempty documents,
+the 1 MiB combined decoded byte limit, strict RFC 4648 base64 payloads, plain
+UTF-8 leaf filenames (at most 200 bytes, rejecting `/`, `\`, `:`, control
+characters, `.`, `..`, and Unicode-whitespace-only names with Go
+`unicode.IsSpace` parity), and RFC 2045 media types (at most 128 bytes with
+quoted-string-aware parameter validation and base-type normalization) off the
+main thread before mapping each MIME type to a concrete `UTType` (`public.utf8-plain-text`,
+`com.adobe.pdf`, `public.png`, `public.jpeg`, `public.json`,
+`public.comma-separated-values-text`, `public.data`, or `UTType(mimeType:)`
+with `public.data` fallback) and writing raw file bytes plus leaf-filename and
+media-type metadata via `UIPasteboard.general.setItems(_:options:)`, without
+writing OS file paths. Reads inspect item types and suggested names before
+reading data, returning `unsupported` with zero data reads for empty,
+plain-text-only, web-URL-only, or unregistered non-file pasteboards, `failed`
+with zero data reads for file-URL (`public.file-url`), directory, symlink,
+alias, package, bundle, mixed, or >4-item pasteboards, `denied` when
+`UIPasteboard` withholds data for an advertised item, and `failed` for 0-byte
+items or batches exceeding 1 MiB combined. Accepted items preserve item order,
+sanitize filenames (synthesizing `clipboard-1.<ext>`..`clipboard-4.<ext>` when
+absent or invalid), and normalize media types to concrete MIME values matching
+`device/sharing`. See
+[UIKit sharing and clipboard](../../render/ios/docs/services.md#sharing-and-clipboard).
 
 ### Sharing files on Windows
 

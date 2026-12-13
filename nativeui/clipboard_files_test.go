@@ -25,7 +25,7 @@ func TestClipboardFilesRequireExplicitSupport(t *testing.T) {
 		if req.IsRead() {
 			other = sharing.ClipboardWriteFiles
 		}
-		for _, renderer := range []string{"win32", "appkit"} {
+		for _, renderer := range []string{"win32", "appkit", "uikit", "webview"} {
 			for _, tc := range []struct {
 				name       string
 				support    Support
@@ -65,7 +65,7 @@ func TestClipboardFilesRequireExplicitSupport(t *testing.T) {
 
 func TestClipboardFileSettlementAndPrivacy(t *testing.T) {
 	docs := clipboardDocuments()
-	for _, renderer := range []string{"win32", "appkit"} {
+	for _, renderer := range []string{"win32", "appkit", "uikit"} {
 		for _, req := range []sharing.Clipboard{
 			{Operation: sharing.ClipboardReadFiles},
 			{Operation: sharing.ClipboardWriteFiles, Files: docs},
@@ -146,5 +146,104 @@ func TestClipboardFileSettlementAndPrivacy(t *testing.T) {
 				checkPrivate(traces)
 			})
 		}
+	}
+}
+
+func TestUIKitClipboardFilesRefuseContinuationsFileDropsAndWebView(t *testing.T) {
+	docs := clipboardDocuments()
+	for _, req := range []sharing.Clipboard{
+		{Operation: sharing.ClipboardReadFiles},
+		{Operation: sharing.ClipboardWriteFiles, Files: docs},
+	} {
+		// iOS WebView advertises only clipboard write (never read-files/write-files) and must refuse both as unsupported.
+		t.Run("webview-refuses/"+req.Operation, func(t *testing.T) {
+			hello := serviceHello("webview", sharing.ClipboardWrite)
+			hello.Capabilities[CapabilityClipboard] = SupportAvailable
+			runtime, cmd := serviceFixtureWithHello(t, &ServiceRequest{ID: "device", Clipboard: &req}, func(context.Context, Request, ServiceResult) (Result, error) {
+				t.Fatal("webview clipboard file request reached continuation")
+				return Result{}, nil
+			}, nil, hello)
+			cmd.Kind, cmd.RequestID, cmd.Action = "action", "start", "start"
+			actionReply := serviceCommand(t, t.Context(), runtime, cmd)
+			if actionReply.Error != nil || actionReply.Response.Service != nil {
+				t.Fatalf("webview action failed or exposed files: %+v", actionReply)
+			}
+			cmd.Kind = "complete"
+			completeReply := serviceCommand(t, t.Context(), runtime, cmd)
+			if completeReply.Error == nil || completeReply.Error.Code != "unsupported" || completeReply.ServiceID != "" || completeReply.Response.Service != nil {
+				t.Fatalf("webview admitted clipboard files: %+v", completeReply)
+			}
+			raw, err := json.Marshal(completeReply)
+			if err != nil || strings.Contains(string(raw), docs[0].Name) || strings.Contains(string(raw), base64.StdEncoding.EncodeToString(docs[0].Data)) {
+				t.Fatalf("webview refusal leaked private clipboard data: %s", raw)
+			}
+		})
+
+		// UIKit refuses clipboard files chained from a continuation or file drop.
+		t.Run("uikit-refuses-continuation/"+req.Operation, func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Files", Text: "Body", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
+				},
+				Actions: map[string]Handle{
+					"start": func(context.Context, Request) (Result, error) {
+						return Result{Service: &ServiceRequest{ID: "first", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardWrite, Text: "ok"}}}, nil
+					},
+				},
+				Services: map[string]ServiceRespond{
+					"first": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{Service: &ServiceRequest{ID: "chained", Clipboard: &req}}, nil
+					},
+					"chained": func(context.Context, Request, ServiceResult) (Result, error) {
+						t.Fatal("chained clipboard file continuation should never run")
+						return Result{}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceCommand(t, t.Context(), runtime, Command{
+				Kind: "hello",
+				Hello: &Hello{
+					Minimum: 1, Maximum: 1, Renderer: "uikit",
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation: SupportAvailable,
+						CapabilityEditor:     SupportAvailable,
+						CapabilityClipboard:  SupportAvailable,
+					},
+					Operations: map[Capability][]string{
+						CapabilityClipboard: {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
+					},
+				},
+			})
+			opened := serviceCommand(t, t.Context(), runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			start := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "act-1", Action: "start", Revision: 1}
+			serviceCommand(t, t.Context(), runtime, start)
+			start.Kind = "complete"
+			issued := serviceCommand(t, t.Context(), runtime, start)
+			if issued.Error != nil || issued.ServiceID == "" {
+				t.Fatalf("first service not admitted: %+v", issued)
+			}
+			done := Command{Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, RequestID: "res-1", ServiceID: issued.ServiceID, Revision: 1, ServiceResult: &ServiceResult{Status: EffectCompleted}}
+			resReply := serviceCommand(t, t.Context(), runtime, done)
+			if resReply.Error != nil || resReply.Response.Service != nil {
+				t.Fatalf("chained clipboard files leaked before complete: %+v", resReply)
+			}
+			done.Kind = "complete"
+			chainedReply := serviceCommand(t, t.Context(), runtime, done)
+			if chainedReply.Error == nil || chainedReply.Error.Code != "invalid_request" || chainedReply.ServiceID != "" || chainedReply.Response.Service != nil {
+				t.Fatalf("uikit admitted chained clipboard files: %+v", chainedReply)
+			}
+			raw, err := json.Marshal(chainedReply)
+			if err != nil || strings.Contains(string(raw), docs[0].Name) || strings.Contains(string(raw), base64.StdEncoding.EncodeToString(docs[0].Data)) {
+				t.Fatalf("uikit continuation refusal leaked private clipboard data: %s", raw)
+			}
+		})
 	}
 }
