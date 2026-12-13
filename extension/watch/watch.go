@@ -21,7 +21,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
-//go:embed gofastr-native.extension.json GofastrWatch.java WatchCompanionPolicy.java
+//go:embed gofastr-native.extension.json GofastrWatch.java WatchCompanionPolicy.java GofastrWatch.swift WatchCompanionPolicy.swift
 var assets embed.FS
 
 // Name is the versioned service extension identity and capability.
