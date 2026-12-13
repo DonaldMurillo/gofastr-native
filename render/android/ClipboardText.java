@@ -81,6 +81,49 @@ final class ClipboardText {
         return JSON.object("status", "cancelled", "message", "Clipboard read cancelled.");
     }
 
+    static boolean isUnicodeSpace(int cp) {
+        return cp == '\t' || cp == '\n' || cp == 0x0B || cp == '\f' || cp == '\r'
+            || cp == ' ' || cp == 0x85 || cp == 0xA0 || Character.isSpaceChar(cp);
+    }
+
+    static boolean isBlankName(String name) {
+        if (name == null || name.isEmpty()) return true;
+        // Match Go unicode.IsSpace (ASCII whitespace, U+0085, U+00A0, and Unicode Zs/Zl/Zp).
+        for (int i = 0; i < name.length(); ) {
+            int cp = name.codePointAt(i);
+            if (!isUnicodeSpace(cp)) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    static String trimUnicodeSpace(String value) {
+        if (value == null || value.isEmpty()) return "";
+        int start = 0;
+        int end = value.length();
+        while (start < end) {
+            int cp = value.codePointAt(start);
+            if (!isUnicodeSpace(cp)) break;
+            start += Character.charCount(cp);
+        }
+        while (end > start) {
+            int cp = value.codePointBefore(end);
+            if (!isUnicodeSpace(cp)) break;
+            end -= Character.charCount(cp);
+        }
+        return value.substring(start, end);
+    }
+
+    static int skipUnicodeSpace(String value, int index) {
+        int len = value.length();
+        while (index < len) {
+            int cp = value.codePointAt(index);
+            if (!isUnicodeSpace(cp)) break;
+            index += Character.charCount(cp);
+        }
+        return index;
+    }
+
     private static JSONObject noText() {
         return JSON.object("status", "failed", "message", "The clipboard does not contain one plain-text item.");
     }

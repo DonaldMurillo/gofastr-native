@@ -832,15 +832,18 @@ bounds, record decoding, and outcomes.
 
 ## Clipboard
 
-Native Android advertises `read`, `write`, `read-image` and `write-image` under
-`clipboard/v1` when the system clipboard service is available. Discovery checks
-only for that service. Use the [typed clipboard request](design/device-services.md#reading-clipboard-text)
+Native Android advertises `read`, `write`, `read-image`, `write-image`,
+`read-files` and `write-files` under `clipboard/v1` when the system clipboard
+service, `ContentResolver` and private `TransferProvider` authority are
+available. Discovery never inspects clipboard contents, and `hello` strips only
+the file operations if an older Go runtime rejects them. Use the
+[typed clipboard request](design/device-services.md#reading-clipboard-text)
 from a user action on the resumed, focused screen. There is no build flag or
 runtime permission prompt. Android 10 and later restrict clipboard reads to
 the app with input focus or the default keyboard. The renderer requires
-screen and window ownership for text reads, image reads and image writes on
-every supported Android version. Android may show its system clipboard access
-notice.
+screen and window ownership for text reads, image reads/writes and file
+reads/writes on every supported Android version. Android may show its system
+clipboard access notice.
 [Android copy and paste documentation](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)
 
 Text reads return one directly supplied plain-text value of up to 64 KiB
@@ -854,9 +857,9 @@ thread (at most 1 MiB, valid PNG chunks and CRC, non-animated, at most 2048
 pixels per side, decoded successfully) before staging them in a private
 `TransferProvider` cache file and setting a `content://` `ClipData` URI with
 `image/png` MIME type and temporary read access. `TransferProvider` serves
-staged clipboard PNGs read-only. Each new image write, text write, clipboard
-clear or activity teardown revokes and removes the previously staged PNG so
-cache storage stays bounded.
+staged clipboard PNGs read-only. Each new image write, file write, text write,
+clipboard clear or activity teardown revokes and removes previously staged
+clipboard files so cache storage stays bounded.
 
 Image reads (`sharing.ClipboardReadImage`) require the same focused screen
 ownership and inspect one `content://` image item from the primary clip.
@@ -867,6 +870,25 @@ URIs and animated images return `unsupported`; unreadable, corrupt or
 oversized images return `failed`; lost focus or backgrounding returns
 `cancelled`; and OS permission refusals return `denied`. Raw clipboard image
 bytes stay out of diagnostic traces, error messages and retained replay state.
+
+File writes (`sharing.ClipboardWriteFiles`) validate 1–4 nonempty documents
+(plain UTF-8 filenames without separators, colons or control characters, valid
+media types, strict base64, and at most 1 MiB combined) on a worker thread,
+stage each document into a private read-only `TransferProvider` directory, and
+publish an ordered multi-item `ClipData` carrying the `content://` URIs and
+MIME types on the main thread. Any partial staging failure, clipboard error or
+focus loss rolls back all candidate files without altering the clipboard; a
+successful write revokes and deletes the prior staged batch.
+
+File reads (`sharing.ClipboardReadFiles`) require the same focused screen
+ownership and accept 1–4 `content://` URI items. Empty or text-only clipboards
+return `unsupported`; non-`content://` schemes (including `file://`), intent
+items, mixed clips, empty files, >4 items and streams exceeding 1 MiB combined
+(enforced while streaming bytes rather than trusting `OpenableColumns.SIZE`)
+return `failed`; lost focus or backgrounding returns `cancelled`; and
+`SecurityException` returns `denied`. Display filenames are sanitized with safe
+fallbacks and MIME types come from `ContentResolver.getType` with
+`application/octet-stream` fallback.
 
 ## Local reminders
 

@@ -239,11 +239,15 @@ bytes out of status messages, diagnostic logs and automatic saves.
 
 ### Reading and copying clipboard files
 
-Win32 and Windows GPU advertise `read-files` and `write-files` independently
-under `clipboard/v1`. Check that `contract.OperationSupport` for the chosen
-operation returns `nativeui.SupportAvailable`. The runtime refuses fallback
-support, an absent operation, a file drop or a continuation. Discovery never
-inspects clipboard contents. Each operation requires a new screen action.
+Win32, Windows GPU, and native Android advertise `read-files` and `write-files`
+independently under `clipboard/v1` (on Android, `read-files` requires
+`ClipboardManager` and `ContentResolver`, and `write-files` also requires the
+private `TransferProvider` authority; `hello` strips only the unsupported file
+operations when connecting to an older Go runtime). Check that
+`contract.OperationSupport` for the chosen operation returns
+`nativeui.SupportAvailable`. The runtime refuses fallback support, an absent
+operation, a file drop or a continuation. Discovery never inspects clipboard
+contents. Each operation requires a new screen action.
 
 Return a service request from a registered action to read files.
 
@@ -282,6 +286,23 @@ path. Successful copies are scheduled for removal after 15 minutes.
 If the process exits first, a later file share or clipboard write prunes
 expired copies. Paste before expiry. Windows applications that read the
 clipboard can access the staged paths and files during that interval.
+
+Native Android requires an explicit screen action and active focused-window
+ownership for both `read-files` and `write-files`, settling as `cancelled` if
+focus or ownership is lost at any point. Writes validate every filename, media
+type, strict base64 payload and the 1–4 file / 1 MiB combined budget before
+staging read-only `content://` URIs through `TransferProvider`, building a
+multi-item `ClipData` that preserves item order and MIME types, and cleaning up
+and revoking any prior staged clipboard batch only after publication succeeds
+(rolling back all staged files on partial staging failure, clipboard errors or
+focus loss). Reads accept one to four `content://` URI items, reject empty or
+text-only clipboards with `unsupported`, reject non-`content://` schemes (such
+as `file://`), intent items, mixed clips, empty files and >4 items with
+`failed`, enforce the 1 MiB combined streaming ceiling by actual bytes read
+rather than `OpenableColumns.SIZE`, sanitize display names with safe fallbacks,
+resolve MIME types via `ContentResolver.getType` with `application/octet-stream`
+fallback, and settle `SecurityException` as `denied`. See
+[Android clipboard access](../android.md#clipboard).
 
 ### Sharing files on Windows
 

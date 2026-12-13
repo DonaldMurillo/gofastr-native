@@ -29,6 +29,7 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			`services.run(service,admittedAction,f==current?f:null,scope,clipboardOwner,lease == null ? ScreenOrientation.INELIGIBLE : lease,actionGeneration,result ->`,
 			`mutate(f,"service-result",JSON.object("serviceId",id,"serviceResult",result)`,
 			`if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));`,
+			`omitClipboardOperations(hello, clipboardOps, "read-files", "write-files")`,
 		},
 		"Services.java": {
 			`clipboard=new ClipboardAccess(host,host.workers,host.main::post)`,
@@ -37,9 +38,12 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			`clipboard.dispose()`,
 		},
 		"TransferProvider.java": {
+			`static boolean available(Context context)`,
+			`static File createClipboard(Context context,String name,String mediaType)`,
 			`if(type==null && "png".equals(lower))return "image/png";`,
 			`public String[] getStreamTypes(Uri uri,String mimeTypeFilter)`,
 			`if(!mode.equals("r") && "clipboard.png".equals(file.getName()))throw new FileNotFoundException();`,
+			`if(!mode.equals("r") && file.getParentFile().getName().startsWith(CLIPBOARD_PREFIX))throw new FileNotFoundException();`,
 		},
 	} {
 		source, err := renderandroid.Sources.ReadFile(file)
@@ -65,7 +69,7 @@ func TestAndroidClipboardWiring(t *testing.T) {
 			}
 		}
 	}
-	wantOps := []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage}
+	wantOps := []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles}
 	for _, profile := range inspectProfiles() {
 		if profile.Name == "android" && !slices.Equal(profile.Operations[string(nativeui.CapabilityClipboard)], wantOps) {
 			t.Fatalf("the Android inspect profile clipboard operations = %v, want %v", profile.Operations[string(nativeui.CapabilityClipboard)], wantOps)
