@@ -26,14 +26,17 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertTrue(ready(), "Timed out waiting for UIKit")
     }
 
-    private func pushGrid() async throws -> (UIWindow, UINavigationController, NativeScreenController) {
+    private func pushGrid(holdRead: DispatchSemaphore? = nil) async throws -> (UIWindow, UINavigationController, NativeScreenController) {
         let parent = UIViewController()
         parent.title = "Lists"
         let navigation = UINavigationController(rootViewController: parent)
         let window = try await mount(navigation)
         let refreshed = grid.replacingOccurrences(of: "Pears", with: "Apples")
         let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/lists" },
-            render: { _, _ in #"{"version":1,"screen":\#(refreshed)}"# },
+            render: { _, _ in
+                if let holdRead { XCTAssertEqual(holdRead.wait(timeout: .now() + 5), .success) }
+                return #"{"version":1,"screen":\#(refreshed)}"#
+            },
             dispatch: { _, _, _ in #"{"version":1,"announcement":"Order reversed."}"# }))
         let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(grid.utf8))
         let controller = NativeScreenController(screen, host: host)
@@ -70,6 +73,7 @@ final class NavigationAndSheetsTests: XCTestCase {
         defer { backObserver.invalidate(); titleObserver.invalidate() }
         controller.perform("reverse")
         XCTAssertTrue(controller.navigationBlocked)
+        XCTAssertTrue(action.isEnabled)
         XCTAssertFalse(item.hidesBackButton)
         XCTAssertFalse(navigation.navigationBar.isUserInteractionEnabled)
         XCTAssertFalse(try XCTUnwrap(navigation.interactivePopGestureRecognizer).isEnabled)
@@ -87,7 +91,378 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertEqual(titleWrites, 1)
     }
 
-    func testTransientActionOnlyLocksItsOwnScreen() async throws {
+    private func assertPopBlocked(_ navigation: UINavigationController, _ blocked: Bool) throws {
+        XCTAssertEqual(try XCTUnwrap(navigation.interactivePopGestureRecognizer).isEnabled, !blocked)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macCatalyst 26.0, *) {
+            XCTAssertEqual(try XCTUnwrap(navigation.interactiveContentPopGestureRecognizer).isEnabled, !blocked)
+        }
+        #endif
+        XCTAssertEqual(navigation.isModalInPresentation, blocked)
+    }
+
+    func testCommitAndNavigationKeepCleanDraftChromeStable() async throws {
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        let window = try await mount(navigation)
+        defer { window.isHidden = true }
+        let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"note","revision":0,"screen":{"route":"/note","title":"Note",
+             "actions":[{"id":"save","label":"Save","commit":true}],"form":{"fields":[
+             {"key":"type","kind":"select","label":"Type","value":"a","options":[{"value":"a","label":"A"}]},
+             {"key":"level","kind":"slider","label":"Level","value":"1","slider":{"min":0,"max":5,"step":1}}],
+             "draft":{"key":"note","changed":"Changed","restored":"Restored","backLabel":"Leave","title":"Keep?",
+             "message":"Keep changes?","keepEditing":"Edit","keepDraft":"Keep","discard":"Discard"}}}}
+            """#.utf8))
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: { encoded in
+                let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+                if command["kind"] as? String == "complete" {
+                    return #"{"version":1,"revision":0,"response":{"version":1,"announcement":"Saved"}}"#
+                }
+                return #"{"version":1,"revision":0}"#
+            })
+        let controller = NativeScreenController(try XCTUnwrap(opened.screen), host: MobileHost(backend), reply: opened)
+        navigation.pushViewController(controller, animated: false)
+        try await waitUntil { controller.viewIfLoaded?.window === window }
+        let item = controller.navigationItem
+        let save = try XCTUnwrap(item.rightBarButtonItem)
+        let select = try XCTUnwrap(descendants(controller.view).first { $0.accessibilityIdentifier == "native.field.type" } as? UIButton)
+        let menu = try XCTUnwrap(select.menu)
+        let slider = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? MobileSliderControl }.first)
+        var writes = 0
+        let observers = [item.observe(\.hidesBackButton) { _, _ in writes += 1 },
+                         item.observe(\.title) { _, _ in writes += 1 },
+                         save.observe(\.isEnabled) { _, _ in writes += 1 }]
+        defer { observers.forEach { $0.invalidate() } }
+        for commit in [true, false] {
+            if commit { controller.perform("save") } else { controller.setNavigationInFlight(true) }
+            XCTAssertTrue(controller.navigationBlocked)
+            XCTAssertFalse(item.hidesBackButton)
+            XCTAssertNil(item.leftBarButtonItem)
+            XCTAssertFalse(navigation.navigationBar.isUserInteractionEnabled)
+            try assertPopBlocked(navigation, true)
+            slider.step(by: 1)
+            XCTAssertEqual(slider.value, "1")
+            if !commit { controller.setNavigationInFlight(false) }
+            try await waitUntil { !controller.navigationBlocked }
+            XCTAssertTrue(navigation.navigationBar.isUserInteractionEnabled)
+            try assertPopBlocked(navigation, false)
+            XCTAssertTrue(item.rightBarButtonItem === save)
+            XCTAssertTrue(select.menu === menu)
+            XCTAssertEqual(writes, 0)
+        }
+    }
+
+    func testSortKeepsMountedHeader() async throws {
+        let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(#"""
+            {"route":"/table","title":"Fruit","table":{"columns":[{"id":"name","label":"Name","sort":"text"}],
+             "rows":[{"id":"2","cells":["Pear"]},{"id":"1","cells":["Apple"]}]}}
+            """#.utf8))
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() })
+        let controller = NativeScreenController(screen, host: MobileHost(backend))
+        let window = try await mount(UINavigationController(rootViewController: controller))
+        defer { window.isHidden = true }
+        try await waitUntil { controller.viewIfLoaded?.window === window }
+        let header = try XCTUnwrap(descendants(controller.view).first { $0.accessibilityIdentifier == "native.table.header.name" } as? UIButton)
+        for value in ["Sorted ascending", "Sorted descending"] {
+            header.sendActions(for: .touchUpInside)
+            XCTAssertTrue(header.window === window)
+            XCTAssertEqual(header.accessibilityValue, value)
+        }
+    }
+
+    func testUncertainCleanEditorStillHidesBack() async throws {
+        for pending in [true, false] {
+            let navigation = UINavigationController(rootViewController: UIViewController())
+            let window = try await mount(navigation)
+            defer { window.isHidden = true }
+            let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+                {"version":1,"instance":"note","revision":0,"screen":{"route":"/note","title":"Note",
+                 "form":{"fields":[{"key":"body","kind":"multiline","label":"Body","value":"Original"}]}},
+                 "editor":{"values":{"body":"Original"},"baseline":{"body":"Original"},"dirty":false,
+                 "pending":\#(pending),"unknown":\#(!pending),"restored":false,"draftStored":false,
+                 "canLeave":false,"canNavigate":false}}
+                """#.utf8))
+            let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() })
+            let controller = NativeScreenController(try XCTUnwrap(opened.screen), host: MobileHost(backend), reply: opened)
+            navigation.pushViewController(controller, animated: false)
+            try await waitUntil { controller.viewIfLoaded?.window === window }
+            controller.setNavigationInFlight(false)
+            XCTAssertTrue(controller.navigationBlocked)
+            XCTAssertTrue(controller.navigationItem.hidesBackButton)
+            try assertPopBlocked(navigation, true)
+        }
+    }
+
+    func testUnchangedListRefreshKeepsRowActionsMounted() async throws {
+        let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(#"""
+            {"route":"/list","title":"Fruit","list":{"rows":[{"id":"pear","title":"Pear","destination":"",
+             "trailingActions":[{"id":"save","label":"Save"}]}]}}
+            """#.utf8))
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() })
+        let controller = NativeScreenController(screen, host: MobileHost(backend))
+        let window = try await mount(UINavigationController(rootViewController: controller))
+        defer { window.isHidden = true }
+        try await waitUntil { controller.viewIfLoaded?.window === window }
+        window.layoutIfNeeded()
+        let button = try XCTUnwrap(descendants(controller.view).first { $0.accessibilityIdentifier == "native.row-actions.pear" })
+        var renamed = screen
+        renamed.title = "Fresh fruit"
+        controller.applyRefreshedList(renamed, list: try XCTUnwrap(renamed.list), values: [:])
+        window.layoutIfNeeded()
+        XCTAssertEqual(controller.navigationItem.title, renamed.title)
+        XCTAssertTrue(button.window === window)
+    }
+
+    private func mountListRefresh(_ content: String, refreshedContent: String? = nil, holdSave: DispatchSemaphore? = nil,
+                                  holdRead: DispatchSemaphore? = nil) async throws -> (UIWindow, NativeScreenController, UITableView) {
+        let initial = #"{"route":"/fruit","title":"Fruit",\#(content)}"#
+        let refreshed = #"{"route":"/fruit","title":"Fresh fruit",\#(refreshedContent ?? content)}"#
+        let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(initial.utf8))
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/fruit" }, render: { _, _ in
+            if let holdRead { XCTAssertEqual(holdRead.wait(timeout: .now() + 5), .success) }
+            return #"{"version":1,"screen":\#(refreshed)}"#
+        }, dispatch: { _, action, _ in
+            XCTAssertEqual(action, "save")
+            if let holdSave { XCTAssertEqual(holdSave.wait(timeout: .now() + 5), .success) }
+            return #"{"version":1}"#
+        })
+        let controller = NativeScreenController(screen, host: MobileHost(backend))
+        let window = try await mount(UINavigationController(rootViewController: controller))
+        try await waitUntil { controller.viewIfLoaded?.window === window }
+        window.layoutIfNeeded()
+        let table = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UITableView }.first)
+        return (window, controller, table)
+    }
+
+    func testTableSelectionAfterDynamicTypeChangeDuringSave() async throws {
+        for disabled in [false, true] {
+            let release = DispatchSemaphore(value: 0)
+            let (window, controller, table) = try await mountListRefresh(#"""
+                "actions":[{"id":"save","label":"Save"}],"table":{"selection":{"key":"selected","maximum":1},
+                "columns":[{"id":"name","label":"Name","sort":"text"}],
+                "rows":[{"id":"a","cells":["Apple"],"disabled":\#(disabled)}]}
+                """#, holdSave: release)
+            defer { release.signal(); window.isHidden = true }
+            func selectionButton() throws -> UIButton {
+                try XCTUnwrap(descendants(table).first { $0.accessibilityIdentifier == "native.table.select.a" } as? UIButton)
+            }
+            XCTAssertEqual(try selectionButton().isEnabled, !disabled)
+            controller.perform("save")
+            window.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+            window.layoutIfNeeded()
+            try await waitUntil { table.traitCollection.preferredContentSizeCategory == .accessibilityLarge }
+            table.layoutIfNeeded()
+            XCTAssertTrue(controller.navigationBlocked)
+            XCTAssertFalse(table.isUserInteractionEnabled)
+            try selectionButton().sendActions(for: .touchUpInside)
+            release.signal()
+            try await waitUntil { controller.title == "Fresh fruit" && !controller.navigationBlocked }
+            window.layoutIfNeeded()
+            XCTAssertTrue(table.isUserInteractionEnabled)
+            XCTAssertEqual(try selectionButton().isEnabled, !disabled)
+            XCTAssertEqual(try selectionButton().accessibilityValue, "Not selected")
+            try selectionButton().sendActions(for: .touchUpInside)
+            table.layoutIfNeeded()
+            XCTAssertEqual(try selectionButton().accessibilityValue, disabled ? "Not selected" : "Selected")
+        }
+    }
+
+    private var reorderList: String {
+        let rows = (0..<90).map { #"{"id":"\#($0)","title":"Fruit \#($0)","destination":""}"# }.joined(separator: ",")
+        return #""list":{"refreshable":true,"reorderAction":"move","rows":[\#(rows)]}"#
+    }
+
+    private func scrollAwayAndBack(_ table: UITableView) {
+        for row in [70, 0] {
+            let index = IndexPath(row: row, section: 0)
+            table.scrollToRow(at: index, at: .top, animated: false)
+            table.layoutIfNeeded()
+            XCTAssertNotNil(table.cellForRow(at: index))
+        }
+    }
+
+    func testReusedRowKeepsReorderActionsAcrossFastRefresh() async throws {
+        let (window, controller, table) = try await mountListRefresh(reorderList)
+        defer { window.isHidden = true }
+        let first = IndexPath(row: 0, section: 0)
+        func moveDown() throws -> UIAccessibilityCustomAction {
+            let cell = try XCTUnwrap(table.cellForRow(at: first))
+            XCTAssertNotNil(cell.accessoryView)
+            return try XCTUnwrap(cell.contentView.accessibilityCustomActions?.first { $0.name == "Move down" })
+        }
+        _ = try moveDown()
+        try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+        scrollAwayAndBack(table)
+        let accessory = try XCTUnwrap(table.cellForRow(at: first)?.accessoryView)
+        let move = try moveDown()
+        let invoke = try XCTUnwrap(move.actionHandler)
+        XCTAssertFalse(invoke(move))
+        try await waitUntil { controller.title == "Fresh fruit" }
+        window.layoutIfNeeded()
+        XCTAssertTrue(try moveDown() === move)
+        XCTAssertTrue(table.cellForRow(at: first)?.accessoryView === accessory)
+        controller.setNavigationInFlight(true)
+        XCTAssertFalse(invoke(move))
+        controller.setNavigationInFlight(false)
+    }
+
+    private func dragHandle(_ table: UITableView) throws -> UIView {
+        table.layoutIfNeeded()
+        XCTAssertTrue(table.isEditing)
+        let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let handles = descendants(cell).filter { String(describing: type(of: $0)).contains("ReorderControl") }
+        XCTAssertEqual(handles.count, 1)
+        return try XCTUnwrap(handles.first)
+    }
+
+    func testReusedRowRestoresDragHandleAfterRefreshInReorderMode() async throws {
+        for held in [false, true] {
+            for changed in [false, true] {
+                let release = held ? DispatchSemaphore(value: 0) : nil
+                let content = changed ? reorderList.replacingOccurrences(of: "Fruit 0", with: "Apple") : reorderList
+                let (window, controller, table) = try await mountListRefresh(reorderList, refreshedContent: content, holdRead: release)
+                defer { release?.signal(); window.isHidden = true }
+                let first = IndexPath(row: 0, section: 0)
+                controller.setReorderMode(true, animated: false)
+                _ = try dragHandle(table)
+                try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+                if held { try await waitUntil { table.tableFooterView != nil } }
+                scrollAwayAndBack(table)
+                XCTAssertFalse(controller.tableView(table, canEditRowAt: first))
+                XCTAssertFalse(controller.tableView(table, canMoveRowAt: first))
+                release?.signal()
+                try await waitUntil { controller.title == "Fresh fruit" }
+                XCTAssertTrue(controller.tableView(table, canMoveRowAt: first))
+                _ = try dragHandle(table)
+                XCTAssertEqual(table.cellForRow(at: first)?.contentView.accessibilityLabel, changed ? "Apple" : "Fruit 0")
+            }
+        }
+    }
+
+    func testStationaryReorderControlsStayMountedDuringRefresh() async throws {
+        let (window, controller, table) = try await mountListRefresh(reorderList)
+        defer { window.isHidden = true }
+        controller.setReorderMode(true, animated: false)
+        let handle = try dragHandle(table)
+        try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+        try await waitUntil { controller.title == "Fresh fruit" }
+        XCTAssertTrue(try dragHandle(table) === handle)
+    }
+
+    func testReorderRejectsDragDuringReadAndSave() async throws {
+        let content = #""actions":[{"id":"save","label":"Save","commit":true}],\#(reorderList)"#
+        for saving in [false, true] {
+            let release = DispatchSemaphore(value: 0)
+            let (window, controller, table) = try await mountListRefresh(
+                content, holdSave: saving ? release : nil, holdRead: saving ? nil : release)
+            defer { release.signal(); window.isHidden = true }
+            let first = IndexPath(row: 0, section: 0)
+            let second = IndexPath(row: 1, section: 0)
+            controller.setReorderMode(true, animated: false)
+            _ = try dragHandle(table)
+            if saving {
+                controller.perform("save")
+                XCTAssertTrue(controller.navigationBlocked)
+            } else {
+                try XCTUnwrap(table.refreshControl).sendActions(for: .valueChanged)
+            }
+            XCTAssertFalse(controller.tableView(table, canMoveRowAt: first))
+            XCTAssertEqual(controller.tableView(table, targetIndexPathForMoveFromRowAt: first, toProposedIndexPath: second), first)
+            controller.tableView(table, moveRowAt: first, to: second)
+            table.layoutIfNeeded()
+            XCTAssertEqual(table.cellForRow(at: first)?.accessibilityIdentifier, "native.row.0")
+            release.signal()
+            try await waitUntil { controller.title == "Fresh fruit" }
+            _ = try dragHandle(table)
+        }
+    }
+
+    func testSelectDuringFastRefreshLeavesNoStaleCancel() async throws {
+        let reads = DispatchSemaphore(value: 1)
+        let (window, controller, table) = try await mountListRefresh(#"""
+            "list":{"refreshable":true,"selection":{"key":"selected"},"rows":[{"id":"a","title":"Apple","destination":""}]}
+            """#, holdRead: reads)
+        defer { reads.signal(); window.isHidden = true }
+        func cancelButton() -> UIButton? {
+            table.tableFooterView.flatMap { descendants($0).first { $0.accessibilityIdentifier == "native.list.cancel" } as? UIButton }
+        }
+        let refresh = try XCTUnwrap(table.refreshControl)
+        let select = try XCTUnwrap(controller.navigationItem.leftBarButtonItem?.primaryAction)
+        refresh.sendActions(for: .valueChanged)
+        UIButton().sendAction(select)
+        XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.title, "Done")
+        XCTAssertNil(cancelButton())
+        try await waitUntil { controller.title == "Fresh fruit" }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(table.tableFooterView)
+        XCTAssertNil(cancelButton())
+
+        let selection = try XCTUnwrap(descendants(table).first { $0.accessibilityIdentifier == "native.select.a" })
+        refresh.sendActions(for: .valueChanged)
+        try await waitUntil { cancelButton() != nil }
+        let stale = try XCTUnwrap(cancelButton())
+        XCTAssertEqual(stale.accessibilityLabel, "Cancel loading")
+        reads.signal()
+        try await waitUntil { table.tableFooterView == nil }
+        stale.sendActions(for: .touchUpInside)
+        XCTAssertNil(table.tableFooterView)
+        XCTAssertFalse(descendants(controller.view).contains { $0.accessibilityIdentifier == "native.list.retry" })
+        XCTAssertTrue(selection.window === window)
+
+        refresh.sendActions(for: .valueChanged)
+        stale.sendActions(for: .touchUpInside)
+        try await waitUntil { cancelButton() != nil }
+        reads.signal()
+        try await waitUntil { table.tableFooterView == nil }
+    }
+
+    func testSlowRefreshStillOffersCancellation() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let (window, _, controller) = try await pushGrid(holdRead: release)
+        defer { release.signal(); window.isHidden = true }
+        controller.perform("reverse")
+        try await waitUntil { self.descendants(controller.view).contains { $0.accessibilityIdentifier == "native.list.cancel" } }
+        let cancel = try XCTUnwrap(descendants(controller.view).first { $0.accessibilityIdentifier == "native.list.cancel" } as? UIButton)
+        cancel.sendActions(for: .touchUpInside)
+        try await waitUntil { self.descendants(controller.view).contains { $0.accessibilityIdentifier == "native.list.retry" } }
+        XCTAssertTrue(descendants(controller.view).contains { $0.accessibilityLabel?.contains("Pears") == true })
+    }
+
+    func testPrivacyLockRetiresBusyEditorWithoutLockingParent() async throws {
+        let screen = try JSONDecoder().decode(MobileScreen.self, from: Data(#"""
+            {"route":"/note","title":"Note","protection":{"lockRoute":"/locked"},
+             "form":{"fields":[{"key":"body","kind":"multiline","label":"Body","value":"Private"}]}}
+            """#.utf8))
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() })
+        let host = MobileHost(backend)
+        let parent = NativeScreenController(try JSONDecoder().decode(MobileScreen.self, from: Data(grid.utf8)), host: host)
+        let navigation = UINavigationController(rootViewController: parent)
+        let window = try await mount(navigation)
+        defer { window.isHidden = true }
+        let controller = NativeScreenController(screen, host: host)
+        navigation.pushViewController(controller, animated: false)
+        try await waitUntil { controller.viewIfLoaded?.window === window }
+        let input = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UITextView }.first)
+        controller.setNavigationInFlight(true)
+        XCTAssertFalse(navigation.navigationBar.isUserInteractionEnabled)
+        controller.retireProtectedScreen()
+        parent.skipRefreshOnAppear = true
+        navigation.setViewControllers([parent], animated: false)
+        try await waitUntil { parent.viewIfLoaded?.window === window }
+        XCTAssertTrue(controller.navigationBlocked)
+        XCTAssertEqual(input.text, "")
+        XCTAssertTrue(controller.view.subviews.isEmpty)
+        XCTAssertTrue(navigation.navigationBar.isUserInteractionEnabled)
+        try assertPopBlocked(navigation, false)
+    }
+
+    func testActionOnlyLocksItsOwnScreen() async throws {
         let (window, navigation, controller) = try await pushGrid()
         defer { window.isHidden = true }
         controller.perform("reverse")
@@ -190,7 +565,7 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertEqual(input.text, "Draft")
         XCTAssertTrue(controller.navigationItem.hidesBackButton)
         XCTAssertTrue(controller.navigationItem.leftBarButtonItem === leave)
-        XCTAssertFalse(try XCTUnwrap(navigation.interactivePopGestureRecognizer).isEnabled)
+        try assertPopBlocked(navigation, true)
         XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(leave.action), to: leave.target, from: leave, for: nil))
         if pending || unknown {
             XCTAssertNil(controller.presentedViewController)
@@ -210,7 +585,11 @@ final class NavigationAndSheetsTests: XCTestCase {
         try await checkServiceDraft(editDuringService: true)
     }
 
-    private func checkServiceDraft(editDuringService: Bool) async throws {
+    func testNonpresentingServiceKeepsBackUntilDraftBecomesDirty() async throws {
+        try await checkServiceDraft(editDuringService: false, initiallyDirty: false)
+    }
+
+    private func checkServiceDraft(editDuringService: Bool, initiallyDirty: Bool = true) async throws {
         let navigation = UINavigationController(rootViewController: UIViewController())
         let window = try await mount(navigation)
         defer { window.isHidden = true }
@@ -250,13 +629,19 @@ final class NavigationAndSheetsTests: XCTestCase {
         let controller = NativeScreenController(try XCTUnwrap(opened.screen), host: MobileHost(backend), reply: opened)
         navigation.pushViewController(controller, animated: false)
         let input = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UITextView }.first)
-        input.text = "Draft"
-        controller.textViewDidChange(input)
-        let leave = try XCTUnwrap(controller.navigationItem.leftBarButtonItem)
-        XCTAssertEqual(leave.title, "Leave")
+        if initiallyDirty {
+            input.text = "Draft"
+            controller.textViewDidChange(input)
+        }
+        let leave = controller.navigationItem.leftBarButtonItem
+        XCTAssertEqual(leave?.title, initiallyDirty ? "Leave" : nil)
         controller.perform("insert")
         await fulfillment(of: [submitted], timeout: 4)
-        XCTAssertFalse(leave.isEnabled)
+        XCTAssertEqual(controller.navigationItem.hidesBackButton, initiallyDirty)
+        XCTAssertTrue(controller.navigationItem.leftBarButtonItem === leave)
+        if let leave { XCTAssertFalse(leave.isEnabled) }
+        XCTAssertFalse(navigation.navigationBar.isUserInteractionEnabled)
+        try assertPopBlocked(navigation, true)
         if editDuringService {
             input.text = "Newer typing"
             controller.textViewDidChange(input)
@@ -265,8 +650,10 @@ final class NavigationAndSheetsTests: XCTestCase {
         try await waitUntil { !controller.navigationBlocked }
         XCTAssertEqual(input.text, editDuringService ? "Newer typing" : "Draft + contact")
         XCTAssertTrue(controller.navigationItem.hidesBackButton)
-        XCTAssertTrue(controller.navigationItem.leftBarButtonItem === leave)
-        XCTAssertTrue(leave.isEnabled)
+        let settledLeave = try XCTUnwrap(controller.navigationItem.leftBarButtonItem)
+        if let leave { XCTAssertTrue(settledLeave === leave) }
+        XCTAssertEqual(settledLeave.title, "Leave")
+        XCTAssertTrue(settledLeave.isEnabled)
         XCTAssertFalse(try XCTUnwrap(navigation.interactivePopGestureRecognizer).isEnabled)
     }
 

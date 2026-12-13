@@ -2245,8 +2245,14 @@ from a preselected grid to a flat list with no selection binding displays all
 129 rows and that tapping the last row pushes its destination. A
 [mounted UIKit simulator test](../../render/ios/docs/presentation.md#validation)
 checks that Select supplements the system Back button on a pushed grid,
-interactive pop is enabled, and an ordinary action and refresh do not rewrite
-the Back visibility or title. Manual edge swipes, physical iOS device checks,
+interactive pop is enabled when idle, and actions, including Save, block
+navigation without rewriting unchanged Back visibility or titles. Compact
+and standard layouts on the iOS 26.5 simulator also cover retained sort
+buttons, selection after a Dynamic Type change during Save, reorder actions
+and native drag handles on reused cells after fast and delayed refreshes,
+blocked moves during reads and saves, stale read cancellation, dirty draft
+confirmation and checkpoint recovery.
+iOS 27 runtime checks, manual edge swipes, physical iOS device checks,
 VoiceOver, and Dynamic Type visual checks are **NOT RUN** for these changes.
 
 Win32 advertises `files/v1` for documents up to 1 MiB and the `stream`
