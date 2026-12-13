@@ -161,23 +161,27 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         this.videoSurface.getHolder().addCallback(this);
 
         this.controlsBar = new LinearLayout(context);
-        this.controlsBar.setOrientation(LinearLayout.HORIZONTAL);
-        this.controlsBar.setGravity(Gravity.CENTER_VERTICAL);
+        this.controlsBar.setOrientation(LinearLayout.VERTICAL);
         this.controlsBar.setTag("native.video.controls");
+
+        LinearLayout buttonsRow = new LinearLayout(context);
+        buttonsRow.setOrientation(LinearLayout.HORIZONTAL);
+        buttonsRow.setGravity(Gravity.CENTER_VERTICAL);
+        buttonsRow.setTag("native.video.buttons");
 
         this.playPauseButton = new Button(context);
         this.playPauseButton.setText("Play");
         this.playPauseButton.setContentDescription("Play video");
         this.playPauseButton.setTag("native.video.play");
         this.playPauseButton.setOnClickListener(v -> togglePlay());
-        this.controlsBar.addView(this.playPauseButton);
+        buttonsRow.addView(this.playPauseButton);
 
         this.muteButton = new Button(context);
         this.muteButton.setText("Mute");
         this.muteButton.setContentDescription("Mute video");
         this.muteButton.setTag("native.video.mute");
         this.muteButton.setOnClickListener(v -> setMuted(!this.muted));
-        this.controlsBar.addView(this.muteButton);
+        buttonsRow.addView(this.muteButton);
 
         this.pipButton = new Button(context);
         this.pipButton.setText("Picture-in-picture");
@@ -186,13 +190,18 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         this.pipButton.setVisibility(View.GONE);
         this.pipButton.setEnabled(false);
         this.pipButton.setOnClickListener(v -> enterPictureInPicture());
-        this.controlsBar.addView(this.pipButton);
+        buttonsRow.addView(this.pipButton);
+
+        this.controlsBar.addView(buttonsRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         this.timeView = new TextView(context);
         this.timeView.setTextSize(13);
+        this.timeView.setMaxLines(1);
         this.timeView.setTag("native.video.time");
         this.timeView.setText("0:00 / 0:00");
-        this.controlsBar.addView(this.timeView);
+        this.controlsBar.addView(this.timeView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         this.root.addView(this.controlsBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -252,6 +261,10 @@ final class VideoPlayer implements SurfaceHolder.Callback {
 
     LinearLayout controlsBar() {
         return controlsBar;
+    }
+
+    TextView timeView() {
+        return timeView;
     }
 
     SurfaceView videoSurface() {

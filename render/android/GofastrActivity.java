@@ -100,7 +100,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private Frame pipFrame;
     private final VideoPlayer.PictureInPictureHost videoPipHost = new VideoPlayer.PictureInPictureHost() {
         @Override public boolean isPictureInPictureSupported() {
-            return videoPictureInPictureAllowed && !destroyed && !isFinishing();
+            return videoPictureInPictureAllowed && !destroyed && !isFinishing()
+                    && (current == null || (!current.modal
+                            && (current.screen == null || current.screen.optJSONObject("protection") == null)));
         }
         @Override public boolean enterPictureInPicture(VideoPlayer player, int videoWidth, int videoHeight) {
             return enterVideoPictureInPicture(player, videoWidth, videoHeight);

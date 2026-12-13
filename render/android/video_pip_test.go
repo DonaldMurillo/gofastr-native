@@ -58,6 +58,7 @@ func TestAndroidVideoPictureInPictureJVM(t *testing.T) {
 	}
 	activity := string(activityRaw)
 
+	pipHostDecl := javaSectionBetween(t, activity, "    private final VideoPlayer.PictureInPictureHost videoPipHost =", "    private volatile long clipboardGeneration;")
 	pipMethods := javaSectionBetween(t, activity, "    boolean isActivityInPictureInPictureMode() {", "    @Override public void onPictureInPictureModeChanged(")
 	pipChanged := javaSectionBetween(t, activity, "    void handlePictureInPictureModeChanged(boolean entering) {", "    private void lockProtectedFrames() {")
 	framePipLayout := javaSectionBetween(t, activity, "        void enterPictureInPictureLayout(VideoPlayer player) {", "        void build() {")
@@ -147,17 +148,7 @@ public class VideoPipHarness extends Activity {
     int helloMode; // 0 = accept, 1 = reject picture-in-picture named, 2 = reject video/v1 op generic, 3 = reject video/v1 capability
     int helloCalls;
 
-    final VideoPlayer.PictureInPictureHost videoPipHost = new VideoPlayer.PictureInPictureHost() {
-        @Override public boolean isPictureInPictureSupported() {
-            return videoPictureInPictureAllowed && !destroyed && !isFinishing();
-        }
-        @Override public boolean enterPictureInPicture(VideoPlayer player, int videoWidth, int videoHeight) {
-            return enterVideoPictureInPicture(player, videoWidth, videoHeight);
-        }
-        @Override public void clearPictureInPictureOwner(VideoPlayer player) {
-            clearVideoPictureInPictureOwner(player);
-        }
-    };
+` + strings.Replace(pipHostDecl, "private final VideoPlayer.PictureInPictureHost videoPipHost =", "final VideoPlayer.PictureInPictureHost videoPipHost =", 1) + `
 
     VideoPipHarness(AudioManager audio) { super(audio); }
 
@@ -817,6 +808,41 @@ public class VideoPipHarness extends Activity {
                     "8 OS PiP exit after video removal did not restore bar/tabs");
         }
 
+        // 9. Portrait controls layout: elapsed/total timeView occupies its own full-width single-line row.
+        {
+            VideoPipHarness h = new VideoPipHarness(new AudioManager());
+            Frame f = h.new Frame();
+            h.current = f;
+            VideoPlayer p = new VideoPlayer(h, appDir, new Handler(), pipConfig, null, h.videoPipHost);
+            f.mountVideo(p);
+            p.resume();
+            p.videoSurface().dispatchSurfaceCreated();
+            MediaPlayer.latest.dispatchPrepared(15000);
+            check(p.controlsBar().orientation == LinearLayout.VERTICAL && p.controlsBar().getChildCount() == 2,
+                    "9 controlsBar must stack buttons row above single-line timer row");
+            LinearLayout buttonsRow = (LinearLayout) p.controlsBar().getChildAt(0);
+            check(buttonsRow.orientation == LinearLayout.HORIZONTAL
+                    && buttonsRow.children.contains(p.pictureInPictureButton())
+                    && !buttonsRow.children.contains(p.timeView()),
+                    "9 buttonsRow must keep PiP button separate from timeView");
+            check(p.controlsBar().getChildAt(1) == p.timeView()
+                    && p.timeView().maxLines == 1
+                    && p.timeView().getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT,
+                    "9 timeView must be full-width single-line child of controlsBar");
+            check(p.pictureInPictureButton().visibility == View.VISIBLE,
+                    "9 eligible ready player should show PiP button");
+            f.modal = true;
+            p.update(pipConfig);
+            check(p.pictureInPictureButton().visibility == View.GONE,
+                    "9 modal frame must hide PiP button");
+            f.modal = false;
+            f.screen.put("protection", new JSONObject("{\"lockRoute\":\"/lock\"}"));
+            p.update(pipConfig);
+            check(p.pictureInPictureButton().visibility == View.GONE,
+                    "9 protected frame must hide PiP button");
+            p.release();
+        }
+
         Files.write(eventsOut.toPath(), String.join("\n", host.emittedEvents).getBytes(StandardCharsets.UTF_8));
     }
 }
@@ -1275,9 +1301,10 @@ public class LinearLayout extends ViewGroup {
         public int gravity;
         public LayoutParams(int w, int h) { super(w, h); }
     }
+    public int orientation = HORIZONTAL;
     public int gravity;
     public LinearLayout(Context context) { super(context); }
-    public void setOrientation(int orientation) {}
+    public void setOrientation(int orientation) { this.orientation = orientation; }
     public void setGravity(int gravity) { this.gravity = gravity; }
 }`,
 	"android/widget/TextView.java": `package android.widget;
@@ -1285,9 +1312,11 @@ import android.content.Context;
 import android.view.View;
 public class TextView extends View {
     public CharSequence text = "";
+    public int maxLines = Integer.MAX_VALUE;
     public TextView(Context context) { super(context); }
     public void setText(CharSequence text) { this.text = text; }
     public void setTextSize(float size) {}
+    public void setMaxLines(int maxLines) { this.maxLines = maxLines; }
 }`,
 	"android/widget/Button.java": `package android.widget;
 import android.content.Context;
