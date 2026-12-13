@@ -915,8 +915,14 @@ final class MobileNotificationRouter: NSObject, UNUserNotificationCenterDelegate
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let observation = observe(notification, callback: .foreground)
         GofastrPush.record(observation.inboxMessage) {
-            if observation.presentsInForeground { completionHandler([.banner, .sound]) }
-            else if let previous = self.previous, previous.responds(to: #selector(self.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
+            if observation.presentsInForeground {
+                let request = notification.request
+                if !(request.trigger is UNPushNotificationTrigger), request.identifier.hasPrefix(Self.prefix), request.content.badge != nil {
+                    completionHandler([.banner, .sound, .badge])
+                } else {
+                    completionHandler([.banner, .sound])
+                }
+            } else if let previous = self.previous, previous.responds(to: #selector(self.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
                 previous.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
             } else { completionHandler([]) }
         }

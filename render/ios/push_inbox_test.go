@@ -34,7 +34,13 @@ func TestPushInboxCallbackWiring(t *testing.T) {
 			`guard !(response.notification.request.trigger is UNPushNotificationTrigger) else { forward(); return }
         handleLocalActionResponse(response)`,
 		}},
-		{"willPresent notification: UNNotification", "func handleLocalActionResponse(", []string{"callback: .foreground", "GofastrPush.record(observation.inboxMessage)", "completionHandler([.banner, .sound])"}},
+		{"willPresent notification: UNNotification", "func handleLocalActionResponse(", []string{
+			"callback: .foreground", "GofastrPush.record(observation.inboxMessage)",
+			`if !(request.trigger is UNPushNotificationTrigger), request.identifier.hasPrefix(Self.prefix), request.content.badge != nil {
+                    completionHandler([.banner, .sound, .badge])
+                } else {
+                    completionHandler([.banner, .sound])`,
+		}},
 		{"func handleDefaultTap(", "private func observe(_ notification:", []string{"callback: .defaultTap", "GofastrPush.record(observation.inboxMessage)", `guard let route = observation.tapRoute else { completion(false); return }`, `self.routes.enqueue(route, remoteIdentifier: tapID)
                 self.flush()`}},
 		{"private func observe(_ notification:", "\n}", []string{"request.trigger is UNPushNotificationTrigger", "pushEnabled: GofastrPush.enabled", "date: notification.date"}},
