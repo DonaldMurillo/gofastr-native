@@ -1364,7 +1364,7 @@ func checkClipboardFilesLegacyHelloDowngrade(in dir: URL) throws {
                     }
                     expect(clipOps == ["read", "write", "read-image", "write-image"],
                            "selective downgrade preserves text and image clipboard ops")
-                    expect(fileOps == ["stream", "drop"] && ops["sharing/v1"] == ["text", "files"] &&
+                    expect(fileOps == ["stream", "drop", "bookmarks"] && ops["sharing/v1"] == ["text", "files"] &&
                            ops["open-url/v1"] == ["open"] && ops["print/v1"] == ["pdf"] &&
                            caps["secondary-windows/v1"] == "available",
                            "selective clipboard downgrade preserves all other operations and capabilities")
@@ -1417,7 +1417,7 @@ func checkClipboardFilesLegacyHelloDowngrade(in dir: URL) throws {
         switch mode {
         case "strip-file-ops", "strip-write-only": expectedHellos = 2
         case "strip-files-then-images": expectedHellos = 3
-        case "combined-with-drop-and-secondary": expectedHellos = 4
+        case "combined-with-drop-and-secondary": expectedHellos = 5
         default: expectedHellos = 0
         }
         expect(log.matching("hello").count == expectedHellos, "hello retry count for " + mode)

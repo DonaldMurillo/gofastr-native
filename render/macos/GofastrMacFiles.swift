@@ -45,7 +45,45 @@ enum MacFiles: Decodable {
 
     struct StreamExport: Decodable { let name: String }
 
-    case pick(Pick), export(Export), streamPick(Pick), multiPick(MultiPick), streamExport(StreamExport), unsupported, invalid
+    struct PickBookmark: Decodable {
+        let title: String
+        let extensions: [String]?
+        let maxBytes: Int64
+
+        func suffixes() throws -> [String] {
+            try Pick(title: title, extensions: extensions, maxBytes: maxBytes).suffixes(upTo: Int64.max)
+        }
+    }
+
+    struct ReopenBookmark: Decodable {
+        let bookmarkId: String
+        let maxBytes: Int64
+        let extensions: [String]?
+
+        init(bookmarkId: String, maxBytes: Int64, extensions: [String]? = nil) {
+            self.bookmarkId = bookmarkId
+            self.maxBytes = maxBytes
+            self.extensions = extensions
+        }
+
+        func suffixes() throws -> [String] {
+            let suffixes = extensions ?? []
+            guard suffixes.count <= 16, suffixes.allSatisfy(MacBookmarkStore.isValidExtensionSuffix) else {
+                throw MacFileAccess.Failure.invalid
+            }
+            return suffixes
+        }
+    }
+
+    struct ForgetBookmark: Decodable {
+        let bookmarkId: String
+    }
+
+    struct ListBookmarks: Decodable {}
+
+    case pick(Pick), export(Export), streamPick(Pick), multiPick(MultiPick), streamExport(StreamExport),
+         pickBookmark(PickBookmark), reopenBookmark(ReopenBookmark), forgetBookmark(ForgetBookmark), listBookmarks(ListBookmarks),
+         unsupported, invalid
 
     var isStream: Bool {
         switch self {
@@ -54,8 +92,24 @@ enum MacFiles: Decodable {
         }
     }
 
+    var isBookmark: Bool {
+        switch self {
+        case .pickBookmark, .reopenBookmark, .forgetBookmark, .listBookmarks: return true
+        default: return false
+        }
+    }
+
+    var usesStreamBridge: Bool {
+        switch self {
+        case .streamPick, .multiPick, .streamExport, .reopenBookmark: return true
+        default: return false
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case pick, export, photo, `extension`, streamPick, multiPick, streamExport
+        case pick, export, photo, `extension`, streamPick, multiPick, streamExport,
+             pickBookmark, reopenBookmark, forgetBookmark, listBookmarks,
+             folderPick, documentScan
     }
 
     init(from decoder: Decoder) throws {
@@ -70,6 +124,10 @@ enum MacFiles: Decodable {
         case .streamPick: self = (try? values.decode(Pick.self, forKey: .streamPick)).map(Self.streamPick) ?? .invalid
         case .multiPick: self = (try? values.decode(MultiPick.self, forKey: .multiPick)).map(Self.multiPick) ?? .invalid
         case .streamExport: self = (try? values.decode(StreamExport.self, forKey: .streamExport)).map(Self.streamExport) ?? .invalid
+        case .pickBookmark: self = (try? values.decode(PickBookmark.self, forKey: .pickBookmark)).map(Self.pickBookmark) ?? .invalid
+        case .reopenBookmark: self = (try? values.decode(ReopenBookmark.self, forKey: .reopenBookmark)).map(Self.reopenBookmark) ?? .invalid
+        case .forgetBookmark: self = (try? values.decode(ForgetBookmark.self, forKey: .forgetBookmark)).map(Self.forgetBookmark) ?? .invalid
+        case .listBookmarks: self = (try? values.decode(ListBookmarks.self, forKey: .listBookmarks)).map(Self.listBookmarks) ?? .invalid
         default: self = .unsupported
         }
     }
@@ -78,11 +136,27 @@ enum MacFiles: Decodable {
 enum MacFileOutcome: Equatable {
     case picked(name: String, mediaType: String, data: String)
     case imported, saved, cancelled, denied, unsupported, failed
+    case bookmarkPicked(MacBookmarkInfo)
+    case bookmarkReopened(MacBookmarkInfo)
+    case bookmarkListed([MacBookmarkInfo])
+    case bookmarkForgotten
+    case bookmarkDenied(MacBookmarkGrantStatus)
+    case bookmarkFailed(MacBookmarkGrantStatus)
 
     var isImport: Bool {
         switch self {
-        case .picked, .imported: return true
+        case .picked, .imported, .bookmarkPicked, .bookmarkReopened, .bookmarkListed, .bookmarkForgotten: return true
         default: return false
+        }
+    }
+
+    var runsContinuation: Bool {
+        switch self {
+        case .picked, .imported, .bookmarkPicked, .bookmarkReopened, .bookmarkListed, .bookmarkForgotten,
+             .bookmarkDenied, .bookmarkFailed:
+            return true
+        default:
+            return false
         }
     }
 
@@ -95,6 +169,18 @@ enum MacFileOutcome: Equatable {
         case .denied: return ["status": "denied"]
         case .unsupported: return ["status": "unsupported"]
         case .failed: return ["status": "failed"]
+        case .bookmarkPicked(let info):
+            return ["status": "completed", "grantStatus": MacBookmarkGrantStatus.active.rawValue, "bookmark": info.wire]
+        case .bookmarkReopened(let info):
+            return ["status": "completed", "grantStatus": MacBookmarkGrantStatus.active.rawValue, "bookmark": info.wire]
+        case .bookmarkListed(let list):
+            return ["status": "completed", "bookmarks": list.map(\.wire)]
+        case .bookmarkForgotten:
+            return ["status": "completed", "grantStatus": MacBookmarkGrantStatus.revoked.rawValue]
+        case .bookmarkDenied(let grant):
+            return ["status": "denied", "grantStatus": grant.rawValue]
+        case .bookmarkFailed(let grant):
+            return ["status": "failed", "grantStatus": grant.rawValue]
         }
     }
 }
@@ -217,11 +303,18 @@ final class MacFilePanel {
     typealias PresentMultiple = (NSSavePanel, NSWindow, @escaping MultiSelection) -> Void
     private let present: PresentMultiple
     private let worker = DispatchQueue(label: "dev.gofastr.macos.files", qos: .userInitiated)
+    private let bookmarkPersistGroup = DispatchGroup()
     private var streamTask: MacFileStreamTask?
     private var settling: MacFileSettlement?
+    private var bookmarkPickTask: MacBookmarkPickTask?
+    private var bookmarkQueryTask: MacBookmarkQueryTask?
+    private var bookmarkSettling: MacBookmarkSettlement?
 
     private var panelActive = false
-    var isBusy: Bool { streamTask != nil || settling != nil || panelActive }
+    var isBusy: Bool {
+        streamTask != nil || settling != nil || bookmarkPickTask != nil ||
+            bookmarkQueryTask != nil || bookmarkSettling != nil || panelActive
+    }
 
     init(validateDrop: @escaping ValidateDrop = MacFileDrop.validatedURL,
          presentMultiple: @escaping PresentMultiple = { panel, owner, done in
@@ -248,6 +341,9 @@ final class MacFilePanel {
     func ownerLost(_ owner: NSWindow) {
         streamTask?.ownerLost(owner)
         settling?.ownerLost(owner)
+        bookmarkPickTask?.ownerLost(owner)
+        bookmarkQueryTask?.ownerLost(owner)
+        bookmarkSettling?.ownerLost(owner)
     }
 
     func endSettlement(for stream: MacFileStream) {
@@ -256,10 +352,23 @@ final class MacFilePanel {
         settling = nil
     }
 
+    func endBookmarkSettlement(for rollback: MacBookmarkRollbackGuard) {
+        guard bookmarkSettling?.rollback === rollback else { return }
+        bookmarkSettling?.end()
+        bookmarkSettling = nil
+    }
+
     func cancelAll() {
         streamTask?.cancelForStop()
         settling?.end()
         settling = nil
+        bookmarkPickTask?.cancelForStop()
+        bookmarkPickTask = nil
+        bookmarkQueryTask?.cancelForStop()
+        bookmarkQueryTask = nil
+        bookmarkSettling?.cancelAndEnd()
+        bookmarkSettling = nil
+        bookmarkPersistGroup.wait()
     }
 
     func streamDropped(_ url: URL, pick: MacFiles.Pick, on owner: NSWindow?, stream: MacFileStream?,
@@ -284,9 +393,23 @@ final class MacFilePanel {
     }
 
     func show(_ request: MacFiles, on owner: NSWindow?, stream: MacFileStream? = nil,
-              onEndSheet: (() -> Void)? = nil, done: @escaping (MacFileOutcome) -> Void) {
-        guard let owner, owner.attachedSheet == nil, !isBusy else { return done(.failed) }
-        if request.isStream && stream == nil { return done(.unsupported) }
+              bookmarkStore: MacBookmarkStore? = nil,
+              bookmarksSupported: Bool = true,
+              onEndSheet: (() -> Void)? = nil,
+              done: @escaping (MacFileOutcome, MacBookmarkRollbackGuard?) -> Void) {
+        guard let owner, owner.attachedSheet == nil, !isBusy else {
+            stream?.discard()
+            return done(.failed, nil)
+        }
+        if request.isBookmark {
+            guard bookmarksSupported, let store = bookmarkStore else {
+                stream?.discard()
+                return done(.unsupported, nil)
+            }
+            showBookmark(request, on: owner, stream: stream, store: store, onEndSheet: onEndSheet, done: done)
+            return
+        }
+        if request.isStream && stream == nil { return done(.unsupported, nil) }
         let panel: NSSavePanel
         let transfer: ([URL]) throws -> MacFileOutcome
         let maxSelection: Int
@@ -294,9 +417,9 @@ final class MacFilePanel {
         switch request {
         case .pick(let pick), .streamPick(let pick):
             let limit = request.isStream ? Int64.max : Int64(MacFileAccess.maximumBytes)
-            guard let suffixes = try? pick.suffixes(upTo: limit) else { return done(.failed) }
+            guard let suffixes = try? pick.suffixes(upTo: limit) else { return done(.failed, nil) }
             let types = suffixes.compactMap { UTType(filenameExtension: String($0.dropFirst())) }
-            guard types.count == suffixes.count else { return done(.unsupported) }
+            guard types.count == suffixes.count else { return done(.unsupported, nil) }
             panel = openPanel(title: pick.title, types: types, multiple: false)
             maxSelection = 1
             copyTitle = "Importing File…"
@@ -306,9 +429,9 @@ final class MacFilePanel {
                 return try MacFileAccess.read(urls[0], suffixes: suffixes, limit: Int(pick.maxBytes))
             }
         case .multiPick(let pick):
-            guard let stream, let suffixes = try? pick.suffixes() else { return done(.failed) }
+            guard let stream, let suffixes = try? pick.suffixes() else { return done(.failed, nil) }
             let types = suffixes.compactMap { UTType(filenameExtension: String($0.dropFirst())) }
-            guard types.count == suffixes.count else { return done(.unsupported) }
+            guard types.count == suffixes.count else { return done(.unsupported, nil) }
             panel = openPanel(title: pick.title, types: types, multiple: true)
             maxSelection = pick.maxFiles
             copyTitle = "Importing Files…"
@@ -317,7 +440,7 @@ final class MacFilePanel {
                                         maxBytes: pick.maxBytes, maxTotalBytes: pick.maxTotalBytes)
             }
         case .export(let export):
-            guard MacFileAccess.isLeafName(export.name) else { return done(.failed) }
+            guard MacFileAccess.isLeafName(export.name) else { return done(.failed, nil) }
             panel = savePanel(export.name)
             maxSelection = 1
             copyTitle = "Exporting File…"
@@ -327,7 +450,7 @@ final class MacFilePanel {
                 return .saved
             }
         case .streamExport(let export):
-            guard MacFileAccess.isLeafName(export.name), let stream else { return done(.failed) }
+            guard MacFileAccess.isLeafName(export.name), let stream else { return done(.failed, nil) }
             panel = savePanel(export.name)
             maxSelection = 1
             copyTitle = "Exporting File…"
@@ -335,8 +458,11 @@ final class MacFilePanel {
                 guard urls.count == 1 else { throw MacFileAccess.Failure.invalid }
                 return try stream.write(to: urls[0])
             }
-        case .unsupported: return done(.unsupported)
-        case .invalid: return done(.failed)
+        case .pickBookmark, .reopenBookmark, .forgetBookmark, .listBookmarks:
+            stream?.discard()
+            return done(.unsupported, nil)
+        case .unsupported: return done(.unsupported, nil)
+        case .invalid: return done(.failed, nil)
         }
 
         if let stream {
@@ -347,13 +473,13 @@ final class MacFilePanel {
                 if outcome == .imported {
                     guard let owner else {
                         stream.discard()
-                        return done(.cancelled)
+                        return done(.cancelled, nil)
                     }
                     self?.settling = MacFileSettlement(stream: stream, owner: owner)
                 } else {
                     stream.discard()
                 }
-                done(outcome)
+                done(outcome, nil)
             }
             streamTask = task
             present(panel, owner, task.selected)
@@ -366,14 +492,99 @@ final class MacFilePanel {
             guard !answered else { return }
             answered = true
             self?.panelActive = false
-            guard answer == .OK else { return done(.cancelled) }
-            guard urls.count == 1 else { return done(.failed) }
+            guard answer == .OK else { return done(.cancelled, nil) }
+            guard urls.count == 1 else { return done(.failed, nil) }
             worker.async {
                 let outcome: MacFileOutcome
                 do { outcome = try transfer(urls) }
                 catch { outcome = MacFileAccess.outcome(for: error) }
-                DispatchQueue.main.async { done(outcome) }
+                DispatchQueue.main.async { done(outcome, nil) }
             }
+        }
+    }
+
+    private func showBookmark(
+        _ request: MacFiles,
+        on owner: NSWindow,
+        stream: MacFileStream?,
+        store: MacBookmarkStore,
+        onEndSheet: (() -> Void)?,
+        done: @escaping (MacFileOutcome, MacBookmarkRollbackGuard?) -> Void
+    ) {
+        switch request {
+        case .pickBookmark(let pick):
+            guard let suffixes = try? pick.suffixes() else { return done(.failed, nil) }
+            let types = suffixes.compactMap { UTType(filenameExtension: String($0.dropFirst())) }
+            guard types.count == suffixes.count else { return done(.unsupported, nil) }
+            guard store.canAddBookmark() else { return done(.failed, nil) }
+            let panel = openPanel(title: pick.title, types: types, multiple: false)
+            let task = MacBookmarkPickTask(
+                picker: panel,
+                owner: owner,
+                worker: worker,
+                persistGroup: bookmarkPersistGroup,
+                store: store,
+                pick: pick,
+                onEndSheet: onEndSheet
+            ) { [weak self, weak owner] outcome, rollback in
+                self?.bookmarkPickTask = nil
+                if case .bookmarkPicked = outcome, let rollback {
+                    guard let owner else {
+                        rollback.cancelBeforeSend()
+                        return done(.cancelled, nil)
+                    }
+                    self?.bookmarkSettling = MacBookmarkSettlement(rollback: rollback, owner: owner)
+                    done(outcome, rollback)
+                } else {
+                    rollback?.cancelBeforeSend()
+                    done(outcome, nil)
+                }
+            }
+            bookmarkPickTask = task
+            present(panel, owner, task.selected)
+        case .reopenBookmark(let reopen):
+            guard let stream else { return done(.unsupported, nil) }
+            let task = MacFileStreamTask(
+                stream: stream,
+                picker: nil,
+                owner: owner,
+                worker: worker,
+                title: "Opening Bookmarked File…",
+                maxSelection: 1,
+                onEndSheet: onEndSheet,
+                transfer: { _ in store.reopenBookmark(reopen, stream: stream) }
+            ) { [weak self, weak owner] outcome in
+                self?.streamTask = nil
+                if case .bookmarkReopened = outcome {
+                    guard let owner else {
+                        stream.discard()
+                        return done(.cancelled, nil)
+                    }
+                    self?.settling = MacFileSettlement(stream: stream, owner: owner)
+                } else {
+                    stream.discard()
+                }
+                done(outcome, nil)
+            }
+            streamTask = task
+            task.startWithoutPicker()
+        case .listBookmarks:
+            let task = MacBookmarkQueryTask(owner: owner, worker: worker) { [weak self] outcome in
+                self?.bookmarkQueryTask = nil
+                done(outcome, nil)
+            }
+            bookmarkQueryTask = task
+            task.run { isCancelled in store.listBookmarks(isCancelled: isCancelled) }
+        case .forgetBookmark(let forget):
+            let task = MacBookmarkQueryTask(owner: owner, worker: worker) { [weak self] outcome in
+                self?.bookmarkQueryTask = nil
+                done(outcome, nil)
+            }
+            bookmarkQueryTask = task
+            task.run { isCancelled in store.forgetBookmark(forget, isCancelled: isCancelled) }
+        default:
+            stream?.discard()
+            done(.unsupported, nil)
         }
     }
 
