@@ -1,8 +1,8 @@
 # Media library (`gofastr.medialibrary/v1`)
 
 `extension/medialibrary` is a compiled adapter API 2 service extension
-(`gofastr.medialibrary/v1`) with zero external Go or Android dependencies. It
-provides bounded, read-only Android `MediaStore` album and item inspection,
+(`gofastr.medialibrary/v1`) with no external dependencies. It
+provides bounded, read-only Android `MediaStore` and iOS PhotoKit album and item inspection,
 bounded thumbnail export, scoped system-picker media staging, runtime
 permission status reporting, and staged-asset cleanup without modifying core
 `nativeui` or renderer packages.
@@ -19,18 +19,63 @@ bounds):
 | Operation | Purpose | Key bounds |
 | --- | --- | --- |
 | `access-status` | Read current OS media library grant (`none`, `partial`, `full`, `denied`, `unavailable`) without prompting. | `kind`: `photo`, `video`, or `mixed`. |
-| `list-albums` | List accessible `MediaStore` albums sorted by item count, title, and opaque ID. When access is `none`, prompts for declared photo, video, or legacy storage permissions that have not been requested. | `maxAlbums`: `1..64`. |
+| `list-albums` | List accessible albums sorted by item count, title, and opaque ID. May prompt for library access on first use. | `maxAlbums`: `1..64`. |
 | `browse-album` | Paginate items inside a previously listed opaque `albumId`. | `limit`: `1..32`, `offset`: `0..10000`. |
 | `thumbnail` | Export a bounded JPEG or PNG thumbnail for a previously listed or staged opaque `assetId`. | `maxDimension`: `32..512`, `maxBytes`: `1..36864` (36 KiB raw so base64 + JSON stays within `extension.MaxServiceResult`, 64 KiB). |
-| `pick-media` | Launch Android's system picker via `ExtensionHost.choose` without broad library permissions, staging into an app-private cache directory with rollback on failure. | `maxItems`: `1..16`, `maxItemBytes`: `1..64 MiB`, `maxTotalBytes`: `maxItemBytes..256 MiB`. |
+| `pick-media` | Launch the system picker without requiring broad library access. Stage selected files privately and roll back the batch on failure. | `maxItems`: `1..16`, `maxItemBytes`: `1..64 MiB`, `maxTotalBytes`: `maxItemBytes..256 MiB`. |
 | `release` | Delete one staged private asset (`assetId`) or all staged assets (empty `assetId`). | Single-asset release reports `0` or `1`. |
 
-Each album or item metadata scan visits up to 4,096 cursor rows across the
+Each album or item metadata scan visits up to 4,096 asset rows across the
 eligible collections, including rows it skips. Across picker requests, private
 staging holds up to 16 files and 256 MiB. Release staged assets to free space
 for subsequent selections.
 
-### Adapter API 2 notes
+### UIKit and PhotoKit
+
+For album browsing, pass an app-specific purpose string when building for
+iOS with `gofastr-native build`, `run` or `dev`. For example, a journal app
+could use `--photo-library-usage "Browse albums to choose journal photos."`.
+This sets `NSPhotoLibraryUsageDescription` in the generated Info.plist.
+Omitting the flag or passing blank text leaves the key out, even when the
+extension is registered. Scoped `pick-media` needs no purpose string.
+Only `list-albums` requests authorization. If a prompt is needed but no
+purpose string is configured, it returns `unsupported`. PhotoKit calls the
+read grant `.readWrite`. The adapter performs no library writes.
+
+`access-status` never prompts. It maps undetermined to `none`, limited to
+`partial`, authorized to `full`, denied or restricted to `denied`, and unknown
+states to `unavailable`. With limited access, browse the synthetic Selected
+album. [PhotoKit hides user albums under limited access](https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app).
+With full access the adapter examines up to 256 user collections, then the
+Library collection with the remaining scan budget. Counts and pagination
+cover supported formats in the scanned rows. Browsing returns newest
+modifications first and uses zero for unknown byte counts.
+
+Library handles use a process-local HMAC key. At delivery on the main queue,
+the adapter checks the grant and re-fetches contributing assets under limited
+access. If it cannot confirm visibility, it denies the result, clears library
+handles, rolls back the pending batch and discards snapshots of assets no
+longer visible to PhotoKit. Picker files copied directly from the system
+provider remain independent of library access.
+Refresh albums and items after a permission change. PhotoKit image and
+resource requests disable network access. Missing local data can fail the
+operation.
+
+`PHPickerViewController` accepts multiple selections, including a mix of
+photos and videos. The adapter streams visible PhotoKit resources and copies
+other selections inside the system provider callback. The system controls
+provider delivery. Private snapshots may contain original metadata. Only
+generated names, random handles, media types, sizes and redrawn JPEG
+thumbnails leave the staging layer. Paths, local identifiers, provider
+errors and location metadata stay off the wire. Release snapshots when
+finished. Release counts only confirmed removals. If deletion fails, retry
+with the same handle or release all snapshots. Failed rollback deletions
+still count against the budget and are retried on the next rollback, release
+or staging request. Cancellation discards the pending batch. Termination
+cleanup is best effort, with stale files cleared on the next staging
+initialization.
+
+### Android adapter API 2 notes
 
 - `ExtensionHost.choose` delivers a single `Uri` per picker launch, so
   `pick-media` stages one user-selected item per invocation under adapter API 2
@@ -43,7 +88,7 @@ for subsequent selections.
   `!isFinishing() && !isDestroyed()`, settling as `cancelled` when the hosting
   activity is not resumed.
 
-## Opaque identifiers, permissions, and privacy
+## Android identifiers, permissions, and privacy
 
 - **No OS paths or raw URIs on the wire.** Album IDs (`album-<32hex>`) and
   asset IDs (`media-<32hex>`) are derived with a random process-scoped
@@ -90,10 +135,20 @@ for subsequent selections.
 
 - **Native Android (API 24+):** Supported via `GofastrMediaLibrary.java` and
   `MediaLibraryPolicy.java` compiled with the host renderer.
-- **iOS and WebView:** No iOS or WebView adapter is bundled; apps omit the
-  capability on those targets and service requests settle as `unsupported`.
+- **Native iOS (16+):** The UIKit host compiles `GofastrMediaLibrary.swift`
+  and `MediaLibraryPolicy.swift` with the app.
+- **WebView:** No adapter is bundled. Requests settle as `unsupported`.
 
 ## Verification
+
+- **Swift checks:** `TestIOSMediaLibraryPolicy` exercises request bounds,
+  title and MIME filtering, bounded copying, staging budgets, cancellation,
+  queued selection changes, cleanup and Go acceptance of Swift results.
+  On Linux, run as a non-root user to exercise read-only directory retries.
+  `TestIOSMediaLibraryCompile` compiles the adapter with the UIKit renderer
+  for arm64 when the iOS SDK is available on macOS.
+- **NOT RUN:** Physical iPhone PhotoKit access, limited selection changes,
+  picker and cloud-provider behavior, and VoiceOver.
 
 - **Go contract and runtime tests (`extension/medialibrary`):**
   `extensiontest.Check`, `extensionlint.Static`, request/result validation and

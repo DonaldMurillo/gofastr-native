@@ -41,6 +41,8 @@
 	<string>{{xml .MinOS}}</string>
 {{if .CameraUsage}}	<key>NSCameraUsageDescription</key>
 	<string>{{xml .CameraUsage}}</string>
+{{end}}{{if .PhotoLibraryUsage}}	<key>NSPhotoLibraryUsageDescription</key>
+	<string>{{xml .PhotoLibraryUsage}}</string>
 {{end}}{{if .MicrophoneUsage}}	<key>NSMicrophoneUsageDescription</key>
 	<string>{{xml .MicrophoneUsage}}</string>
 {{end}}{{if .SpeechUsage}}	<key>NSSpeechRecognitionUsageDescription</key>
