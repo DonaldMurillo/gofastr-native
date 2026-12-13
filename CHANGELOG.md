@@ -5,7 +5,7 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## v0.5.0 (2026-12-12)
+## v0.5.0 (2026-12-13)
 
 ### Shared screens and runtime
 
@@ -28,6 +28,18 @@ This repository holds two Go modules, tagged separately:
 - Committing file imports check for pending or unknown saves both before
   picking and before delivery. After a timeout, the desktop controller can
   check the result again without running the import handler twice.
+- [Streamed outgoing file shares](docs/design/device-services.md#streamed-file-sharing-on-windows)
+  (`sharing/v1` `stream-files`) let apps share up to four live imported
+  `*files.Handle` snapshots (up to 64 MiB combined) off the UI thread on Win32,
+  Windows GPU and native Android, with handle-ownership verification, one-shot
+  settlement and immediate cleanup on cancellation or revocation.
+- [Photos](docs/photos-services.md) adds bounded multi-select mixed photo and
+  video picking (`photos/v1` `pick-media`) on native Android and iOS UIKit,
+  streaming selected items to private `*files.Handle` snapshots without broad
+  library access.
+- Foreground [audio route selection](docs/design/status.md) (`audio/v1`
+  `select-route`) hands off to the system output picker on native Android
+  (API 34+) and iOS UIKit without prompting on discovery.
 
 ### CLI and tooling
 
@@ -42,6 +54,11 @@ This repository holds two Go modules, tagged separately:
   with `share --out`. Serve one APK or IPA by URL and QR code. `--one-time`
   expires the link when the first app download starts. iOS requires trusted
   HTTPS and a provisioning profile that includes the phone.
+- Add opt-in build flags for Android Picture-in-Picture
+  (`--picture-in-picture`), Android step counter (`--android-steps`), Android
+  background location (`--android-background-location`) and iOS UIKit passkeys
+  (`--ios-passkeys-rp-id`), and keep `inspect` profiles aligned with all
+  renderer capability and operation declarations.
 
 ### Phone apps
 
@@ -53,6 +70,20 @@ This repository holds two Go modules, tagged separately:
   the last choice would be obscured.
 - Dirty editors regain **Leave** after resuming during an animated pop.
   Service replies can update an unsaved draft without replacing newer typing.
+- [Bounded folder import](docs/files-services.md#import-a-folder) (`files/v1`
+  `folder-import`) and [persistent document bookmarks](docs/files-services.md)
+  (`files/v1` `bookmarks`) add descriptor-pinned, off-main-thread folder and
+  reopened-document streaming on UIKit with security-scoped resource pairing
+  and rollback on cancellation or teardown.
+- [Typed clipboard file transfers](docs/design/device-services.md#reading-and-copying-clipboard-files)
+  (`clipboard/v1` `read-files` and `write-files`), [mixed photo and video
+  picking](docs/media-library.md#core-photosv1-pick-media-android-and-ios-uikit)
+  (`photos/v1` `pick-media`), foreground audio route selection (`audio/v1`
+  `select-route`), opt-in [WebAuthn passkeys](docs/passkeys.md) (`passkeys/v1`
+  `create` and `sign-in` on iOS 16+ via `--ios-passkeys-rp-id`), and local
+  reminder inline replies, badge counts and bounded rich image attachments
+  (`notifications/v1` `inline-reply`, `badge-count`, `attachment`) are now
+  supported on native UIKit.
 - The [WKWebView bridge](docs/webview-hosting.md#ios-simulator-verification)
   checks the full origin and main frame before calling Go. Both message
   handlers suspend during provisional navigation and reject stale replies,
@@ -64,15 +95,42 @@ This repository holds two Go modules, tagged separately:
   Access Framework tree picker when available. It copies up to 32 matching
   files in relative name order to private snapshots. No persistent tree
   grant is kept. An incomplete listing or failed copy discards the batch.
+- [Streamed outgoing file shares](docs/design/device-services.md#streamed-file-sharing-on-windows)
+  (`sharing/v1` `stream-files`) stream up to four snapshots (64 MiB combined)
+  off the main thread through `streambind` and read-only `TransferProvider`
+  URIs, detect chooser handoff vs dismissal, and preserve snapshot handle
+  ownership across in-place non-form `render-screen` refreshes.
+- [Typed clipboard file transfers](docs/design/device-services.md#reading-and-copying-clipboard-files)
+  (`clipboard/v1` `read-files`, `write-files`), [mixed photo and video
+  picking](docs/media-library.md#core-photosv1-pick-media-android-and-ios-uikit)
+  (`photos/v1` `pick-media`), and foreground audio route selection (`audio/v1`
+  `select-route`, API 34+) are now supported on native Android.
 - [Local reminders](docs/android.md#inline-replies-and-badge-counts) support
-  inline replies and per-notification badge counts. Subscribe through
-  `AppEvents.SubscribeNotificationReplies` at startup for warm and cold
-  launches. Launcher and channel settings determine badge visibility.
+  inline replies, per-notification badge counts and bounded rich image
+  attachments (`notifications/v1` `inline-reply`, `badge-count`, `attachment`).
+  Subscribe through `AppEvents.SubscribeNotificationReplies` at startup for
+  warm and cold launches. Launcher and channel settings determine badge
+  visibility.
+- [Video playback](docs/video.md) adds opt-in Picture-in-Picture
+  (`--picture-in-picture`, `video/v1` `picture-in-picture` on API 26+);
+  [NFC](docs/nfc.md) adds bounded foreground NDEF tag writes (`nfc/v1`
+  `write-ndef` under `--android-nfc`); [motion sensors](docs/motion.md) add
+  opt-in foreground step counting (`motion/v1` `steps` via `--android-steps`);
+  and [location](docs/location.md) adds opt-in background location updates
+  (`location/v1` via `--android-background-location`).
 - [Named jobs](docs/background-refresh.md#named-jobs-on-android) isolate
   progress by attempt so a late update cannot overwrite the next periodic
   run. Tests reopen job state in separate JVMs and simulate reboot recovery.
 
 ### Desktop apps
+
+#### macOS AppKit
+
+- Add [bounded folder import](docs/files-services.md#import-a-folder)
+  (`files/v1` `folder-import`), [persistent document bookmarks](docs/files-services.md)
+  (`files/v1` `bookmarks`), and [typed clipboard file transfers](docs/design/device-services.md#reading-and-copying-clipboard-files)
+  (`clipboard/v1` `read-files`, `write-files`) with `O_NOFOLLOW` descriptor
+  streaming, security-scoped bookmark handling and rollback on teardown.
 
 #### Linux GTK 4
 
@@ -94,10 +152,14 @@ This repository holds two Go modules, tagged separately:
 - Linux GPU adds [folder import](docs/files-services.md#import-a-folder)
   with XDG Desktop Portal FileChooser version 3 or later. The host copies
   matching local files in sorted order and rejects links and special files.
-- Win32 and Windows GPU support typed [clipboard file transfers](docs/design/device-services.md#reading-and-copying-clipboard-files).
-  Check `read-files` and `write-files` separately. Each explicit action
-  transfers one to four documents totaling at most 1 MiB. Reads require
-  regular files on fixed local drives. Writes stage temporary copies.
+- Windows GPU adds independent secondary windows (`Action.WindowRoute`) with
+  per-window navigation, drafts and chooser settlement before disconnect.
+- Win32 and Windows GPU add typed [clipboard file transfers](docs/design/device-services.md#reading-and-copying-clipboard-files)
+  (`read-files`, `write-files`), [persistent document bookmarks](docs/design/status.md#windows-persistent-document-bookmarks)
+  (`files/v1` `bookmarks`), [streamed outgoing file shares](docs/design/status.md#windows-streamed-outgoing-file-shares)
+  (`sharing/v1` `stream-files`, up to 64 MiB combined), and Windows OS media
+  transport controls (`media-controls/v1` via WinRT System Media Transport
+  Controls).
 - On Windows, saving a draft now retries a brief sharing conflict during
   file replacement. Cancellation or a persistent lock leaves the previous
   file intact.
@@ -108,7 +170,7 @@ The standalone [Trail rides example](examples/customcomponent) packages an
 interactive bar chart for UIKit and native Android in its own Go module.
 It uses adapter API 2 to update the chart and route selections back to Go.
 
-Five extensions with Android adapters now also support UIKit.
+Seven extensions with Android adapters now also support UIKit.
 
 - [Camera](docs/camera-controls.md) adds AVFoundation preview, zoom, torch,
   focus and exposure controls. A captured still stays in memory for review
@@ -127,6 +189,11 @@ Five extensions with Android adapters now also support UIKit.
   handles limited access and exports bounded JPEG thumbnails. Set
   `--photo-library-usage` for album access. The system picker can stage
   multiple selections without a library grant.
+- [Watch companion](docs/watch-companion.md) adds an iOS UIKit
+  WatchConnectivity adapter with serialized state publishes, epoch fencing and
+  bounded message handling.
+- [Car templates](docs/car-templates.md) adds an iOS UIKit CarPlay template
+  adapter supporting template stacks, actions and session lifecycle.
 
 ### Terminal apps (`tui/v0.5.0`)
 
@@ -139,14 +206,19 @@ renderer tests cover Gallery's searchable capability matrix.
 - The [physical iPhone results](docs/ios-device-acceptance.md) cover
   **v0.4.0**. Gallery and Notes installed and launched on iOS 27.2.1.
   Gallery also updated in place. Those runs predate the changes above.
-- Mounted iOS 26.5 Simulator tests exercised UIKit navigation and refreshes
-  and the WKWebView bridge with fixture Go replies. GTK tests ran under
-  Xvfb with GTK 4.14.5 and 4.18.6. Windows clipboard tests used memory
-  blocks and temporary files.
+- Mounted iOS 26.5 Simulator runs exercised UIKit navigation and refreshes,
+  the WKWebView bridge, audio route selection (`select-route`), and system
+  Files folder import (`folder-import`). Android 14 (API 34) emulator runs
+  exercised streamed outgoing file shares (`stream-files`) including multi-file
+  receiver delivery, cancellation and non-form screen refresh. Live macOS
+  AppKit runs exercised folder import through the system folder picker. GTK
+  tests ran under Xvfb with GTK 4.14.5 and 4.18.6.
 - **NOT RUN** for these changes — physical iPhone and Android acceptance,
-  phone installs over the local network, live Apple Pay checkout, interactive
-  Wayland or X11 file drops and portal dialogs, cross-app Windows clipboard
-  paste, and VoiceOver, TalkBack and Orca checks.
+  phone installs over the local network, live Apple Pay, passkeys, CarPlay,
+  WatchConnectivity, NFC tag writes, step counter and background location on
+  real hardware, interactive Wayland or X11 file drops and portal dialogs,
+  live Windows SMTC and cross-app clipboard paste, and VoiceOver, TalkBack and
+  Orca checks.
 
 ## v0.4.0 (2026-12-12)
 

@@ -43,22 +43,22 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [In-app purchases and subscriptions](iap.md)
 - [iOS web links](ios-web-links.md)
 - [Network status](network-status.md)
-- [NFC](nfc.md): foreground NDEF reads on Android.
-- [Motion sensors](motion.md)
+- [NFC](nfc.md): foreground NDEF reads and bounded writes on Android.
+- [Motion sensors](motion.md): accelerometer, gyroscope, compass, barometer and opt-in Android step counter.
 - [Push notifications](push.md)
 - [Speech](speech.md) covers provider status and preferred or required on-device processing.
-- [Android reminder actions](android.md#inline-replies-and-badge-counts) include inline replies and badge counts.
-- [Video playback](video.md): foreground Android playback and seeking.
+- [Local reminder actions](android.md#inline-replies-and-badge-counts) include inline replies, badge counts and bounded rich image attachments on native Android and iOS UIKit.
+- [Video playback](video.md): foreground Android playback, seeking and opt-in Picture-in-Picture.
 - [Device features](device-features.md): share-in, secure storage, widgets, Android device snapshots.
 - [Device and battery snapshots](deviceinfo.md)
 - [Background refresh](background-refresh.md): periodic work and named Android jobs.
-- [Folder import](files-services.md#import-a-folder) on Windows, native Android and Linux GPU with portal FileChooser 3 or later.
-- [Clipboard file transfers](design/device-services.md#reading-and-copying-clipboard-files) on Win32 and Windows GPU.
-- [Photos](photos-services.md)
+- [Folder import and persistent bookmarks](files-services.md#import-a-folder) on Win32, Windows GPU, macOS AppKit, iOS UIKit, native Android and Linux GPU with portal FileChooser 3 or later.
+- [Clipboard file transfers](design/device-services.md#reading-and-copying-clipboard-files) on Win32, Windows GPU, macOS AppKit, native Android and iOS UIKit, and [streamed outgoing file shares](design/device-services.md#streamed-file-sharing-on-windows) on Win32, Windows GPU and native Android.
+- [Photos](photos-services.md), including bounded multi-select mixed photo and video picking on native Android and iOS UIKit.
 - [Barcode scanner](scanner.md): `scanner/v1` live camera and selected-image scanning on iOS, Android and compatible WebViews.
 - [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
 - [Secure storage](secure-storage.md)
-- [Passkeys](passkeys.md): WebAuthn passkey creation and sign-in (`passkeys/v1`) on Android 14+.
+- [Passkeys](passkeys.md): WebAuthn passkey creation and sign-in (`passkeys/v1`) on Android 14+ and iOS 16+ UIKit.
 - [Location](location.md): foreground position and tracking, plus opt-in Android geofences and background location.
 - [Share-in](share-in.md)
 - [Store review](store-review.md): explicit foreground OS/store review handoff (`store-review/v1`).
@@ -85,13 +85,13 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Wallet payments](wallet-payments.md) through Apple Pay with a host authorizer or Google Pay with an app provider.
 - [Resumable transfers](resumable-transfers.md) for in-process downloads and uploads.
 - [Media library](media-library.md) covers read-only albums, thumbnails and scoped picks on iOS and Android.
+- [Watch companion](watch-companion.md): state and messages through WatchConnectivity on iOS or an app-supplied transport on Android.
+- [Car templates](car-templates.md): CarPlay and Android Auto template stacks, actions and session lifecycle.
 
 ### Optional Android adapters
 
 - [USB and serial accessories](usb-accessories.md)
 - [Nearby peer discovery](nearby-peers.md): DNS-SD discovery and advertising.
-- [Watch companion](watch-companion.md): state and messages through an app-supplied transport.
-- [Car templates](car-templates.md): template stacks and host integration.
 - [Geocoding](geocoding.md): forward and reverse lookups.
 - [Offline maps](offline-maps.md): tile-pack storage, not rendering.
 
