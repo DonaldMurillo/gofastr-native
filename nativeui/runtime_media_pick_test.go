@@ -22,6 +22,8 @@ func testMediaMP4Bytes() []byte {
 	binary.BigEndian.PutUint32(buf[0:4], 24)
 	copy(buf[4:8], "ftyp")
 	copy(buf[8:12], "isom")
+	copy(buf[16:20], "isom")
+	copy(buf[20:24], "mp42")
 	return buf
 }
 

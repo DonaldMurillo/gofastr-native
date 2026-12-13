@@ -204,7 +204,8 @@ func (request MediaPickRequest) AcceptMetadata(result MediaPickResult) error {
 }
 
 // Accept verifies result metadata, attached streamed handles, container magic bytes,
-// and image dimension caps when MaxImageDimension is requested.
+// and photo header dimensions (bounded by MaxMediaDimension and by MaxImageDimension
+// when requested).
 func (request MediaPickRequest) Accept(result MediaPickResult) error {
 	if err := request.AcceptMetadata(result); err != nil {
 		return err
@@ -241,7 +242,7 @@ func verifyStreamedMedia(item MediaItem, maxImageDimension int) error {
 	if item.Kind == MediaPhoto {
 		w, h, err := decodePhotoDimensions(item.Handle, item.MediaType)
 		if err != nil || w < 1 || h < 1 || w > MaxMediaDimension || h > MaxMediaDimension {
-			return errors.New("photos: streamed photo dimensions are invalid")
+			return errors.New("photos: streamed photo header or dimensions are invalid")
 		}
 		if maxImageDimension > 0 && (w > maxImageDimension || h > maxImageDimension) {
 			return errors.New("photos: streamed photo dimensions exceed maxImageDimension")
@@ -362,36 +363,57 @@ func matchesMediaSignature(header []byte, mediaType string) bool {
 	case "image/webp":
 		return len(header) >= 12 && string(header[0:4]) == "RIFF" && string(header[8:12]) == "WEBP"
 	case "video/mp4":
-		if !isISOFTYP(header) {
-			return false
-		}
-		// Use the major brand. HEIF and AVIF can list generic compatible brands.
-		// Keep this list in sync with Android MediaPicker.sniffMediaType.
-		switch string(header[8:12]) {
-		case "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9",
-			"mp41", "mp42", "avc1", "M4V ", "MSNV":
-			return true
-		default:
-			return false
-		}
+		return sniffISOFTYP(header) == "video/mp4"
 	case "video/quicktime":
-		return isISOFTYP(header) && string(header[8:12]) == "qt  "
+		return sniffISOFTYP(header) == "video/quicktime"
 	case "video/webm":
-		return hasWebMDocType(header)
+		return isWebMHeader(header)
 	default:
 		return false
 	}
 }
 
-func isISOFTYP(header []byte) bool {
-	if len(header) < 12 || string(header[4:8]) != "ftyp" {
-		return false
+func sniffISOFTYP(header []byte) string {
+	if len(header) < 16 || string(header[4:8]) != "ftyp" {
+		return ""
 	}
 	boxSize := binary.BigEndian.Uint32(header[0:4])
-	if boxSize != 1 && boxSize < 12 {
+	if boxSize < 16 || boxSize > uint32(len(header)) || (boxSize-16)%4 != 0 {
+		return ""
+	}
+	if !isPrintableBrand(header[8:12]) {
+		return ""
+	}
+	major := string(header[8:12])
+	for off := 16; off < int(boxSize); off += 4 {
+		slot := header[off : off+4]
+		if slot[0] == 0 && slot[1] == 0 && slot[2] == 0 && slot[3] == 0 {
+			continue
+		}
+		if !isPrintableBrand(slot) {
+			return ""
+		}
+		if isRejectedISOBMFFBrand(string(slot)) {
+			return ""
+		}
+	}
+	if major == "qt  " {
+		return "video/quicktime"
+	}
+	if isRejectedISOBMFFBrand(major) {
+		return ""
+	}
+	if isMP4VideoBrand(major) {
+		return "video/mp4"
+	}
+	return ""
+}
+
+func isPrintableBrand(brand []byte) bool {
+	if len(brand) != 4 {
 		return false
 	}
-	for _, b := range header[8:12] {
+	for _, b := range brand {
 		if b < 0x20 || b > 0x7E {
 			return false
 		}
@@ -399,57 +421,119 @@ func isISOFTYP(header []byte) bool {
 	return true
 }
 
-// hasWebMDocType checks the bounded EBML header for its DocType element.
-func hasWebMDocType(header []byte) bool {
-	if len(header) < 5 || binary.BigEndian.Uint32(header[:4]) != 0x1a45dfa3 {
+func isRejectedISOBMFFBrand(brand string) bool {
+	switch brand {
+	case "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs",
+		"mif1", "msf1", "miaf", "avif", "avis",
+		"M4A ", "m4a ", "M4B ", "m4b ", "M4P ", "m4p ", "f4a ", "f4b ", "F4A ", "F4B ",
+		"jp2 ", "jpx ", "jpm ", "jxl ":
+		return true
+	default:
 		return false
 	}
-	header = header[4:]
-	size, width := readEBMLVInt(header)
-	if width == 0 || size > uint64(len(header)-width) {
-		return false
-	}
-	header = header[width : width+int(size)]
-	found := false
-	for len(header) > 0 {
-		id, idWidth := readEBMLVInt(header)
-		if idWidth == 0 || idWidth > 4 {
-			return false
-		}
-		header = header[idWidth:]
-		size, sizeWidth := readEBMLVInt(header)
-		if sizeWidth == 0 || size > uint64(len(header)-sizeWidth) {
-			return false
-		}
-		value := header[sizeWidth : sizeWidth+int(size)]
-		// VINT decoding strips the width marker bit from the two-byte 0x4282 ID.
-		if idWidth == 2 && id == 0x282 {
-			if found || string(value) != "webm" {
-				return false
-			}
-			found = true
-		}
-		header = header[sizeWidth+int(size):]
-	}
-	return found
 }
 
-func readEBMLVInt(data []byte) (uint64, int) {
-	if len(data) == 0 || data[0] == 0 {
-		return 0, 0
+func isMP4VideoBrand(brand string) bool {
+	switch brand {
+	case "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9",
+		"mp41", "mp42", "avc1", "M4V ", "m4v ", "f4v ", "F4V ",
+		"3gp4", "3gp5", "3gp6", "3gp7", "3g2a",
+		"mp71", "dash", "msdh", "msix", "msnv", "MSNV",
+		"ndas", "ndsc", "ndsh", "ndsm", "ndsp", "ndss",
+		"ndxc", "ndxh", "ndxm", "ndxp", "ndxs":
+		return true
+	default:
+		return false
 	}
-	mask := byte(0x80)
+}
+
+func isWebMHeader(header []byte) bool {
+	if len(header) < 6 || header[0] != 0x1A || header[1] != 0x45 || header[2] != 0xDF || header[3] != 0xA3 {
+		return false
+	}
+	headerSize, pos, ok := readEBMLVintSize(header, 4)
+	if !ok || headerSize == 0 || headerSize > uint64(len(header)-pos) {
+		return false
+	}
+	headerEnd := pos + int(headerSize)
+	sawDocType := false
+	for pos < headerEnd {
+		elemID, afterID, ok := readEBMLElementID(header, pos, headerEnd)
+		if !ok {
+			return false
+		}
+		elemSize, afterSize, ok := readEBMLVintSize(header[:headerEnd], afterID)
+		if !ok || elemSize > uint64(headerEnd-afterSize) {
+			return false
+		}
+		payloadEnd := afterSize + int(elemSize)
+		if elemID == 0x4282 {
+			if sawDocType || elemSize != 4 || string(header[afterSize:payloadEnd]) != "webm" {
+				return false
+			}
+			sawDocType = true
+		}
+		pos = payloadEnd
+	}
+	return pos == headerEnd && sawDocType
+}
+
+func readEBMLElementID(data []byte, pos, limit int) (uint32, int, bool) {
+	if pos >= limit {
+		return 0, 0, false
+	}
+	first := data[pos]
+	var width int
+	switch {
+	case first&0x80 != 0:
+		width = 1
+	case first&0x40 != 0:
+		width = 2
+	case first&0x20 != 0:
+		width = 3
+	case first&0x10 != 0:
+		width = 4
+	default:
+		return 0, 0, false
+	}
+	if pos+width > limit {
+		return 0, 0, false
+	}
+	var id uint32
+	for i := 0; i < width; i++ {
+		id = (id << 8) | uint32(data[pos+i])
+	}
+	dataMask := (uint32(1) << (7 * width)) - 1
+	if id&dataMask == 0 || id&dataMask == dataMask {
+		return 0, 0, false
+	}
+	return id, pos + width, true
+}
+
+func readEBMLVintSize(data []byte, pos int) (uint64, int, bool) {
+	if pos >= len(data) {
+		return 0, 0, false
+	}
+	first := data[pos]
+	if first == 0 {
+		return 0, 0, false
+	}
 	width := 1
-	for data[0]&mask == 0 {
+	mask := byte(0x80)
+	for first&mask == 0 {
 		mask >>= 1
 		width++
 	}
-	if width > len(data) {
-		return 0, 0
+	if pos+width > len(data) {
+		return 0, 0, false
 	}
-	value := uint64(data[0] & (mask - 1))
-	for _, b := range data[1:width] {
-		value = value<<8 | uint64(b)
+	val := uint64(first & (mask - 1))
+	for i := 1; i < width; i++ {
+		val = (val << 8) | uint64(data[pos+i])
 	}
-	return value, width
+	unknown := (uint64(1) << (7 * width)) - 1
+	if val == unknown {
+		return 0, 0, false
+	}
+	return val, pos + width, true
 }

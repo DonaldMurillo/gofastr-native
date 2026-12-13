@@ -246,13 +246,25 @@ func TestAndroidMediaPickerBehaviorJVM(t *testing.T) {
 	binary.BigEndian.PutUint32(mp4Bytes[0:4], 24)
 	copy(mp4Bytes[4:8], "ftyp")
 	copy(mp4Bytes[8:12], "isom")
+	copy(mp4Bytes[16:20], "isom")
+	copy(mp4Bytes[20:24], "mp42")
 
-	movBytes := make([]byte, 24)
-	binary.BigEndian.PutUint32(movBytes[0:4], 24)
+	movBytes := make([]byte, 20)
+	binary.BigEndian.PutUint32(movBytes[0:4], 20)
 	copy(movBytes[4:8], "ftyp")
 	copy(movBytes[8:12], "qt  ")
+	copy(movBytes[16:20], "qt  ")
 
-	webmBytes := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}
+	webmBytes := []byte{
+		0x1A, 0x45, 0xDF, 0xA3, 0x9F,
+		0x42, 0x86, 0x81, 0x01,
+		0x42, 0xF7, 0x81, 0x01,
+		0x42, 0xF2, 0x81, 0x04,
+		0x42, 0xF3, 0x81, 0x08,
+		0x42, 0x82, 0x84, 'w', 'e', 'b', 'm',
+		0x42, 0x87, 0x81, 0x04,
+		0x42, 0x85, 0x81, 0x02,
+	}
 
 	dir := t.TempDir()
 	files := map[string]string{}
@@ -818,18 +830,28 @@ public final class AndroidMediaPickerChecks {
         // API 33+ fallback when Photo Picker is absent on device.
         Intent iFallback = MediaPicker.pickerIntent(mixedReq, 34, 100, false);
         check(Intent.ACTION_GET_CONTENT.equals(iFallback.action), "API 34 fallback to ACTION_GET_CONTENT");
+        check(Boolean.TRUE.equals(iFallback.extras.get(Intent.EXTRA_ALLOW_MULTIPLE)), "API 34 fallback maxItems>1 sets EXTRA_ALLOW_MULTIPLE");
+        Intent iFallbackSingle = MediaPicker.pickerIntent(singleReq, 34, 100, false);
+        check(Intent.ACTION_GET_CONTENT.equals(iFallbackSingle.action), "API 34 single fallback action");
+        check(!iFallbackSingle.extras.containsKey(Intent.EXTRA_ALLOW_MULTIPLE), "API 34 single fallback must omit EXTRA_ALLOW_MULTIPLE");
 
-        // API 24-32 intents: ACTION_GET_CONTENT + CATEGORY_OPENABLE + EXTRA_ALLOW_MULTIPLE + EXTRA_MIME_TYPES.
+        // API 24-32 intents: ACTION_GET_CONTENT + CATEGORY_OPENABLE + gated EXTRA_ALLOW_MULTIPLE + EXTRA_MIME_TYPES.
         for (int api : new int[]{24, 32}) {
+            Intent s = MediaPicker.pickerIntent(singleReq, api, 0, false);
+            check(Intent.ACTION_GET_CONTENT.equals(s.action) && s.categories.contains(Intent.CATEGORY_OPENABLE), "API " + api + " single");
+            check(!s.extras.containsKey(Intent.EXTRA_ALLOW_MULTIPLE), "API " + api + " maxItems=1 must omit EXTRA_ALLOW_MULTIPLE");
+
             Intent p = MediaPicker.pickerIntent(photoReq, api, 0, false);
             check(Intent.ACTION_GET_CONTENT.equals(p.action) && p.categories.contains(Intent.CATEGORY_OPENABLE), "API " + api + " photo");
             check(Boolean.TRUE.equals(p.extras.get(Intent.EXTRA_ALLOW_MULTIPLE)), "API " + api + " allow multiple");
             check(Arrays.equals(new String[]{"image/*"}, (String[]) p.extras.get(Intent.EXTRA_MIME_TYPES)), "API " + api + " photo mime");
 
             Intent v = MediaPicker.pickerIntent(videoReq, api, 0, false);
+            check(Boolean.TRUE.equals(v.extras.get(Intent.EXTRA_ALLOW_MULTIPLE)), "API " + api + " video allow multiple");
             check(Arrays.equals(new String[]{"video/*"}, (String[]) v.extras.get(Intent.EXTRA_MIME_TYPES)), "API " + api + " video mime");
 
             Intent m = MediaPicker.pickerIntent(mixedReq, api, 0, false);
+            check(Boolean.TRUE.equals(m.extras.get(Intent.EXTRA_ALLOW_MULTIPLE)), "API " + api + " mixed allow multiple");
             check("*/*".equals(m.type) && Arrays.equals(new String[]{"image/*", "video/*"}, (String[]) m.extras.get(Intent.EXTRA_MIME_TYPES)),
                     "API " + api + " mixed mime");
         }
@@ -855,7 +877,7 @@ public final class AndroidMediaPickerChecks {
         resolver.put(u5, ProviderItem.video("movie.mov", "video/quicktime", MOV, new MediaPicker.VideoMetadata(1280, 720, 1500)));
         resolver.put(u6, ProviderItem.of("stream.webm", "application/octet-stream", WEBM)); // octet-stream resolved by magic bytes
 
-        FakeBridge bridge = new FakeBridge(64); // small chunk exercises multi-chunk streaming!
+        FakeBridge bridge = new FakeBridge(32); // small chunk exercises multi-chunk streaming!
         FakeHost host = new FakeHost(resolver);
         MediaPicker picker = new MediaPicker(bridge, host);
         Object owner = new Object();
@@ -896,35 +918,158 @@ public final class AndroidMediaPickerChecks {
         return out;
     }
 
+    static byte[] ftyp(String major, String... compat) {
+        int size = 16 + 4 * compat.length;
+        byte[] buf = new byte[size];
+        buf[0] = (byte) (size >>> 24);
+        buf[1] = (byte) (size >>> 16);
+        buf[2] = (byte) (size >>> 8);
+        buf[3] = (byte) size;
+        buf[4] = 'f'; buf[5] = 't'; buf[6] = 'y'; buf[7] = 'p';
+        byte[] mb = major.getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(mb, 0, buf, 8, 4);
+        for (int i = 0; i < compat.length; i++) {
+            byte[] cb = compat[i].getBytes(StandardCharsets.US_ASCII);
+            System.arraycopy(cb, 0, buf, 16 + 4 * i, 4);
+        }
+        return buf;
+    }
+
+    static byte[] ebmlHeader(String docType) {
+        byte[] dt = docType.getBytes(StandardCharsets.US_ASCII);
+        byte[] body = new byte[4 + 3 + dt.length];
+        body[0] = 0x42; body[1] = (byte) 0x86; body[2] = (byte) 0x81; body[3] = 0x01;
+        body[4] = 0x42; body[5] = (byte) 0x82; body[6] = (byte) (0x80 | dt.length);
+        System.arraycopy(dt, 0, body, 7, dt.length);
+        byte[] out = new byte[5 + body.length];
+        out[0] = 0x1A; out[1] = 0x45; out[2] = (byte) 0xDF; out[3] = (byte) 0xA3;
+        out[4] = (byte) (0x80 | body.length);
+        System.arraycopy(body, 0, out, 5, body.length);
+        return out;
+    }
+
+    static byte[] vp8xWebP(int w, int h) {
+        byte[] buf = new byte[30];
+        buf[0] = 'R'; buf[1] = 'I'; buf[2] = 'F'; buf[3] = 'F';
+        buf[4] = 22;
+        buf[8] = 'W'; buf[9] = 'E'; buf[10] = 'B'; buf[11] = 'P';
+        buf[12] = 'V'; buf[13] = 'P'; buf[14] = '8'; buf[15] = 'X';
+        buf[16] = 10;
+        int wm1 = w - 1;
+        int hm1 = h - 1;
+        buf[24] = (byte) wm1;
+        buf[25] = (byte) (wm1 >>> 8);
+        buf[26] = (byte) (wm1 >>> 16);
+        buf[27] = (byte) hm1;
+        buf[28] = (byte) (hm1 >>> 8);
+        buf[29] = (byte) (hm1 >>> 16);
+        return buf;
+    }
+
+    static byte[] jpegSof(int w, int h) {
+        return new byte[]{
+                (byte) 0xFF, (byte) 0xD8,
+                (byte) 0xFF, (byte) 0xC0, 0x00, 0x0B, 0x08,
+                (byte) (h >>> 8), (byte) h,
+                (byte) (w >>> 8), (byte) w,
+                0x01, 0x01, 0x11, 0x00,
+                (byte) 0xFF, (byte) 0xD9
+        };
+    }
+
+    static void testContainerSniffingAndParity() {
+        // Accepted video containers: MP4 video brands, QuickTime, and strict WebM (1-byte & 8-byte VINT).
+        for (String brand : new String[]{"isom", "mp42", "avc1", "M4V "}) {
+            byte[] data = ftyp(brand, "isom");
+            check("video/mp4".equals(MediaPicker.sniffMediaType(data, data.length)), "accept MP4 brand " + brand);
+        }
+        byte[] qt = ftyp("qt  ", "qt  ");
+        check("video/quicktime".equals(MediaPicker.sniffMediaType(qt, qt.length)), "accept QuickTime qt");
+        check("video/webm".equals(MediaPicker.sniffMediaType(WEBM, WEBM.length)), "accept standard WebM");
+        byte[] webm8 = new byte[]{
+                0x1A, 0x45, (byte) 0xDF, (byte) 0xA3,
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0B,
+                0x42, (byte) 0x86, (byte) 0x81, 0x01,
+                0x42, (byte) 0x82, (byte) 0x84, 'w', 'e', 'b', 'm'
+        };
+        check("video/webm".equals(MediaPicker.sniffMediaType(webm8, webm8.length)), "accept 8-byte VINT WebM");
+
+        // Rejected ISO-BMFF brands (HEIC/HEIF, AVIF, M4A, unknown, rejected compat brand, truncated ftyp).
+        byte[] truncFtyp = ftyp("isom", "mp42");
+        truncFtyp[3] = 32; // claims 32 bytes in a 20-byte buffer
+        for (byte[] bad : new byte[][]{
+                ftyp("heic", "mif1", "heic"),
+                ftyp("mif1", "heic"),
+                ftyp("avif", "mif1", "avif"),
+                ftyp("M4A ", "M4A ", "isom"),
+                ftyp("XXXX", "isom"),
+                ftyp("isom", "heic"),
+                ftyp("isom", "avif"),
+                ftyp("isom", "mif1"),
+                ftyp("isom", "M4A "),
+                truncFtyp,
+                new byte[]{0, 0, 0, 12, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'},
+        }) {
+            check(MediaPicker.sniffMediaType(bad, bad.length) == null, "must reject non-video ISO-BMFF header");
+        }
+
+        // Rejected EBML headers (Matroska, 4-byte stub, truncated header, missing DocType).
+        for (byte[] bad : new byte[][]{
+                ebmlHeader("matroska"),
+                new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3},
+                new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, (byte) 0x9F, 0x42, (byte) 0x86, (byte) 0x81, 0x01, 0x42, (byte) 0x82, (byte) 0x84, 'w', 'e', 'b', 'm'},
+                new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, (byte) 0x84, 0x42, (byte) 0x86, (byte) 0x81, 0x01},
+        }) {
+            check(MediaPicker.sniffMediaType(bad, bad.length) == null, "must reject non-WebM or truncated EBML header");
+        }
+    }
+
+    static void expectRejectedPick(String id, List<String> kinds, int maxImageDim, ProviderItem item, String label) {
+        FakeResolver r = new FakeResolver();
+        Uri u = Uri.content("reject/" + id);
+        r.put(u, item);
+        FakeBridge b = new FakeBridge(32);
+        FakeHost h = new FakeHost(r);
+        MediaPicker p = new MediaPicker(b, h);
+        List<JSONObject> out = new ArrayList<>();
+        p.start(id, pickJson("Pick", kinds, 2, 1 << 20, 2 << 20, maxImageDim), true, new Object(), out::add);
+        p.onActivityResult(Activity.RESULT_OK, Intent.withData(u));
+        p.resume();
+        h.drain();
+        check(out.size() == 1 && "failed".equals(out.get(0).optString("status")) && !out.get(0).has("media"),
+                label + " must fail: " + out);
+        check(b.finishMultiCalls == 0 && b.releasedIds.contains(id) && b.files.isEmpty(),
+                label + " must clean up and release");
+    }
+
     static void testRejectionsAndCleanup() {
-        // ISO-BMFF images can advertise generic ISO compatibility, but are not videos.
-        for (String brand : List.of("heic", "avif", "M4A ", "zzzz")) {
-            byte[] content = Arrays.copyOf(MP4, MP4.length);
-            System.arraycopy(brand.getBytes(StandardCharsets.US_ASCII), 0, content, 8, 4);
-            System.arraycopy("isom".getBytes(StandardCharsets.US_ASCII), 0, content, 16, 4);
-            check(MediaPicker.sniffMediaType(content, content.length) == null, "non-video brand admitted: " + brand);
-        }
+        // 0a. Mixed ["photo", "video"] pick rejects HEIC, MIF1, AVIF, M4A, unknown ftyp, Matroska, and 4-byte EBML stub.
+        expectRejectedPick("heic-mixed", List.of("photo", "video"), 0,
+                ProviderItem.of("photo.heic", "image/heic", ftyp("heic", "mif1", "heic")), "HEIC in mixed pick");
+        expectRejectedPick("mif1-mixed", List.of("photo", "video"), 0,
+                ProviderItem.of("photo.heif", "image/heif", ftyp("mif1", "heic")), "MIF1 in mixed pick");
+        expectRejectedPick("avif-mixed", List.of("photo", "video"), 0,
+                ProviderItem.of("photo.avif", "image/avif", ftyp("avif", "mif1", "avif")), "AVIF in mixed pick");
+        expectRejectedPick("m4a-mixed", List.of("photo", "video"), 0,
+                ProviderItem.of("song.m4a", "audio/mp4", ftyp("M4A ", "M4A ", "isom")), "M4A in mixed pick");
+        expectRejectedPick("unk-ftyp", List.of("photo", "video"), 0,
+                ProviderItem.of("clip.mp4", "video/mp4", ftyp("XXXX", "isom")), "unknown ftyp in mixed pick");
+        expectRejectedPick("mkv-mixed", List.of("photo", "video"), 0,
+                ProviderItem.of("movie.mkv", "video/x-matroska", ebmlHeader("matroska")), "Matroska in mixed pick");
+        expectRejectedPick("ebml-stub", List.of("photo", "video"), 0,
+                ProviderItem.of("stub.webm", "video/webm", new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3}), "4-byte EBML stub");
 
-        byte[] matroska = {0x1a, 0x45, (byte) 0xdf, (byte) 0xa3, (byte) 0x8b, 0x42, (byte) 0x82, (byte) 0x88,
-                'm', 'a', 't', 'r', 'o', 's', 'k', 'a'};
-        check(MediaPicker.sniffMediaType(matroska, matroska.length) == null, "Matroska must not be reported as WebM");
-        check(MediaPicker.sniffMediaType(WEBM, 4) == null, "a truncated EBML header must be rejected");
-
-        for (byte[] content : List.of(Arrays.copyOf(JPG, 3), Arrays.copyOf(WEBP, 12))) {
-            FakeResolver r = new FakeResolver();
-            Uri uri = Uri.content("bad/truncated");
-            r.put(uri, ProviderItem.of("truncated", "image/jpeg", content));
-            FakeBridge b = new FakeBridge(64);
-            FakeHost h = new FakeHost(r);
-            MediaPicker p = new MediaPicker(b, h);
-            List<JSONObject> out = new ArrayList<>();
-            p.start("truncated", pickJson("Photos", List.of("photo"), 1, 1 << 20, 1 << 20, 0), true, new Object(), out::add);
-            p.onActivityResult(Activity.RESULT_OK, Intent.withData(uri));
-            p.resume();
-            h.drain();
-            check(out.size() == 1 && "failed".equals(out.get(0).optString("status")), "invalid photo must fail without a dimension cap");
-            check(b.finishMultiCalls == 0 && b.releasedIds.contains("truncated") && b.files.isEmpty(), "invalid photo must release staged data");
-        }
+        // 0b. With maxImageDimension == 0: truncated JPEG, chunkless WebP, corrupt PNG, and >16384 dimensions all rejected.
+        expectRejectedPick("trunc-jpg", List.of("photo"), 0,
+                ProviderItem.of("trunc.jpg", "image/jpeg", new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}), "truncated 3-byte JPEG");
+        expectRejectedPick("chunkless-webp", List.of("photo"), 0,
+                ProviderItem.of("empty.webp", "image/webp", new byte[]{'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P'}), "12-byte chunkless WebP");
+        expectRejectedPick("corrupt-png", List.of("photo"), 0,
+                ProviderItem.of("bad.png", "image/png", new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 'B', 'A', 'D', '!'}), "corrupt PNG");
+        expectRejectedPick("huge-webp", List.of("photo"), 0,
+                ProviderItem.of("huge.webp", "image/webp", vp8xWebP(16385, 16)), "WebP > 16384 dim with maxImageDimension=0");
+        expectRejectedPick("huge-jpg", List.of("photo"), 0,
+                ProviderItem.of("huge.jpg", "image/jpeg", jpegSof(16385, 16)), "JPEG > 16384 dim with maxImageDimension=0");
 
         // 1. Disallowed kind: MP4 disguised as image/jpeg on photo-only request.
         {
@@ -1072,6 +1217,7 @@ public final class AndroidMediaPickerChecks {
 
     public static void main(String[] args) {
         testIntentsAndDiscovery();
+        testContainerSniffingAndParity();
         JSONObject mixed = testOrderedMixedStreaming();
         testRejectionsAndCleanup();
         System.out.println(mixed.toJson());

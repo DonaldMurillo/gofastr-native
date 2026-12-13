@@ -51,17 +51,55 @@ func testVP8XWebP(w, h int) []byte {
 	return buf
 }
 
-func testMP4Bytes(brand string) []byte {
-	buf := make([]byte, 24)
-	binary.BigEndian.PutUint32(buf[0:4], 24)
+func testFTYPBytes(major string, compat ...string) []byte {
+	size := 16 + 4*len(compat)
+	buf := make([]byte, size)
+	binary.BigEndian.PutUint32(buf[0:4], uint32(size))
 	copy(buf[4:8], "ftyp")
-	copy(buf[8:12], brand)
-	copy(buf[16:20], "isom")
+	copy(buf[8:12], major)
+	for i, brand := range compat {
+		copy(buf[16+4*i:20+4*i], brand)
+	}
 	return buf
 }
 
+func testMP4Bytes(brand string) []byte {
+	if brand == "qt  " {
+		return testFTYPBytes("qt  ", "qt  ")
+	}
+	return testFTYPBytes(brand, "isom", "mp42")
+}
+
+func testEBMLHeaderBytes(docType string) []byte {
+	body := []byte{
+		0x42, 0x86, 0x81, 0x01, // EBMLVersion = 1
+		0x42, 0xF7, 0x81, 0x01, // EBMLReadVersion = 1
+		0x42, 0xF2, 0x81, 0x04, // EBMLMaxIDLength = 4
+		0x42, 0xF3, 0x81, 0x08, // EBMLMaxSizeLength = 8
+		0x42, 0x82, byte(0x80 | len(docType)),
+	}
+	body = append(body, []byte(docType)...)
+	body = append(body,
+		0x42, 0x87, 0x81, 0x04, // DocTypeVersion = 4
+		0x42, 0x85, 0x81, 0x02, // DocTypeReadVersion = 2
+	)
+	out := []byte{0x1A, 0x45, 0xDF, 0xA3, byte(0x80 | len(body))}
+	return append(out, body...)
+}
+
 func testWebMBytes() []byte {
-	return []byte{0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}
+	return testEBMLHeaderBytes("webm")
+}
+
+func testJPEGSOFBytes(w, h int) []byte {
+	return []byte{
+		0xFF, 0xD8, // SOI
+		0xFF, 0xC0, 0x00, 0x0B, 0x08, // SOF0, len=11, 8-bit
+		byte(h >> 8), byte(h),
+		byte(w >> 8), byte(w),
+		0x01, 0x01, 0x11, 0x00, // 1 component
+		0xFF, 0xD9, // EOI
+	}
 }
 
 func stageTestMediaHandles(t *testing.T, req MediaPickRequest, entries []struct {
@@ -320,14 +358,6 @@ func TestMediaPickResultAndHandleAcceptance(t *testing.T) {
 		t.Fatal("accepted 256x128 WebP exceeding MaxImageDimension=100")
 	}
 
-	noDimensionCap := req
-	noDimensionCap.MaxImageDimension = 0
-	if noDimensionCap.Accept(MediaPickResult{Items: []MediaItem{wrongDims}}) == nil {
-		t.Fatal("accepted a photo with false dimensions and no application dimension cap")
-	}
-	oversizedWebP := testVP8XWebP(MaxMediaDimension+1, 128)
-	matroska := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x82, 0x88, 'm', 'a', 't', 'r', 'o', 's', 'k', 'a'}
-
 	// Spoofed container magic bytes rejected by Accept.
 	for _, spoof := range []struct {
 		name      string
@@ -339,17 +369,9 @@ func TestMediaPickResultAndHandleAcceptance(t *testing.T) {
 		{"text as jpeg", MediaPhoto, "fake.jpg", "image/jpeg", []byte("not a real jpeg file at all")},
 		{"png as mp4", MediaVideo, "fake.mp4", "video/mp4", pngBytes},
 		{"mov as mp4", MediaVideo, "fake.mp4", "video/mp4", movBytes},
-		{"heic as mp4", MediaVideo, "fake.mp4", "video/mp4", testMP4Bytes("heic")},
-		{"avif as mp4", MediaVideo, "fake.mp4", "video/mp4", testMP4Bytes("avif")},
-		{"m4a as mp4", MediaVideo, "fake.mp4", "video/mp4", testMP4Bytes("M4A ")},
 		{"mp4 as mov", MediaVideo, "fake.mov", "video/quicktime", mp4Bytes},
 		{"jpeg as webm", MediaVideo, "fake.webm", "video/webm", jpgBytes},
 		{"mp4 as webp", MediaPhoto, "fake.webp", "image/webp", mp4Bytes},
-		{"matroska as webm", MediaVideo, "fake.webm", "video/webm", matroska},
-		{"truncated webm", MediaVideo, "fake.webm", "video/webm", webmBytes[:4]},
-		{"truncated jpeg", MediaPhoto, "fake.jpg", "image/jpeg", jpgBytes[:3]},
-		{"chunkless webp", MediaPhoto, "fake.webp", "image/webp", webpBytes[:12]},
-		{"huge webp", MediaPhoto, "fake.webp", "image/webp", oversizedWebP},
 	} {
 		t.Run("spoof/"+spoof.name, func(t *testing.T) {
 			_, spoofHandles := stageTestMediaHandles(t, req, []struct {
@@ -364,8 +386,189 @@ func TestMediaPickResultAndHandleAcceptance(t *testing.T) {
 				MediaType: spoof.mediaType,
 				Size:      int64(len(spoof.data)),
 			}
-			if noDimensionCap.Accept(MediaPickResult{Items: []MediaItem{item}}) == nil {
+			if req.Accept(MediaPickResult{Items: []MediaItem{item}}) == nil {
 				t.Fatalf("accepted spoofed media %s", spoof.name)
+			}
+		})
+	}
+}
+
+func TestMediaContainerAllowlistAndEBMLStrictness(t *testing.T) {
+	req := MediaPickRequest{
+		Title:         "Choose media",
+		Kinds:         []MediaKind{MediaPhoto, MediaVideo},
+		MaxItems:      2,
+		MaxItemBytes:  1 << 20,
+		MaxTotalBytes: 2 << 20,
+	}
+
+	// Valid MP4 major brands, QuickTime, and WebM (both 1-byte and 8-byte VINT sizes).
+	webm8ByteVint := []byte{
+		0x1A, 0x45, 0xDF, 0xA3,
+		0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0B, // 8-byte VINT size = 11
+		0x42, 0x86, 0x81, 0x01, // EBMLVersion = 1
+		0x42, 0x82, 0x84, 'w', 'e', 'b', 'm', // DocType = "webm"
+	}
+	for _, valid := range []struct {
+		name      string
+		file      string
+		mediaType string
+		data      []byte
+	}{
+		{"mp4 isom", "a.mp4", "video/mp4", testFTYPBytes("isom", "isom", "iso2")},
+		{"mp4 mp42", "b.mp4", "video/mp4", testFTYPBytes("mp42", "isom", "mp42")},
+		{"mp4 avc1", "c.mp4", "video/mp4", testFTYPBytes("avc1", "isom")},
+		{"mp4 M4V ", "d.m4v", "video/mp4", testFTYPBytes("M4V ", "M4V ", "isom")},
+		{"mov qt  ", "e.mov", "video/quicktime", testFTYPBytes("qt  ", "qt  ")},
+		{"webm 1-byte vint", "f.webm", "video/webm", testWebMBytes()},
+		{"webm 8-byte vint", "g.webm", "video/webm", webm8ByteVint},
+	} {
+		t.Run("accept/"+valid.name, func(t *testing.T) {
+			_, handles := stageTestMediaHandles(t, req, []struct {
+				name      string
+				mediaType string
+				data      []byte
+			}{{valid.file, valid.mediaType, valid.data}})
+			item := MediaItem{
+				Kind:      MediaVideo,
+				Handle:    handles[0],
+				Name:      valid.file,
+				MediaType: valid.mediaType,
+				Size:      int64(len(valid.data)),
+			}
+			if err := req.Accept(MediaPickResult{Items: []MediaItem{item}}); err != nil {
+				t.Fatalf("valid %s rejected: %v", valid.name, err)
+			}
+		})
+	}
+
+	// Non-video ISO-BMFF brands, unknown ftyp brands, malformed ftyp boxes, Matroska, and truncated EBML rejected.
+	truncatedFtyp := testFTYPBytes("isom", "mp42")
+	binary.BigEndian.PutUint32(truncatedFtyp[0:4], 32) // claims 32 bytes in a 20-byte buffer
+	truncatedEBML := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}
+	noDocTypeEBML := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x84, 0x42, 0x86, 0x81, 0x01}
+
+	for _, bad := range []struct {
+		name      string
+		file      string
+		mediaType string
+		data      []byte
+	}{
+		{"ftypheic as mp4", "a.mp4", "video/mp4", testFTYPBytes("heic", "mif1", "heic")},
+		{"ftypmif1 as mp4", "b.mp4", "video/mp4", testFTYPBytes("mif1", "heic")},
+		{"ftypavif as mp4", "c.mp4", "video/mp4", testFTYPBytes("avif", "mif1", "avif")},
+		{"ftypM4A  as mp4", "d.mp4", "video/mp4", testFTYPBytes("M4A ", "M4A ", "isom")},
+		{"ftypXXXX as mp4", "e.mp4", "video/mp4", testFTYPBytes("XXXX", "isom")},
+		{"isom with heic compat as mp4", "f.mp4", "video/mp4", testFTYPBytes("isom", "heic")},
+		{"isom with avif compat as mp4", "g.mp4", "video/mp4", testFTYPBytes("isom", "avif")},
+		{"isom with mif1 compat as mp4", "h.mp4", "video/mp4", testFTYPBytes("isom", "mif1")},
+		{"isom with M4A compat as mp4", "i.mp4", "video/mp4", testFTYPBytes("isom", "M4A ")},
+		{"truncated ftyp box", "j.mp4", "video/mp4", truncatedFtyp},
+		{"short 12-byte ftyp", "k.mp4", "video/mp4", []byte{0, 0, 0, 12, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}},
+		{"matroska as webm", "l.webm", "video/webm", testEBMLHeaderBytes("matroska")},
+		{"4-byte ebml stub as webm", "m.webm", "video/webm", []byte{0x1A, 0x45, 0xDF, 0xA3}},
+		{"truncated ebml header as webm", "n.webm", "video/webm", truncatedEBML},
+		{"ebml without doctype as webm", "o.webm", "video/webm", noDocTypeEBML},
+	} {
+		t.Run("reject/"+bad.name, func(t *testing.T) {
+			_, handles := stageTestMediaHandles(t, req, []struct {
+				name      string
+				mediaType string
+				data      []byte
+			}{{bad.file, bad.mediaType, bad.data}})
+			item := MediaItem{
+				Kind:      MediaVideo,
+				Handle:    handles[0],
+				Name:      bad.file,
+				MediaType: bad.mediaType,
+				Size:      int64(len(bad.data)),
+			}
+			if req.Accept(MediaPickResult{Items: []MediaItem{item}}) == nil {
+				t.Fatalf("accepted invalid container %s", bad.name)
+			}
+		})
+	}
+}
+
+func TestMediaPhotoHeaderValidationWhenMaxImageDimensionZero(t *testing.T) {
+	req := MediaPickRequest{
+		Title:             "Photos without dim cap",
+		Kinds:             []MediaKind{MediaPhoto},
+		MaxItems:          2,
+		MaxItemBytes:      1 << 20,
+		MaxTotalBytes:     2 << 20,
+		MaxImageDimension: 0,
+	}
+
+	validJPG := testEncodedJPEG(t, 16, 12)
+	truncatedJPG := []byte{0xFF, 0xD8, 0xFF}
+	chunklessWebP := []byte{'R', 'I', 'F', 'F', 0x04, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P'}
+	corruptPNG := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x00, 'B', 'A', 'D', '!'}
+	oversizedWebP := testVP8XWebP(MaxMediaDimension+1, 16)
+	oversizedJPG := testJPEGSOFBytes(MaxMediaDimension+1, 16)
+
+	// Valid photo with MaxImageDimension == 0 is accepted (both with accurate dims and omitted dims).
+	for _, tc := range []struct {
+		name string
+		w, h int
+	}{
+		{"valid_with_dims", 16, 12},
+		{"valid_omitted_dims", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, handles := stageTestMediaHandles(t, req, []struct {
+				name      string
+				mediaType string
+				data      []byte
+			}{{"ok.jpg", "image/jpeg", validJPG}})
+			item := MediaItem{
+				Kind:      MediaPhoto,
+				Handle:    handles[0],
+				Name:      "ok.jpg",
+				MediaType: "image/jpeg",
+				Size:      int64(len(validJPG)),
+				Width:     tc.w,
+				Height:    tc.h,
+			}
+			if err := req.Accept(MediaPickResult{Items: []MediaItem{item}}); err != nil {
+				t.Fatalf("valid photo (%s) rejected with MaxImageDimension=0: %v", tc.name, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		file      string
+		mediaType string
+		data      []byte
+		width     int
+		height    int
+	}{
+		{"truncated 3-byte jpeg", "trunc.jpg", "image/jpeg", truncatedJPG, 1920, 1080},
+		{"truncated 3-byte jpeg omitted dims", "trunc0.jpg", "image/jpeg", truncatedJPG, 0, 0},
+		{"12-byte chunkless webp", "empty.webp", "image/webp", chunklessWebP, 0, 0},
+		{"corrupt png", "bad.png", "image/png", corruptPNG, 0, 0},
+		{"forged 1920x1080 on 16x12 jpeg", "forged.jpg", "image/jpeg", validJPG, 1920, 1080},
+		{"webp over 16384 dimension", "huge.webp", "image/webp", oversizedWebP, 0, 0},
+		{"jpeg over 16384 dimension", "huge.jpg", "image/jpeg", oversizedJPG, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, handles := stageTestMediaHandles(t, req, []struct {
+				name      string
+				mediaType string
+				data      []byte
+			}{{tc.file, tc.mediaType, tc.data}})
+			item := MediaItem{
+				Kind:      MediaPhoto,
+				Handle:    handles[0],
+				Name:      tc.file,
+				MediaType: tc.mediaType,
+				Size:      int64(len(tc.data)),
+				Width:     tc.width,
+				Height:    tc.height,
+			}
+			if req.Accept(MediaPickResult{Items: []MediaItem{item}}) == nil {
+				t.Fatalf("accepted invalid photo %s when MaxImageDimension == 0", tc.name)
 			}
 		})
 	}
