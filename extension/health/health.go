@@ -1,12 +1,13 @@
 // Package health provides the compiled scoped health data service extension
-// (gofastr.health/v1) with per-type authorization and a native Android Health
-// Connect adapter.
+// (gofastr.health/v1) with per-type authorization, Android Health Connect
+// and read-only iOS HealthKit adapters.
 //
 // Register Definition with nativeui.NewWithExtensions, build typed requests
 // with Service, and decode completed ServiceResult.Extension payloads with
 // DecodeResult. Capability discovery never prompts for health permissions;
-// applications inspect grants with Status and request them explicitly with
-// Authorize before calling Read or Write.
+// applications request access explicitly with Authorize. HealthKit hides
+// read grants, so Status and Authorize report PermissionUnavailable on iOS
+// even when Read can return records.
 package health
 
 import (
@@ -21,7 +22,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
-//go:embed gofastr-native.extension.json GofastrHealth.java HealthConnectPolicy.java
+//go:embed gofastr-native.extension.json GofastrHealth.java HealthConnectPolicy.java GofastrHealth.swift
 var assets embed.FS
 
 // Name is the versioned service extension identity and capability key.
