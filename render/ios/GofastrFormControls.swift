@@ -338,7 +338,7 @@ final class MobileSliderControl: UIStackView {
     }
 
     func step(by direction: Int) {
-        guard enabled, field.disabled != true else {
+        guard isUserInteractionEnabled, enabled, field.disabled != true else {
             syncUI()
             return
         }
@@ -353,7 +353,7 @@ final class MobileSliderControl: UIStackView {
     }
 
     @objc private func sliderChanged() {
-        guard enabled, field.disabled != true else {
+        guard isUserInteractionEnabled, enabled, field.disabled != true else {
             syncUI()
             return
         }

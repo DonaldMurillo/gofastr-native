@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
@@ -28,9 +29,29 @@ type runtimeFiles struct {
 	dropRevision *uint64
 }
 
+func fileImportFailure(request *FileRequest, editor *EditorState) *ActionError {
+	if !request.Commit || !request.acquires() || editor == nil {
+		return nil
+	}
+	if editor.Pending {
+		return commandFailure(string(behavior.ReasonPending), "Wait for the save to finish before importing a file.")
+	}
+	if editor.Unknown {
+		return commandFailure(string(behavior.ReasonUnknown), "Check whether the save succeeded before importing a file.")
+	}
+	return nil
+}
+
 func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAction, reply *Reply) {
 	definition := reply.Response.Files
 	if definition == nil || reply.Error != nil {
+		return
+	}
+	if failure := fileImportFailure(definition, reply.Editor); failure != nil {
+		if pending := session.files; pending != nil && pending.id == record.fileID && !pending.resolved {
+			runtime.releaseFiles(session)
+		}
+		reply.Response.Files, reply.Error = nil, failure
 		return
 	}
 	if record.fileID != "" {
@@ -296,6 +317,15 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	invokeContinuation := (outcome.Status == EffectCompleted && pending.definition.acquires()) || reopenGrantEnded
 	values := maps.Clone(pending.values)
 	if invokeContinuation {
+		// Recheck after the picker returns, before taking any staged handles.
+		if pending.definition.Commit {
+			editor := runtime.editorState(session)
+			if failure := fileImportFailure(&pending.definition, editor); failure != nil {
+				runtime.releaseFiles(session)
+				reply.Editor, reply.Error = editor, failure
+				return reply
+			}
+		}
 		var validationErr error
 		values, validationErr = continuationValues(session, pending.action, pending.values, command.Values)
 		if validationErr != nil {
