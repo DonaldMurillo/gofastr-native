@@ -294,6 +294,40 @@ func TestGPUWindowMultiFileImportOwnerKeepsLatestTicket(t *testing.T) {
 	}
 }
 
+func TestUIAClosePreservesMultiFileOwnerSubclass(t *testing.T) {
+	hwnd := openPrivateGPUWindow(t)
+	provider, err := accAttachProvider(hwnd, accActions{})
+	if err != nil {
+		t.Skipf("UI Automation provider unavailable: %v", err)
+	}
+	pick := &files.MultiPick{Title: "Open files", MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 8}
+	id := t.Name()
+	filebridge.ClaimMultiImport(id, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+	defer filebridge.Release(id)
+
+	_, status := chooseMultiImport(hwnd, id, nativeui.FileRequest{MultiPick: pick}, func(uintptr, nativeui.FileRequest) ([]string, nativeui.EffectStatus) {
+		return nil, nativeui.EffectCancelled
+	})
+	if status != nativeui.EffectCancelled {
+		t.Fatalf("chooseMultiImport status = %q, want %q", status, nativeui.EffectCancelled)
+	}
+	if ticket, tracked := multiFileOwners.ticket(hwnd); !tracked || ticket != id || filebridge.Check(id) != nil {
+		t.Fatalf("multi-file owner not tracked before UIA close: tracked=%v ticket=%q check=%v", tracked, ticket, filebridge.Check(id))
+	}
+
+	// Simulate teardownResources() closing UIA before DestroyWindow runs.
+	provider.Close()
+	if ok, _, err := destroyWindow.Call(hwnd); ok == 0 {
+		t.Fatal(err)
+	}
+	if _, tracked := multiFileOwners.ticket(hwnd); tracked {
+		t.Fatal("multiFileOwnerProc missed WM_DESTROY after UIA Close; owner remained tracked")
+	}
+	if filebridge.Check(id) == nil {
+		t.Fatal("multiFileOwnerProc missed WM_DESTROY after UIA Close; filebridge ticket remained live")
+	}
+}
+
 func checkGPUImportSnapshots(t *testing.T, dir string, want int) {
 	t.Helper()
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != want {

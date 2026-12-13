@@ -192,10 +192,10 @@ func (in *secondaryInput) setFocus(focused bool) {
 func (in *secondaryInput) keyEvent(down bool, vk uint32, lparam uintptr, ctrl, shift, alt, meta bool) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	in.syncModifierLocked(ebiten.KeyControl, ctrl)
-	in.syncModifierLocked(ebiten.KeyShift, shift)
-	in.syncModifierLocked(ebiten.KeyAlt, alt)
-	in.syncModifierLocked(ebiten.KeyMeta, meta)
+	in.syncModifierLocked(ebiten.KeyControl, ebiten.KeyControlLeft, ebiten.KeyControlRight, ctrl)
+	in.syncModifierLocked(ebiten.KeyShift, ebiten.KeyShiftLeft, ebiten.KeyShiftRight, shift)
+	in.syncModifierLocked(ebiten.KeyAlt, ebiten.KeyAltLeft, ebiten.KeyAltRight, alt)
+	in.syncModifierLocked(ebiten.KeyMeta, ebiten.KeyMetaLeft, ebiten.KeyMetaRight, meta)
 	key, ok := vkToEbitenKey(vk, lparam)
 	if !ok {
 		return
@@ -212,11 +212,13 @@ func (in *secondaryInput) keyEvent(down bool, vk uint32, lparam uintptr, ctrl, s
 	in.dirty = true
 }
 
-func (in *secondaryInput) syncModifierLocked(key ebiten.Key, held bool) {
+func (in *secondaryInput) syncModifierLocked(key, left, right ebiten.Key, held bool) {
 	if held {
 		in.pressed[key] = true
 	} else {
 		delete(in.pressed, key)
+		delete(in.pressed, left)
+		delete(in.pressed, right)
 	}
 }
 
@@ -332,7 +334,10 @@ func vkToEbitenKey(vk uint32, lparam uintptr) (ebiten.Key, bool) {
 	case 0x0d: // VK_RETURN
 		return ebiten.KeyEnter, true
 	case 0x10: // VK_SHIFT
-		return ebiten.KeyShift, true
+		if (lparam>>16)&0xff == 0x36 {
+			return ebiten.KeyShiftRight, true
+		}
+		return ebiten.KeyShiftLeft, true
 	case 0xa0: // VK_LSHIFT
 		return ebiten.KeyShiftLeft, true
 	case 0xa1: // VK_RSHIFT

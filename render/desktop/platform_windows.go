@@ -45,6 +45,20 @@ func (w *gpuWindow) windowHWND() uintptr {
 	return findGPUWindow()
 }
 
+// runMainOrFallback runs fn on Ebitengine's main thread while RunGame is active.
+// If RunGame has already exited (so ebiten.RunOnMainThread returns without
+// invoking fn), fn runs directly on the caller's thread as a teardown fallback.
+func runMainOrFallback(fn func()) {
+	ran := false
+	ebiten.RunOnMainThread(func() {
+		ran = true
+		fn()
+	})
+	if !ran {
+		fn()
+	}
+}
+
 var gpuWindowCallback = syscall.NewCallback(func(hwnd uintptr, target *uintptr) uintptr {
 	var buf [16]uint16
 	n, _, _ := getClassName.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))

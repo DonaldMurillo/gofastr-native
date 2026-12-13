@@ -90,14 +90,13 @@ func (w *screens) startServices(ctx context.Context) {
 
 func (w *screens) stopServices() error {
 	w.mu.Lock()
-	if w.closed {
+	if w.stopping || w.closed {
 		w.mu.Unlock()
 		return nil
 	}
-	w.closed = true
+	w.stopping = true
 	timers := w.timers
 	w.timers = nil
-	w.posted = nil
 	w.mu.Unlock()
 	for _, cancel := range timers {
 		cancel()
@@ -120,6 +119,14 @@ func (w *screens) stopServices() error {
 	w.fileWorkers.Wait()
 	w.printWorkers.Wait()
 	w.speechWorkers.Wait()
+	w.mu.Lock()
+	w.closed = true
+	timers = w.timers
+	w.timers = nil
+	w.mu.Unlock()
+	for _, cancel := range timers {
+		cancel()
+	}
 	return w.controller.Shutdown()
 }
 
@@ -165,6 +172,7 @@ type screens struct {
 	controller     *nativeframe.Controller
 	started        bool
 	secondary      bool
+	stopping       bool
 	closed         bool
 	checkingClose  bool
 	openWindow     func(string)
@@ -342,7 +350,7 @@ func (w *screens) DesktopServices() nativeframe.DesktopServices { return w.servi
 
 func (w *screens) isClosed() bool {
 	w.mu.Lock()
-	closed := w.closed
+	closed := w.stopping || w.closed
 	w.mu.Unlock()
 	return closed
 }
@@ -370,7 +378,7 @@ func (w *screens) Ask(prompt nativeframe.LeavePrompt, answer func(string)) {
 // After implements nativeframe.Surface.
 func (w *screens) After(delay time.Duration, run func()) func() {
 	w.mu.Lock()
-	if w.closed {
+	if w.stopping || w.closed {
 		w.mu.Unlock()
 		return func() {}
 	}
@@ -400,7 +408,7 @@ func (w *screens) After(delay time.Duration, run func()) func() {
 	s := w.after(delay, func() {
 		w.post(func() {
 			w.mu.Lock()
-			active := !cancelled && !w.closed
+			active := !cancelled && !w.stopping && !w.closed
 			if active {
 				delete(w.timers, id)
 			}

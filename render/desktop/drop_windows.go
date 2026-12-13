@@ -133,6 +133,7 @@ func (w *gpuWindow) updateFileDrops() {
 	}
 	if event := w.drops.take(); event.drop != nil && w.openChoice == "" && w.openMenu == "" {
 		event.drop(event.path)
+		w.visualDirty = true
 	}
 }
 
@@ -148,6 +149,6 @@ func (w *gpuWindow) publishFileDrops() {
 
 func (w *gpuWindow) closeFileDrops() {
 	if w.drops.hwnd != 0 {
-		ebiten.RunOnMainThread(w.drops.close)
+		runMainOrFallback(w.drops.close)
 	}
 }

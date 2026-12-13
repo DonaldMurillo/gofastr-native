@@ -169,8 +169,6 @@ var (
 	accSafeArrayUnaccess = accOleaut.NewProc("SafeArrayUnaccessData")
 	accSafeArrayDestroy  = accOleaut.NewProc("SafeArrayDestroy")
 
-	accCallWindowProc = user32.NewProc("CallWindowProcW")
-	accSetWindowLong  = user32.NewProc("SetWindowLongPtrW")
 	accClientToScreen = user32.NewProc("ClientToScreen")
 )
 
@@ -458,17 +456,17 @@ func accElementQueryInterface(o *accElementObj, riid, ppv unsafe.Pointer) uintpt
 // ---- provider ----
 
 type accProvider struct {
-	hwnd     uintptr
-	origProc uintptr
-	seed     int32
-	ownsCOM  bool
-	actions  accActions
+	hwnd    uintptr
+	seed    int32
+	ownsCOM bool
+	actions accActions
 
-	mu     sync.Mutex
-	snap   accSnapshot
-	objs   map[accKey]*accElementObj
-	nextID uint32
-	root   *accRootObj
+	mu         sync.Mutex
+	subclassed bool
+	snap       accSnapshot
+	objs       map[accKey]*accElementObj
+	nextID     uint32
+	root       *accRootObj
 	// phys is the logical-to-screen transform captured at publish time.
 	originX, originY int
 	scale            float64
@@ -476,13 +474,23 @@ type accProvider struct {
 	queue            []accPending
 }
 
-var accByHwnd sync.Map // uintptr -> *accProvider
+const accSubclassID = 2
+
+var (
+	accByHwnd     sync.Map // uintptr -> *accProvider
+	accSubclassCB uintptr
+)
+
+func init() { accSubclassCB = windows.NewCallback(accSubclassProc) }
 
 // accAttachProvider subclasses the window to answer WM_GETOBJECT and returns
 // the provider. It must run on the thread that owns the window.
 func accAttachProvider(hwnd uintptr, actions accActions) (*accProvider, error) {
 	if runtime.GOARCH != "amd64" {
 		return nil, fmt.Errorf("desktop: UI Automation requires Windows amd64")
+	}
+	if !windowSubclassAvailable() {
+		return nil, fmt.Errorf("desktop: UI Automation requires ComCtl32 window subclassing")
 	}
 	for _, proc := range []*windows.LazyProc{
 		accUiaReturnProvider, accUiaHostProvider, accUiaRaiseEvent,
@@ -504,55 +512,58 @@ func accAttachProvider(hwnd uintptr, actions accActions) (*accProvider, error) {
 	if !ownsCOM && uint32(hr) != 0x80010106 { // RPC_E_CHANGED_MODE
 		return nil, fmt.Errorf("desktop: initialize UI Automation COM apartment: %#x", hr)
 	}
-	p := &accProvider{hwnd: hwnd, actions: actions, ownsCOM: ownsCOM, objs: map[accKey]*accElementObj{}}
+	p := &accProvider{hwnd: hwnd, actions: actions, ownsCOM: ownsCOM, subclassed: true, objs: map[accKey]*accElementObj{}}
 	p.seed = int32(uint32(hwnd) ^ uint32(uintptr(unsafe.Pointer(p))))
 	p.root = &accRootObj{}
 	p.root.init(p)
-	var err error
-	p.origProc, _, err = accSetWindowLong.Call(hwnd, ^uintptr(3), syscall.NewCallback(accSubclassProc))
-	if p.origProc == 0 {
+	accByHwnd.Store(hwnd, p)
+	ok, _, err := setWindowSubclass.Call(hwnd, accSubclassCB, accSubclassID, 0)
+	if ok == 0 {
+		accByHwnd.Delete(hwnd)
 		if p.ownsCOM {
 			accCoUninit.Call()
 		}
 		return nil, fmt.Errorf("desktop: attach UI Automation provider: %w", err)
 	}
-	accByHwnd.Store(hwnd, p)
 	return p, nil
 }
 
-func accSubclassProc(hwnd, msg, wparam, lparam uintptr) uintptr {
-	v, ok := accByHwnd.Load(hwnd)
-	if !ok {
-		r, _, _ := defWindowProc.Call(hwnd, msg, wparam, lparam)
-		return r
-	}
-	p := v.(*accProvider)
-	// Compare as DWORD: senders may sign-extend UiaRootObjectId (-25).
-	if msg == accWMGetObject && uint32(lparam) == accRootObject {
-		p.mu.Lock()
-		root, closed := p.root, p.closed
-		p.mu.Unlock()
-		if !closed {
-			r, _, _ := accUiaReturnProvider.Call(hwnd, wparam, lparam,
-				uintptr(unsafe.Pointer(&root.simple)))
-			if r != 0 {
-				return r
+func accSubclassProc(hwnd, msg, wparam, lparam, _, _ uintptr) uintptr {
+	if v, ok := accByHwnd.Load(hwnd); ok {
+		p := v.(*accProvider)
+		switch uint32(msg) {
+		case accWMGetObject:
+			// Compare as DWORD: senders may sign-extend UiaRootObjectId (-25).
+			if uint32(lparam) == accRootObject {
+				p.mu.Lock()
+				root, closed := p.root, p.closed
+				p.mu.Unlock()
+				if !closed {
+					r, _, _ := accUiaReturnProvider.Call(hwnd, wparam, lparam,
+						uintptr(unsafe.Pointer(&root.simple)))
+					if r != 0 {
+						return r
+					}
+				}
+			}
+		case wmNCDestroy:
+			p.mu.Lock()
+			subclassed := p.subclassed
+			p.subclassed = false
+			p.mu.Unlock()
+			if subclassed {
+				removeWindowSubclass.Call(hwnd, accSubclassCB, accSubclassID)
 			}
 		}
+	} else if uint32(msg) == wmNCDestroy {
+		removeWindowSubclass.Call(hwnd, accSubclassCB, accSubclassID)
 	}
-	p.mu.Lock()
-	orig := p.origProc
-	p.mu.Unlock()
-	if orig == 0 {
-		r, _, _ := defWindowProc.Call(hwnd, msg, wparam, lparam)
-		return r
-	}
-	r, _, _ := accCallWindowProc.Call(orig, hwnd, msg, wparam, lparam)
+	r, _, _ := defWindowSubclass.Call(hwnd, msg, wparam, lparam)
 	return r
 }
 
-// Close disconnects the provider from UI Automation and restores the window
-// procedure. It must run on the thread that owns the window.
+// Close disconnects the provider from UI Automation and removes its window
+// subclass. It must run on the thread that owns the window.
 func (p *accProvider) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -561,16 +572,17 @@ func (p *accProvider) Close() {
 	}
 	p.closed = true
 	root := p.root
-	if p.origProc != 0 {
-		accSetWindowLong.Call(p.hwnd, ^uintptr(3), p.origProc)
-		p.origProc = 0
-	}
+	subclassed := p.subclassed
+	p.subclassed = false
 	for _, obj := range p.objs {
 		obj.dead = true
 	}
 	objs := p.objs
 	p.objs = nil
 	p.mu.Unlock()
+	if subclassed {
+		removeWindowSubclass.Call(p.hwnd, accSubclassCB, accSubclassID)
+	}
 	accUiaDisconnect.Call(uintptr(unsafe.Pointer(&root.simple)))
 	for _, obj := range objs {
 		accUiaDisconnect.Call(uintptr(unsafe.Pointer(&obj.simple)))
@@ -595,19 +607,21 @@ func (p *accProvider) enqueue(item accPending) {
 	}
 }
 
-// Drain runs queued pattern actions with fn on the calling (UI) thread.
-func (p *accProvider) Drain() {
+// Drain runs queued pattern actions on the calling (UI) thread and reports
+// whether any action ran.
+func (p *accProvider) Drain() bool {
 	p.mu.Lock()
 	items := p.queue
 	p.queue = nil
 	closed := p.closed
 	p.mu.Unlock()
-	if closed {
-		return
+	if closed || len(items) == 0 {
+		return false
 	}
 	for _, it := range items {
 		p.actions.run(it)
 	}
+	return true
 }
 
 // Publish installs a new snapshot and raises UI Automation events for the
@@ -1734,7 +1748,9 @@ func (w *gpuWindow) accessibilityUpdate() {
 	if provider == nil {
 		return
 	}
-	provider.Drain()
+	if provider.Drain() {
+		w.visualDirty = true
+	}
 	snap := w.scene.accSnapshotWithMenu(w.openMenu)
 	snap.Title = w.current.Title
 	ebiten.RunOnMainThread(func() { provider.Publish(snap) })
@@ -1753,6 +1769,6 @@ func (w *gpuWindow) accessibilityClose() {
 	acc.provider = nil
 	acc.mu.Unlock()
 	if provider != nil {
-		ebiten.RunOnMainThread(provider.Close)
+		runMainOrFallback(provider.Close)
 	}
 }

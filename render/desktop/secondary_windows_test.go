@@ -776,3 +776,469 @@ func testDirectXSecondaryWindows() error {
 	}
 	return nil
 }
+
+func TestSecondaryHostClosesKeepAwakeAndResourcesBeforeUpdateExits(t *testing.T) {
+	isWindow := user32.NewProc("IsWindow")
+
+	t.Run("inside Update before RunGame exits", func(t *testing.T) {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f := newGPUSecondaryFixture(t)
+		inline := func(work func() func()) { work()() }
+		var keepAwakeCalls []uint32
+		keepAwakeGroup := winhost.NewKeepAwakeGroupWith(func(flags uint32) uint32 {
+			keepAwakeCalls = append(keepAwakeCalls, flags)
+			return 1
+		})
+		inRunGame := true
+		h, err := newWindowsGPUHostWithOptions(ctx, f.app, t.TempDir(), windowsGPUHostOptions{
+			runner: inline,
+			runMain: func(fn func()) {
+				if inRunGame {
+					fn()
+				}
+			},
+			hideMain:  func() {},
+			setFPS:    func(ebiten.FPSModeType) {},
+			wake:      func() {},
+			keepAwake: keepAwakeGroup,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.finish() })
+
+		h.openSecondary(h.primaryScreens, "/draft")
+		if len(h.secondary) != 1 {
+			t.Fatalf("secondary count = %d, want 1", len(h.secondary))
+		}
+		secHWND := h.secondary[0].windowHandle()
+		if alive, _, _ := isWindow.Call(secHWND); alive == 0 {
+			t.Fatal("secondary HWND is not alive")
+		}
+		ka := keepAwakeGroup.Bind(func(use func(uintptr)) { use(secHWND) })
+		if !ka(true) {
+			t.Fatal("keep-awake enable failed")
+		}
+		enableCalls := len(keepAwakeCalls)
+
+		cancel()
+		if err := h.Update(); !errors.Is(err, ebiten.Termination) {
+			t.Fatalf("Update on canceled ctx = %v, want ebiten.Termination", err)
+		}
+		// Simulate ebiten.RunOnMainThread turning into a silent no-op after RunGame returns.
+		inRunGame = false
+
+		if alive, _, _ := isWindow.Call(secHWND); alive != 0 {
+			t.Fatal("secondary HWND survived Update termination")
+		}
+		if len(keepAwakeCalls) != enableCalls+1 {
+			t.Fatalf("KeepAwakeGroup was not closed before Update exited: calls=%v", keepAwakeCalls)
+		}
+		if err := h.finish(); err != nil {
+			t.Fatal(err)
+		}
+		if len(keepAwakeCalls) != enableCalls+1 {
+			t.Fatalf("finish closed KeepAwakeGroup a second time: calls=%v", keepAwakeCalls)
+		}
+	})
+
+	t.Run("fallback cleanup when RunGame exits unexpectedly", func(t *testing.T) {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		f := newGPUSecondaryFixture(t)
+		inline := func(work func() func()) { work()() }
+		var keepAwakeCalls []uint32
+		keepAwakeGroup := winhost.NewKeepAwakeGroupWith(func(flags uint32) uint32 {
+			keepAwakeCalls = append(keepAwakeCalls, flags)
+			return 1
+		})
+		inRunGame := true
+		h, err := newWindowsGPUHostWithOptions(t.Context(), f.app, t.TempDir(), windowsGPUHostOptions{
+			runner: inline,
+			runMain: func(fn func()) {
+				if inRunGame {
+					fn()
+				}
+			},
+			hideMain:  func() {},
+			setFPS:    func(ebiten.FPSModeType) {},
+			wake:      func() {},
+			keepAwake: keepAwakeGroup,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.openSecondary(h.primaryScreens, "/draft")
+		if len(h.secondary) != 1 {
+			t.Fatalf("secondary count = %d, want 1", len(h.secondary))
+		}
+		secHWND := h.secondary[0].windowHandle()
+		ka := keepAwakeGroup.Bind(func(use func(uintptr)) { use(secHWND) })
+		if !ka(true) {
+			t.Fatal("keep-awake enable failed")
+		}
+		enableCalls := len(keepAwakeCalls)
+
+		// Simulate RunGame exiting unexpectedly before Update could run teardown.
+		inRunGame = false
+		if err := h.finish(); err != nil {
+			t.Fatal(err)
+		}
+		if alive, _, _ := isWindow.Call(secHWND); alive != 0 {
+			t.Fatal("fallback finish did not destroy remaining secondary HWND")
+		}
+		if len(keepAwakeCalls) != enableCalls+1 {
+			t.Fatalf("fallback finish did not close KeepAwakeGroup: calls=%v", keepAwakeCalls)
+		}
+	})
+}
+
+func TestSecondaryInputSameFrameShortcutChords(t *testing.T) {
+	t.Run("Ctrl+Shift+S left shift in same frame", func(t *testing.T) {
+		in := newSecondaryInput(image.Pt(800, 600), 96)
+		in.setFocus(true)
+		in.keyEvent(true, 0x11 /*VK_CONTROL*/, 0, true, false, false, false)
+		in.keyEvent(true, 0x10 /*VK_SHIFT*/, 0x2a<<16, true, true, false, false)
+		in.keyEvent(true, 'S', 0, true, true, false, false)
+		_ = in.snapshot()
+		letter, shift := shortcutChordWith(in.keyboard(), ebiten.KeyControl)
+		if letter != 'S' || !shift {
+			t.Fatalf("same-frame Ctrl+Shift+S = (%q, shift=%v), want ('S', true)", letter, shift)
+		}
+	})
+
+	t.Run("Ctrl+Shift+S right shift in same frame", func(t *testing.T) {
+		in := newSecondaryInput(image.Pt(800, 600), 96)
+		in.setFocus(true)
+		in.keyEvent(true, 0x11 /*VK_CONTROL*/, 0, true, false, false, false)
+		in.keyEvent(true, 0x10 /*VK_SHIFT*/, 0x36<<16, true, true, false, false)
+		in.keyEvent(true, 'S', 0, true, true, false, false)
+		_ = in.snapshot()
+		letter, shift := shortcutChordWith(in.keyboard(), ebiten.KeyControl)
+		if letter != 'S' || !shift {
+			t.Fatalf("same-frame Ctrl+RShift+S = (%q, shift=%v), want ('S', true)", letter, shift)
+		}
+		// Releasing Shift must clear ShiftLeft/ShiftRight so subsequent Ctrl+S is unshifted.
+		in.keyEvent(true, 'S', 0, true, false, false, false)
+		_ = in.snapshot()
+		letter, shift = shortcutChordWith(in.keyboard(), ebiten.KeyControl)
+		if letter != 'S' || shift {
+			t.Fatalf("after Shift release Ctrl+S = (%q, shift=%v), want ('S', false)", letter, shift)
+		}
+	})
+
+	t.Run("Ctrl+Alt+S rejected in same frame", func(t *testing.T) {
+		in := newSecondaryInput(image.Pt(800, 600), 96)
+		in.setFocus(true)
+		in.keyEvent(true, 0x11 /*VK_CONTROL*/, 0, true, false, false, false)
+		in.keyEvent(true, 0x12 /*VK_MENU*/, 0, true, false, true, false)
+		in.keyEvent(true, 'S', 0, true, false, true, false)
+		_ = in.snapshot()
+		letter, shift := shortcutChordWith(in.keyboard(), ebiten.KeyControl)
+		if letter != 0 || shift {
+			t.Fatalf("same-frame Ctrl+Alt+S = (%q, shift=%v), want (0, false)", letter, shift)
+		}
+	})
+}
+
+func TestSecondaryHWNDInitializedBeforePublication(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	f := newGPUSecondaryFixture(t)
+	inline := func(work func() func()) { work()() }
+	var wakes atomic.Int32
+	h, err := newWindowsGPUHostWithOptions(t.Context(), f.app, t.TempDir(), windowsGPUHostOptions{
+		runner:   inline,
+		runMain:  func(fn func()) { fn() },
+		hideMain: func() {},
+		setFPS:   func(ebiten.FPSModeType) {},
+		wake:     func() { wakes.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.finish() })
+
+	sec, err := h.createSecondaryHWND(42, "/draft", "Published")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sec.destroyNative(func(fn func()) { fn() }) })
+	hwnd := sec.windowHandle()
+	if hwnd == 0 || sec.host != h || sec.id != 42 || sec.route != "/draft" || sec.destroyedWake == nil {
+		t.Fatalf("secondary fields not initialized before publication: hwnd=%x host=%v id=%d route=%q wake=%v",
+			hwnd, sec.host == h, sec.id, sec.route, sec.destroyedWake != nil)
+	}
+	before := wakes.Load()
+	send(hwnd, wmMouseMove, 0, uintptr(20)|uintptr(30)<<16)
+	if wakes.Load() <= before {
+		t.Fatal("secondaryGPUWndProc did not invoke host.wake immediately after publication")
+	}
+}
+
+func TestSecondaryWindowRepaintsOnTooltipWakeAndSyncUpdates(t *testing.T) {
+	f := newGPUSecondaryFixture(t)
+	inline := func(work func() func()) { work()() }
+	noopAfter := func(time.Duration, func()) func() bool { return func() bool { return true } }
+	woken := make(chan struct{}, 8)
+	h, err := newWindowsGPUHostWithOptions(t.Context(), f.app, t.TempDir(), windowsGPUHostOptions{
+		runner:   inline,
+		after:    noopAfter,
+		runMain:  func(fn func()) { fn() },
+		hideMain: func() {},
+		setFPS:   func(ebiten.FPSModeType) {},
+		wake: func() {
+			select {
+			case woken <- struct{}{}:
+			default:
+			}
+		},
+		newWindow: newFakeSecondaryWindow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.finish() })
+
+	h.openSecondary(h.primaryScreens, "/draft")
+	if len(h.secondary) != 1 {
+		t.Fatalf("secondary count = %d, want 1", len(h.secondary))
+	}
+	sec := h.secondary[0]
+	if err := sec.update(); err != nil {
+		t.Fatal(err)
+	}
+	// Mark window as already rendered and idle (non-animated).
+	sec.renderedOnce = true
+	sec.needsDraw = false
+	sec.win.visualDirty = false
+	sec.win.current.Animate = false
+	for len(woken) > 0 {
+		<-woken
+	}
+
+	// 1. Tooltip timer wake through watcher must wake host and mark needsDraw.
+	sec.win.tooltipWake <- struct{}{}
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("tooltipWake did not wake host")
+	}
+	if err := sec.update(); err != nil {
+		t.Fatal(err)
+	}
+	if !sec.needsDraw {
+		t.Fatal("tooltipWake did not mark non-animated secondary window for repaint")
+	}
+
+	// 2. Synchronous refresh / UIA mutation without pointer/keyboard input must mark needsDraw.
+	sec.needsDraw = false
+	sec.win.visualDirty = false
+	sec.win.refresh()
+	if err := sec.update(); err != nil {
+		t.Fatal(err)
+	}
+	if !sec.needsDraw {
+		t.Fatal("synchronous refresh without input did not mark secondary window for repaint")
+	}
+
+	// 3. UIA Drain returning true marks visualDirty -> needsDraw even without refresh.
+	sec.needsDraw = false
+	sec.win.visualDirty = false
+	ranUIA := false
+	provider := accNewTestProvider(accActions{
+		SetFocus: func(string) { ranUIA = true },
+	})
+	provider.enqueue(accPending{verb: "focus", key: "pane0-field-body"})
+	if !provider.Drain() || !ranUIA {
+		t.Fatal("accProvider.Drain did not run or report queued action")
+	}
+	sec.win.visualDirty = true
+	if err := sec.update(); err != nil {
+		t.Fatal(err)
+	}
+	if !sec.needsDraw {
+		t.Fatal("synchronous UIA drain without input did not mark secondary window for repaint")
+	}
+}
+
+func TestSecondaryExternalDestroyCleansUpAndAllowsExit(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	f := newGPUSecondaryFixture(t)
+	inline := func(work func() func()) { work()() }
+	var wakes atomic.Int32
+	h, err := newWindowsGPUHostWithOptions(t.Context(), f.app, t.TempDir(), windowsGPUHostOptions{
+		runner:   inline,
+		runMain:  func(fn func()) { fn() },
+		hideMain: func() {},
+		setFPS:   func(ebiten.FPSModeType) {},
+		wake:     func() { wakes.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.finish() })
+
+	// Open /draft as a real Win32 HWND and make its draft dirty.
+	h.openSecondary(h.primaryScreens, "/draft")
+	if len(h.secondary) != 1 {
+		t.Fatalf("secondary count = %d, want 1", len(h.secondary))
+	}
+	sec := h.secondary[0]
+	hwnd := sec.windowHandle()
+	if hwnd == 0 {
+		t.Fatal("expected live secondary HWND")
+	}
+	sec.screens.controller.Edit(0, "body", "dirty before external destroy")
+
+	// Externally destroy the HWND (simulating external WM_NCDESTROY outside WM_CLOSE).
+	wakesBefore := wakes.Load()
+	if ok, _, err := destroyWindow.Call(hwnd); ok == 0 {
+		t.Fatal(err)
+	}
+	if !sec.destroyed.Load() || wakes.Load() <= wakesBefore {
+		t.Fatalf("external WM_NCDESTROY did not mark destroyed or wake host: destroyed=%v wakes=%d->%d",
+			sec.destroyed.Load(), wakesBefore, wakes.Load())
+	}
+
+	// Next update must clean up the dead secondary, free its route slot, and disconnect its session.
+	if err := h.secondary[0].update(); !errors.Is(err, ebiten.Termination) {
+		t.Fatalf("destroyed secondary update = %v, want ebiten.Termination", err)
+	}
+	h.closeSecondary(sec)
+	if len(h.secondary) != 0 || h.sessions.count() != 0 || len(f.rt.Inspect().Connections) != 1 {
+		t.Fatalf("external destroy leaked state: sec=%d routes=%d conns=%d",
+			len(h.secondary), h.sessions.count(), len(f.rt.Inspect().Connections))
+	}
+
+	// Reopen /draft now that the route slot was freed, then close primary so /draft is the last window.
+	h.openSecondary(h.primaryScreens, "/draft")
+	if len(h.secondary) != 1 {
+		t.Fatalf("could not reopen /draft after external destroy: sec=%d", len(h.secondary))
+	}
+	sec2 := h.secondary[0]
+	hwnd2 := sec2.windowHandle()
+	h.closePrimary()
+	if !h.primaryClosed || len(h.secondary) != 1 || f.stops != 0 {
+		t.Fatalf("primary close state wrong: closed=%v sec=%d stops=%d", h.primaryClosed, len(h.secondary), f.stops)
+	}
+
+	// Externally destroy the last remaining secondary window; host.Update must terminate cleanly.
+	if ok, _, err := destroyWindow.Call(hwnd2); ok == 0 {
+		t.Fatal(err)
+	}
+	if err := h.Update(); !errors.Is(err, ebiten.Termination) {
+		t.Fatalf("host.Update after external destroy of last secondary = %v, want ebiten.Termination", err)
+	}
+	if err := h.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if snap := f.rt.Inspect(); len(h.secondary) != 0 || h.sessions.count() != 0 || len(snap.Connections) != 0 || f.stops != 1 {
+		t.Fatalf("final state after external destroy wrong: sec=%d routes=%d conns=%d stops=%d",
+			len(h.secondary), h.sessions.count(), len(snap.Connections), f.stops)
+	}
+}
+
+func TestMultiWindowHostSyncFPSModeOnAnimateToggle(t *testing.T) {
+	f := newGPUSecondaryFixture(t)
+	inline := func(work func() func()) { work()() }
+	noopAfter := func(time.Duration, func()) func() bool { return func() bool { return true } }
+	var modes []ebiten.FPSModeType
+	h, err := newWindowsGPUHostWithOptions(t.Context(), f.app, t.TempDir(), windowsGPUHostOptions{
+		runner:    inline,
+		after:     noopAfter,
+		runMain:   func(fn func()) { fn() },
+		hideMain:  func() {},
+		setFPS:    func(mode ebiten.FPSModeType) { modes = append(modes, mode) },
+		wake:      func() {},
+		newWindow: newFakeSecondaryWindow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.finish() })
+
+	primaryAnimate := false
+	h.primary.view = func() View {
+		return View{Title: "Primary", Animate: primaryAnimate}
+	}
+	h.primary.firstFrame = false
+	h.primary.refresh()
+
+	h.openSecondary(h.primaryScreens, "/draft")
+	if len(h.secondary) != 1 {
+		t.Fatalf("secondary count = %d, want 1", len(h.secondary))
+	}
+	sec := h.secondary[0]
+	if err := sec.update(); err != nil {
+		t.Fatal(err)
+	}
+	secAnimate := false
+	sec.win.view = func() View {
+		return View{Title: "Secondary", Animate: secAnimate}
+	}
+	sec.win.firstFrame = false
+	sec.win.refresh()
+
+	lastMode := func() ebiten.FPSModeType {
+		t.Helper()
+		if len(modes) == 0 {
+			t.Fatal("setFPS was never called")
+		}
+		return modes[len(modes)-1]
+	}
+
+	// Primary false -> true -> false updates immediately.
+	modes = nil
+	primaryAnimate = true
+	h.primary.refresh()
+	if got := lastMode(); got != ebiten.FPSModeVsyncOn {
+		t.Fatalf("primary Animate false->true: FPSMode = %v, want VsyncOn", got)
+	}
+	modes = nil
+	primaryAnimate = false
+	h.primary.refresh()
+	if got := lastMode(); got != ebiten.FPSModeVsyncOffMinimum {
+		t.Fatalf("primary Animate true->false: FPSMode = %v, want VsyncOffMinimum", got)
+	}
+
+	// Secondary false -> true -> false updates immediately.
+	modes = nil
+	secAnimate = true
+	sec.win.refresh()
+	if got := lastMode(); got != ebiten.FPSModeVsyncOn {
+		t.Fatalf("secondary Animate false->true: FPSMode = %v, want VsyncOn", got)
+	}
+	modes = nil
+	secAnimate = false
+	sec.win.refresh()
+	if got := lastMode(); got != ebiten.FPSModeVsyncOffMinimum {
+		t.Fatalf("secondary Animate true->false: FPSMode = %v, want VsyncOffMinimum", got)
+	}
+
+	// Overlapping animations stay VsyncOn until both turn off.
+	primaryAnimate = true
+	h.primary.refresh()
+	secAnimate = true
+	sec.win.refresh()
+	modes = nil
+	secAnimate = false
+	sec.win.refresh()
+	if got := lastMode(); got != ebiten.FPSModeVsyncOn {
+		t.Fatalf("while primary still animating: FPSMode = %v, want VsyncOn", got)
+	}
+	modes = nil
+	primaryAnimate = false
+	h.primary.refresh()
+	if got := lastMode(); got != ebiten.FPSModeVsyncOffMinimum {
+		t.Fatalf("after both stopped animating: FPSMode = %v, want VsyncOffMinimum", got)
+	}
+}

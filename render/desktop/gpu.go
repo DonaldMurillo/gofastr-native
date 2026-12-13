@@ -54,6 +54,10 @@ type gpuWindow struct {
 	visibilityKnown bool
 	lastVisible     bool
 	firstFrame      bool
+	// visualDirty records synchronous state mutations (refresh, UIA drain,
+	// native menu or file drop actions) so secondary windows repaint even
+	// when no Win32 pointer/keyboard input arrived in the same frame.
+	visualDirty bool
 	// closing is set once the view lets the window close.
 	closing    bool
 	drag       string
@@ -285,17 +289,19 @@ func (w *gpuWindow) refresh() {
 		w.err = err
 		return
 	}
-	if w.current.Title != next.Title {
+	prev := w.current
+	w.current = next
+	w.visualDirty = true
+	if prev.Title != next.Title {
 		w.setWindowTitle(next.Title)
 	}
-	if w.current.Animate != next.Animate && !w.firstFrame {
+	if prev.Animate != next.Animate && !w.firstFrame {
 		w.setAnimating(next.Animate)
 	}
-	if next.Content.kind != emptyNode || w.current.Status != next.Status {
+	if next.Content.kind != emptyNode || prev.Status != next.Status {
 		w.status = ""
 	}
-	asked := next.Focus != "" && next.Focus != w.current.Focus
-	w.current = next
+	asked := next.Focus != "" && next.Focus != prev.Focus
 	if _, exists := w.scene.states[w.drag]; !exists {
 		w.drag = ""
 	}
@@ -377,6 +383,10 @@ func (w *gpuWindow) syncWindowVisibility(visible bool) {
 
 func (w *gpuWindow) teardownResources() error {
 	var err error
+	if w.tip.timer != nil {
+		w.tip.timer.Stop()
+		w.tip.timer = nil
+	}
 	if w.current.teardown != nil {
 		err = w.current.teardown()
 	}
