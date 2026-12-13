@@ -1,11 +1,16 @@
 package dev.gofastr.nativeui;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.IntentSender;
 import android.net.Uri;
+import android.os.Build;
 import android.os.OperationCanceledException;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -16,6 +21,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -33,9 +40,15 @@ final class StreamShare {
     static final int MAX_TITLE_BYTES = 200;
     static final int MAX_TEXT_BYTES = 64 << 10; // sharing.MaxTextBytes
     static final int REQUEST_CODE = 409;
+    static final long CHOOSER_DRAIN_DELAY_MS = 150L;
+    static final String CHOSEN_ACTION_SUFFIX = ".GOFASTR_STREAM_SHARE_CHOSEN";
+    static final String EXTRA_CHOSEN_TOKEN = "dev.gofastr.nativeui.STREAM_SHARE_TOKEN";
 
     private static final String REVOKED_MESSAGE = "files: handle was revoked";
     private static final String UNAVAILABLE_MESSAGE = "sharing: streamed share is unavailable";
+    private static final String HANDED_OFF_MESSAGE = "Share sheet handed off. Android does not confirm delivery.";
+    private static final String CLOSED_MESSAGE = "Share sheet closed. Android does not confirm delivery.";
+    private static final AtomicInteger NEXT_CHOSEN_REQUEST_CODE = new AtomicInteger(0x6100);
 
     private enum Phase { STAGING, PRESENTING }
 
@@ -46,6 +59,7 @@ final class StreamShare {
         void launchChooser(Intent chooserIntent);
         void runOnWorker(Runnable task);
         void runOnMain(Runnable task);
+        Runnable postDelayedOnMain(Runnable task, long delayMillis);
     }
 
     static final class FileSpec {
@@ -85,6 +99,12 @@ final class StreamShare {
         volatile boolean retired;
         Runnable dismissProgress;
         Phase phase = Phase.STAGING;
+        BroadcastReceiver chosenReceiver;
+        PendingIntent chosenPendingIntent;
+        boolean chosenReceiverRegistered;
+        boolean targetChosen;
+        boolean awaitingChooserDrain;
+        Runnable cancelDrain;
 
         Task(String serviceId, Object owner, Consumer<JSONObject> settlement) {
             this.serviceId = serviceId;
@@ -125,7 +145,16 @@ final class StreamShare {
         return streamFiles != null && streamFiles.length() > 0;
     }
 
-    void resume() { foreground = true; }
+    void resume() {
+        foreground = true;
+        if (active != null && active.phase == Phase.PRESENTING && active.awaitingChooserDrain) {
+            if (active.targetChosen) {
+                settle(active, "completed", HANDED_OFF_MESSAGE);
+            } else {
+                scheduleChooserDrain(active);
+            }
+        }
+    }
 
     void pause() {
         foreground = false;
@@ -133,6 +162,8 @@ final class StreamShare {
         // Cancel pre-handoff staging immediately so paused/backgrounded copies never launch later.
         if (active != null && active.phase == Phase.STAGING) {
             cancel();
+        } else if (active != null && active.phase == Phase.PRESENTING) {
+            cancelDrain(active);
         }
     }
 
@@ -163,8 +194,18 @@ final class StreamShare {
         if (code != REQUEST_CODE) return false;
         Task task = active;
         if (task == null || task.phase != Phase.PRESENTING) return true;
-        settle(task, status == Activity.RESULT_OK ? "completed" : "cancelled",
-                "Share sheet closed. Android does not confirm delivery.");
+        if (status == Activity.RESULT_OK || task.targetChosen) {
+            settle(task, "completed", HANDED_OFF_MESSAGE);
+            return true;
+        }
+        if (task.chosenReceiverRegistered) {
+            task.awaitingChooserDrain = true;
+            if (foreground) {
+                scheduleChooserDrain(task);
+            }
+            return true;
+        }
+        settle(task, "cancelled", CLOSED_MESSAGE);
         return true;
     }
 
@@ -337,7 +378,11 @@ final class StreamShare {
         }
 
         Intent intent = buildShareIntent(validated, uris);
-        Intent chooser = Intent.createChooser(intent, validated.title.isEmpty() ? "Share" : validated.title);
+        String chooserTitle = validated.title.isEmpty() ? "Share" : validated.title;
+        IntentSender chosenSender = prepareChosenTargetCallback(task);
+        Intent chooser = chosenSender != null
+                ? Intent.createChooser(intent, chooserTitle, chosenSender)
+                : Intent.createChooser(intent, chooserTitle);
         chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             host.launchChooser(chooser);
@@ -371,11 +416,111 @@ final class StreamShare {
         }
     }
 
+    private IntentSender prepareChosenTargetCallback(Task task) {
+        Context context = host.context();
+        if (context == null) return null;
+        String packageName = context.getPackageName();
+        if (packageName == null || packageName.isEmpty()) return null;
+        String action = packageName + CHOSEN_ACTION_SUFFIX;
+        String token = UUID.randomUUID().toString();
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context receiverContext, Intent broadcast) {
+                if (broadcast == null || !action.equals(broadcast.getAction())) return;
+                if (!token.equals(broadcast.getStringExtra(EXTRA_CHOSEN_TOKEN))) return;
+                onChooserTargetSelected(task);
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter(action);
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                context.registerReceiver(receiver, filter);
+            }
+            task.chosenReceiver = receiver;
+            task.chosenReceiverRegistered = true;
+
+            Intent callback = new Intent(action)
+                    .setPackage(packageName)
+                    .putExtra(EXTRA_CHOSEN_TOKEN, token);
+            int requestCode = NEXT_CHOSEN_REQUEST_CODE.incrementAndGet();
+            PendingIntent pending = PendingIntent.getBroadcast(
+                    context, requestCode, callback, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
+            if (pending == null) {
+                cleanupChosenCallback(task);
+                return null;
+            }
+            task.chosenPendingIntent = pending;
+            return pending.getIntentSender();
+        } catch (RuntimeException e) {
+            cleanupChosenCallback(task);
+            return null;
+        }
+    }
+
+    private void onChooserTargetSelected(Task task) {
+        if (disposed || active != task || task.retired) return;
+        task.targetChosen = true;
+        unregisterChosenReceiver(task);
+        if (task.awaitingChooserDrain) {
+            settle(task, "completed", HANDED_OFF_MESSAGE);
+        }
+    }
+
+    private void scheduleChooserDrain(Task task) {
+        if (disposed || active != task || task.retired || task.cancelDrain != null) return;
+        try {
+            task.cancelDrain = host.postDelayedOnMain(() -> {
+                if (disposed || active != task || task.retired) return;
+                task.cancelDrain = null;
+                if (task.targetChosen) {
+                    settle(task, "completed", HANDED_OFF_MESSAGE);
+                } else {
+                    settle(task, "cancelled", CLOSED_MESSAGE);
+                }
+            }, CHOOSER_DRAIN_DELAY_MS);
+        } catch (RuntimeException e) {
+            settle(task, task.targetChosen ? "completed" : "cancelled",
+                    task.targetChosen ? HANDED_OFF_MESSAGE : CLOSED_MESSAGE);
+        }
+    }
+
     private void retireAndCleanup(Task task) {
         task.retired = true;
+        cancelDrain(task);
+        cleanupChosenCallback(task);
         dismissProgress(task);
         closeBridge(task.serviceId);
         deleteUnownedStaging(task);
+    }
+
+    private void cancelDrain(Task task) {
+        Runnable cancel = task.cancelDrain;
+        if (cancel != null) {
+            task.cancelDrain = null;
+            try { cancel.run(); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void unregisterChosenReceiver(Task task) {
+        BroadcastReceiver receiver = task.chosenReceiver;
+        if (receiver != null) {
+            task.chosenReceiver = null;
+            Context context = host.context();
+            if (context != null) {
+                try { context.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
+            }
+        }
+        task.chosenReceiverRegistered = false;
+    }
+
+    private void cleanupChosenCallback(Task task) {
+        unregisterChosenReceiver(task);
+        PendingIntent pending = task.chosenPendingIntent;
+        if (pending != null) {
+            task.chosenPendingIntent = null;
+            try { pending.cancel(); } catch (RuntimeException ignored) {}
+        }
     }
 
     private void deleteUnownedStaging(Task task) {

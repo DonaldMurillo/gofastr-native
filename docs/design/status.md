@@ -58,27 +58,37 @@ UI thread, `StreamShare.java` stages files into private read-only per-index
 subdirectories under `TransferProvider` (`sh-<uuid>/<index>/<name>`) so
 duplicate filenames never collide, re-checks source-handle revocation right
 before launching `Intent.createChooser` (`Intent.ACTION_SEND` for 1 file,
-`Intent.ACTION_SEND_MULTIPLE` for 2–4 files, `ClipData`, and
-`FLAG_GRANT_READ_URI_PERMISSION`), immediately removes the staging directory and
-closes the Go bridge on any error, user/Back cancellation, `onPause` during
+`Intent.ACTION_SEND_MULTIPLE` for 2–4 files, `ClipData`,
+`FLAG_GRANT_READ_URI_PERMISSION`, and a package-scoped, nonce-matched one-shot
+`PendingIntent` callback registered with `RECEIVER_NOT_EXPORTED` on Android 13+
+so choosing a target settles `completed` while dismissing settles `cancelled`,
+without claiming recipient delivery), immediately removes the staging directory
+and closes the Go bridge on any error, user/Back cancellation, `onPause` during
 staging, owner loss, privacy lock, activity destroy, or source-handle
 revocation, and sweeps expired/excess share staging directories safely after
-handoff. See [Streamed file sharing on Windows and Android](device-services.md#streamed-file-sharing-on-windows).
+handoff. Non-form same-query refreshes use `render-screen` in place so active
+session snapshot handles survive post-import and post-dialog refreshes. See
+[Streamed file sharing on Windows and Android](device-services.md#streamed-file-sharing-on-windows).
 
 Go checks (`GOWORK=off`) cover `nativeui` `"android"` admission/refusal/forged-
 and-revoked-handle rejection/file-drop and continuation refusal/privacy-lock/
-close/disconnect revocation, `render/android/streambind` multi-MiB (> 1 MiB)
+close/disconnect revocation/non-form `render-screen` handle ownership
+preservation, `render/android/streambind` multi-MiB (> 1 MiB)
 chunked streaming, combined `MaxStreamBytes` enforcement, replay rejection, and
 mid-copy/post-copy revocation cleanup, `cmd/gofastr-native` `inspect` profile
 parity, cross-OS Linux/macOS compilation, and full Android SDK + `gobind`
 generated-binding compilation (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`).
-Controlled JVM checks cover `StreamShare.java`, `TransferProvider.java`, and
-`GofastrActivity.connect` across discovery, > 1 MiB single-file and multi-file
-duplicate-filename isolation, `TransferProvider` read-only enforcement, mid-
-stream and pre-chooser source-handle revocation cleanup, `onPause`/cancel/owner-
-loss/dispose cleanup, error/validation mapping, bounded cache sweeping, and
-selective legacy `hello` downgrade. Live Android share sheet presentation,
-recipient app URI handoff, and TalkBack checks are **NOT RUN**.
+Controlled JVM checks cover `StreamShare.java`, `TransferProvider.java`,
+`GofastrActivity.refresh`, and `GofastrActivity.connect` across discovery, > 1 MiB
+single-file and multi-file duplicate-filename isolation, chooser target
+selection (`completed` on `RESULT_CANCELED` with target chosen before or during
+main-thread drain) vs dismissal (`cancelled` with receiver/PendingIntent
+cleanup), `TransferProvider` read-only enforcement, mid-stream and pre-chooser
+source-handle revocation cleanup, `onPause`/cancel/owner-loss/dispose cleanup,
+error/validation mapping, bounded cache sweeping, non-form in-place
+`render-screen` refresh, and selective legacy `hello` downgrade. Live Android
+share sheet presentation, recipient app URI handoff, and TalkBack checks are
+**NOT RUN**.
 
 ## Windows streamed outgoing file shares
 

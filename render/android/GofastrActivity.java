@@ -1490,11 +1490,43 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             workers.execute(()->{try{JSONObject response=new JSONObject(backend.render(route,values));main.post(()->{if(!destroyed && f==current && !f.busy && revision==f.revision && instance.equals(f.instance) && response.optJSONObject("screen")!=null){f.screen=response.optJSONObject("screen");f.update();toolbar();}});}catch(Exception e){main.post(()->{if(f==current)f.status("The attachment list could not refresh. Your text is still here.");});}});
             return;
         }
+        String route = f.screen.optString("route");
         Map<String,String> query = new LinkedHashMap<>(f.values);
+        Map<String,String> screenQuery = JSON.values(f.screen.optJSONObject("values"));
         JSONObject table = f.screen.optJSONObject("table");
         JSONObject selection = table == null ? null : table.optJSONObject("selection");
-        if (selection != null) query.remove(selection.optString("key"));
-        open(f.screen.optString("route"),query,"refresh",f);
+        if (selection != null) {
+            String key = selection.optString("key");
+            query.remove(key);
+            screenQuery.remove(key);
+        }
+        if (!f.recovered && !f.instance.isEmpty() && query.equals(screenQuery)) {
+            String instance = f.instance;
+            long revision = f.revision;
+            int generation = privacyGeneration;
+            JSONObject req = JSON.object("kind", "render-screen", "connection", connection, "instance", instance, "revision", revision);
+            shortCall(req, reply -> {
+                if (destroyed || generation != privacyGeneration || navigationPending || f != current || f.busy || f.retired
+                        || revision != f.revision || !instance.equals(f.instance)) {
+                    return;
+                }
+                JSONObject updated = reply.optJSONObject("screen");
+                if (reply.has("error") || updated == null || updated.has("form") || updated.has("protection") != f.screen.has("protection")) {
+                    open(route, query, "refresh", f);
+                    return;
+                }
+                f.screen = updated;
+                f.values = JSON.values(updated.optJSONObject("values"));
+                JSONObject live = updated.optJSONObject("live");
+                f.dataVersion = reply.optString("dataVersion", live != null ? live.optString("version", f.dataVersion) : f.dataVersion);
+                f.update();
+                toolbar();
+                stopWatch();
+                if (foreground && !f.busy) watch(f);
+            });
+            return;
+        }
+        open(route,query,"refresh",f);
     }
     private boolean interactionsAllowed(Frame f) {
         return !destroyed && f == current && !f.retired && !f.busy && !f.settling
@@ -1691,7 +1723,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     settleService(f,reply.optString("serviceId"),result,lease));
             } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
-        if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
+        if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("screen") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void applyMutation(Frame frame, JSONObject response, JSONObject reply, JSONObject sent, long actionGeneration, long generation,
             boolean brightnessResult, KeepAwake.Scope scope, ClipboardAccess.Owner clipboardOwner, long orientationLease, boolean orientationReceipt) {

@@ -180,7 +180,10 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   snapshots (up to 64 MiB combined) off the main thread in 32 KiB chunks into
   per-index read-only staging directories with immediate cleanup on failure,
   cancellation, pause during staging, privacy lock, or source-handle revocation,
-  and 15-minute bounded cache retention after chooser handoff. Inline transfer
+  and 15-minute bounded cache retention after chooser handoff. Selecting a
+  target in the system chooser settles `completed` via the chooser
+  `IntentSender` callback, while dismissing without choosing settles
+  `cancelled`; Android does not confirm recipient delivery. Inline transfer
   storage is capped and old transfers expire after 24 hours. Closing the share
   sheet does not prove recipient delivery.
 - Calendar `edit` requests open the installed calendar editor without calendar

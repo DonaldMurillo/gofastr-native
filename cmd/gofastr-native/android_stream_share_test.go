@@ -36,8 +36,11 @@ func TestAndroidStreamShareHostWiringAndBounds(t *testing.T) {
 		{"connect stream-files selective downgrade", activity, "private JSONObject connect(", "private JSONObject request(", `omitCapabilityOperation(hello, "sharing/v1", sharingOps, "stream-files")`},
 		{"background stream share cancelled before defer", activity, "private void apply(", "private void applyMutation(", `if (!foreground && StreamShare.handles(service))`},
 		{"apply routes streamShare to Services.runStreamShare", activity, "private void apply(", "private void applyMutation(", `services.runStreamShare(id, service.optJSONObject("share"), admittedAction, f==current?f:null,`},
+		{"apply skips redundant refresh when response has screen", activity, "private void apply(", "private void applyMutation(", `!response.has("screen") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);`},
+		{"non-form refresh uses render-screen in place", activity, "private void refresh(Frame f) {", "private boolean interactionsAllowed(Frame f)", `"kind", "render-screen"`},
 		{"Services supportsStreamShare", services, "boolean supportsFileStreams()", "boolean supportsMultiImport()", `boolean supportsStreamShare() { return StreamShare.available(host, fileBridge); }`},
 		{"Services sharingOperations", services, "boolean supportsFileStreams()", "boolean supportsMultiImport()", `List<String> sharingOperations() { return StreamShare.operations(host, fileBridge); }`},
+		{"Services StreamShare.Host postDelayedOnMain", services, "this.streamShare=new StreamShare(", "this.location=new DeviceLocation(", `postDelayedOnMain(Runnable task,long delayMillis)`},
 		{"Services runStreamShare starts streamShare", services, "void runStreamShare(", "public void run(JSONObject request,", `streamShare.start(serviceId, shareRequest, admittedAction && foreground, owner, taskCallback(this::finish));`},
 		{"Services back cancels streamShare", services, "boolean back()", "void resume()", `streamShare.cancel()`},
 		{"Services resume forwards streamShare", services, "void resume()", "void pause()", `streamShare.resume();`},
@@ -226,10 +229,159 @@ class AndroidStreamShareHelloDowngrade {
         new AndroidStreamShareHelloDowngrade("invalid-operations").verify(2, full, legacy, fullFiles);
         new AndroidStreamShareHelloDowngrade("folder-import-requires-streamed").verify(2, full, full, noFolderFiles);
         new AndroidStreamShareHelloDowngrade("files-invalid-operation").verify(2, full, full, noFolderFiles);
-        new AndroidStreamShareHelloDowngrade("lifecycle").verify(2, full, legacy, legacyFiles);
-        new AndroidStreamShareHelloDowngrade("invalid-command").verify(2, full, null, null);
+		new AndroidStreamShareHelloDowngrade("lifecycle").verify(2, full, legacy, legacyFiles);
+		new AndroidStreamShareHelloDowngrade("invalid-command").verify(2, full, null, null);
     }
 `+connect+"\n}")
+}
+
+func TestAndroidStreamShareNonFormRefresh(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshMethod := androidJavaSection(t, string(activity), "    private void refresh(Frame f) {", "    private boolean interactionsAllowed(Frame f)")
+	runAndroidJavaFixture(t, "AndroidStreamShareNonFormRefresh", `
+import java.util.*;
+import java.util.function.*;
+
+class AndroidStreamShareNonFormRefresh {
+    static class JSONObject extends LinkedHashMap<String,Object> {
+        JSONObject() {}
+        JSONObject(Map<String,?> values) { super(values); }
+        JSONObject(String json) {}
+        boolean has(String key) { return containsKey(key); }
+        JSONObject optJSONObject(String key) { Object v = get(key); return v instanceof JSONObject ? (JSONObject) v : null; }
+        String optString(String key) { Object v = get(key); return v == null ? "" : v.toString(); }
+        String optString(String key, String fallback) { Object v = get(key); return v == null ? fallback : v.toString(); }
+    }
+    static class JSON {
+        static JSONObject object(Object... fields) {
+            JSONObject result = new JSONObject();
+            for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
+            return result;
+        }
+        static Map<String,String> values(JSONObject object) {
+            Map<String,String> out = new LinkedHashMap<>();
+            if (object == null) return out;
+            for (Map.Entry<String,Object> e : object.entrySet()) {
+                out.put(e.getKey(), e.getValue() == null ? "" : e.getValue().toString());
+            }
+            return out;
+        }
+    }
+    static class Backend { String render(String route, String values) { return "{}"; } }
+    static class Executor { void execute(Runnable r) { r.run(); } }
+    static class Handler { void post(Runnable r) { r.run(); } }
+    static class Frame {
+        String instance = "";
+        String dataVersion = "";
+        JSONObject screen;
+        Map<String,String> values = new LinkedHashMap<>();
+        long revision;
+        boolean busy, recovered, retired;
+        int updates;
+        void update() { updates++; }
+        void status(String msg) {}
+    }
+
+    final Backend backend = new Backend();
+    final Executor workers = new Executor();
+    final Handler main = new Handler();
+    final String connection = "conn-1";
+    Frame current;
+    boolean foreground = true, destroyed = false, navigationPending = false;
+    int privacyGeneration = 1, toolbarCalls = 0, stopWatchCalls = 0, watchCalls = 0;
+    final List<JSONObject> shortCalls = new ArrayList<>();
+    final List<String> openedKinds = new ArrayList<>();
+    final List<Map<String,String>> openedQueries = new ArrayList<>();
+    JSONObject nextReply = new JSONObject();
+
+    void shortCall(JSONObject req, Consumer<JSONObject> done) {
+        shortCalls.add(req);
+        done.accept(nextReply);
+    }
+    void open(String route, Map<String,String> query, String kind, Frame reuse) {
+        openedKinds.add(kind + ":" + route);
+        openedQueries.add(new LinkedHashMap<>(query));
+    }
+    void toolbar() { toolbarCalls++; }
+    void stopWatch() { stopWatchCalls++; }
+    void watch(Frame f) { watchCalls++; }
+
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+
+    static Frame nonFormFrame(String route, String instance, String version, Map<String,String> screenValues) {
+        Frame f = new Frame();
+        f.instance = instance;
+        f.dataVersion = version;
+        JSONObject vals = new JSONObject(screenValues);
+        f.screen = JSON.object("route", route, "values", vals, "live", JSON.object("version", version));
+        f.values = new LinkedHashMap<>(screenValues);
+        return f;
+    }
+
+    public static void main(String[] args) {
+        // 1. Same-query non-form refresh uses render-screen in place, preserving f.instance and updating screen/dataVersion.
+        AndroidStreamShareNonFormRefresh app = new AndroidStreamShareNonFormRefresh();
+        Frame f = nonFormFrame("/share", "inst-1", "v1", Map.of("q", "abc"));
+        app.current = f;
+        JSONObject updatedScreen = JSON.object("route", "/share", "title", "Updated", "values", JSON.object("q", "abc"),
+                "live", JSON.object("version", "v2"));
+        app.nextReply = JSON.object("screen", updatedScreen, "dataVersion", "v2");
+        app.refresh(f);
+        check(app.shortCalls.size() == 1 && "render-screen".equals(app.shortCalls.get(0).optString("kind")), "expected render-screen");
+        check("inst-1".equals(app.shortCalls.get(0).optString("instance")), "expected existing instance");
+        check(app.openedKinds.isEmpty(), "in-place refresh must not call open()");
+        check("inst-1".equals(f.instance), "f.instance must be preserved");
+        check("Updated".equals(f.screen.optString("title")), "f.screen not updated");
+        check("v2".equals(f.dataVersion), "f.dataVersion not updated");
+        check(f.updates == 1 && app.toolbarCalls == 1 && app.stopWatchCalls == 1 && app.watchCalls == 1, "expected update/toolbar/watch");
+
+        // 2. Table selection key in f.values does not force open(); render-screen is still used.
+        app = new AndroidStreamShareNonFormRefresh();
+        f = nonFormFrame("/table", "inst-table", "v1", Map.of());
+        f.screen.put("table", JSON.object("selection", JSON.object("key", "selected")));
+        f.values.put("selected", "[\"row1\"]");
+        app.current = f;
+        app.nextReply = JSON.object("screen", JSON.object("route", "/table", "values", new JSONObject()));
+        app.refresh(f);
+        check(app.shortCalls.size() == 1 && app.openedKinds.isEmpty(), "table selection should still refresh in place");
+
+        // 3. render-screen error (e.g. stale/expired) falls back to open().
+        app = new AndroidStreamShareNonFormRefresh();
+        f = nonFormFrame("/share", "inst-2", "v1", Map.of());
+        app.current = f;
+        app.nextReply = JSON.object("error", JSON.object("code", "expired"));
+        app.refresh(f);
+        check(app.shortCalls.size() == 1 && app.openedKinds.equals(List.of("refresh:/share")), "expected open fallback on error");
+
+        // 4. render-screen discovering a form falls back to open().
+        app = new AndroidStreamShareNonFormRefresh();
+        f = nonFormFrame("/share", "inst-3", "v1", Map.of());
+        app.current = f;
+        app.nextReply = JSON.object("screen", JSON.object("route", "/share", "form", new JSONObject()));
+        app.refresh(f);
+        check(app.shortCalls.size() == 1 && app.openedKinds.equals(List.of("refresh:/share")), "expected open fallback when form discovered");
+
+        // 5. Query change (search/filter/paging) calls open() directly without render-screen.
+        app = new AndroidStreamShareNonFormRefresh();
+        f = nonFormFrame("/list", "inst-4", "v1", Map.of("q", "old"));
+        f.values.put("q", "new");
+        app.current = f;
+        app.refresh(f);
+        check(app.shortCalls.isEmpty() && app.openedKinds.equals(List.of("refresh:/list")), "query change must call open directly");
+        check("new".equals(app.openedQueries.get(0).get("q")), "query change must forward new query");
+
+        // 6. Recovered frame (stale/expired watch recovery) calls open() directly without render-screen.
+        app = new AndroidStreamShareNonFormRefresh();
+        f = nonFormFrame("/list", "inst-5", "v1", Map.of());
+        f.recovered = true;
+        app.current = f;
+        app.refresh(f);
+        check(app.shortCalls.isEmpty() && app.openedKinds.equals(List.of("refresh:/list")), "recovered frame must call open directly");
+    }
+`+refreshMethod+"\n}")
 }
 
 func TestAndroidStreamShareBehavior(t *testing.T) {
@@ -278,6 +430,7 @@ func TestAndroidStreamShareBehavior(t *testing.T) {
 		"discovery",
 		"single-multi-mib",
 		"multi-file-duplicates",
+		"chooser-target-selection",
 		"mid-stream-revocation",
 		"post-staging-revocation",
 		"lifecycle-cancellation",
@@ -307,6 +460,49 @@ public class Activity {
     public static final int RESULT_OK = -1;
     public static final int RESULT_CANCELED = 0;
 }`,
+		"android/app/PendingIntent.java": `package android.app;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentSender;
+public class PendingIntent {
+    public static final int FLAG_ONE_SHOT = 1 << 30;
+    public static final int FLAG_IMMUTABLE = 1 << 26;
+    public static final int FLAG_UPDATE_CURRENT = 1 << 27;
+    public final Context context;
+    public final int requestCode;
+    public final Intent intent;
+    public final int flags;
+    public boolean cancelled;
+    PendingIntent(Context context, int requestCode, Intent intent, int flags) {
+        this.context = context;
+        this.requestCode = requestCode;
+        this.intent = intent;
+        this.flags = flags;
+    }
+    public static PendingIntent getBroadcast(Context context, int requestCode, Intent intent, int flags) {
+        if (context.failPendingIntent) throw new RuntimeException("PendingIntent failure");
+        PendingIntent pi = new PendingIntent(context, requestCode, intent, flags);
+        context.createdPendingIntents.add(pi);
+        return pi;
+    }
+    public IntentSender getIntentSender() { return new IntentSender(this); }
+    public void cancel() { cancelled = true; }
+}`,
+		"android/content/BroadcastReceiver.java": `package android.content;
+public abstract class BroadcastReceiver {
+    public abstract void onReceive(Context context, Intent intent);
+}`,
+		"android/content/IntentFilter.java": `package android.content;
+public class IntentFilter {
+    public final String action;
+    public IntentFilter(String action) { this.action = action; }
+}`,
+		"android/content/IntentSender.java": `package android.content;
+import android.app.PendingIntent;
+public class IntentSender {
+    public final PendingIntent pendingIntent;
+    public IntentSender(PendingIntent pendingIntent) { this.pendingIntent = pendingIntent; }
+}`,
 		"android/content/ActivityNotFoundException.java": `package android.content;
 public class ActivityNotFoundException extends RuntimeException {}`,
 		"android/content/ContentValues.java": `package android.content;
@@ -327,20 +523,47 @@ public class PackageManager {
     }
 }`,
 		"android/content/Context.java": `package android.content;
+import android.app.PendingIntent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import java.io.File;
 import java.util.*;
 public class Context {
+    public static final int RECEIVER_NOT_EXPORTED = 4;
     public PackageManager packageManager;
     public File cacheDir;
     public String packageName = "dev.test.app";
     public final List<Uri> revokedUris = new ArrayList<>();
+    public final List<BroadcastReceiver> registeredReceivers = new ArrayList<>();
+    public final List<IntentFilter> registeredFilters = new ArrayList<>();
+    public final List<Integer> registeredFlags = new ArrayList<>();
+    public final List<PendingIntent> createdPendingIntents = new ArrayList<>();
+    public boolean failPendingIntent;
     public <T> T getSystemService(Class<T> type) { return null; }
     public PackageManager getPackageManager() { return packageManager; }
     public File getCacheDir() { return cacheDir; }
     public String getPackageName() { return packageName; }
     public void revokeUriPermission(Uri uri, int flags) { revokedUris.add(uri); }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+        registeredReceivers.add(receiver);
+        registeredFilters.add(filter);
+        registeredFlags.add(0);
+        return null;
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
+        registeredReceivers.add(receiver);
+        registeredFilters.add(filter);
+        registeredFlags.add(flags);
+        return null;
+    }
+    public void unregisterReceiver(BroadcastReceiver receiver) {
+        int idx = registeredReceivers.indexOf(receiver);
+        if (idx >= 0) {
+            registeredReceivers.remove(idx);
+            registeredFilters.remove(idx);
+            registeredFlags.remove(idx);
+        }
+    }
 }`,
 		"android/content/ContentProvider.java": `package android.content;
 import android.database.Cursor;
@@ -425,18 +648,23 @@ public class Intent {
     public static final String EXTRA_SUBJECT = "android.intent.extra.SUBJECT";
     public static final String EXTRA_INTENT = "android.intent.extra.INTENT";
     public static final String EXTRA_TITLE = "android.intent.extra.TITLE";
+    public static final String EXTRA_CHOSEN_COMPONENT_INTENT_SENDER = "android.intent.extra.CHOSEN_COMPONENT_INTENT_SENDER";
     public static final int FLAG_GRANT_READ_URI_PERMISSION = 1;
 
     public final String action;
     public String type;
+    public String pkg;
     public final Map<String, Object> extras = new LinkedHashMap<>();
     public ClipData clipData;
     public int flags;
 
     public Intent(String action) { this.action = action; }
+    public String getAction() { return action; }
+    public Intent setPackage(String pkg) { this.pkg = pkg; return this; }
     public Intent setType(String type) { this.type = type; return this; }
     public Intent putExtra(String key, String value) { extras.put(key, value); return this; }
     public Intent putExtra(String key, Uri value) { extras.put(key, value); return this; }
+    public String getStringExtra(String key) { Object v = extras.get(key); return v instanceof String ? (String) v : null; }
     public Intent putParcelableArrayListExtra(String key, ArrayList<Uri> value) { extras.put(key, new ArrayList<>(value)); return this; }
     public Intent setClipData(ClipData clip) { this.clipData = clip; return this; }
     public Intent addFlags(int flags) { this.flags |= flags; return this; }
@@ -444,6 +672,11 @@ public class Intent {
         Intent chooser = new Intent(ACTION_CHOOSER);
         chooser.extras.put(EXTRA_INTENT, target);
         chooser.extras.put(EXTRA_TITLE, title == null ? "" : title.toString());
+        return chooser;
+    }
+    public static Intent createChooser(Intent target, CharSequence title, IntentSender sender) {
+        Intent chooser = createChooser(target, title);
+        chooser.extras.put(EXTRA_CHOSEN_COMPONENT_INTENT_SENDER, sender);
         return chooser;
     }
 }`,

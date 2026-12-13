@@ -437,8 +437,13 @@ snapshots via `sharing.StreamFileFromHandle(handle)` (optionally accompanied by
   read-only `TransferProvider` (`<cacheDir>/mobile-transfers/sh-<uuid>/<index>/<name>`)
   so duplicate filenames never collide, re-checks source-handle revocation right
   before launching `Intent.createChooser` with `Intent.ACTION_SEND` (1 file) or
-  `Intent.ACTION_SEND_MULTIPLE` (2–4 files), `ClipData`, and
-  `FLAG_GRANT_READ_URI_PERMISSION`.
+  `Intent.ACTION_SEND_MULTIPLE` (2–4 files), `ClipData`,
+  `FLAG_GRANT_READ_URI_PERMISSION`, and a package-scoped, nonce-matched
+  one-shot `PendingIntent` (`FLAG_ONE_SHOT | FLAG_IMMUTABLE`) target-chosen
+  callback registered with `RECEIVER_NOT_EXPORTED` on Android 13+. Choosing a
+  target app settles as `completed` (noting Android does not confirm recipient
+  delivery), while dismissing the chooser without choosing a target settles as
+  `cancelled`.
 - **Cancellation and cleanup**: User cancellation, provider failure, source
   handle revocation, privacy lock, screen departure, or window/activity teardown
   cancels the share context, closes all open readers/file handles, and removes

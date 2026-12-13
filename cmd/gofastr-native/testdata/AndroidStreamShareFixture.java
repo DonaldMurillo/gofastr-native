@@ -1,14 +1,18 @@
 package dev.gofastr.nativeui;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import java.io.File;
@@ -36,6 +40,7 @@ public final class AndroidStreamShareFixture {
             case "discovery": testDiscovery(); break;
             case "single-multi-mib": testSingleMultiMiB(); break;
             case "multi-file-duplicates": testMultiFileDuplicates(); break;
+            case "chooser-target-selection": testChooserTargetSelection(); break;
             case "mid-stream-revocation": testMidStreamRevocation(); break;
             case "post-staging-revocation": testPostStagingRevocation(); break;
             case "lifecycle-cancellation": testLifecycleCancellation(); break;
@@ -254,7 +259,9 @@ public final class AndroidStreamShareFixture {
 
         // Also check same-MIME multi-file preserves specific MIME type.
         sharer.activityResult(StreamShare.REQUEST_CODE, Activity.RESULT_CANCELED);
+        host.drainDelayed();
         check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")), "expected cancelled on RESULT_CANCELED");
+        check(ctx.registeredReceivers.isEmpty(), "chooser receiver must unregister after cancellation");
 
         bridge.putShare("svc-same-mime",
                 new FakeFile("a.pdf", "application/pdf", second),
@@ -265,6 +272,139 @@ public final class AndroidStreamShareFixture {
         host.drainAll();
         Intent sameTarget = (Intent) host.launched.get(1).extras.get(Intent.EXTRA_INTENT);
         check("application/pdf".equals(sameTarget.type), "uniform MIME multi-file should keep application/pdf");
+    }
+
+    private static void fireChosenTarget(Context ctx, Intent chooser) {
+        IntentSender sender = (IntentSender) chooser.extras.get(Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER);
+        check(sender != null && sender.pendingIntent != null, "chooser missing chosen-target IntentSender");
+        PendingIntent pi = sender.pendingIntent;
+        check((pi.flags & PendingIntent.FLAG_ONE_SHOT) != 0, "PendingIntent must set FLAG_ONE_SHOT");
+        check((pi.flags & PendingIntent.FLAG_IMMUTABLE) != 0, "PendingIntent must set FLAG_IMMUTABLE");
+        check(ctx.packageName.equals(pi.intent.pkg), "callback intent must be package-scoped");
+        check(ctx.registeredReceivers.size() == 1, "expected 1 registered chosen receiver, got " + ctx.registeredReceivers.size());
+        BroadcastReceiver receiver = ctx.registeredReceivers.get(0);
+        receiver.onReceive(ctx, pi.intent);
+    }
+
+    private static void testChooserTargetSelection() throws Exception {
+        File cache = Files.createTempDirectory("share-chooser").toFile();
+        Context ctx = newContext(cache, true);
+        byte[] data = "chooser-payload".getBytes(StandardCharsets.UTF_8);
+        FakeBridge bridge = new FakeBridge(true);
+        FakeHost host = new FakeHost(ctx);
+        StreamShare sharer = new StreamShare(bridge, host);
+        sharer.resume();
+        List<JSONObject> outcomes = new ArrayList<>();
+
+        // 1. Android 14 (API 34): target chosen BEFORE activityResult(RESULT_CANCELED) -> settles completed!
+        Build.VERSION.SDK_INT = 34;
+        bridge.putShare("svc-before", new FakeFile("a.txt", "text/plain", data));
+        sharer.start("svc-before", shareJson("Pick target", "", streamFileJson("a.txt", "text/plain", data.length)),
+                true, new Object(), outcomes::add);
+        host.drainAll();
+        check(ctx.registeredReceivers.size() == 1, "expected chosen receiver registered");
+        check(ctx.registeredFlags.get(0) == Context.RECEIVER_NOT_EXPORTED, "API 33+ must use RECEIVER_NOT_EXPORTED");
+
+        // Wrong token and wrong action broadcasts are ignored.
+        BroadcastReceiver activeReceiver = ctx.registeredReceivers.get(0);
+        activeReceiver.onReceive(ctx, new Intent(ctx.packageName + StreamShare.CHOSEN_ACTION_SUFFIX)
+                .putExtra(StreamShare.EXTRA_CHOSEN_TOKEN, "wrong-token"));
+        activeReceiver.onReceive(ctx, new Intent("other.ACTION"));
+        check(ctx.registeredReceivers.size() == 1, "wrong broadcast must not unregister receiver");
+
+        sharer.pause();
+        fireChosenTarget(ctx, host.launched.get(0));
+        check(ctx.registeredReceivers.isEmpty(), "receiver must unregister once target chosen");
+        check(outcomes.isEmpty(), "must still wait for activityResult before settling");
+        sharer.activityResult(StreamShare.REQUEST_CODE, Activity.RESULT_CANCELED);
+        check(outcomes.size() == 1, "expected 1 outcome");
+        check("completed".equals(outcomes.get(0).optString("status")), "expected completed when target chosen, got " + outcomes);
+        check("Share sheet handed off. Android does not confirm delivery.".equals(outcomes.get(0).optString("message")),
+                "unexpected handoff message: " + outcomes.get(0).optString("message"));
+        check(host.delayed.isEmpty(), "no drain runnable should be scheduled when already chosen");
+        sharer.resume();
+
+        // 2. Target chosen AFTER activityResult(RESULT_CANCELED) during main-thread drain -> settles completed!
+        outcomes.clear();
+        bridge.putShare("svc-after-resume", new FakeFile("b.txt", "text/plain", data));
+        sharer.start("svc-after-resume", shareJson("Late receive", "", streamFileJson("b.txt", "text/plain", data.length)),
+                true, new Object(), outcomes::add);
+        host.drainAll();
+        sharer.pause();
+        sharer.activityResult(StreamShare.REQUEST_CODE, Activity.RESULT_CANCELED);
+        check(outcomes.isEmpty(), "must not settle cancelled before resume drain");
+        check(host.delayed.isEmpty(), "must wait for resume before starting cancellation drain while paused");
+        sharer.resume();
+        check(host.delayed.size() == 1 && host.delayed.peek().delayMillis == StreamShare.CHOOSER_DRAIN_DELAY_MS,
+                "resume must schedule chooser drain");
+        fireChosenTarget(ctx, host.launched.get(1));
+        check(outcomes.size() == 1 && "completed".equals(outcomes.get(0).optString("status")),
+                "late onReceive during drain must settle completed, got " + outcomes);
+        check("Share sheet handed off. Android does not confirm delivery.".equals(outcomes.get(0).optString("message")),
+                "unexpected handoff message on late receive");
+        check(host.delayed.isEmpty(), "drain runnable must be cancelled on completion");
+        check(ctx.registeredReceivers.isEmpty(), "receiver must be unregistered");
+
+        // 3. Target chosen AFTER activityResult(RESULT_CANCELED) while activity is still paused behind target app -> settles completed!
+        outcomes.clear();
+        bridge.putShare("svc-while-paused", new FakeFile("c.txt", "text/plain", data));
+        sharer.start("svc-while-paused", shareJson("Paused receive", "", streamFileJson("c.txt", "text/plain", data.length)),
+                true, new Object(), outcomes::add);
+        host.drainAll();
+        sharer.pause();
+        sharer.activityResult(StreamShare.REQUEST_CODE, Activity.RESULT_CANCELED);
+        check(outcomes.isEmpty(), "must wait while paused");
+        fireChosenTarget(ctx, host.launched.get(2));
+        check(outcomes.size() == 1 && "completed".equals(outcomes.get(0).optString("status")),
+                "onReceive while paused after activityResult must settle completed");
+        sharer.resume();
+
+        // 4. User presses Back in chooser (no target chosen) -> drain expires -> settles cancelled and unregisters receiver!
+        outcomes.clear();
+        bridge.putShare("svc-back", new FakeFile("d.txt", "text/plain", data));
+        sharer.start("svc-back", shareJson("Dismiss", "", streamFileJson("d.txt", "text/plain", data.length)),
+                true, new Object(), outcomes::add);
+        host.drainAll();
+        PendingIntent backPending = ((IntentSender) host.launched.get(3).extras.get(Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER)).pendingIntent;
+        sharer.pause();
+        sharer.activityResult(StreamShare.REQUEST_CODE, Activity.RESULT_CANCELED);
+        sharer.resume();
+        check(outcomes.isEmpty(), "must wait for drain before settling cancelled");
+        host.drainDelayed();
+        check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")),
+                "dismissed chooser must settle cancelled, got " + outcomes);
+        check("Share sheet closed. Android does not confirm delivery.".equals(outcomes.get(0).optString("message")),
+                "unexpected dismissed message: " + outcomes.get(0).optString("message"));
+        check(ctx.registeredReceivers.isEmpty(), "receiver must unregister after cancelled drain");
+        check(backPending.cancelled, "PendingIntent must be cancelled after dismissal");
+
+        // 5. API 32 uses 2-arg registerReceiver (flags == 0) and ownerLost/dispose clean up receivers + pending intents.
+        Build.VERSION.SDK_INT = 32;
+        outcomes.clear();
+        Object owner = new Object();
+        bridge.putShare("svc-api32", new FakeFile("e.txt", "text/plain", data));
+        sharer.start("svc-api32", shareJson("API 32", "", streamFileJson("e.txt", "text/plain", data.length)),
+                true, owner, outcomes::add);
+        host.drainAll();
+        check(ctx.registeredReceivers.size() == 1 && ctx.registeredFlags.get(0) == 0, "API 32 must use 2-arg registerReceiver");
+        PendingIntent api32Pending = ((IntentSender) host.launched.get(4).extras.get(Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER)).pendingIntent;
+        sharer.ownerLost(owner);
+        check(ctx.registeredReceivers.isEmpty() && api32Pending.cancelled, "ownerLost must unregister receiver and cancel PendingIntent");
+        check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")), "ownerLost must settle cancelled");
+
+        // 6. PendingIntent failure falls back to 2-arg createChooser cleanly without leaking receiver.
+        Build.VERSION.SDK_INT = 34;
+        outcomes.clear();
+        ctx.failPendingIntent = true;
+        bridge.putShare("svc-fallback", new FakeFile("f.txt", "text/plain", data));
+        sharer.start("svc-fallback", shareJson("Fallback", "", streamFileJson("f.txt", "text/plain", data.length)),
+                true, new Object(), outcomes::add);
+        host.drainAll();
+        ctx.failPendingIntent = false;
+        check(ctx.registeredReceivers.isEmpty(), "failed PendingIntent must unregister receiver immediately");
+        check(host.launched.get(5).extras.get(Intent.EXTRA_CHOSEN_COMPONENT_INTENT_SENDER) == null, "fallback chooser must omit sender");
+        sharer.activityResult(StreamShare.REQUEST_CODE, Activity.RESULT_CANCELED);
+        check(outcomes.size() == 1 && "cancelled".equals(outcomes.get(0).optString("status")), "fallback RESULT_CANCELED must settle immediately");
     }
 
     private static void testMidStreamRevocation() throws Exception {
@@ -422,6 +562,7 @@ public final class AndroidStreamShareFixture {
         host.launchError = null;
         check(countShareDirs(cache) == 0, "ActivityNotFoundException must delete staging dir");
         check(!ctx.revokedUris.isEmpty(), "ActivityNotFoundException must revoke URIs");
+        check(ctx.registeredReceivers.isEmpty(), "ActivityNotFoundException must unregister chooser receiver");
         check(outcomes.size() == 1 && "unsupported".equals(outcomes.get(0).optString("status")), "expected unsupported");
 
         // SecurityException on launchChooser -> deletes staging dir, settles "denied".
@@ -432,6 +573,7 @@ public final class AndroidStreamShareFixture {
         host.drainAll();
         host.launchError = null;
         check(countShareDirs(cache) == 0, "SecurityException must delete staging dir");
+        check(ctx.registeredReceivers.isEmpty(), "SecurityException must unregister chooser receiver");
         check(outcomes.size() == 1 && "denied".equals(outcomes.get(0).optString("status")), "expected denied");
 
         // RuntimeException from showProgress (e.g. BadTokenException) must settle failed, close bridge, and clear active!
@@ -696,10 +838,21 @@ public final class AndroidStreamShareFixture {
         }
     }
 
+    private static final class DelayedTask {
+        final Runnable task;
+        final long delayMillis;
+        boolean cancelled;
+        DelayedTask(Runnable task, long delayMillis) {
+            this.task = task;
+            this.delayMillis = delayMillis;
+        }
+    }
+
     private static final class FakeHost implements StreamShare.Host {
         final Context ctx;
         final Queue<Runnable> workers = new ArrayDeque<>();
         final Queue<Runnable> main = new ArrayDeque<>();
+        final Queue<DelayedTask> delayed = new ArrayDeque<>();
         final List<Intent> launched = new ArrayList<>();
         Predicate<Object> owns = o -> true;
         RuntimeException showProgressError;
@@ -724,9 +877,23 @@ public final class AndroidStreamShareFixture {
         }
         @Override public void runOnWorker(Runnable task) { workers.add(task); }
         @Override public void runOnMain(Runnable task) { main.add(task); }
+        @Override public Runnable postDelayedOnMain(Runnable task, long delayMillis) {
+            DelayedTask entry = new DelayedTask(task, delayMillis);
+            delayed.add(entry);
+            return () -> {
+                entry.cancelled = true;
+                delayed.remove(entry);
+            };
+        }
 
         void drainWorkers() { while (!workers.isEmpty()) workers.remove().run(); }
         void drainMain() { while (!main.isEmpty()) main.remove().run(); }
+        void drainDelayed() {
+            while (!delayed.isEmpty()) {
+                DelayedTask entry = delayed.remove();
+                if (!entry.cancelled) entry.task.run();
+            }
+        }
         void drainAll() {
             while (!workers.isEmpty() || !main.isEmpty()) {
                 drainWorkers();

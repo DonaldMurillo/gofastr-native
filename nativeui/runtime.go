@@ -559,7 +559,14 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			if screen.Form != nil {
 				reply.Screen = &Screen{Route: screen.Route, Form: &Form{}}
 			} else {
+				if session.screen.Form == nil && (session.screen.Protection == nil) == (screen.Protection == nil) &&
+					!session.privacyRevoked && !session.active && !session.presented() {
+					session.screen = screen
+				}
 				reply.Screen = &screen
+				if screen.Live != nil {
+					reply.DataVersion = screen.Live.Version
+				}
 			}
 		} else {
 			adaptScreenForContract(connection.contract, &screen)
