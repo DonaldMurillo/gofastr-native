@@ -102,6 +102,9 @@ jobs:
       - name: Media library policy and UIKit adapter
         run: go test -v -count=1 ./extension/medialibrary -run '^TestIOSMediaLibrary'
 
+      - name: Check Apple Pay policy and compile with UIKit
+        run: go test -v -count=1 ./extension/wallet -run '^TestIOSWallet'
+
       - name: Check resumable transfers with Swift and UIKit
         run: go test -v -count=1 ./extension/transfers -run '^TestIOS'
 

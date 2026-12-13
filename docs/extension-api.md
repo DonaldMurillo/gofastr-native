@@ -216,6 +216,13 @@ they can use the renderer's Swift types. The supported ones are:
 | `component` | `MobileComponentExtensionFactory` | `static name`, `static capabilities()`, `static make(payload:compact:emit:) throws -> MobileComponentExtensionView` (`view`, `update(payload:emit:)`, `dispose()`) |
 | `service` | `MobileServiceExtensionFactory` | `static name`, `static capabilities()`, `static perform(payload:presenter:respond:)`, which responds once with a `MobileServiceExtensionResult` (`.completed(json)`, `.cancelled`, `.denied(message)`, `.unsupported(message)` or `.failed(message)`), and optionally `static cancel()`, which dismisses any UI and responds |
 
+Service adapters that present action-only UI can also implement
+`static perform(payload:presenter:context:respond:)`. Check
+`MobileServiceExtensionContext.canPresent` on main just before presentation.
+It requires the original admitted action and a current foreground generation.
+Refuse action-only work in the overload without context. The default
+implementation forwards to that overload for existing adapters.
+
 File adapters may also use `MobileFileExtension`, `MobileFilePick`,
 `MobileFileAccess`, `MobileFiles`, `MobileFileTask`, `MobileFileResult`,
 `MobileForegroundFocus` and `MobileForegroundTask`; components may throw

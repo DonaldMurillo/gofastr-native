@@ -26,6 +26,16 @@ enum MobileServiceExtensionResult {
     case failed(String?)
 }
 
+/// Check on main immediately before presenting action-only UI. The host's
+/// closure compares the initiating generation with the current one.
+struct MobileServiceExtensionContext {
+    let admittedAction: Bool
+    let isForegroundActive: () -> Bool
+
+    var canPresent: Bool { admittedAction && isForegroundActive() }
+    static let unadmitted = Self(admittedAction: false, isForegroundActive: { false })
+}
+
 #if canImport(UIKit)
 import UIKit
 
@@ -38,6 +48,8 @@ protocol MobileServiceExtensionFactory {
     /// in a window and may present one view controller. Call respond exactly
     /// once, from any thread; until then no other device service can start.
     static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void)
+    static func perform(payload: String, presenter: UIViewController?, context: MobileServiceExtensionContext,
+                        respond: @escaping (MobileServiceExtensionResult) -> Void)
     /// Asks the running perform to stop, for example when the app leaves the
     /// foreground. Runs on main. Dismiss anything you presented, then respond
     /// with .cancelled (or the outcome you already have). The default does nothing.
@@ -45,6 +57,11 @@ protocol MobileServiceExtensionFactory {
 }
 
 extension MobileServiceExtensionFactory {
+    static func perform(payload: String, presenter: UIViewController?, context: MobileServiceExtensionContext,
+                        respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        perform(payload: payload, presenter: presenter, respond: respond)
+    }
+
     static func cancel() {}
 }
 
@@ -77,14 +94,16 @@ enum MobileServiceExtensions {
     }
 
     /// Runs the operation and settles once on main with a core service result.
-    static func perform(_ operation: MobileServiceExtensionOperation, presenter: UIViewController?, respond: @escaping (MobileServiceResult) -> Void) {
+    static func perform(_ operation: MobileServiceExtensionOperation, presenter: UIViewController?,
+                        context: MobileServiceExtensionContext,
+                        respond: @escaping (MobileServiceResult) -> Void) {
         precondition(Thread.isMainThread)
         guard let adapter = factory(for: operation.name) else {
             respond(MobileServiceResult(status: "unsupported", message: "This service is not compiled into this app."))
             return
         }
         let settlement = MobileServiceExtensionSettlement()
-        adapter.perform(payload: operation.payload, presenter: presenter) { outcome in
+        adapter.perform(payload: operation.payload, presenter: presenter, context: context) { outcome in
             DispatchQueue.main.async {
                 guard !settlement.settled else { return }
                 settlement.settled = true
