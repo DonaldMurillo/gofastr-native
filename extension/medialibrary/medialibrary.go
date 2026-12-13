@@ -1,5 +1,5 @@
 // Package medialibrary provides a compiled service extension for bounded
-// read-only Android media library / album inspection, bounded thumbnail export,
+// read-only Android and iOS media library inspection, bounded thumbnail export,
 // scoped media picking, honest runtime library access inspection, and staged
 // asset release.
 package medialibrary
@@ -225,6 +225,7 @@ var allowedResultKeys = map[Operation]map[string]bool{
 }
 
 //go:embed gofastr-native.extension.json GofastrMediaLibrary.java MediaLibraryPolicy.java
+//go:embed GofastrMediaLibrary.swift MediaLibraryPolicy.swift
 var assets embed.FS
 
 // Definition returns the compiled media library service extension and its Go validators.

@@ -3,6 +3,10 @@
   "api": 2,
   "kind": "service",
   "capabilities": ["gofastr.medialibrary/v1"],
+  "ios": {
+    "factory": "GofastrMediaLibrary",
+    "sources": ["GofastrMediaLibrary.swift", "MediaLibraryPolicy.swift"]
+  },
   "android": {
     "factory": "GofastrMediaLibrary",
     "sources": ["GofastrMediaLibrary.java", "MediaLibraryPolicy.java"],
