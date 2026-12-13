@@ -1,5 +1,12 @@
 # Implementation notes
 
+## 2026-12-12 - Streaming a short checkpoint response on macOS
+- Scope: [UIKit transfers](../resumable-transfers.md#platform-support-and-verification), `TestIOSTransfersSwiftPolicy`.
+- Trigger: the intercepted `/checkpoint` response waits for three bytes to be saved before finishing, but Foundation buffered the untyped body until completion.
+- Approach: set `Content-Type: application/octet-stream` on that response so the test can block the next manifest write after progress is saved.
+- Evidence: on macOS, the untyped response and data callbacks arrived only after `urlProtocolDidFinishLoading`. With the header, the running checkpoint recorded three bytes before completion.
+- Next time: check the response type before increasing a timeout for a held `URLProtocol` response.
+
 ## 2026-12-12 - WKWebView provisional navigation
 - Scope: [iOS WebView bridge](../webview-hosting.md#ios-simulator-verification).
 - Trigger: the previous page can still send messages after provisional start, even when the URL already matches the destination.

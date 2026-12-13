@@ -15,6 +15,8 @@ private final class TransferProtocol: URLProtocol {
         var headers = ["ETag": "\"one\""]
         var body = "abc"
         switch url.path {
+        case "/checkpoint":
+            headers["Content-Type"] = "application/octet-stream"
         case "/resume", "/bad-range":
             if let range = request.value(forHTTPHeaderField: "Range") {
                 precondition(range == "bytes=3-" && request.value(forHTTPHeaderField: "If-Range") == "\"one\"")
