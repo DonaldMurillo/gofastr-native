@@ -14,6 +14,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
@@ -46,6 +47,12 @@ func withholdClipboard(request *ServiceRequest) bool {
 // succeeds or refuses the request.
 func withholdNotificationAttachment(request *ServiceRequest) bool {
 	return request != nil && request.Notification != nil && request.Notification.Attachment != nil
+}
+
+// Keep NFC write record payloads behind complete until contract admission
+// succeeds or refuses the request.
+func withholdNFCWrite(request *ServiceRequest) bool {
+	return request != nil && request.NFC != nil && request.NFC.Operation == nfc.WriteNDEF
 }
 
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
@@ -206,10 +213,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
-	if definition.NFC != nil && (session.contract.Renderer != "android" ||
-		session.contract.OperationSupport(CapabilityNFC, definition.NFC.Operation) != SupportAvailable) {
-		reply.Error = commandFailure("unsupported", "NFC tag reading is unavailable in this window.")
-		return
+	if definition.NFC != nil {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "NFC requests require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityNFC, definition.NFC.Operation) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This NFC operation is unavailable in this window.")
+			return
+		}
 	}
 	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
 		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
@@ -412,6 +425,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	if definition.Print != nil || definition.SavePhoto != nil || definition.Passkey != nil ||
 		withholdClipboard(definition) ||
 		withholdNotificationAttachment(definition) ||
+		withholdNFCWrite(definition) ||
 		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
 		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil

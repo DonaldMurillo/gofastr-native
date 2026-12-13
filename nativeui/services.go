@@ -172,7 +172,7 @@ func (request ServiceRequest) Validate() error {
 		return request.BluetoothLE.Validate()
 	case request.NFC != nil:
 		if request.Commit {
-			return errors.New("nativeui: NFC tag reading cannot commit editor state")
+			return errors.New("nativeui: NFC cannot commit editor state")
 		}
 		return request.NFC.Validate()
 	case request.Browser != nil:
