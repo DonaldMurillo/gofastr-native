@@ -279,7 +279,8 @@ class NfcHelloAdvertisementChecks {
     static class RichText { static final String CAPABILITY = "rich-text/v1"; }
     static class VideoPlayer {
         static final String CAPABILITY = "video/v1";
-        static List<String> operations() { return List.of("play-local", "play-stream", "seek"); }
+        static final String PICTURE_IN_PICTURE = "picture-in-picture";
+        static List<String> operations(Object host, boolean pip) { return List.of("play-local", "play-stream", "seek"); }
     }
     static class PhotoLibrary {
         static final String CAPABILITY = "photos/v1";
@@ -325,6 +326,7 @@ class NfcHelloAdvertisementChecks {
     final ServicesStub services = new ServicesStub();
     boolean microphoneEnabled() { return false; }
     boolean backgroundAudioEnabled() { return false; }
+    boolean pictureInPictureEnabled() { return false; }
     boolean contactsProviderEnabled() { return false; }
     boolean geofencesEnabled() { return false; }
     boolean incomingSharesEnabled() { return false; }

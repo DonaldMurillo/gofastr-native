@@ -217,3 +217,142 @@ func TestVideoCapabilityAndOperationGating(t *testing.T) {
 		t.Fatal("CapabilityVideo missing from BuiltinCapabilities")
 	}
 }
+
+func TestVideoPictureInPictureNegotiationAndGracefulDegradation(t *testing.T) {
+	ctx := context.Background()
+	pipClip := video.Player{
+		LocalPath:             "clips/intro.mp4",
+		Title:                 "PiP Intro",
+		AllowPictureInPicture: true,
+	}
+	app, err := nativeui.New("/",
+		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Watch", Video: &pipClip}, nil
+		}},
+		nativeui.Route{Path: "/pip-gated", Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+			contract, _ := nativeui.RendererContract(ctx)
+			allowPiP := contract.OperationSupport(nativeui.CapabilityVideo, video.PictureInPicture) == nativeui.SupportAvailable
+			return nativeui.Screen{
+				Title: "Watch",
+				Text:  map[bool]string{true: "PiP ready", false: "Inline only"}[allowPiP],
+				Video: &video.Player{LocalPath: "clips/intro.mp4", AllowPictureInPicture: allowPiP},
+			}, nil
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct Render preserves AllowPictureInPicture without mutating authored state.
+	rendered, err := app.Render(ctx, "/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rendered.Video == nil || !rendered.Video.AllowPictureInPicture {
+		t.Fatalf("direct Render lost AllowPictureInPicture: %+v", rendered.Video)
+	}
+
+	// Protocol negotiation accepts picture-in-picture and rejects unknown video operations.
+	validContract, err := nativeui.Negotiate(nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityVideo:      nativeui.SupportAvailable,
+		},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityVideo: {video.PlayLocal, video.PlayStream, video.Seek, video.PictureInPicture},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Negotiate with picture-in-picture failed: %v", err)
+	}
+	if validContract.OperationSupport(nativeui.CapabilityVideo, video.PictureInPicture) != nativeui.SupportAvailable {
+		t.Fatal("expected picture-in-picture operation to be available")
+	}
+
+	if _, err := nativeui.Negotiate(nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: map[nativeui.Capability]nativeui.Support{
+			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+			nativeui.CapabilityVideo:      nativeui.SupportAvailable,
+		},
+		Operations: map[nativeui.Capability][]string{
+			nativeui.CapabilityVideo: {video.PlayLocal, "airplay"},
+		},
+	}); err == nil {
+		t.Fatal("Negotiate accepted unknown video/v1 operation")
+	}
+
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(ops []string) nativeui.Reply {
+		t.Helper()
+		reply := rt.Handle(ctx, nativeui.Command{
+			Version: nativeui.ProtocolVersion,
+			Kind:    "hello",
+			Hello: &nativeui.Hello{
+				Minimum: 1, Maximum: 1, Renderer: "android",
+				Capabilities: map[nativeui.Capability]nativeui.Support{
+					nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+					nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+					nativeui.CapabilityVideo:      nativeui.SupportAvailable,
+				},
+				Operations: map[nativeui.Capability][]string{nativeui.CapabilityVideo: ops},
+			},
+		})
+		if reply.Error != nil {
+			t.Fatalf("hello failed: %+v", reply.Error)
+		}
+		return reply
+	}
+
+	// Renderer WITHOUT picture-in-picture admits AllowPictureInPicture: true cleanly and omits it on the wire.
+	inlineHello := connect([]string{video.PlayLocal, video.PlayStream, video.Seek})
+	if inlineHello.Contract.OperationSupport(nativeui.CapabilityVideo, video.PictureInPicture) != nativeui.SupportUnavailable {
+		t.Fatal("renderer without picture-in-picture should report unavailable")
+	}
+	inlineOpen := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: inlineHello.Connection, Route: "/"})
+	if inlineOpen.Error != nil || inlineOpen.Screen == nil || inlineOpen.Screen.Video == nil {
+		t.Fatalf("renderer without PiP must still admit inline video, got %+v", inlineOpen)
+	}
+	if inlineOpen.Screen.Video.AllowPictureInPicture {
+		t.Fatalf("renderer without PiP should downgrade AllowPictureInPicture to false: %+v", inlineOpen.Screen.Video)
+	}
+	wireInline, err := json.Marshal(inlineOpen.Screen.Video)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wireInline), "allowPictureInPicture") {
+		t.Fatalf("downgraded inline video should omit allowPictureInPicture from wire JSON: %s", wireInline)
+	}
+	inlineRefresh := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "render-media", Connection: inlineHello.Connection, Instance: inlineOpen.Instance})
+	if inlineRefresh.Error != nil || inlineRefresh.Screen == nil || inlineRefresh.Screen.Video == nil || inlineRefresh.Screen.Video.AllowPictureInPicture {
+		t.Fatalf("render-media without PiP should preserve inline playback and downgrade PiP: %+v", inlineRefresh)
+	}
+	inlineGated := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: inlineHello.Connection, Route: "/pip-gated"})
+	if inlineGated.Error != nil || inlineGated.Screen == nil || inlineGated.Screen.Text != "Inline only" || inlineGated.Screen.Video.AllowPictureInPicture {
+		t.Fatalf("pip-gated inline screen = %+v", inlineGated)
+	}
+
+	// Renderer WITH picture-in-picture preserves AllowPictureInPicture: true across open and render-media.
+	pipHello := connect([]string{video.PlayLocal, video.PlayStream, video.Seek, video.PictureInPicture})
+	if pipHello.Contract.OperationSupport(nativeui.CapabilityVideo, video.PictureInPicture) != nativeui.SupportAvailable {
+		t.Fatal("renderer with picture-in-picture should report available")
+	}
+	pipOpen := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: pipHello.Connection, Route: "/"})
+	if pipOpen.Error != nil || pipOpen.Screen == nil || pipOpen.Screen.Video == nil || !pipOpen.Screen.Video.AllowPictureInPicture {
+		t.Fatalf("renderer with PiP lost AllowPictureInPicture on open: %+v", pipOpen)
+	}
+	pipRefresh := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "render-media", Connection: pipHello.Connection, Instance: pipOpen.Instance})
+	if pipRefresh.Error != nil || pipRefresh.Screen == nil || pipRefresh.Screen.Video == nil || !pipRefresh.Screen.Video.AllowPictureInPicture {
+		t.Fatalf("renderer with PiP lost AllowPictureInPicture on render-media: %+v", pipRefresh)
+	}
+	pipGated := rt.Handle(ctx, nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: pipHello.Connection, Route: "/pip-gated"})
+	if pipGated.Error != nil || pipGated.Screen == nil || pipGated.Screen.Text != "PiP ready" || !pipGated.Screen.Video.AllowPictureInPicture {
+		t.Fatalf("pip-gated PiP screen = %+v", pipGated)
+	}
+}

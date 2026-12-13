@@ -49,6 +49,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean cameraEnabled() { return false; }
     protected boolean documentScanEnabled() { return false; }
     protected boolean backgroundAudioEnabled() { return false; }
+    protected boolean pictureInPictureEnabled() { return false; }
     protected boolean microphoneEnabled() { return false; }
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
@@ -94,6 +95,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private FrameLayout viewport;
     private Frame current;
     private boolean destroyed, started, foreground, topResumed, navigationPending;
+    private boolean videoPictureInPictureAllowed, inPictureInPictureMode;
+    private VideoPlayer pipOwner;
+    private final VideoPlayer.PictureInPictureHost videoPipHost = new VideoPlayer.PictureInPictureHost() {
+        @Override public boolean isPictureInPictureSupported() {
+            return videoPictureInPictureAllowed && !destroyed && !isFinishing();
+        }
+        @Override public boolean enterPictureInPicture(VideoPlayer player, int videoWidth, int videoHeight) {
+            return enterVideoPictureInPicture(player, videoWidth, videoHeight);
+        }
+        @Override public void clearPictureInPictureOwner(VideoPlayer player) {
+            clearVideoPictureInPictureOwner(player);
+        }
+    };
     private volatile long clipboardGeneration;
     private long foregroundGeneration;
     private Extensions.ForegroundScope extensionScope;
@@ -251,7 +265,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
                 operations.put("notifications/v1", Arrays.asList("status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"));
                 if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
-                operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations());
+                operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations(this, pictureInPictureEnabled()));
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
                 else operations.remove(StoreReview.CAPABILITY);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, BluetoothLE.operations());
@@ -316,6 +330,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean canObserveMediaControls = eventSource && backgroundAudioEnabled()
                         && reply.optBoolean("mediaControlEvents")
                         && hasOperation(mediaControlsOps, MediaControls.OBSERVE_CONTROLS);
+                JSONArray videoOps = acceptedOperations == null ? null : acceptedOperations.optJSONArray(VideoPlayer.CAPABILITY);
+                boolean canUseVideoPip = VideoPlayer.supportsPictureInPicture(this, pictureInPictureEnabled())
+                        && hasOperation(videoOps, VideoPlayer.PICTURE_IN_PICTURE);
                 JSONArray motion = acceptedOperations == null ? null : acceptedOperations.optJSONArray(MotionSensors.CAPABILITY);
                 boolean hasAccelerometer = hasOperation(motion, MotionSensors.ACCELEROMETER);
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
@@ -323,6 +340,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean hasBarometer = hasOperation(motion, MotionSensors.BAROMETER);
                 main.post(() -> {
                     if (destroyed) return;
+                    videoPictureInPictureAllowed = canUseVideoPip;
                     if (eventSource) {
                         MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope || hasCompass || hasBarometer
                                 ? new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,
@@ -374,7 +392,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override protected void onStop() {
         appVisible = false;
-        if (current != null) current.suspend();
+        if (inPictureInPictureMode || pipOwner != null) {
+            handlePictureInPictureModeChanged(false);
+        }
+        if (current != null) current.suspend(false);
         pdfPreviews.closeActive();
         services.stopped();
         if (events != null) events.visibility(false);
@@ -494,6 +515,94 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(getIntent()!=null && getIntent().hasExtra(IncomingShares.TOKEN)) state.putString(IncomingShares.TOKEN, getIntent().getStringExtra(IncomingShares.TOKEN));
         if(current!=null) { JSONObject protection=current.screen.optJSONObject("protection");state.putString("route",protection==null?current.screen.optString("route"):protection.optString("lockRoute")); }
         checkpoint(current, null); super.onSaveInstanceState(state);
+    }
+
+    boolean isActivityInPictureInPictureMode() {
+        if (inPictureInPictureMode) return true;
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            return isInPictureInPictureMode();
+        }
+        return false;
+    }
+
+    boolean shouldPreserveVideoForPictureInPicture(Frame frame) {
+        return frame != null && frame == current && !frame.retired
+                && frame.video != null && frame.video == pipOwner
+                && isActivityInPictureInPictureMode()
+                && (frame.screen == null || frame.screen.optJSONObject("protection") == null);
+    }
+
+    boolean enterVideoPictureInPicture(VideoPlayer player, int videoWidth, int videoHeight) {
+        if (player == null || player.isReleased() || destroyed || isFinishing() || !foreground || !videoPictureInPictureAllowed) {
+            return false;
+        }
+        if (current == null || current.retired || current.modal || current.video != player) {
+            return false;
+        }
+        if (current.screen != null && current.screen.optJSONObject("protection") != null) {
+            return false;
+        }
+        if (android.os.Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        if (pipOwner != null && pipOwner != player) {
+            return false;
+        }
+        pipOwner = player;
+        try {
+            boolean entered = VideoPlayer.Api26.enterPictureInPicture(this, videoWidth, videoHeight);
+            if (!entered && pipOwner == player && !inPictureInPictureMode) {
+                pipOwner = null;
+            }
+            return entered;
+        } catch (IllegalStateException | SecurityException | UnsupportedOperationException | IllegalArgumentException ignored) {
+            if (pipOwner == player && !inPictureInPictureMode) {
+                pipOwner = null;
+            }
+            return false;
+        }
+    }
+
+    void clearVideoPictureInPictureOwner(VideoPlayer player) {
+        if (player != null && pipOwner == player) {
+            pipOwner = null;
+            if (inPictureInPictureMode) {
+                inPictureInPictureMode = false;
+                if (bar != null) bar.setVisibility(View.VISIBLE);
+                toolbar();
+            }
+        }
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        handlePictureInPictureModeChanged(isInPictureInPictureMode);
+    }
+
+    void handlePictureInPictureModeChanged(boolean entering) {
+        inPictureInPictureMode = entering;
+        if (entering) {
+            if (bar != null) bar.setVisibility(View.GONE);
+            if (tabs != null) tabs.setVisibility(View.GONE);
+            VideoPlayer target = pipOwner != null ? pipOwner : (current != null ? current.video : null);
+            if (target != null && !target.isReleased() && current != null && !current.retired && current.video == target) {
+                pipOwner = target;
+                target.setPictureInPictureMode(true);
+            } else {
+                pipOwner = null;
+            }
+        } else {
+            VideoPlayer owner = pipOwner;
+            pipOwner = null;
+            if (owner != null && !owner.isReleased()) {
+                owner.setPictureInPictureMode(false);
+            }
+            if (current != null && current.video != null && current.video != owner && !current.video.isReleased()) {
+                current.video.setPictureInPictureMode(false);
+            }
+            if (bar != null) bar.setVisibility(View.VISIBLE);
+            toolbar();
+        }
     }
 
     private void lockProtectedFrames() {
@@ -633,6 +742,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         statusBar.clearOverride();
         endExtensionScope();
         releaseOrientation();
+        inPictureInPictureMode = false;
+        pipOwner = null;
         if (mediaControlsEvents != null) mediaControlsEvents.close();
         if (events != null) events.close();
         dismissPresentation(presentation); services.dispose();
@@ -688,6 +799,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         List<String> fileOps = operations.get("files/v1");
         List<String> clipboardOps = operations.get("clipboard/v1");
         List<String> notificationOps = operations.get("notifications/v1");
+        List<String> videoOps = operations.get(VideoPlayer.CAPABILITY);
         try {
             boolean downgradedContacts = false;
             for (;;) {
@@ -709,6 +821,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "badge-count");
                         continue;
                     }
+                }
+                if (videoOps != null && videoOps.contains(VideoPlayer.PICTURE_IN_PICTURE)
+                        && (("nativeui: invalid operation \"" + VideoPlayer.PICTURE_IN_PICTURE + "\" for capability \"" + VideoPlayer.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operation for capability \"" + VideoPlayer.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operations for capability \"" + VideoPlayer.CAPABILITY + "\"").equals(message))) {
+                    videoOps = omitVideoOperation(hello, videoOps, VideoPlayer.PICTURE_IN_PICTURE);
+                    continue;
                 }
                 if (fileOps != null) {
                     boolean invalid = "nativeui: invalid operation for capability \"files/v1\"".equals(message)
@@ -902,6 +1021,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         else hello.getJSONObject("operations").put(capability, new JSONArray(kept));
         return kept;
     }
+    private static List<String> omitVideoOperation(JSONObject hello, List<String> videoOps, String operation) throws Exception {
+        if (videoOps == null || !videoOps.contains(operation)) return videoOps;
+        List<String> kept = new ArrayList<>(videoOps);
+        kept.remove(operation);
+        if (kept.isEmpty()) hello.getJSONObject("operations").remove(VideoPlayer.CAPABILITY);
+        else hello.getJSONObject("operations").put(VideoPlayer.CAPABILITY, new JSONArray(kept));
+        return kept;
+    }
     private static List<String> omitClipboardOperations(JSONObject hello, List<String> clipboardOps, String... omitted) throws Exception {
         if (clipboardOps == null) return null;
         List<String> kept = new ArrayList<>(clipboardOps);
@@ -1022,7 +1149,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         stopWatch();
         if(current!=null && current!=frame) {
             services.brightness.invalidate();
-            services.ownerLost(current);current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend();
+            services.ownerLost(current);current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend(false);
             ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0);
         }
         // An in-place refresh keeps the live scroll position and control focus.
@@ -1096,7 +1223,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (f.tableView != null) f.tableView.syncInteractive();
         JSONArray models=JSON.array(f.screen,"tabs");
         if(f.modal)return;
-        tabs.setVisibility(models.length()==0?View.GONE:View.VISIBLE);
+        tabs.setVisibility(inPictureInPictureMode || models.length()==0?View.GONE:View.VISIBLE);
+        if (inPictureInPictureMode) {
+            bar.setVisibility(View.GONE);
+        }
         tabs.setPadding(dp(12),dp(8),dp(12),dp(8));tabs.setBackgroundColor(appearance.surface());
         for(int i=0;i<models.length();i++) {
             JSONObject tab=models.optJSONObject(i);
@@ -1858,7 +1988,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(videoModel!=null) {
                 try {
                     if(video==null) {
-                        video=new VideoPlayer(GofastrActivity.this,new java.io.File(getFilesDir(),"app"),main,videoModel);
+                        video=new VideoPlayer(GofastrActivity.this,new java.io.File(getFilesDir(),"app"),main,videoModel,null,videoPipHost);
                         media.addView(video.view(),legacy==null?0:1);
                         if(componentsVisible)video.resume();
                     }else {
@@ -1901,7 +2031,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(video!=null)video.resume();
             for(ComponentSlot slot:components.values())slot.component.resume();
         }
-        void suspend() { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
+        void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
+        void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
         void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
