@@ -64,8 +64,13 @@ func TestIOSPasskeysRPIDFlag(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("valid --ios-passkeys-rp-id dry-run failed (%d): %s\n%s", code, stdout, stderr)
 	}
-	if !strings.Contains(stdout, "Host.entitlements") {
-		t.Fatalf("dry-run plan missing simulator entitlements step:\n%s", stdout)
+	if !strings.Contains(stdout, "__TEXT -Xlinker __entitlements") {
+		t.Fatalf("dry-run plan did not link simulator Associated Domains entitlements:\n%s", stdout)
+	}
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.Contains(line, "codesign ") && strings.Contains(line, "--entitlements") {
+			t.Fatalf("the simulator signature must omit Associated Domains entitlements: %s", line)
+		}
 	}
 }
 
