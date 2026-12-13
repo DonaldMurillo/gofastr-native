@@ -83,13 +83,14 @@ Flags (build, run):
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
   --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
   --android-passkeys-rp-id  comma-separated WebAuthn relying party domain(s) (native Android)
+  --ios-passkeys-rp-id  comma-separated or repeated WebAuthn relying party domain(s) (native iOS)
   --receive-shares  accept shared text and files into the app's private inbox
   --calendar        enable iOS calendar events and Android calendar provider access
   --contacts        enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection (native Android)
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
   --bluetooth-le    enable foreground Bluetooth LE discovery and GATT on native Android 12+
-  --android-nfc     enable foreground NFC NDEF tag reading on native Android
+  --android-nfc     enable foreground NFC NDEF tag reading and writing on native Android
   --biometric-usage  Face ID purpose text; required for secure storage on iOS
   --location         Enable foreground location services (native iOS and Android)
   --location-usage   When-in-use purpose text; required with --location on iOS

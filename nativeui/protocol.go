@@ -8,6 +8,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
+	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/video"
 )
 
@@ -235,6 +236,15 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 			case motion.Accelerometer, motion.Gyroscope, motion.Compass, motion.Barometer, motion.Steps:
 			default:
 				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityMotion)
+			}
+		}
+	}
+	if ops := contract.Operations[CapabilityNFC]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch operation {
+			case nfc.ReadNDEF, nfc.WriteNDEF:
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityNFC)
 			}
 		}
 	}

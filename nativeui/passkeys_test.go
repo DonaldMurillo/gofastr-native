@@ -147,8 +147,15 @@ func TestPasskeyDiscoveryAndOperationAdmission(t *testing.T) {
 		{"android without operations", "android", SupportAvailable, nil, testPasskeySignInRequest(challenge), false},
 		{"android fallback refused", "android", SupportFallback, []string{"create", "sign-in"}, testPasskeySignInRequest(challenge), false},
 		{"android unavailable", "android", SupportUnavailable, nil, testPasskeySignInRequest(challenge), false},
-		{"uikit unsupported", "uikit", SupportAvailable, []string{"create", "sign-in"}, testPasskeySignInRequest(challenge), false},
+		{"uikit create", "uikit", SupportAvailable, []string{"create", "sign-in"}, testPasskeyCreateRequest(challenge), true},
+		{"uikit sign-in", "uikit", SupportAvailable, []string{"create", "sign-in"}, testPasskeySignInRequest(challenge), true},
+		{"uikit create only refuses sign-in", "uikit", SupportAvailable, []string{"create"}, testPasskeySignInRequest(challenge), false},
+		{"uikit sign-in only refuses create", "uikit", SupportAvailable, []string{"sign-in"}, testPasskeyCreateRequest(challenge), false},
+		{"uikit without operations", "uikit", SupportAvailable, nil, testPasskeySignInRequest(challenge), false},
+		{"uikit fallback refused", "uikit", SupportFallback, []string{"create", "sign-in"}, testPasskeySignInRequest(challenge), false},
+		{"uikit unavailable", "uikit", SupportUnavailable, nil, testPasskeySignInRequest(challenge), false},
 		{"webview unsupported", "webview", SupportAvailable, []string{"create", "sign-in"}, testPasskeySignInRequest(challenge), false},
+		{"appkit unsupported", "appkit", SupportAvailable, []string{"create", "sign-in"}, testPasskeySignInRequest(challenge), false},
 	}
 
 	for _, tc := range cases {
@@ -292,73 +299,75 @@ func TestPasskeyRequiresExplicitNonCommittingActionAndRefusesContinuations(t *te
 		})
 	}
 
-	t.Run("refuses service continuation", func(t *testing.T) {
-		app, err := New("/", Route{
-			Path: "/",
-			Screen: func(context.Context, Request) (Screen, error) {
-				return Screen{Title: "Auth", Text: "Chain", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
-			},
-			Actions: map[string]Handle{"start": func(context.Context, Request) (Result, error) {
-				return Result{Service: &ServiceRequest{ID: "clip", Clipboard: &sharing.Clipboard{Text: "hi"}}}, nil
-			}},
-			Services: map[string]ServiceRespond{
-				"clip": func(context.Context, Request, ServiceResult) (Result, error) {
-					return Result{Service: req}, nil
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer+" refuses service continuation", func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Auth", Text: "Chain", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
 				},
-				"passkey": func(context.Context, Request, ServiceResult) (Result, error) {
-					return Result{}, nil
+				Actions: map[string]Handle{"start": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "clip", Clipboard: &sharing.Clipboard{Text: "hi"}}}, nil
+				}},
+				Services: map[string]ServiceRespond{
+					"clip": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{Service: req}, nil
+					},
+					"passkey": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{}, nil
+					},
 				},
-			},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+				Minimum: 1, Maximum: 1, Renderer: renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable,
+					CapabilityEditor:     SupportAvailable,
+					CapabilityClipboard:  SupportAvailable,
+					CapabilityPasskeys:   SupportAvailable,
+				},
+				Operations: map[Capability][]string{
+					CapabilityClipboard: {sharing.ClipboardWrite},
+					CapabilityPasskeys:  {string(passkeys.Create), string(passkeys.SignIn)},
+				},
+			}})
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			start := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, RequestID: "start", Action: "start"}
+			if reply := serviceCommand(t, ctx, runtime, start); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			start.Kind = "complete"
+			clip := serviceCommand(t, ctx, runtime, start)
+			if clip.ServiceID == "" {
+				t.Fatalf("clipboard task was not admitted: %+v", clip)
+			}
+			chain := Command{
+				Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance,
+				Revision: 2, RequestID: "chain", ServiceID: clip.ServiceID,
+				ServiceResult: &ServiceResult{Status: EffectCompleted},
+			}
+			chainReply := serviceCommand(t, ctx, runtime, chain)
+			if chainReply.Error != nil || chainReply.Response == nil || chainReply.Response.Service != nil {
+				t.Fatalf("service-result exposed chained passkey request: %+v", chainReply)
+			}
+			chainReplay := serviceCommand(t, ctx, runtime, chain)
+			if chainReplay.Error != nil || chainReplay.Response == nil || chainReplay.Response.Service != nil {
+				t.Fatalf("service-result replay exposed chained passkey request: %+v", chainReplay)
+			}
+			chain.Kind = "complete"
+			refused := serviceCommand(t, ctx, runtime, chain)
+			if refused.Error == nil || refused.Error.Code != "invalid_request" || refused.ServiceID != "" || refused.Response.Service != nil {
+				t.Fatalf("chained passkey continuation was not refused with invalid_request: %+v", refused)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		runtime, err := NewRuntime(app, RuntimeOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
-			Minimum: 1, Maximum: 1, Renderer: "android",
-			Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable,
-				CapabilityEditor:     SupportAvailable,
-				CapabilityClipboard:  SupportAvailable,
-				CapabilityPasskeys:   SupportAvailable,
-			},
-			Operations: map[Capability][]string{
-				CapabilityClipboard: {sharing.ClipboardWrite},
-				CapabilityPasskeys:  {string(passkeys.Create), string(passkeys.SignIn)},
-			},
-		}})
-		opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
-		start := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, RequestID: "start", Action: "start"}
-		if reply := serviceCommand(t, ctx, runtime, start); reply.Error != nil {
-			t.Fatal(reply.Error)
-		}
-		start.Kind = "complete"
-		clip := serviceCommand(t, ctx, runtime, start)
-		if clip.ServiceID == "" {
-			t.Fatalf("clipboard task was not admitted: %+v", clip)
-		}
-		chain := Command{
-			Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance,
-			Revision: 2, RequestID: "chain", ServiceID: clip.ServiceID,
-			ServiceResult: &ServiceResult{Status: EffectCompleted},
-		}
-		chainReply := serviceCommand(t, ctx, runtime, chain)
-		if chainReply.Error != nil || chainReply.Response == nil || chainReply.Response.Service != nil {
-			t.Fatalf("service-result exposed chained passkey request: %+v", chainReply)
-		}
-		chainReplay := serviceCommand(t, ctx, runtime, chain)
-		if chainReplay.Error != nil || chainReplay.Response == nil || chainReplay.Response.Service != nil {
-			t.Fatalf("service-result replay exposed chained passkey request: %+v", chainReplay)
-		}
-		chain.Kind = "complete"
-		refused := serviceCommand(t, ctx, runtime, chain)
-		if refused.Error == nil || refused.Error.Code != "invalid_request" || refused.ServiceID != "" || refused.Response.Service != nil {
-			t.Fatalf("chained passkey continuation was not refused with invalid_request: %+v", refused)
-		}
-	})
+	}
 
 	t.Run("withholds chained passkey request on file-result first reply and replay", func(t *testing.T) {
 		app, err := New("/", Route{
@@ -512,6 +521,15 @@ func TestPasskeyRequiresExplicitNonCommittingActionAndRefusesContinuations(t *te
 }
 
 func TestPasskeySensitivePayloadsAreStrippedFromTracesErrorsAndReplays(t *testing.T) {
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			testPasskeySensitivePayloadsStripped(t, renderer)
+		})
+	}
+}
+
+func testPasskeySensitivePayloadsStripped(t *testing.T, renderer string) {
+	t.Helper()
 	ctx := context.Background()
 	const requestSecret = "SensitiveChallengeCanary123456"
 	const responseSecret = "SensitiveAttestationCanary987654"
@@ -546,7 +564,7 @@ func TestPasskeySensitivePayloadsAreStrippedFromTracesErrorsAndReplays(t *testin
 		t.Fatal(err)
 	}
 	hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
+		Minimum: 1, Maximum: 1, Renderer: renderer,
 		Capabilities: map[Capability]Support{
 			CapabilityNavigation: SupportAvailable,
 			CapabilityEditor:     SupportAvailable,

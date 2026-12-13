@@ -243,31 +243,41 @@ refusal. Optimized iOS Simulator library compilation and linking (including
 Interactive iOS Simulator runs, physical iOS device / TestFlight / App Store
 review prompt presentation, and VoiceOver checks are **NOT RUN**.
 
-## Android NFC NDEF tag reading
+## Android NFC NDEF tag reading and writing
 
-Native Android builds can opt into foreground read-only
-[NFC NDEF tag reading](../nfc.md) with `--android-nfc`. Capability discovery
-advertises `nfc/v1` and `read-ndef` only when the build opts in and NFC hardware
-is present, without prompting or requiring NFC to be enabled in system settings.
-Requests require an explicit, non-committing screen action and enforce bounded
-timeout, record count, per-record size, and a 16 KiB combined payload cap. Tag
-identifiers are opaque and scoped to the app process.
+Native Android builds can opt into foreground
+[NFC NDEF tag reading and writing](../nfc.md) with `--android-nfc`. Capability
+discovery advertises `nfc/v1` with `read-ndef` and `write-ndef` only when the
+build opts in and NFC hardware is present, without prompting or requiring NFC to
+be enabled in system settings; older Go runtimes that reject `write-ndef`
+receive a selective `hello` downgrade that strips only `write-ndef` while
+keeping `read-ndef`. Requests require an explicit, non-committing screen action
+(continuations and file drops are refused), withhold write payloads from
+unadmitted `action` replies, enforce bounded timeout, record count, per-record
+size, and a 16 KiB combined payload cap, and keep writes non-destructive
+(never locking tags read-only). Tag identifiers are opaque and scoped to the app
+process.
 
-Go checks cover `device/nfc` contract bounds, capability negotiation, operation
-discovery, `Requires`, admission, non-committing action guards, one-shot
-settlement outcomes, replay rejection, and oversized/invalid result rejection.
-Controlled JVM checks cover `NfcReader`, NDEF record decoding (UTF-8 and UTF-16
-Text, URI prefix table, absolute URI, MIME, external, unknown), malformed and
-oversized payload rejection, missing hardware, disabled NFC, tag I/O errors,
-`disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose, and
-legacy-hello fallback in `GofastrActivity.connect`. Late callbacks skip tag I/O if
-first delivered after retirement, even after a new request starts. Cancellation
-during connect closes the connection without reading NDEF. Both tag call boundaries,
-`connect()` and `getNdefMessage()`, are covered by JVM tests that pause the NFC
+Go checks cover `device/nfc` read and write contract bounds, strict JSON wire
+decoding, capability negotiation, independent `read-ndef` and `write-ndef`
+operation discovery, `Requires`, admission, non-committing action, continuation
+and file-drop guards, one-shot settlement outcomes, replay rejection, and
+oversized/invalid result rejection. Controlled JVM checks cover `NfcReader`,
+NDEF record encoding and round-trip decoding (UTF-8 and UTF-16 Text, longest-match
+URI prefix table, absolute URI, MIME, external, unknown on read), writable `Ndef`
+tag writes, `NdefFormatable` format-and-write (`formatted: true`), read-only and
+insufficient-capacity tag refusal, non-NDEF tag refusal, malformed and oversized
+request/payload rejection, missing hardware, disabled NFC, tag I/O and format
+errors, `disableReaderMode` cleanup on timeout/cancel/pause/owner-loss/dispose,
+and selective legacy-hello downgrade in `GofastrActivity.connect`. Late callbacks
+skip tag I/O if first delivered after retirement, even after a new request starts.
+Cancellation during connect closes the connection without reading, writing, or
+formatting NDEF. Every tag call boundary (`connect()`, `getNdefMessage()`,
+`writeNdefMessage()`, and `format()`) is covered by JVM tests that pause the NFC
 callback and verify that neither call can start after cancellation settles. The
-native Android renderer compiled against the Android SDK and generated Go bindings.
-Physical Android NFC hardware, Android emulator runtime, and TalkBack checks are
-**NOT RUN**.
+native Android renderer compiled against the Android SDK and generated Go
+bindings. Physical Android NFC tag hardware, Android emulator runtime, and
+TalkBack checks are **NOT RUN**.
 
 ## Android passkeys
 
@@ -301,6 +311,50 @@ teardown and stale-callback fencing, `Services` admission gating, and
 legacy-hello fallback. The native Android renderer compiled against the Android
 SDK and generated Go bindings. Android 14+ device/emulator Credential Manager
 UI, Digital Asset Links verification, and TalkBack checks are **NOT RUN**.
+
+## UIKit passkeys
+
+Native iOS UIKit builds can opt into `passkeys/v1` (`create` and `sign-in`) on
+iOS 16+ with `--ios-passkeys-rp-id` (one or more comma-separated or repeated
+lowercase registrable domains, native iOS renderer only). The CLI merges
+`webcredentials:<domain>` entries into `com.apple.developer.associated-domains`
+alongside any `applinks:<domain>` Universal Link hosts without clobbering them,
+enforces provisioning-profile grants and an explicit App ID on `ios-device`,
+and injects `MobilePasskeysConfiguration` into the generated UIKit host. Without
+`--ios-passkeys-rp-id`, or on iOS WKWebView hosts, `passkeys/v1` is unavailable
+and passkey requests are refused as `unsupported`.
+
+`GofastrPasskeys.swift` validates WebAuthn request JSON and unpadded base64url
+fields strictly (treating explicit JSON `null` on optional fields as omitted),
+enforces exact build-time RP ID matching, ES256 (`-7`) algorithm compatibility,
+`authenticatorAttachment` validation/platform enforcement, and iOS 17.4+
+`excludeCredentials` capability gating before presenting
+`ASAuthorizationController` (`ASAuthorizationPlatformPublicKeyCredentialProvider`)
+on a `foregroundActive` `UIWindowScene`, reports dynamic `authenticatorAttachment`
+on iOS 16.6+, encodes registration and assertion responses with unpadded
+base64url and `.withoutEscapingSlashes`, maps `ASAuthorizationError` codes to
+generic non-sensitive outcomes, and enforces single active flight, single
+settlement, and per-flight main-thread cancellation/stale-callback fencing on
+backgrounding, owner departure, protected-screen lock, and teardown. Legacy
+`hello` negotiation selectively downgrades `passkeys/v1` when connecting to
+older Go runtimes. Challenge issuance and cryptographic verification remain
+strictly in Go. See [passkeys](../passkeys.md) and
+[UIKit passkeys](../../render/ios/docs/services.md#passkeys).
+
+Go tests cover `nativeui` UIKit `passkeys/v1` admission, continuation refusal,
+and sensitive-payload redaction across replies, replays, traces, and errors;
+CLI `--ios-passkeys-rp-id` flag validation, `webcredentials:` + `applinks:`
+entitlement merging, WebView refusal, `ios-device` profile checks, and
+`inspect` profile parity. Executable Swift Foundation tests cover configuration
+gating, `hello` advertisement and selective legacy downgrade, RP ID mismatch
+refusal with zero presenter calls, strict base64url and WebAuthn parsing,
+registration and assertion response round-tripping through Go's
+`device/passkeys` validator, error mapping with zero payload leakage, foreground
+and WebView gating, concurrency refusal, and cancellation/stale-callback
+fencing. Optimized iOS Simulator SDK compilation (linking
+`AuthenticationServices`) passed with zero warnings in `GofastrPasskeys.swift`.
+Interactive iOS Simulator and physical iPhone passkey UI, Apple AASA
+`webcredentials` domain verification, and VoiceOver checks are **NOT RUN**.
 
 ## Android audio route and interruption observation
 

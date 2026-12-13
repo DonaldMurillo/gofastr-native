@@ -1,14 +1,14 @@
-# NFC NDEF tag reading
+# NFC NDEF tag reading and writing
 
-`device/nfc` defines a bounded, foreground-only contract for reading NDEF records
-from a single NFC tag. It is advertised under `nativeui.CapabilityNFC` (`nfc/v1`)
-with the separately discoverable operation `nfc.ReadNDEF` (`read-ndef`). Future
-write operations can be advertised independently without changing existing apps.
+`device/nfc` defines a bounded, foreground-only contract for reading and writing
+NDEF records on a single NFC tag. It is advertised under
+`nativeui.CapabilityNFC` (`nfc/v1`) with the separately discoverable operations
+`nfc.ReadNDEF` (`read-ndef`) and `nfc.WriteNDEF` (`write-ndef`).
 
 ## Availability and build opt-in
 
-NFC tag reading is disabled by default. On native Android, opt in with
-`--android-nfc`:
+NFC tag reading and writing are disabled by default. On native Android, opt in
+with `--android-nfc`:
 
 ```sh
 gofastr-native build --platform android-emu --renderer native --android-nfc --pkg ./path/to/app --out dist/android-nfc
@@ -20,11 +20,15 @@ to the generated manifest so devices without NFC hardware can still install the
 app.
 
 Check `contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF)` before
-offering a tag-reading action. Android advertises `nfc/v1` (`available`) and
-`read-ndef` only when the build opts in and the device reports NFC hardware
-(`PackageManager.FEATURE_NFC` and `NfcAdapter.getDefaultAdapter(activity) != null`).
-Capability discovery never prompts the user and does not require NFC to be
-switched on in system settings.
+offering a tag-reading action, and
+`contract.OperationSupport(nativeui.CapabilityNFC, nfc.WriteNDEF)` before
+offering a tag-writing action. Android advertises `nfc/v1` (`available`) with
+`read-ndef` and `write-ndef` only when the build opts in and the device reports
+NFC hardware (`PackageManager.FEATURE_NFC` and
+`NfcAdapter.getDefaultAdapter(activity) != null`). If an older Go runtime
+rejects `write-ndef`, Android strips only `write-ndef` during `hello`
+negotiation and keeps `read-ndef` advertised. Capability discovery never prompts
+the user and does not require NFC to be switched on in system settings.
 
 ## Requesting a tag read
 
@@ -44,21 +48,65 @@ return nativeui.Result{Service: &nativeui.ServiceRequest{
 }}, nil
 ```
 
-Bounds and defaults:
+Read bounds and defaults:
 
 - `Operation` must be `nfc.ReadNDEF` (`"read-ndef"`).
 - `TimeoutMillis`: default `10000` (10 seconds), maximum `30000` (30 seconds).
 - `MaxRecords`: default and maximum `16`.
 - `MaxRecordBytes`: default and maximum `4096` bytes per record.
+- `Records` must be empty on read requests.
 - Combined payload across all records in one tag read is capped at 16 KiB
   (`nfc.MaxTotalPayloadBytes`).
 
-Requests from committing actions, continuations, or results that save or clear a
-draft are rejected. Only one NFC read session can run at a time.
+## Requesting a tag write
 
-## Decoded result
+Return a `nativeui.ServiceRequest` with `Operation: nfc.WriteNDEF` from an
+explicit, non-committing screen action that preserves the screen and editor:
 
-A `completed` `ServiceResult` carries `NFC *nfc.Result`:
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+    ID: "write-badge",
+    NFC: &nfc.Request{
+        Operation:     nfc.WriteNDEF,
+        TimeoutMillis: 10000,
+        Records: []nfc.Record{
+            {Kind: nfc.RecordText, Language: "en", Text: "Badge 42"},
+            {Kind: nfc.RecordURI, URI: "https://example.com/badges/42"},
+        },
+    },
+}}, nil
+```
+
+Write bounds and rules:
+
+- `Operation` must be `nfc.WriteNDEF` (`"write-ndef"`).
+- `TimeoutMillis`: default `10000` (10 seconds), maximum `30000` (30 seconds).
+- `MaxRecords` and `MaxRecordBytes` must be zero on write requests.
+- `Records`: between 1 and `16` (`nfc.MaxRecordsLimit`) records.
+- Supported write record kinds:
+  - `text`: UTF-8 `Text` (no NUL bytes, up to 4096 bytes) and optional short
+    ASCII/BCP-47 `Language` code (up to 63 bytes).
+  - `uri`: non-empty UTF-8 `URI` without spaces or control characters (up to
+    4096 bytes), encoded with the NFC Forum URI prefix table.
+  - `mime`: valid ASCII `type/subtype` `MIMEType` (up to 255 bytes) and optional
+    binary `Payload` (up to 4096 bytes).
+  - `external`: valid `<domain>:<type>` `External` name (up to 255 bytes) and
+    optional binary `Payload` (up to 4096 bytes).
+  - `unknown` and unrecognized record kinds are rejected on write.
+- Combined payload across all written records is capped at 16 KiB
+  (`nfc.MaxTotalPayloadBytes`), and encoded message bytes are capped at 24 KiB
+  (`nfc.MaxEncodedMessageBytes`).
+- Writes are non-destructive standard NDEF writes and never lock tags or mark
+  them permanently read-only.
+
+Requests from committing actions, continuations, file drops, or results that
+save or clear a draft are rejected. Write payloads are withheld from unadmitted
+`action` replies until `complete` admits the service. Only one NFC session can
+run at a time.
+
+## Decoded read result
+
+A `completed` `ServiceResult` for `read-ndef` carries `NFC *nfc.Result`:
 
 - `TagID` (optional): an opaque, process-scoped identifier (`nfc-<32 hex chars>`)
   derived with an ephemeral HMAC-SHA256 key when the tag supplies an ID. Raw
@@ -77,24 +125,49 @@ Empty NDEF records (`TNF_EMPTY`) are skipped, and an empty NDEF message returns
 an empty `Records` slice. Malformed, truncated, or oversized payloads are never
 silently truncated; they fail validation and settle as `failed`.
 
+## Write result
+
+A `completed` `ServiceResult` for `write-ndef` carries `NFC *nfc.Result`:
+
+- `TagID` (optional): the same opaque, process-scoped identifier format
+  (`nfc-<32 hex chars>`) when the tag supplies an ID.
+- `RecordCount`: the exact number of NDEF records written, verified against
+  `len(request.Records)`.
+- `BytesWritten`: positive serialized NDEF message length in bytes (at most
+  `nfc.MaxEncodedMessageBytes`).
+- `Formatted`: `true` when an unformatted `NdefFormatable` tag was formatted to
+  hold the NDEF message, or `false` when writing to an already NDEF-formatted
+  tag.
+
+Unknown JSON fields on `nfc.Result` and `nfc.Record` are rejected during
+decoding.
+
 ## Lifecycle and outcomes
 
 Android enables foreground reader mode (`NfcAdapter.enableReaderMode`) only while
 the owning screen and Activity are in the foreground and always calls
 `NfcAdapter.disableReaderMode` on completion, timeout, Back, Cancel, screen
 departure, `onPause`, `onStop`, or `onDestroy`.
+For `write-ndef`, Android checks `Ndef.isWritable()` and `Ndef.getMaxSize()`
+before connecting to existing NDEF tags so read-only or undersized tags fail
+without writing, falls back to `NdefFormatable.format(message)` for unformatted
+NDEF-formatable tags, and returns `unsupported` when a tag supports neither
+`Ndef` nor `NdefFormatable`.
 Callbacks delivered after the request ends skip tag I/O.
 If a callback is already handling a tag, Android disables reader mode and
-dismisses the dialog immediately. The cancellation result follows once that
-callback has finished using the tag connection.
+dismisses the dialog immediately, skips subsequent `connect()`, `getNdefMessage()`,
+`writeNdefMessage()`, or `format()` calls after retirement, and delivers the
+cancellation result once that callback has closed the tag connection.
 
 Outcomes use the standard `nativeui.EffectStatus` values:
 
-- `completed`: one tag was read and validated within every bound.
-- `cancelled`: the read timed out, the user cancelled (dialog or Back), the
+- `completed`: one tag was read or written and validated within every bound.
+- `cancelled`: the operation timed out, the user cancelled (dialog or Back), the
   owning screen changed, or the Activity left the foreground.
-- `unsupported`: the build did not opt in or the device has no NFC hardware.
+- `unsupported`: the build did not opt in, the device has no NFC hardware, or
+  (for `write-ndef`) the discovered tag does not support NDEF writing.
 - `failed`: NFC is turned off in system settings, another NFC session is already
-  active, the tag does not support NDEF, a tag I/O error occurred, or the payload
-  was malformed or exceeded limits.
+  active, the tag is read-only or lacks sufficient capacity, the tag does not
+  support NDEF on read, a tag I/O or format error occurred, or the request or
+  payload was malformed or exceeded limits.
 - `denied`: Android rejected NFC access with a security error.

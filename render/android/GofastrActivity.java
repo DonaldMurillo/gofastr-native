@@ -274,7 +274,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 else operations.remove(StoreReview.CAPABILITY);
                 if (bluetoothLE) operations.put(BluetoothLE.CAPABILITY, BluetoothLE.operations());
                 else operations.remove(BluetoothLE.CAPABILITY);
-                if (nfc) operations.put(NfcReader.CAPABILITY, Collections.singletonList(NfcReader.READ_NDEF));
+                if (nfc) operations.put(NfcReader.CAPABILITY, NfcReader.operations());
                 else operations.remove(NfcReader.CAPABILITY);
                 if (!contactModes.isEmpty()) operations.put("contacts/v1", contactModes);
                 if (!handoffs.isEmpty()) operations.put(SystemHandoff.CAPABILITY, handoffs);
@@ -838,6 +838,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         List<String> notificationOps = operations.get("notifications/v1");
         List<String> videoOps = operations.get(VideoPlayer.CAPABILITY);
         List<String> motionOps = operations.get(MotionSensors.CAPABILITY);
+        List<String> nfcOps = operations.get(NfcReader.CAPABILITY);
         try {
             boolean downgradedContacts = false;
             for (;;) {
@@ -865,6 +866,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                             || ("nativeui: invalid operation for capability \"" + VideoPlayer.CAPABILITY + "\"").equals(message)
                             || ("nativeui: invalid operations for capability \"" + VideoPlayer.CAPABILITY + "\"").equals(message))) {
                     videoOps = omitVideoOperation(hello, videoOps, VideoPlayer.PICTURE_IN_PICTURE);
+                    continue;
+                }
+                if (nfcOps != null && nfcOps.contains(NfcReader.WRITE_NDEF)
+                        && (("nativeui: invalid operation \"" + NfcReader.WRITE_NDEF + "\" for capability \"" + NfcReader.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operation for capability \"" + NfcReader.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operations for capability \"" + NfcReader.CAPABILITY + "\"").equals(message))) {
+                    nfcOps = omitCapabilityOperation(hello, NfcReader.CAPABILITY, nfcOps, NfcReader.WRITE_NDEF);
                     continue;
                 }
                 if (fileOps != null) {
@@ -916,7 +924,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, WindowBrightness.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, ScreenOrientation.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StatusBar.CAPABILITY, message)) continue;
-                if (omitUnknownCapability(hello, NfcReader.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, NfcReader.CAPABILITY, message)) {
+                    nfcOps = null;
+                    continue;
+                }
                 if (omitUnknownCapability(hello, "notification-actions/v1", message)) continue;
                 if (omitUnknownCapability(hello, Passkeys.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, StoreReview.CAPABILITY, message)) continue;
@@ -967,6 +978,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     omitScreenOrientation(hello);
                     omitStatusBar(hello);
                     omitNfc(hello);
+                    nfcOps = null;
                     advertised.remove("notification-actions/v1");
                     omitPasskeys(hello);
                     omitStoreReview(hello);

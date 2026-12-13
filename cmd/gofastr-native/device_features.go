@@ -79,6 +79,9 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.SignInWithApple && (a.Renderer != "native" || platform != "ios-sim" && platform != "ios-device") {
 		return errors.New("--sign-in-with-apple requires the native iOS renderer")
 	}
+	if len(a.IOSPasskeysRPIDs) > 0 && (a.Renderer != "native" || platform != "ios-sim" && platform != "ios-device") {
+		return errors.New("--ios-passkeys-rp-id requires the native iOS renderer")
+	}
 	if a.Push && (a.Renderer != "native" || platform != "ios-sim" && platform != "ios-device") {
 		return errors.New("--push requires the iOS native renderer")
 	}

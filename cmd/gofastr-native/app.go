@@ -115,6 +115,7 @@ type app struct {
 	AndroidDocumentScan    bool
 	OAuthRedirect          androidOAuthRedirect
 	AndroidPasskeysRPIDs   []string
+	IOSPasskeysRPIDs       []string
 	androidMapConfig       string
 	healthRationaleJava    []byte
 	ARCoreComponents       string
