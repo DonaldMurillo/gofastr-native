@@ -564,3 +564,31 @@ A completed result carries `{ "handedOff": true }`, confirming only that iOS
 accepted the handoff — never that StoreKit displayed a prompt or that a review
 was submitted. Interactive iOS Simulator runs, physical iOS device / TestFlight /
 App Store review prompt presentation, and VoiceOver acceptance are **NOT RUN**.
+
+## Passkeys
+
+Opt-in native iOS builds (`--ios-passkeys-rp-id <domain>`) embed
+`webcredentials:<domain>` entries into `com.apple.developer.associated-domains`
+(preserving any `applinks:` entries) and pass `MobilePasskeysConfiguration` to
+`GofastrNativeBackend`. UIKit advertises [passkeys](../../../docs/passkeys.md)
+(`passkeys/v1`, operations `create` and `sign-in`) in
+`GofastrServiceRunner.nativeCapabilities(passkeys:)` and `MobileHost.connect`
+only when at least one valid relying party ID is configured and the device runs
+iOS 16 or newer, with selective legacy `hello` downgrade when an older Go
+runtime rejects `passkeys/v1` or its operations. WebView hosts
+(`nativeServices: false`) omit `passkeys/v1` and refuse requests as
+`unsupported`.
+
+`GofastrPasskeys.swift` parses and validates WebAuthn creation and sign-in
+options strictly (unpadded base64url, bounds, optional `attestation`,
+`userVerification`, `excludeCredentials`/`allowCredentials`, `pubKeyCredParams`)
+and enforces exact build-time RP ID matching before presenting
+`ASAuthorizationController` via
+`ASAuthorizationPlatformPublicKeyCredentialProvider` on a `foregroundActive`
+`UIWindowScene`. Returned WebAuthn credentials are encoded with unpadded
+base64url and `.withoutEscapingSlashes` without interpreting or verifying them
+on-device. One passkey request may be active at a time; backgrounding, owner
+departure, protected-screen locking, or host teardown cancels the active
+`ASAuthorizationController`, fences stale delegate callbacks, and settles once.
+Interactive iOS Simulator and physical iPhone passkey UI, Apple AASA
+`webcredentials` domain verification, and VoiceOver checks are **NOT RUN**.

@@ -97,6 +97,7 @@ struct MobileServiceRequest: Codable {
     let widget: MobileWidgetRequest?
     let contacts: MobileContactsRequest?
     let authentication: MobileAuthenticationRequest?
+    var passkey: MobilePasskeyRequest? = nil
     let refresh: MobileRefreshRequest?
     var push: MobilePushRequest? = nil
     var iap: MobileIAPRequest?
@@ -109,7 +110,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -132,6 +133,10 @@ struct MobileServiceRequest: Codable {
         try speech?.validate()
         try scan?.validate()
         try authentication?.validate()
+        if let passkey {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try passkey.validate()
+        }
         try calendar?.validate()
         try refresh?.validate()
         try push?.validate()
@@ -523,6 +528,7 @@ struct MobileServiceResult: Codable {
     var scan: MobileScanResult?
     var ar: MobileARResult?
     var authentication: MobileAuthenticationResult?
+    var passkey: MobilePasskeyResult? = nil
     var refresh: MobileRefreshState?
     var push: MobilePushState?
     var iap: MobileIAPResult?
@@ -559,6 +565,7 @@ struct MobileServiceResult: Codable {
             if let location { value["location"] = location.wire }
             if let widget, let data = try? JSONEncoder().encode(widget), let encoded = try? JSONSerialization.jsonObject(with: data) { value["widget"] = encoded }
             if let authentication, let data = try? JSONEncoder().encode(authentication), let encoded = try? JSONSerialization.jsonObject(with: data) { value["authentication"] = encoded }
+            if let passkey { value["passkey"] = ["responseJSON": passkey.responseJSON] }
             if let refresh { value["refresh"] = ["scheduled": refresh.scheduled] }
             if let extensionResult { value["extension"] = extensionResult }
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }

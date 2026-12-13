@@ -97,7 +97,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Passkey requests require an explicit screen action.")
 			return
 		}
-		if session.contract.Renderer != "android" ||
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "uikit") ||
 			session.contract.OperationSupport(CapabilityPasskeys, string(passkey.Operation)) != SupportAvailable {
 			record.response.Service = nil
 			reply.Error = commandFailure("unsupported", "Passkeys are unavailable in this window.")
