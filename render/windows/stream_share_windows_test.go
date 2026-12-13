@@ -261,4 +261,41 @@ func TestWindowStreamShareRoundTripAndCleanup(t *testing.T) {
 		t.Fatalf("expected cancelled outcome, got %+v", outcomes[2])
 	}
 	assertStageEmpty("cancelled share")
+
+	// 4. Secondary-window / multi-window close (busyForClose + checkClose) cancels active streamed share and cleans staged files
+	closeReady := make(chan struct{})
+	mu.Lock()
+	mode, presentedReady = "cancel", closeReady
+	mu.Unlock()
+	w.controller.Action(0, "share")
+	pumpUntil(t, w, func() bool {
+		select {
+		case <-closeReady:
+			return true
+		default:
+			return false
+		}
+	})
+	if !w.controller.Busy() || !w.controller.SharingStreamFiles() {
+		t.Fatalf("expected active streamed share: busy=%t sharing=%t", w.controller.Busy(), w.controller.SharingStreamFiles())
+	}
+	if w.busyForClose() {
+		t.Fatal("busyForClose returned true during active streamed share")
+	}
+
+	// Simulate secondary-window / multi-window quit path where checkClose consults busyForClose.
+	w.appWindows = &appWindows{main: &window{}, secondary: w}
+	t.Cleanup(func() { w.appWindows = nil })
+	w.ask = func(nativeframe.LeavePrompt) string { return "discard" }
+	proceeded, cancelledClose := false, false
+	w.checkClose(func() { proceeded = true }, func() { cancelledClose = true })
+	pumpUntil(t, w, func() bool { return proceeded || cancelledClose })
+	if cancelledClose || !proceeded {
+		t.Fatalf("checkClose during active streamed share: proceeded=%t cancelled=%t", proceeded, cancelledClose)
+	}
+	waitOutcomes(4)
+	if outcomes[3].Status != nativeui.EffectCancelled || w.controller.SharingStreamFiles() {
+		t.Fatalf("expected checkClose to cancel streamed share: outcome=%+v sharing=%t", outcomes[3], w.controller.SharingStreamFiles())
+	}
+	assertStageEmpty("checkClose cancelled share")
 }

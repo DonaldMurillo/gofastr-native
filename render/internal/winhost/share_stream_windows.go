@@ -2,10 +2,12 @@ package winhost
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -38,7 +40,7 @@ func StreamFileSharer(
 			answer(nativeui.EffectFailed)
 			return
 		}
-		opCtx, cancelOp := deriveStreamShareContext(windowCtx, ctx)
+		opCtx, cancelOp := deriveStreamShareContext(windowCtx, ctx, request.StreamFiles)
 		if opCtx.Err() != nil {
 			cancelOp()
 			answer(nativeui.EffectCancelled)
@@ -59,11 +61,22 @@ func StreamFileSharer(
 			staged, paths, err := stageStreamShareFiles(opCtx, tempDir, request.StreamFiles)
 			if err != nil {
 				status := nativeui.EffectFailed
-				if opCtx.Err() != nil {
+				if opCtx.Err() != nil || errors.Is(err, filebridge.ErrRevoked) {
 					status = nativeui.EffectCancelled
 				}
 				deliver(func() { settle(status) })
 				return
+			}
+			var cleanupOnce sync.Once
+			finishCleanup := func() {
+				cleanupOnce.Do(func() {
+					if opts.Workers != nil {
+						opts.Workers.Done()
+					}
+				})
+			}
+			if opts.Workers != nil {
+				opts.Workers.Add(1)
 			}
 			var mu sync.Mutex
 			owned := staged
@@ -75,9 +88,11 @@ func StreamFileSharer(
 				return cur
 			}
 			// Guarantee staging cleanup even if window teardown drops the
-			// posted UI callback after cancellation.
+			// posted UI callback after cancellation, and keep opts.Workers
+			// waiting until os.RemoveAll completes.
 			stopCleanup := context.AfterFunc(opCtx, func() {
 				if cur := take(); cur != nil {
+					defer finishCleanup()
 					retireStagedShare(cur, false)
 				}
 			})
@@ -85,7 +100,10 @@ func StreamFileSharer(
 				stopCleanup()
 				cur := take()
 				if cur == nil || opCtx.Err() != nil {
-					retireStagedShare(cur, false)
+					if cur != nil {
+						retireStagedShare(cur, false)
+						finishCleanup()
+					}
 					settle(nativeui.EffectCancelled)
 					return
 				}
@@ -93,6 +111,7 @@ func StreamFileSharer(
 					var releaseOnce sync.Once
 					release := func() {
 						releaseOnce.Do(func() {
+							defer finishCleanup()
 							retireStagedShare(cur, false)
 						})
 					}
@@ -121,14 +140,19 @@ func StreamFileSharer(
 				withOwner(func(hwnd uintptr) {
 					handed = true
 					status = showStagedShare(opCtx, hwnd, request.Title, request.Text, cur, paths, func(outcome nativeui.EffectStatus) {
+						if opCtx.Err() != nil {
+							outcome = nativeui.EffectCancelled
+						}
 						deliver(func() { settle(outcome) })
 					})
 				})
 				if !handed {
 					retireStagedShare(cur, false)
+					finishCleanup()
 					settle(nativeui.EffectCancelled)
 					return
 				}
+				finishCleanup()
 				if status != "" {
 					settle(status)
 				}
@@ -146,23 +170,49 @@ func StreamFileSharer(
 	}
 }
 
-func deriveStreamShareContext(windowCtx, opCtx context.Context) (context.Context, context.CancelFunc) {
+func deriveStreamShareContext(windowCtx, opCtx context.Context, streamFiles []sharing.StreamFile) (context.Context, context.CancelFunc) {
 	base := windowCtx
 	if base == nil {
 		base = context.Background()
 	}
 	ctx, cancel := context.WithCancel(base)
-	var stop func() bool
+	var stopOp func() bool
 	if opCtx != nil {
-		stop = context.AfterFunc(opCtx, cancel)
+		stopOp = context.AfterFunc(opCtx, cancel)
 		if opCtx.Err() != nil {
 			cancel()
 		}
 	}
-	return ctx, func() {
-		if stop != nil {
-			stop()
+	var stops []func()
+	if ctx.Err() == nil {
+		stops = make([]func(), 0, len(streamFiles))
+		for _, sf := range streamFiles {
+			stops = append(stops, filebridge.HandleOnRevoke(sf.Handle, cancel))
+			if !filebridge.HandleActive(sf.Handle) {
+				cancel()
+				break
+			}
 		}
+	}
+	var stopOnce sync.Once
+	unregister := func() {
+		stopOnce.Do(func() {
+			if stopOp != nil {
+				stopOp()
+			}
+			for _, stop := range stops {
+				stop()
+			}
+		})
+	}
+	stopAuto := context.AfterFunc(ctx, unregister)
+	cleanup := func() {
+		stopAuto()
+		unregister()
 		cancel()
 	}
+	if ctx.Err() != nil {
+		cleanup()
+	}
+	return ctx, cleanup
 }

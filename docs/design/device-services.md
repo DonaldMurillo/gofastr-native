@@ -430,8 +430,12 @@ snapshots via `sharing.StreamFileFromHandle(handle)` (optionally accompanied by
 - **Cancellation and cleanup**: User cancellation, provider failure, source
   handle revocation, privacy lock, screen departure, or window teardown cancels
   the share context, closes all pinned file handles, and removes the staging
-  directory immediately. Settlement is one-shot with replay rejection and
-  preserves the live editor draft.
+  directory immediately. On live Windows Share UI completion, staged copies
+  follow the same 15-minute post-handoff retention as `ShareFiles` so the
+  chooser or target can finish reading them after settlement (and a later file
+  share or clipboard write prunes expired copies if the process exits first).
+  Settlement is one-shot with replay rejection and preserves the live editor
+  draft.
 
 ### AppKit clipboard and external links
 
