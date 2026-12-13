@@ -33,6 +33,11 @@ public final class BackgroundLocationService extends Service {
             return context.startForegroundService(intent);
         }
 
+        static boolean channelEnabled(NotificationManager manager) {
+            NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+            return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+        }
+
         static Notification.Builder createBuilder(Context context, String channelId, String channelName) {
             NotificationManager manager = (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
             if (manager != null) {
@@ -74,6 +79,16 @@ public final class BackgroundLocationService extends Service {
     private static Runnable destroyHook;
     private String reason = "";
     private boolean foregrounded;
+
+    static boolean canShowNotification(Context context) {
+        try {
+            NotificationManager manager = (NotificationManager) context.getSystemService(NOTIFICATION_SERVICE);
+            return manager != null && manager.areNotificationsEnabled()
+                    && (Build.VERSION.SDK_INT < 26 || Api26.channelEnabled(manager));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
 
     static void setDestroyHook(Runnable hook) {
         synchronized (FOREGROUND_LOCK) {

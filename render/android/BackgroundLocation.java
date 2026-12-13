@@ -34,6 +34,7 @@ public final class BackgroundLocation {
     static final String BACKGROUND_PERMISSION = "android.permission.ACCESS_BACKGROUND_LOCATION";
     static final int FOREGROUND_PERMISSION_REQUEST = 413;
     static final int BACKGROUND_PERMISSION_REQUEST = 414;
+    static final int NOTIFICATION_PERMISSION_REQUEST = 415;
     static final int MIN_INTERVAL_MILLIS = 5000;
     static final int MAX_INTERVAL_MILLIS = 3600000;
     static final double MAX_DISTANCE_FILTER_METERS = 50000.0;
@@ -70,7 +71,7 @@ public final class BackgroundLocation {
     private final LocationManager manager;
     private JSONObject request;
     private Consumer<JSONObject> completion;
-    private boolean prompting;
+    private int permissionRequest;
     private boolean promptedBackground;
     private boolean startingService;
     private long generation;
@@ -190,7 +191,7 @@ public final class BackgroundLocation {
         long token = ++generation;
         this.request = request;
         this.completion = callback;
-        this.prompting = false;
+        this.permissionRequest = 0;
         this.promptedBackground = false;
         this.startingService = false;
 
@@ -200,7 +201,7 @@ public final class BackgroundLocation {
                 advanceAuthorize(token);
                 break;
             case START:
-                startTracking(token);
+                startTracking(token, true);
                 break;
             case STOP:
                 stopTracking();
@@ -236,7 +237,7 @@ public final class BackgroundLocation {
                     return;
                 }
                 // On API 30+, never combine ACCESS_BACKGROUND_LOCATION with foreground permissions.
-                prompting = true;
+                permissionRequest = FOREGROUND_PERMISSION_REQUEST;
                 host.getSharedPreferences(LOCATION_PREFS, Context.MODE_PRIVATE).edit().putBoolean("requested", true).apply();
                 host.requestPermissions(new String[]{
                         Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -253,7 +254,7 @@ public final class BackgroundLocation {
                     finish(token, outcome("denied", "when_in_use", "Background location permission was not granted."));
                     return;
                 }
-                prompting = true;
+                permissionRequest = BACKGROUND_PERMISSION_REQUEST;
                 promptedBackground = true;
                 host.getSharedPreferences(LOCATION_PREFS, Context.MODE_PRIVATE).edit().putBoolean("requested", true).apply();
                 host.requestPermissions(new String[]{BACKGROUND_PERMISSION}, BACKGROUND_PERMISSION_REQUEST);
@@ -268,20 +269,29 @@ public final class BackgroundLocation {
     }
 
     boolean permissionsResult(int code, int[] grants) {
-        if (code != FOREGROUND_PERMISSION_REQUEST && code != BACKGROUND_PERMISSION_REQUEST) {
+        if (code != FOREGROUND_PERMISSION_REQUEST && code != BACKGROUND_PERMISSION_REQUEST
+                && code != NOTIFICATION_PERMISSION_REQUEST) {
             return false;
         }
-        if (!prompting || completion == null) return true;
-        prompting = false;
+        if (permissionRequest != code || completion == null) return true;
+        permissionRequest = 0;
         if (grants == null || grants.length == 0) {
             cancel();
             return true;
         }
-        advanceAuthorize(generation);
+        if (code == NOTIFICATION_PERMISSION_REQUEST) {
+            if (grants[0] != PackageManager.PERMISSION_GRANTED) {
+                finish(generation, notificationsDenied(host));
+                return true;
+            }
+            startTracking(generation, false);
+        } else {
+            advanceAuthorize(generation);
+        }
         return true;
     }
 
-    private void startTracking(long token) {
+    private void startTracking(long token, boolean canRequestNotificationPermission) {
         if (token != generation || completion == null) return;
         String perm = permission(host, true);
         final Context appContext = host.getApplicationContext() != null ? host.getApplicationContext() : host;
@@ -301,6 +311,20 @@ public final class BackgroundLocation {
         if (MediaPlaybackService.isActiveOrPending()) {
             finish(token, outcome("failed", perm,
                     "Stop active background audio playback before starting background location updates."));
+            return;
+        }
+        if (!canShowTrackingNotification(appContext)) {
+            if (isActive()) stopTracking();
+            if (canRequestNotificationPermission && needsNotificationPermission(host)) {
+                permissionRequest = NOTIFICATION_PERMISSION_REQUEST;
+                try {
+                    host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
+                } catch (RuntimeException failure) {
+                    finish(token, notificationsDenied(host));
+                }
+                return;
+            }
+            finish(token, notificationsDenied(host));
             return;
         }
         String accuracy = request.optString("accuracy");
@@ -343,6 +367,11 @@ public final class BackgroundLocation {
             if (!DeviceLocation.locationEnabled(appManager)) {
                 stopTracking();
                 finish(token, outcome("unsupported", currentPerm, "Location services are off."));
+                return;
+            }
+            if (!canShowTrackingNotification(appContext)) {
+                stopTracking();
+                finish(token, notificationsDenied(appContext));
                 return;
             }
             try {
@@ -404,7 +433,8 @@ public final class BackgroundLocation {
             if (!trackingActive || trackingListener != source) return;
             context = trackingContext;
         }
-        if (context == null || !hasBackgroundPermission(context, true)) {
+        if (context == null || !hasBackgroundPermission(context, true)
+                || !canShowTrackingNotification(context)) {
             stopTracking();
             return;
         }
@@ -536,7 +566,7 @@ public final class BackgroundLocation {
 
     /** Leaving foreground cancels an in-flight request unless waiting on the OS permission prompt or service start. */
     void pause() {
-        if (!prompting && !startingService) {
+        if (permissionRequest == 0 && !startingService) {
             cancel();
         }
     }
@@ -556,7 +586,7 @@ public final class BackgroundLocation {
         boolean wasStarting = startingService;
         completion = null;
         request = null;
-        prompting = false;
+        permissionRequest = 0;
         promptedBackground = false;
         startingService = false;
         if (wasStarting && !isActive()) {
@@ -574,6 +604,19 @@ public final class BackgroundLocation {
             GofastrActivity.put(location, "backgroundActive", true);
         }
         return JSON.object("status", "completed", "location", location);
+    }
+
+    private static boolean needsNotificationPermission(Context context) {
+        return Build.VERSION.SDK_INT >= 33
+                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static boolean canShowTrackingNotification(Context context) {
+        return !needsNotificationPermission(context) && BackgroundLocationService.canShowNotification(context);
+    }
+
+    private static JSONObject notificationsDenied(Context context) {
+        return outcome("denied", permission(context, true), "Enable notifications to start background location updates.");
     }
 
     private static JSONObject outcome(String status, String permission, String message) {
