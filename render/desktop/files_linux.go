@@ -16,8 +16,8 @@ import (
 )
 
 func platformFileDialogs(ctx context.Context) fileDialogs {
-	available := portalAvailable(ctx, connectDBusPortalProbe)
-	return buildPortalFileDialogs(ctx, available, connectDBusPortalRequest)
+	version := portalFileChooserVersion(ctx, connectDBusPortalProbe)
+	return buildPortalFileDialogs(ctx, version, connectDBusPortalRequest)
 }
 
 func platformFileDropsAvailable() bool { return false }
@@ -255,6 +255,9 @@ func (c *dbusPortalClient) OpenFile(ctx context.Context, parentWindow, title str
 		"handle_token": dbus.MakeVariant(options.HandleToken),
 		"modal":        dbus.MakeVariant(options.Modal),
 		"multiple":     dbus.MakeVariant(options.Multiple),
+	}
+	if options.Directory {
+		opts["directory"] = dbus.MakeVariant(true)
 	}
 	if len(options.Filters) > 0 {
 		opts["filters"] = dbus.MakeVariant(options.Filters)

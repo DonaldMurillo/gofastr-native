@@ -47,12 +47,13 @@ type scannedFolder struct {
 }
 
 type folderFS struct {
-	openRoot func(string) (*folderDir, error)
-	lstat    func(*folderDir, string) (os.FileInfo, error)
-	readDir  func(*folderDir, int) ([]string, error)
-	open     func(*folderDir, string) (*os.File, error)
-	sameFile func(os.FileInfo, os.FileInfo) bool
-	reparse  func(os.FileInfo) bool
+	rejectDepthOverflow bool
+	openRoot            func(string) (*folderDir, error)
+	lstat               func(*folderDir, string) (os.FileInfo, error)
+	readDir             func(*folderDir, int) ([]string, error)
+	open                func(*folderDir, string) (*os.File, error)
+	sameFile            func(os.FileInfo, os.FileInfo) bool
+	reparse             func(os.FileInfo) bool
 }
 
 func defaultFolderFS() folderFS {
@@ -74,6 +75,14 @@ func defaultFolderFS() folderFS {
 // entire batch and releases earlier snapshots without calling FinishMultiImport.
 func TransferFolderImport(id, rootPath, scratchDir string, pick files.FolderPick) nativeui.EffectStatus {
 	return transferFolderImport(id, rootPath, scratchDir, pick, defaultFolderFS())
+}
+
+// TransferPortalFolderImport applies the same limits as TransferFolderImport,
+// but rejects an over-depth recursive selection instead of truncating it.
+func TransferPortalFolderImport(id, rootPath, scratchDir string, pick files.FolderPick) nativeui.EffectStatus {
+	fs := defaultFolderFS()
+	fs.rejectDepthOverflow = true
+	return transferFolderImport(id, rootPath, scratchDir, pick, fs)
 }
 
 func transferFolderImport(id, rootPath, scratchDir string, pick files.FolderPick, fs folderFS) nativeui.EffectStatus {
@@ -208,7 +217,13 @@ func scanFolder(id string, root *folderDir, rootInfo os.FileInfo, pick files.Fol
 		}
 		relName := path.Join(relDir, name)
 		if info.IsDir() {
-			if !pick.Recursive || depth >= files.MaxFolderDepth {
+			if !pick.Recursive {
+				return nil
+			}
+			if depth >= files.MaxFolderDepth {
+				if fs.rejectDepthOverflow {
+					return errInvalidFolder
+				}
 				return nil
 			}
 			for _, seen := range visitedDirs {
