@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/securestore"
 )
 
@@ -173,6 +174,13 @@ func TestRevokedExportRejectsNumericDrafts(t *testing.T) {
 		t.Fatalf("revoked export accepted editor data: %+v", reply)
 	}
 	command.DraftNumbers = nil
+	command.FileResult.Media = &photos.MediaPickResult{Items: []photos.MediaItem{
+		{Kind: photos.MediaPhoto, Name: "a.jpg", MediaType: "image/jpeg", Size: 10},
+	}}
+	if reply := export.settle(command, Reply{}); reply.Error == nil || reply.Error.Code != "invalid_request" {
+		t.Fatalf("revoked export accepted media payload: %+v", reply)
+	}
+	command.FileResult.Media = nil
 	if reply := export.settle(command, Reply{}); reply.Error != nil {
 		t.Fatal(reply.Error)
 	}

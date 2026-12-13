@@ -32,6 +32,7 @@ type FileRequest struct {
 	ID             string                   `json:"id"`
 	Pick           *files.Pick              `json:"pick,omitempty"`
 	Photo          *photos.Request          `json:"photo,omitempty"`
+	MediaPick      *photos.MediaPickRequest `json:"mediaPick,omitempty"`
 	Extension      *extension.FileOperation `json:"extension,omitempty"`
 	Export         *files.Document          `json:"export,omitempty"`
 	StreamPick     *files.StreamPick        `json:"streamPick,omitempty"`
@@ -56,6 +57,11 @@ type FileResult struct {
 	Bookmarks []files.Bookmark `json:"bookmarks,omitempty"`
 	// GrantStatus reports the observed persisted grant state for a bookmark operation.
 	GrantStatus files.BookmarkStatus `json:"grantStatus,omitempty"`
+	// Media holds a completed MediaPick in picker selection order, with each
+	// item's private streamed Handle attached in Go before continuation dispatch.
+	// After successful settlement the app owns each handle and must close it.
+	// The runtime revokes the set on failure or owner loss before settlement.
+	Media *photos.MediaPickResult `json:"media,omitempty"`
 	// Handle is populated in Go after a successful stream import or document scan. A
 	// continuation that returns success owns it and must call Close.
 	Handle *files.Handle `json:"-"`
@@ -72,7 +78,7 @@ type FileRespond func(context.Context, Request, FileResult) (Result, error)
 func validateFiles(request FileRequest, continuations map[string]FileRespond, extensions *extension.Registry) error {
 	operations := 0
 	for _, present := range []bool{
-		request.Pick != nil, request.Photo != nil, request.Export != nil, request.Extension != nil,
+		request.Pick != nil, request.Photo != nil, request.MediaPick != nil, request.Export != nil, request.Extension != nil,
 		request.StreamPick != nil, request.MultiPick != nil, request.FolderPick != nil, request.DocumentScan != nil, request.StreamExport != nil,
 		request.PickBookmark != nil, request.ReopenBookmark != nil, request.ForgetBookmark != nil, request.ListBookmarks != nil,
 	} {
@@ -89,6 +95,12 @@ func validateFiles(request FileRequest, continuations map[string]FileRespond, ex
 		}
 		if request.Photo != nil {
 			return request.Photo.Validate()
+		}
+		if request.MediaPick != nil {
+			if request.Commit {
+				return errors.New("nativeui: media pick cannot commit editor state")
+			}
+			return request.MediaPick.Validate()
 		}
 		if request.Extension != nil {
 			_, err := extensions.Validate(*request.Extension)
@@ -139,7 +151,7 @@ func (request FileRequest) singleStreamImport() bool {
 }
 
 func (request FileRequest) multiStreamImport() bool {
-	return request.MultiPick != nil || request.FolderPick != nil
+	return request.MultiPick != nil || request.FolderPick != nil || request.MediaPick != nil
 }
 
 func (request FileRequest) capability() Capability {
@@ -147,6 +159,9 @@ func (request FileRequest) capability() Capability {
 		if request.Photo.Source == photos.Camera {
 			return CapabilityCamera
 		}
+		return CapabilityPhotos
+	}
+	if request.MediaPick != nil {
 		return CapabilityPhotos
 	}
 	return CapabilityFiles

@@ -100,7 +100,7 @@ public class ClipboardHelloDowngradeCheck {
     static final class Grids { static final String CAPABILITY = "grid/v1"; }
     static final class VideoPlayer { static final String CAPABILITY = "video/v1", PICTURE_IN_PICTURE = "picture-in-picture"; }
     static final class RichText { static final String CAPABILITY = "rich-text/v1"; }
-    static final class PhotoLibrary { static final String CAPABILITY = "photos/v1", LIBRARY = "library"; }
+    static final class PhotoLibrary { static final String CAPABILITY = "photos/v1", LIBRARY = "library", PICK_MEDIA = "pick-media"; }
 
     static class JSONObject extends LinkedHashMap<String, Object> {
         JSONObject() {}

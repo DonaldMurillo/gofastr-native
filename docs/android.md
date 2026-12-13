@@ -90,8 +90,10 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   and reencodes a JPEG without source metadata. Camera access can be disabled with
   `--camera-usage ''`. On Android 10+ (API 29+), the native renderer also
   advertises `save` under `photos/v1` for [explicit scoped photo-library
-  writes](#saving-to-the-photo-library) without broad storage permissions, and
-  adds `library` under `photos/v1` when the compiled photo extension is installed.
+  writes](#saving-to-the-photo-library) without broad storage permissions, adds
+  `library` under `photos/v1` when the compiled photo extension is installed, and
+  advertises `pick-media` under `photos/v1` when the stream bridge is wired for
+  [bounded multi-select photo and video picking](#picking-multiple-photos-and-videos).
 - [Document scanning](#document-scanning) is opt-in via `--android-document-scan`
   (requires enabled camera access). It captures up to 8 pages through the
   installed camera app and streams one bounded PDF back to Go through the
@@ -718,6 +720,50 @@ route's `Services` map; see
   not left in the user's gallery.
 - Settlement posts back to the main thread with `SaveResult{Saved: true}` on
   success and never returns a gallery URI or filesystem path.
+
+## Picking multiple photos and videos
+
+When the stream bridge (`streambind`) is wired and a system media picker
+resolves, native Android (API 24+) advertises `photos.PickMedia` (`pick-media`)
+under `nativeui.CapabilityPhotos` (`photos/v1`) without requiring broad storage
+permissions. Check both
+`contract.OperationSupport(nativeui.CapabilityPhotos, photos.PickMedia)` and
+`contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileStreamOperation)`
+for `nativeui.SupportAvailable` before offering the action. Negotiation refuses
+`pick-media` without streamed file support (`files/v1` `stream`), and legacy
+`hello` downgrade strips only `pick-media` while preserving `library` and `save`
+when connecting to older Go runtimes.
+
+Return a `nativeui.FileRequest` with `MediaPick` (`device/photos.MediaPickRequest`)
+from an explicit, non-committing screen action (`!Action.Commit`, `Commit: false`)
+and register its ID in the route's `Files` map. Continuations and file drops
+cannot initiate `MediaPick`, and non-advertising renderers (including WebView
+and desktop renderers) refuse it up front with `unsupported`.
+
+- **Zero storage permissions:** On Android 13+ (API 33+), the adapter launches
+  `MediaStore.ACTION_PICK_IMAGES` with `EXTRA_PICK_IMAGES_MAX` clamped to
+  `MediaStore.getPickImagesMaxLimit()` and `MaxItems` (omitted for single-item
+  requests), filtering `image/*` for photo-only, `video/*` for video-only, or
+  leaving the type unset for mixed photo+video selections. On Android 7–12
+  (API 24–32) or when `ACTION_PICK_IMAGES` has no handler, it falls back to
+  `Intent.ACTION_GET_CONTENT` with `CATEGORY_OPENABLE`,
+  `EXTRA_ALLOW_MULTIPLE = true`, and `EXTRA_MIME_TYPES`.
+- **Streamed private snapshots:** Selected items (`ClipData` or single-URI
+  fallback) are processed off the UI thread in selection order and streamed in
+  bounded 32 KiB chunks into `streambind` private snapshots, never base64 over
+  JSON and never exposing raw OS paths or gallery `content://` URIs.
+- **Magic-byte and limit validation:** Both Android and Go verify container
+  magic bytes (`image/jpeg`, `image/png`, `image/webp` for photos; `video/mp4`,
+  `video/quicktime`, `video/webm` for videos), kind allowlists, item count
+  (`1..10`), per-item (`<= 64 MiB`) and combined (`<= 256 MiB`) byte caps, and
+  optional `MaxImageDimension` (`<= 2048`). Any invalid, oversized, disallowed,
+  or cancelled item rejects the batch whole and releases all staged scratch
+  files immediately.
+- **Verification:** Go unit and runtime tests, controlled JVM tests covering
+  API 33+ and API 24–32 intents, ordered mixed streaming, magic-byte sniffing,
+  whole-batch rollback, lifecycle fencing, legacy `hello` downgrade, and local
+  Android SDK 36 compilation pass. Interactive Android Photo Picker / emulator
+  UI runs, physical Android hardware, and TalkBack checks are **NOT RUN**.
 
 ## Status-bar appearance
 
