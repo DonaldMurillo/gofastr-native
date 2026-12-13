@@ -194,6 +194,98 @@ final class MobileFileStream {
         return total
     }
 
+    /// Streams an already-sniffed header prefix followed by the remainder of an
+    /// already-opened, `O_NOFOLLOW`-validated regular-file descriptor directly into
+    /// `iosfilebind` in bounded chunks without buffering the whole file in memory.
+    func importValidatedDescriptorWithPrefix(
+        _ fd: Int32,
+        prefix: [UInt8],
+        name: String,
+        mediaType: String,
+        expectedSize: Int64,
+        maxBytes: Int64
+    ) throws -> Int64 {
+        precondition(!Thread.isMainThread)
+        guard (1...(32 << 10)).contains(bridge.chunkSize),
+              maxBytes > 0,
+              expectedSize > 0,
+              expectedSize <= maxBytes,
+              Int64(prefix.count) <= expectedSize else {
+            throw MobileFileAccess.Failure.tooLarge
+        }
+        try check()
+        try bridge.beginImport(id, directory, name, mediaType)
+        var total: Int64 = 0
+        var prefixOffset = 0
+        while prefixOffset < prefix.count {
+            try check()
+            let part = min(bridge.chunkSize, prefix.count - prefixOffset)
+            try bridge.writeImport(id, Data(prefix[prefixOffset..<(prefixOffset + part)]))
+            prefixOffset += part
+            total += Int64(part)
+        }
+        var buffer = [UInt8](repeating: 0, count: bridge.chunkSize)
+        while true {
+            try check()
+            let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                Darwin.read(fd, raw.baseAddress!, bridge.chunkSize)
+            }
+            if count < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
+            if count == 0 { break }
+            if Int64(count) > maxBytes - total {
+                throw MobileFileAccess.Failure.tooLarge
+            }
+            if Int64(count) > expectedSize - total {
+                throw MobileFileAccess.Failure.invalid
+            }
+            try bridge.writeImport(id, Data(buffer[0..<count]))
+            total += Int64(count)
+        }
+        guard total == expectedSize else { throw MobileFileAccess.Failure.invalid }
+        try check()
+        try bridge.finishImport(id)
+        return total
+    }
+
+    /// Streams validated in-memory bytes (such as a normalized metadata-stripped
+    /// photo) into `iosfilebind` in bounded chunks.
+    func importValidatedMemoryData(
+        _ data: Data,
+        name: String,
+        mediaType: String,
+        maxBytes: Int64
+    ) throws -> Int64 {
+        precondition(!Thread.isMainThread)
+        guard (1...(32 << 10)).contains(bridge.chunkSize),
+              !data.isEmpty,
+              maxBytes > 0,
+              Int64(data.count) <= maxBytes else {
+            throw MobileFileAccess.Failure.tooLarge
+        }
+        try check()
+        try bridge.beginImport(id, directory, name, mediaType)
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            try check()
+            let end = min(data.endIndex, offset + bridge.chunkSize)
+            try bridge.writeImport(id, data[offset..<end])
+            offset = end
+        }
+        try check()
+        try bridge.finishImport(id)
+        return Int64(data.count)
+    }
+
+    func finishMultiImport() throws {
+        precondition(!Thread.isMainThread)
+        try check()
+        try bridge.finishMultiImport(id)
+    }
+
     func readSingle(_ url: URL, pick: MobileStreamPick) throws -> MobileFileStatus {
         guard (1...(32 << 10)).contains(bridge.chunkSize), pick.isValid else { throw MobileFileAccess.Failure.invalid }
         let allowed = try MobileFileAccess.streamExtensions(pick.extensions)
