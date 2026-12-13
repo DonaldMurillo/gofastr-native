@@ -135,7 +135,11 @@ func (w *screens) stopServices() error {
 			work.cancel()
 		}
 	}
-	return w.controller.Shutdown()
+	err := w.controller.Shutdown()
+	if w.services.MediaControls != nil {
+		w.services.MediaControls.Close()
+	}
+	return err
 }
 
 func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
