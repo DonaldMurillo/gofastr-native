@@ -3257,6 +3257,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && actionGeneration == self.host.foregroundGeneration
                     && self.host.active
                     && !self.host.privacyShielded
+                    && !self.hasUncertainEditor
                     && self.liveVisible
                     && !self.privacyRevoked
                     && self.viewIfLoaded?.window != nil
@@ -3387,6 +3388,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 guard let self, let actionGeneration else { return false }
                 return self.host.active
                     && !self.host.privacyShielded
+                    && !self.hasUncertainEditor
                     && self.host.foregroundGeneration == actionGeneration
                     && self.liveVisible
                     && !self.privacyRevoked

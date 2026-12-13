@@ -281,61 +281,169 @@ enum GofastrAudioRouteSnapshot {
     }
 }
 
-private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerViewDelegate {
-    private static var active: [ObjectIdentifier: MobileAudioRoutePickerAttachment] = [:]
+final class MobileAudioRoutePickerController: UIViewController, AVRoutePickerViewDelegate, UIAdaptivePresentationControllerDelegate {
+    let statusLabel = UILabel()
+    let instructionLabel = UILabel()
+    let routePickerView: UIView
 
-    private weak var picker: UIView?
-    private let cleanupDelay: TimeInterval
-    private var didBeginPresenting = false
-    private var timer: Timer?
-    private var backgroundObserver: NSObjectProtocol?
-    enum Outcome { case dismissed, unavailable, cancelled }
-    private var completion: ((Outcome) -> Void)?
+    private let readCurrentRoute: () -> MobileAudioRoute?
+    private var onFinish: ((MobileAudioRoutePickerOutcome, Bool) -> Void)?
+    private var observers: [NSObjectProtocol] = []
+    private var settled = false
 
-    init(picker: UIView, cleanupDelay: TimeInterval, completion: @escaping (Outcome) -> Void) {
-        self.picker = picker
-        self.cleanupDelay = cleanupDelay
-        self.completion = completion
-        super.init()
+    init(
+        makeRoutePickerView: () -> UIView = { AVRoutePickerView(frame: .zero) },
+        readCurrentRoute: @escaping () -> MobileAudioRoute? = { GofastrAudioRouteSnapshot.currentRoute() },
+        onFinish: @escaping (MobileAudioRoutePickerOutcome, Bool) -> Void
+    ) {
+        self.routePickerView = makeRoutePickerView()
+        self.readCurrentRoute = readCurrentRoute
+        self.onFinish = onFinish
+        super.init(nibName: nil, bundle: nil)
     }
 
-    func arm() {
-        precondition(Thread.isMainThread)
-        Self.active[ObjectIdentifier(self)] = self
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.cancel()
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    static func statusSummary(for route: MobileAudioRoute?) -> String {
+        guard let route, !route.outputs.isEmpty else {
+            return "Current output: unavailable"
         }
-        if cleanupDelay > 0 {
-            timer = Timer.scheduledTimer(withTimeInterval: cleanupDelay, repeats: false) { [weak self] _ in
-                guard let self, !self.didBeginPresenting else { return }
-                self.finish(.unavailable)
-            }
+        return "Current output: \(route.outputs.map(\.rawValue).joined(separator: ", "))"
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Audio output"
+        view.backgroundColor = .systemBackground
+
+        let cancelItem = UIBarButtonItem(title: "Cancel", primaryAction: UIAction { [weak self] _ in
+            self?.cancelSelection()
+        })
+        cancelItem.accessibilityIdentifier = "native.audio.route.cancel"
+        navigationItem.leftBarButtonItem = cancelItem
+
+        let doneItem = UIBarButtonItem(title: "Done", primaryAction: UIAction { [weak self] _ in
+            self?.completeSelection()
+        })
+        doneItem.style = .done
+        doneItem.accessibilityIdentifier = "native.audio.route.done"
+        navigationItem.rightBarButtonItem = doneItem
+
+        statusLabel.font = .preferredFont(forTextStyle: .headline)
+        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.numberOfLines = 0
+        statusLabel.accessibilityIdentifier = "native.audio.route.status"
+
+        instructionLabel.font = .preferredFont(forTextStyle: .body)
+        instructionLabel.adjustsFontForContentSizeCategory = true
+        instructionLabel.numberOfLines = 0
+        instructionLabel.textColor = .secondaryLabel
+        instructionLabel.text = "Tap the route button to choose an audio output device, then tap Done."
+        instructionLabel.accessibilityIdentifier = "native.audio.route.instructions"
+
+        routePickerView.alpha = 1.0
+        routePickerView.isHidden = false
+        routePickerView.isUserInteractionEnabled = true
+        routePickerView.accessibilityIdentifier = "native.audio.route.picker"
+        routePickerView.accessibilityLabel = "Choose audio output"
+        routePickerView.translatesAutoresizingMaskIntoConstraints = false
+        if let picker = routePickerView as? AVRoutePickerView {
+            picker.prioritizesVideoDevices = false
+            picker.delegate = self
+        }
+
+        let pickerContainer = UIView()
+        pickerContainer.translatesAutoresizingMaskIntoConstraints = false
+        pickerContainer.addSubview(routePickerView)
+        NSLayoutConstraint.activate([
+            routePickerView.topAnchor.constraint(equalTo: pickerContainer.topAnchor, constant: 8),
+            routePickerView.bottomAnchor.constraint(equalTo: pickerContainer.bottomAnchor, constant: -8),
+            routePickerView.centerXAnchor.constraint(equalTo: pickerContainer.centerXAnchor),
+            routePickerView.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            routePickerView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+
+        let stack = UIStackView(arrangedSubviews: [statusLabel, instructionLabel, pickerContainer])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let scrollView = UIScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        scrollView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 24),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -20),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -40)
+        ])
+
+        refreshCurrentRouteStatus()
+
+        if !settled {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.refreshCurrentRouteStatus()
+            })
+            observers.append(NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.cancelSelection()
+            })
         }
     }
 
-    func finishTriggerIfUnpresented() {
-        if cleanupDelay <= 0 && !didBeginPresenting {
-            finish(.unavailable)
+    func refreshCurrentRouteStatus() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.refreshCurrentRouteStatus() }
+            return
         }
+        guard !settled else { return }
+        statusLabel.text = Self.statusSummary(for: readCurrentRoute())
     }
 
-    func cancel() {
-        finish(.cancelled)
+    func completeSelection() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.completeSelection() }
+            return
+        }
+        guard !settled else { return }
+        let route = readCurrentRoute()
+        settle(.handedOff(route), alreadyDismissed: false)
+    }
+
+    func cancelSelection(message: String = "Audio route selection was cancelled.") {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.cancelSelection(message: message) }
+            return
+        }
+        settle(.cancelled(message), alreadyDismissed: false)
+    }
+
+    func shutdown() {
+        settled = true
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        if let picker = routePickerView as? AVRoutePickerView {
+            picker.delegate = nil
+        }
+        navigationController?.presentationController?.delegate = nil
+        onFinish = nil
     }
 
     func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.routePickerViewWillBeginPresentingRoutes(routePickerView) }
-            return
-        }
-        guard completion != nil else { return }
-        didBeginPresenting = true
-        timer?.invalidate()
-        timer = nil
+        // Keep the route-picker sheet active while iOS presents the system route popover.
     }
 
     func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
@@ -343,34 +451,26 @@ private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerVie
             DispatchQueue.main.async { self.routePickerViewDidEndPresentingRoutes(routePickerView) }
             return
         }
-        finish(didBeginPresenting ? .dismissed : .unavailable)
+        refreshCurrentRouteStatus()
     }
 
-    private func finish(_ outcome: Outcome) {
-        guard let finish = completion else { return }
-        completion = nil
-        timer?.invalidate()
-        timer = nil
-        if let backgroundObserver {
-            NotificationCenter.default.removeObserver(backgroundObserver)
-            self.backgroundObserver = nil
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.presentationControllerDidDismiss(presentationController) }
+            return
         }
-        if let picker {
-            if let routePicker = picker as? AVRoutePickerView {
-                routePicker.delegate = nil
-            }
-            picker.removeFromSuperview()
-            self.picker = nil
-        }
-        Self.active.removeValue(forKey: ObjectIdentifier(self))
-        finish(outcome)
+        settle(.cancelled("Audio route selection was cancelled."), alreadyDismissed: true)
+    }
+
+    private func settle(_ outcome: MobileAudioRoutePickerOutcome, alreadyDismissed: Bool) {
+        guard !settled else { return }
+        let finish = onFinish
+        shutdown()
+        finish?(outcome, alreadyDismissed)
     }
 
     deinit {
-        timer?.invalidate()
-        if let backgroundObserver {
-            NotificationCenter.default.removeObserver(backgroundObserver)
-        }
+        observers.forEach(NotificationCenter.default.removeObserver)
     }
 }
 
@@ -380,10 +480,12 @@ final class GofastrAudioRoutePickerPresenter: MobileAudioRoutePickerPresenter {
     private let requireForegroundActiveScene: Bool
     private let makeRoutePickerView: () -> UIView
     private let readCurrentRoute: () -> MobileAudioRoute?
-    private let triggerButton: (UIButton) -> Void
-    private let cleanupDelay: TimeInterval
+    private let animated: Bool
     private var cancelled = false
-    private var attachment: MobileAudioRoutePickerAttachment?
+    private var settled = false
+    private var activeCompletion: ((MobileAudioRoutePickerOutcome) -> Void)?
+    private weak var presentedNavigation: UINavigationController?
+    private weak var sheetController: MobileAudioRoutePickerController?
 
     init(
         presenter: UIViewController?,
@@ -391,22 +493,28 @@ final class GofastrAudioRoutePickerPresenter: MobileAudioRoutePickerPresenter {
         requireForegroundActiveScene: Bool = true,
         makeRoutePickerView: @escaping () -> UIView = { AVRoutePickerView(frame: .zero) },
         readCurrentRoute: @escaping () -> MobileAudioRoute? = { GofastrAudioRouteSnapshot.currentRoute() },
-        triggerButton: @escaping (UIButton) -> Void = { $0.sendActions(for: .touchUpInside) },
-        cleanupDelay: TimeInterval = 1.5
+        animated: Bool = true
     ) {
         self.presenter = presenter
         self.isForegroundActive = isForegroundActive
         self.requireForegroundActiveScene = requireForegroundActiveScene
         self.makeRoutePickerView = makeRoutePickerView
         self.readCurrentRoute = readCurrentRoute
-        self.triggerButton = triggerButton
-        self.cleanupDelay = cleanupDelay
+        self.animated = animated
     }
 
     func presentRoutePicker(completion: @escaping (MobileAudioRoutePickerOutcome) -> Void) {
         precondition(Thread.isMainThread)
-        guard !cancelled,
-              isForegroundActive(),
+        guard !settled else {
+            completion(.cancelled("Audio route selection was cancelled."))
+            return
+        }
+        guard !cancelled else {
+            settled = true
+            completion(.cancelled("Audio route selection was cancelled."))
+            return
+        }
+        guard isForegroundActive(),
               let presenter,
               presenter.presentedViewController == nil,
               let hostView = presenter.viewIfLoaded,
@@ -414,63 +522,96 @@ final class GofastrAudioRoutePickerPresenter: MobileAudioRoutePickerPresenter {
               let window = hostView.window,
               !window.isHidden,
               !requireForegroundActiveScene || window.windowScene == nil || window.windowScene?.activationState == .foregroundActive else {
+            settled = true
             completion(.cancelled("Audio route selection requires an active foreground window."))
             return
         }
-        let picker = makeRoutePickerView()
-        picker.frame = CGRect(x: hostView.bounds.midX, y: hostView.bounds.midY, width: 1, height: 1)
-        picker.alpha = 0.01
-        picker.isAccessibilityElement = false
-        picker.accessibilityElementsHidden = true
-        picker.isUserInteractionEnabled = false
-        hostView.addSubview(picker)
-        picker.layoutIfNeeded()
 
-        guard let button = Self.findTriggerButton(in: picker) else {
-            picker.removeFromSuperview()
-            completion(.unsupported("System audio output picker is unavailable."))
-            return
+        activeCompletion = completion
+        let sheet = MobileAudioRoutePickerController(
+            makeRoutePickerView: makeRoutePickerView,
+            readCurrentRoute: readCurrentRoute
+        ) { [self] outcome, alreadyDismissed in
+            self.finishFromSheet(outcome, alreadyDismissed: alreadyDismissed)
         }
-
-        let readRoute = readCurrentRoute
-        let attachment = MobileAudioRoutePickerAttachment(picker: picker, cleanupDelay: cleanupDelay) { [weak self] outcome in
-            self?.attachment = nil
-            switch outcome {
-            case .dismissed:
-                completion(.handedOff(readRoute()))
-            case .unavailable:
-                completion(.unsupported("System audio output picker did not open."))
-            case .cancelled:
-                completion(.cancelled(nil))
-            }
+        let navigation = UINavigationController(rootViewController: sheet)
+        navigation.modalPresentationStyle = .pageSheet
+        if #available(iOS 15.0, *) {
+            navigation.sheetPresentationController?.detents = [.medium()]
+            navigation.sheetPresentationController?.prefersGrabberVisible = true
         }
-        self.attachment = attachment
-        if let routePicker = picker as? AVRoutePickerView {
-            routePicker.delegate = attachment
-        }
-        attachment.arm()
-
-        triggerButton(button)
-        attachment.finishTriggerIfUnpresented()
+        sheet.loadViewIfNeeded()
+        presentedNavigation = navigation
+        sheetController = sheet
+        presenter.present(navigation, animated: animated)
+        navigation.presentationController?.delegate = sheet
     }
 
     func cancel() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.cancel() }
+            return
+        }
         cancelled = true
-        attachment?.cancel()
+        guard !settled else { return }
+        let navigation = presentedNavigation
+        let sheet = sheetController
+        let finish = activeCompletion
+        settled = true
+        activeCompletion = nil
+        presentedNavigation = nil
+        sheetController = nil
+        sheet?.shutdown()
+        navigation?.presentationController?.delegate = nil
+        guard let navigation else {
+            finish?(.cancelled("Audio route selection was cancelled."))
+            return
+        }
+        MobileForegroundDismissal.dismiss(navigation) {
+            finish?(.cancelled("Audio route selection was cancelled."))
+        }
     }
 
-    static func findTriggerButton(in root: UIView) -> UIButton? {
-        var queue: [UIView] = [root]
-        var index = 0
-        while index < queue.count {
-            let current = queue[index]
-            index += 1
-            if let button = current as? UIButton, button.isEnabled {
-                return button
-            }
-            queue.append(contentsOf: current.subviews)
+    private func finishFromSheet(_ outcome: MobileAudioRoutePickerOutcome, alreadyDismissed: Bool) {
+        guard !settled else { return }
+        let navigation = presentedNavigation
+        let finish = activeCompletion
+        settled = true
+        activeCompletion = nil
+        presentedNavigation = nil
+        sheetController = nil
+        navigation?.presentationController?.delegate = nil
+        if alreadyDismissed || navigation == nil {
+            finish?(outcome)
+            return
         }
-        return nil
+        MobileForegroundDismissal.dismiss(navigation) {
+            finish?(outcome)
+        }
+    }
+
+    deinit {
+        let navigation = presentedNavigation
+        let sheet = sheetController
+        if let navigation {
+            if Thread.isMainThread {
+                sheet?.shutdown()
+                navigation.presentationController?.delegate = nil
+                MobileForegroundDismissal.dismiss(navigation) {}
+            } else {
+                DispatchQueue.main.async {
+                    sheet?.shutdown()
+                    navigation.presentationController?.delegate = nil
+                    MobileForegroundDismissal.dismiss(navigation) {}
+                }
+            }
+        } else if let sheet {
+            if Thread.isMainThread {
+                sheet.shutdown()
+            } else {
+                DispatchQueue.main.async { sheet.shutdown() }
+            }
+        }
     }
 }
 
