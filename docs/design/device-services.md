@@ -352,10 +352,12 @@ Reads pre-inspect metadata-only item counts and type identifiers
 (`numberOfItems` and `types(forItemSet:)`) before accessing `itemProviders` or
 reading data, returning `unsupported` with zero data or `itemProviders` reads
 for empty, bare plain-text, rich-text (`public.rtf`, `public.html`,
-`com.apple.webarchive`, `public.xhtml`), web-URL (`public.url`,
-`public.url-name`), or unregistered non-file pasteboards, `failed` with zero
-data or `itemProviders` reads for file-URL (`public.file-url`), directory,
-symlink, alias, package, bundle, mixed, or >4-item pasteboards, `denied` when
+`com.apple.webarchive`, `public.xhtml`, ignoring UIKit-synthesized
+`com.apple.rtfd` when accompanied by a flat rich-text representation), web-URL
+(`public.url`, `public.url-name`), or unregistered non-file pasteboards,
+`failed` with zero data or `itemProviders` reads for file-URL
+(`public.file-url`), directory, symlink, alias, standalone `com.apple.rtfd`,
+package, bundle, mixed, or >4-item pasteboards, `denied` when
 `UIPasteboard` withholds data for an advertised item, and `failed` for 0-byte
 items or batches exceeding 1 MiB combined. Only after pre-inspection succeeds do
 reads fetch `itemProviders` (at most once per call, lazily for items lacking
