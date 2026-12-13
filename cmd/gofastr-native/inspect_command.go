@@ -108,7 +108,7 @@ func inspectProfiles() []inspectProfile {
 	}
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
 	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"table", "grid", "rich-text", "sectioned-list", "list-reorder",
+		"table", "grid", "rich-text", "sectioned-list", "list-reorder", "photos",
 		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print", "store-review")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
@@ -147,6 +147,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
 			string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileBookmarkOperation},
+			string(nativeui.CapabilityPhotos):        {photos.PickMedia},
 			string(nativeui.CapabilityNetwork):       {network.Status},
 			string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"},
 			string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},

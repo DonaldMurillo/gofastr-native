@@ -75,14 +75,19 @@ or staging request. Cancellation discards the pending batch. Termination
 cleanup is best effort, with stale files cleared on the next staging
 initialization.
 
-### Android adapter API 2 notes
+### Core `photos/v1` `pick-media` (Android and iOS UIKit)
 
 - For apps that only need multi-select mixed photo and video picking without
-  album browsing or broad library permissions, core `nativeui` also supports
+  album browsing or broad library permissions, core `nativeui` supports
   `photos/v1` `pick-media` (`FileRequest.MediaPick` with
-  `device/photos.MediaPickRequest`) on native Android, delivering ordered
-  streamed `files.Handle` snapshots through `streambind`; see
-  [Android mixed photo and video picking](android.md#picking-multiple-photos-and-videos).
+  `device/photos.MediaPickRequest`) on native Android and native iOS UIKit,
+  delivering ordered streamed `files.Handle` snapshots through `streambind`
+  (Android) or `iosfilebind` (iOS UIKit). See
+  [Android mixed photo and video picking](android.md#picking-multiple-photos-and-videos)
+  and [UIKit mixed photo and video picking](../render/ios/docs/files.md#mixed-photo-and-video-picking-photosv1-pick-media).
+
+### Android adapter API 2 notes
+
 - `ExtensionHost.choose` delivers a single `Uri` per picker launch, so
   `pick-media` stages one user-selected item per invocation under adapter API 2
   (the pure-Java policy engine enforces multi-item batch bounds and rollback
