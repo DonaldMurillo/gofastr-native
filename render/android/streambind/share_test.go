@@ -3,6 +3,8 @@ package streambind
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -240,6 +242,15 @@ func TestStreamShareMidCopyAndPostCopyRevocation(t *testing.T) {
 		if _, err := ReadShareChunk(id, 0, buf); !errors.Is(err, filebridge.ErrRevoked) {
 			t.Fatalf("read after sharebridge.Release = %v, want %v", err, filebridge.ErrRevoked)
 		}
+		if _, err := ShareFileName(id, 0); !errors.Is(err, filebridge.ErrRevoked) {
+			t.Fatalf("ShareFileName after sharebridge.Release = %v, want %v", err, filebridge.ErrRevoked)
+		}
+		if _, err := ShareFileMediaType(id, 0); !errors.Is(err, filebridge.ErrRevoked) {
+			t.Fatalf("ShareFileMediaType after sharebridge.Release = %v, want %v", err, filebridge.ErrRevoked)
+		}
+		if _, err := ShareFileSize(id, 0); !errors.Is(err, filebridge.ErrRevoked) {
+			t.Fatalf("ShareFileSize after sharebridge.Release = %v, want %v", err, filebridge.ErrRevoked)
+		}
 		if err := CheckShareActive(id); !errors.Is(err, filebridge.ErrRevoked) {
 			t.Fatalf("CheckShareActive after sharebridge.Release = %v, want %v", err, filebridge.ErrRevoked)
 		}
@@ -272,5 +283,69 @@ func TestStreamShareCombinedMaxStreamBytesRejected(t *testing.T) {
 	defer CloseShare(id)
 	if _, err := OpenShare(id); err == nil {
 		t.Fatal("OpenShare accepted claim exceeding MaxStreamBytes")
+	}
+}
+
+func TestStreamShareCheckActiveRejectsFailedSession(t *testing.T) {
+	h := newTestSnapshotHandle(t, t.Name()+"-h", "doc.txt", "text/plain", []byte("hello"))
+	id := t.Name() + "/failed"
+	sharebridge.Claim(id, sharing.Request{StreamFiles: []sharing.StreamFile{sharing.StreamFileFromHandle(h)}})
+	defer CloseShare(id)
+
+	if _, err := OpenShare(id); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger a transfer failure (out-of-range index marks session failed).
+	buf := make([]byte, ChunkSize)
+	if _, err := ReadShareChunk(id, 1, buf); !errors.Is(err, errShareTransfer) {
+		t.Fatalf("ReadShareChunk out-of-range = %v, want %v", err, errShareTransfer)
+	}
+	if err := CheckShareActive(id); !errors.Is(err, errShareTransfer) {
+		t.Fatalf("CheckShareActive on failed session = %v, want %v", err, errShareTransfer)
+	}
+}
+
+func TestStreamShareConcurrentOpenAndClose(t *testing.T) {
+	h := newTestSnapshotHandle(t, t.Name()+"-h", "race.bin", "application/octet-stream", []byte("payload"))
+	for i := range 200 {
+		id := fmt.Sprintf("%s/race-%d", t.Name(), i)
+		sharebridge.Claim(id, sharing.Request{StreamFiles: []sharing.StreamFile{sharing.StreamFileFromHandle(h)}})
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var openErr error
+		var count int
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			count, openErr = OpenShare(id)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			CloseShare(id)
+		}()
+		close(start)
+		wg.Wait()
+
+		if openErr != nil {
+			if !errors.Is(openErr, sharebridge.ErrUnavailable) && !errors.Is(openErr, filebridge.ErrRevoked) {
+				t.Fatalf("iter %d: unexpected OpenShare error %v", i, openErr)
+			}
+		} else if count != 1 {
+			t.Fatalf("iter %d: OpenShare count = %d, want 1", i, count)
+		}
+
+		shareMu.Lock()
+		_, leaked := shareSessions[id]
+		shareMu.Unlock()
+		if leaked {
+			CloseShare(id)
+			t.Fatalf("iter %d: shareSessions leaked revoked/closed entry for %q", i, id)
+		}
+		if err := CheckShareActive(id); !errors.Is(err, sharebridge.ErrUnavailable) {
+			t.Fatalf("iter %d: CheckShareActive after concurrent close = %v, want %v", i, err, sharebridge.ErrUnavailable)
+		}
 	}
 }

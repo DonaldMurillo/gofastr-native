@@ -157,6 +157,18 @@ class AndroidStreamShareHelloDowngrade {
         if ("lifecycle".equals(rejectMode) && caps.has("lifecycle/v1")) {
             return error("nativeui: invalid capability \"lifecycle/v1\"");
         }
+        if (ops != null && ops.has("files/v1")) {
+            @SuppressWarnings("unchecked")
+            List<String> fileOps = (List<String>) ops.get("files/v1");
+            if (fileOps.contains("folder-import")) {
+                if ("folder-import-requires-streamed".equals(rejectMode)) {
+                    return error("nativeui: folder import requires streamed files");
+                }
+                if ("files-invalid-operation".equals(rejectMode)) {
+                    return error("nativeui: invalid operation for capability \"files/v1\"");
+                }
+            }
+        }
         if (ops != null && ops.has("sharing/v1")) {
             @SuppressWarnings("unchecked")
             List<String> sharingOps = (List<String>) ops.get("sharing/v1");
@@ -179,10 +191,11 @@ class AndroidStreamShareHelloDowngrade {
         return JSON.object("error", JSON.object("message", message));
     }
 
-    void verify(int wantCalls, List<String> offered, List<String> wantSharingOps) throws Exception {
+    void verify(int wantCalls, List<String> offered, List<String> wantSharingOps, List<String> wantFileOps) throws Exception {
         JSONObject accepted = connect(
-                Map.of("sharing/v1", "available", "lifecycle/v1", "available", "deviceinfo/v1", "available"),
+                Map.of("sharing/v1", "available", "files/v1", "available", "lifecycle/v1", "available", "deviceinfo/v1", "available"),
                 Map.of("sharing/v1", offered,
+                        "files/v1", List.of("import", "export", "multi-import", "folder-import"),
                         "deviceinfo/v1", List.of("info", "battery", "observe-battery")));
         if (calls != wantCalls) {
             throw new AssertionError(rejectMode + ": calls=" + calls + ", want " + wantCalls);
@@ -192,6 +205,10 @@ class AndroidStreamShareHelloDowngrade {
         if (!Objects.equals(gotSharingOps, wantSharingOps)) {
             throw new AssertionError(rejectMode + ": sharing/v1=" + gotSharingOps + ", want " + wantSharingOps);
         }
+        Object gotFileOps = ops == null ? null : ops.get("files/v1");
+        if (!Objects.equals(gotFileOps, wantFileOps)) {
+            throw new AssertionError(rejectMode + ": files/v1=" + gotFileOps + ", want " + wantFileOps);
+        }
         if (!"available".equals(accepted.getJSONObject("capabilities").get("sharing/v1"))) {
             throw new AssertionError(rejectMode + ": lost sharing/v1 capability");
         }
@@ -200,12 +217,17 @@ class AndroidStreamShareHelloDowngrade {
     public static void main(String[] args) throws Exception {
         List<String> full = List.of("text", "files", "stream-files");
         List<String> legacy = List.of("text", "files");
-        new AndroidStreamShareHelloDowngrade("modern").verify(1, full, full);
-        new AndroidStreamShareHelloDowngrade("invalid-named-op").verify(2, full, legacy);
-        new AndroidStreamShareHelloDowngrade("invalid-operation").verify(2, full, legacy);
-        new AndroidStreamShareHelloDowngrade("invalid-operations").verify(2, full, legacy);
-        new AndroidStreamShareHelloDowngrade("lifecycle").verify(2, full, legacy);
-        new AndroidStreamShareHelloDowngrade("invalid-command").verify(2, full, null);
+        List<String> fullFiles = List.of("import", "export", "multi-import", "folder-import");
+        List<String> noFolderFiles = List.of("import", "export", "multi-import");
+        List<String> legacyFiles = List.of("import", "export");
+        new AndroidStreamShareHelloDowngrade("modern").verify(1, full, full, fullFiles);
+        new AndroidStreamShareHelloDowngrade("invalid-named-op").verify(2, full, legacy, fullFiles);
+        new AndroidStreamShareHelloDowngrade("invalid-operation").verify(2, full, legacy, fullFiles);
+        new AndroidStreamShareHelloDowngrade("invalid-operations").verify(2, full, legacy, fullFiles);
+        new AndroidStreamShareHelloDowngrade("folder-import-requires-streamed").verify(2, full, full, noFolderFiles);
+        new AndroidStreamShareHelloDowngrade("files-invalid-operation").verify(2, full, full, noFolderFiles);
+        new AndroidStreamShareHelloDowngrade("lifecycle").verify(2, full, legacy, legacyFiles);
+        new AndroidStreamShareHelloDowngrade("invalid-command").verify(2, full, null, null);
     }
 `+connect+"\n}")
 }
@@ -261,6 +283,7 @@ func TestAndroidStreamShareBehavior(t *testing.T) {
 		"lifecycle-cancellation",
 		"errors-and-validation",
 		"cache-sweep",
+		"provider-security-and-mime",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidStreamShareFixture", scenario).CombinedOutput(); err != nil {

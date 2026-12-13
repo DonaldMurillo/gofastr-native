@@ -41,6 +41,7 @@ public final class AndroidStreamShareFixture {
             case "lifecycle-cancellation": testLifecycleCancellation(); break;
             case "errors-and-validation": testErrorsAndValidation(); break;
             case "cache-sweep": testCacheSweep(); break;
+            case "provider-security-and-mime": testProviderSecurityAndMime(); break;
             default: throw new AssertionError("Unknown scenario: " + args[0]);
         }
     }
@@ -432,13 +433,36 @@ public final class AndroidStreamShareFixture {
         host.launchError = null;
         check(countShareDirs(cache) == 0, "SecurityException must delete staging dir");
         check(outcomes.size() == 1 && "denied".equals(outcomes.get(0).optString("status")), "expected denied");
+
+        // RuntimeException from showProgress (e.g. BadTokenException) must settle failed, close bridge, and clear active!
+        outcomes.clear();
+        bridge.putShare("svc-badtoken", new FakeFile("a.txt", "text/plain", data));
+        host.showProgressError = new RuntimeException("BadTokenException");
+        sharer.start("svc-badtoken", shareJson("BadToken", "", streamFileJson("a.txt", "text/plain", data.length)), true, new Object(), outcomes::add);
+        host.showProgressError = null;
+        check(bridge.closedIds.contains("svc-badtoken"), "showProgress failure must close bridge");
+        check(outcomes.size() == 1 && "failed".equals(outcomes.get(0).optString("status")), "showProgress failure must settle failed");
+        check(host.workers.isEmpty(), "showProgress failure must not schedule worker");
+        // Verify active was cleared so a follow-up share succeeds.
+        outcomes.clear();
+        bridge.putShare("svc-after-badtoken", new FakeFile("a.txt", "text/plain", data));
+        sharer.start("svc-after-badtoken", shareJson("FollowUp", "", streamFileJson("a.txt", "text/plain", data.length)), true, new Object(), outcomes::add);
+        host.drainAll();
+        check(host.launched.size() == 1, "active share should be cleared after showProgress failure");
+        sharer.activityResult(StreamShare.REQUEST_CODE, Activity.RESULT_OK);
     }
 
     private static void testCacheSweep() throws Exception {
         File cache = Files.createTempDirectory("share-sweep").toFile();
         Context ctx = newContext(cache, true);
 
-        // Create an expired share directory (>15 min old) and a fresh one.
+        // Create an in-progress (pinned) staging directory with an ancient mtime (>15 min old).
+        File pinned = TransferProvider.createShareDirectory(ctx, 10);
+        File pinnedFile = TransferProvider.createShareFile(ctx, pinned, 0, "active.txt", "text/plain");
+        Files.writeString(pinnedFile.toPath(), "staging-in-progress");
+        pinned.setLastModified(System.currentTimeMillis() - 30 * 60 * 1000L);
+
+        // Create an expired handed-off (unpinned) share directory (>15 min old) and a fresh unpinned one.
         File expired = TransferProvider.createShareDirectory(ctx, 10);
         File expiredFile = TransferProvider.createShareFile(ctx, expired, 0, "old.txt", "text/plain");
         Files.writeString(expiredFile.toPath(), "old");
@@ -447,25 +471,140 @@ public final class AndroidStreamShareFixture {
         File fresh = TransferProvider.createShareDirectory(ctx, 10);
         File freshFile = TransferProvider.createShareFile(ctx, fresh, 0, "new.txt", "text/plain");
         Files.writeString(freshFile.toPath(), "new");
+        TransferProvider.unpinShareDirectory(fresh);
 
         // Inline TransferProvider file should remain untouched by share sweep.
         File inline = TransferProvider.create(ctx, "inline.txt");
         Files.writeString(inline.toPath(), "keep");
 
+        // While pinned, BOTH pinned and expired (still pinned) survive clean().
         TransferProvider.clean(ctx);
-        check(!expired.exists(), "expired share directory was not swept");
+        check(pinned.exists() && pinnedFile.exists(), "pinned staging directory was wrongly deleted by clean()");
+        check(expired.exists() && expiredFile.exists(), "pinned expired directory was wrongly deleted before unpin");
         check(fresh.exists() && freshFile.exists(), "fresh share directory was wrongly swept");
         check(inline.exists(), "inline transfer file was wrongly swept");
 
-        // Exceeding MAX_SHARE_DIRS (8) sweeps oldest directories to stay bounded.
+        // Once expired is unpinned (chooser handoff), clean() deletes it while still keeping pinned!
+        TransferProvider.unpinShareDirectory(expired);
+        TransferProvider.clean(ctx);
+        check(!expired.exists(), "unpinned expired share directory was not swept");
+        check(pinned.exists() && pinnedFile.exists(), "pinned staging directory must survive clean() after sibling unpin");
+
+        // Exceeding MAX_SHARE_DIRS (8) sweeps oldest unpinned directories while NEVER deleting pinned!
         for (int i = 0; i < 10; i++) {
             File d = TransferProvider.createShareDirectory(ctx, 10);
             File f = TransferProvider.createShareFile(ctx, d, 0, "f.txt", "text/plain");
             Files.writeString(f.toPath(), "x");
             d.setLastModified(System.currentTimeMillis() - (10 - i) * 1000L);
+            TransferProvider.unpinShareDirectory(d);
         }
+        check(pinned.exists() && pinnedFile.exists(), "pinned staging directory was wrongly deleted by sweepShareCache()");
         check(countShareDirs(cache) <= 8, "share cache exceeded MAX_SHARE_DIRS: " + countShareDirs(cache));
         check(inline.exists(), "inline transfer file must survive share cache sweep");
+
+        // Cancelling removes and unpins the active staging directory cleanly.
+        TransferProvider.removeShareDirectory(pinned);
+        check(!pinned.exists(), "removeShareDirectory did not delete pinned staging directory");
+    }
+
+    private static void testProviderSecurityAndMime() throws Exception {
+        File cache = Files.createTempDirectory("share-mime").toFile();
+        Context ctx = newContext(cache, true);
+        TransferProvider provider = newProvider(ctx);
+
+        // Parameterized MIME type (mixed case + charset parameter) through StreamShare and TransferProvider.
+        byte[] textBytes = "hello utf-8".getBytes(StandardCharsets.UTF_8);
+        FakeBridge bridge = new FakeBridge(true);
+        bridge.putShare("svc-param", new FakeFile("notes.txt", "Text/Plain; charset=utf-8", textBytes));
+        FakeHost host = new FakeHost(ctx);
+        StreamShare sharer = new StreamShare(bridge, host);
+        sharer.resume();
+        List<JSONObject> outcomes = new ArrayList<>();
+
+        sharer.start("svc-param", shareJson("Notes", "",
+                streamFileJson("notes.txt", "Text/Plain; charset=utf-8", textBytes.length)), true, new Object(), outcomes::add);
+        host.drainAll();
+        check(host.launched.size() == 1, "expected chooser launch for parameterized MIME");
+
+        Intent target = (Intent) host.launched.get(0).extras.get(Intent.EXTRA_INTENT);
+        check("text/plain".equals(target.type), "intent type must be normalized base MIME, got " + target.type);
+        Uri uri = (Uri) target.extras.get(Intent.EXTRA_STREAM);
+        check("text/plain".equals(provider.getType(uri)), "getType must return normalized base MIME, got " + provider.getType(uri));
+
+        String[] exact = provider.getStreamTypes(uri, "text/plain");
+        check(exact != null && exact.length == 1 && "text/plain".equals(exact[0]),
+                "getStreamTypes(text/plain) failed for parameterized MIME: " + Arrays.toString(exact));
+        String[] wildcard = provider.getStreamTypes(uri, "text/*");
+        check(wildcard != null && wildcard.length == 1 && "text/plain".equals(wildcard[0]),
+                "getStreamTypes(text/*) failed: " + Arrays.toString(wildcard));
+        check(provider.getStreamTypes(uri, "image/*") == null, "getStreamTypes(image/*) must return null");
+
+        // openFile(uri, null) must throw FileNotFoundException, never NullPointerException.
+        boolean nullModeRejected = false;
+        try {
+            provider.openFile(uri, null);
+        } catch (FileNotFoundException expected) {
+            nullModeRejected = true;
+        }
+        check(nullModeRejected, "openFile(uri, null) must throw FileNotFoundException");
+
+        // Filename segment mismatch under same sh-<uuid>/<index>: must return null from getType/query and reject openFile.
+        String shareDirName = uri.getPathSegments().get(0);
+        Uri mismatchUri = new Uri.Builder()
+                .scheme("content")
+                .authority(TransferProvider.authority(ctx))
+                .appendPath(shareDirName)
+                .appendPath("0")
+                .appendPath("other.txt")
+                .build();
+        check(provider.getType(mismatchUri) == null, "getType must return null for filename mismatch");
+        check(provider.getStreamTypes(mismatchUri, "*/*") == null, "getStreamTypes must return null for filename mismatch");
+        check(provider.query(mismatchUri, null, null, null, null) == null, "query must return null for missing/mismatch sh- URI");
+        boolean mismatchRejected = false;
+        try {
+            provider.openFile(mismatchUri, "r");
+        } catch (FileNotFoundException expected) {
+            mismatchRejected = true;
+        }
+        check(mismatchRejected, "openFile must reject filename mismatch");
+
+        // Even if another file exists in the same slot without a SHARE_TYPES entry, SHARE_TYPES must not bleed across filenames.
+        File slotOther = new File(new File(new File(cache, "mobile-transfers"), shareDirName), "0/other.pdf");
+        Files.writeString(slotOther.toPath(), "pdf");
+        Uri slotOtherUri = new Uri.Builder()
+                .scheme("content")
+                .authority(TransferProvider.authority(ctx))
+                .appendPath(shareDirName)
+                .appendPath("0")
+                .appendPath("other.pdf")
+                .build();
+        check("application/pdf".equals(provider.getType(slotOtherUri)),
+                "SHARE_TYPES must be keyed by full dir/index/name, got " + provider.getType(slotOtherUri));
+
+        // Invalid filename segment (colon) must be rejected by getType/query/openFile.
+        Uri invalidNameUri = new Uri.Builder()
+                .scheme("content")
+                .authority(TransferProvider.authority(ctx))
+                .appendPath(shareDirName)
+                .appendPath("0")
+                .appendPath("bad:name.txt")
+                .build();
+        check(provider.getType(invalidNameUri) == null, "getType must reject invalid sh- filename");
+        check(provider.query(invalidNameUri, null, null, null, null) == null, "query must reject invalid sh- filename");
+
+        // After deleting/sweeping the share directory, query/getType/getStreamTypes must return null (no fabricated rows!).
+        File shareDirFile = new File(new File(cache, "mobile-transfers"), shareDirName);
+        TransferProvider.removeShareDirectory(shareDirFile);
+        check(provider.query(uri, null, null, null, null) == null, "query must return null after share dir deletion");
+        check(provider.getType(uri) == null, "getType must return null after share dir deletion");
+        check(provider.getStreamTypes(uri, "*/*") == null, "getStreamTypes must return null after share dir deletion");
+        boolean deletedRejected = false;
+        try {
+            provider.openFile(uri, "r");
+        } catch (FileNotFoundException expected) {
+            deletedRejected = true;
+        }
+        check(deletedRejected, "openFile must throw FileNotFoundException after deletion");
     }
 
     private static final class FakeFile {
@@ -563,6 +702,7 @@ public final class AndroidStreamShareFixture {
         final Queue<Runnable> main = new ArrayDeque<>();
         final List<Intent> launched = new ArrayList<>();
         Predicate<Object> owns = o -> true;
+        RuntimeException showProgressError;
         RuntimeException launchError;
         int progressShown;
         int progressDismissed;
@@ -573,6 +713,7 @@ public final class AndroidStreamShareFixture {
         @Override public Context context() { return ctx; }
         @Override public boolean ownsForegroundTask(Object owner) { return owns.test(owner); }
         @Override public Runnable showProgress(String title, Runnable onCancel) {
+            if (showProgressError != null) throw showProgressError;
             progressShown++;
             lastCancelAction = onCancel;
             return () -> progressDismissed++;

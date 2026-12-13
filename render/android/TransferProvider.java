@@ -25,6 +25,8 @@ public final class TransferProvider extends ContentProvider {
     private static final long MAX_SHARE_CACHE_BYTES = 128L << 20;
     private static final Map<String, String> CLIPBOARD_TYPES = new ConcurrentHashMap<>();
     private static final Map<String, String> SHARE_TYPES = new ConcurrentHashMap<>();
+    private static final Object SHARE_CACHE_LOCK = new Object();
+    private static final Set<String> PINNED_SHARE_DIRS = new HashSet<>();
 
     private static File root(Context context) { return new File(context.getCacheDir(),"mobile-transfers"); }
     static String authority(Context context) { return context.getPackageName()+".transfers"; }
@@ -51,21 +53,37 @@ public final class TransferProvider extends ContentProvider {
     }
     static File createShareDirectory(Context context, long plannedBytes) throws IOException {
         if (plannedBytes < 0 || plannedBytes > (64L << 20)) throw new IOException("Invalid streamed share budget");
-        clean(context);
-        sweepShareCache(context, plannedBytes);
-        File rootDir = root(context);
-        if (!rootDir.exists() && !rootDir.mkdirs() && !rootDir.isDirectory()) {
-            throw new IOException("Cannot create transfer root");
+        synchronized (SHARE_CACHE_LOCK) {
+            clean(context);
+            sweepShareCache(context, plannedBytes);
+            File rootDir = root(context);
+            if (!rootDir.exists() && !rootDir.mkdirs() && !rootDir.isDirectory()) {
+                throw new IOException("Cannot create transfer root");
+            }
+            File directory = new File(rootDir, SHARE_PREFIX + UUID.randomUUID().toString());
+            if (!directory.mkdirs()) throw new IOException("Cannot create private share transfer");
+            File canonicalRoot = rootDir.getCanonicalFile();
+            File canonicalDir = directory.getCanonicalFile();
+            if (!canonicalDir.getParentFile().equals(canonicalRoot)) {
+                directory.delete();
+                throw new IOException("Invalid share transfer path");
+            }
+            PINNED_SHARE_DIRS.add(canonicalDir.getName());
+            return directory;
         }
-        File directory = new File(rootDir, SHARE_PREFIX + UUID.randomUUID().toString());
-        if (!directory.mkdirs()) throw new IOException("Cannot create private share transfer");
-        File canonicalRoot = rootDir.getCanonicalFile();
-        File canonicalDir = directory.getCanonicalFile();
-        if (!canonicalDir.getParentFile().equals(canonicalRoot)) {
-            directory.delete();
-            throw new IOException("Invalid share transfer path");
+    }
+    static void unpinShareDirectory(File shareDir) {
+        if (shareDir == null) return;
+        synchronized (SHARE_CACHE_LOCK) {
+            PINNED_SHARE_DIRS.remove(shareDir.getName());
         }
-        return directory;
+    }
+    static String normalizeMediaType(String mediaType) {
+        if (mediaType == null) return null;
+        String trimmed = mediaType.trim().toLowerCase(Locale.ROOT);
+        int semi = trimmed.indexOf(';');
+        if (semi >= 0) trimmed = trimmed.substring(0, semi).trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
     static File createShareFile(Context context, File shareDir, int index, String name, String mediaType) throws IOException {
         if (shareDir == null || index < 0 || index >= 4) throw new IOException("Invalid share file slot");
@@ -85,8 +103,9 @@ public final class TransferProvider extends ContentProvider {
         if (!canonicalShare.equals(canonicalSlot.getParentFile()) || !canonicalSlot.equals(canonicalFile.getParentFile())) {
             throw new IOException("Invalid transfer path");
         }
-        if (mediaType != null && !mediaType.isEmpty()) {
-            SHARE_TYPES.put(canonicalShare.getName() + "/" + index, mediaType);
+        String normalizedType = normalizeMediaType(mediaType);
+        if (normalizedType != null) {
+            SHARE_TYPES.put(canonicalShare.getName() + "/" + index + "/" + name, normalizedType);
         }
         return file;
     }
@@ -101,11 +120,14 @@ public final class TransferProvider extends ContentProvider {
     }
     static void removeShareDirectory(File shareDir) {
         if (shareDir == null) return;
-        String prefix = shareDir.getName() + "/";
-        for (String key : new ArrayList<>(SHARE_TYPES.keySet())) {
-            if (key.startsWith(prefix)) SHARE_TYPES.remove(key);
+        synchronized (SHARE_CACHE_LOCK) {
+            PINNED_SHARE_DIRS.remove(shareDir.getName());
+            String prefix = shareDir.getName() + "/";
+            for (String key : new ArrayList<>(SHARE_TYPES.keySet())) {
+                if (key.startsWith(prefix)) SHARE_TYPES.remove(key);
+            }
+            deleteRecursive(shareDir);
         }
-        deleteRecursive(shareDir);
     }
     static boolean validShareFileName(String name) {
         if (name == null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length > 200
@@ -117,29 +139,34 @@ public final class TransferProvider extends ContentProvider {
         return true;
     }
     private static void sweepShareCache(Context context, long plannedBytes) {
-        File[] directories = root(context).listFiles();
-        if (directories == null) return;
-        List<File> shareDirs = new ArrayList<>();
-        long totalBytes = 0;
-        for (File directory : directories) {
-            if (directory.getName().startsWith(SHARE_PREFIX)) {
-                shareDirs.add(directory);
-                totalBytes += directorySize(directory);
+        synchronized (SHARE_CACHE_LOCK) {
+            File[] directories = root(context).listFiles();
+            if (directories == null) return;
+            List<File> shareDirs = new ArrayList<>();
+            long totalBytes = 0;
+            for (File directory : directories) {
+                if (directory.getName().startsWith(SHARE_PREFIX)) {
+                    shareDirs.add(directory);
+                    totalBytes += directorySize(directory);
+                }
             }
-        }
-        if (shareDirs.size() < MAX_SHARE_DIRS && totalBytes + plannedBytes <= MAX_SHARE_CACHE_BYTES) {
-            return;
-        }
-        shareDirs.sort(Comparator.comparingLong(File::lastModified));
-        int remaining = shareDirs.size();
-        for (File directory : shareDirs) {
-            if (remaining < MAX_SHARE_DIRS && totalBytes + plannedBytes <= MAX_SHARE_CACHE_BYTES) {
-                break;
+            if (shareDirs.size() < MAX_SHARE_DIRS && totalBytes + plannedBytes <= MAX_SHARE_CACHE_BYTES) {
+                return;
             }
-            long size = directorySize(directory);
-            removeShareDirectory(directory);
-            remaining--;
-            totalBytes = Math.max(0L, totalBytes - size);
+            shareDirs.sort(Comparator.comparingLong(File::lastModified));
+            int remaining = shareDirs.size();
+            for (File directory : shareDirs) {
+                if (remaining < MAX_SHARE_DIRS && totalBytes + plannedBytes <= MAX_SHARE_CACHE_BYTES) {
+                    break;
+                }
+                if (PINNED_SHARE_DIRS.contains(directory.getName())) {
+                    continue;
+                }
+                long size = directorySize(directory);
+                removeShareDirectory(directory);
+                remaining--;
+                totalBytes = Math.max(0L, totalBytes - size);
+            }
         }
     }
     private static long directorySize(File node) {
@@ -200,16 +227,20 @@ public final class TransferProvider extends ContentProvider {
         return new Uri.Builder().scheme("content").authority(authority(context)).appendPath(file.getParentFile().getName()).appendPath(file.getName()).build();
     }
     static void clean(Context context) {
-        File[] directories=root(context).listFiles();if(directories==null)return;
-        long now=System.currentTimeMillis();
-        long before=now-24*60*60*1000L;
-        long shareBefore=now-SHARE_TTL_MS;
-        for(File directory:directories){
-            if(directory.getName().startsWith(SHARE_PREFIX)){
-                if(directory.lastModified()<shareBefore)removeShareDirectory(directory);
-                continue;
+        synchronized (SHARE_CACHE_LOCK) {
+            File[] directories=root(context).listFiles();if(directories==null)return;
+            long now=System.currentTimeMillis();
+            long before=now-24*60*60*1000L;
+            long shareBefore=now-SHARE_TTL_MS;
+            for(File directory:directories){
+                if(directory.getName().startsWith(SHARE_PREFIX)){
+                    if(!PINNED_SHARE_DIRS.contains(directory.getName()) && directory.lastModified()<shareBefore){
+                        removeShareDirectory(directory);
+                    }
+                    continue;
+                }
+                if(directory.lastModified()<before){File[] files=directory.listFiles();if(files!=null)for(File f:files)f.delete();CLIPBOARD_TYPES.remove(directory.getName());directory.delete();}
             }
-            if(directory.lastModified()<before){File[] files=directory.listFiles();if(files!=null)for(File f:files)f.delete();CLIPBOARD_TYPES.remove(directory.getName());directory.delete();}
         }
     }
     static void remove(File file) {
@@ -220,7 +251,9 @@ public final class TransferProvider extends ContentProvider {
         }
     }
     private File resolve(Uri uri) throws FileNotFoundException {
+        if(uri==null || getContext()==null)throw new FileNotFoundException();
         List<String> parts=uri.getPathSegments();
+        if(parts==null)throw new FileNotFoundException();
         if(parts.size()==2 && parts.get(0).matches("(?:cb-)?[a-f0-9-]{36}")){
             try {
                 File directory=new File(root(getContext()),parts.get(0)).getCanonicalFile();
@@ -229,13 +262,13 @@ public final class TransferProvider extends ContentProvider {
                 return file;
             }catch(IOException e){throw new FileNotFoundException();}
         }
-        if(parts.size()==3 && parts.get(0).matches("sh-[a-f0-9-]{36}") && parts.get(1).matches("[0-3]")){
+        if(parts.size()==3 && parts.get(0).matches("sh-[a-f0-9-]{36}") && parts.get(1).matches("[0-3]") && validShareFileName(parts.get(2))){
             try {
                 File canonicalRoot=root(getContext()).getCanonicalFile();
                 File shareDir=new File(canonicalRoot,parts.get(0)).getCanonicalFile();
                 File slotDir=new File(shareDir,parts.get(1)).getCanonicalFile();
                 File file=new File(slotDir,parts.get(2)).getCanonicalFile();
-                if(!shareDir.getParentFile().equals(canonicalRoot) || !slotDir.getParentFile().equals(shareDir) || !file.getParentFile().equals(slotDir))throw new FileNotFoundException();
+                if(!shareDir.getParentFile().equals(canonicalRoot) || !slotDir.getParentFile().equals(shareDir) || !file.getParentFile().equals(slotDir) || !file.isFile())throw new FileNotFoundException();
                 return file;
             }catch(IOException e){throw new FileNotFoundException();}
         }
@@ -246,8 +279,13 @@ public final class TransferProvider extends ContentProvider {
         if(uri==null)return "application/octet-stream";
         List<String> parts=uri.getPathSegments();
         if(parts!=null && parts.size()==2){String recorded=CLIPBOARD_TYPES.get(parts.get(0));if(recorded!=null)return recorded;}
-        if(parts!=null && parts.size()==3 && parts.get(0).startsWith(SHARE_PREFIX)){
-            String recorded=SHARE_TYPES.get(parts.get(0)+"/"+parts.get(1));
+        if(parts!=null && !parts.isEmpty() && parts.get(0).startsWith(SHARE_PREFIX)){
+            try {
+                resolve(uri);
+            } catch (FileNotFoundException e) {
+                return null;
+            }
+            String recorded=SHARE_TYPES.get(parts.get(0)+"/"+parts.get(1)+"/"+parts.get(2));
             if(recorded!=null)return recorded;
         }
         String extension=MimeTypeMap.getFileExtensionFromUrl(uri.toString());
@@ -272,7 +310,7 @@ public final class TransferProvider extends ContentProvider {
         try{File file=resolve(uri);String[] columns=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE}:projection;MatrixCursor cursor=new MatrixCursor(columns);Object[] values=new Object[columns.length];for(int i=0;i<columns.length;i++){if(columns[i].equals(OpenableColumns.DISPLAY_NAME))values[i]=file.getName();if(columns[i].equals(OpenableColumns.SIZE))values[i]=file.length();}cursor.addRow(values);return cursor;}catch(Exception e){return null;}
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode) throws FileNotFoundException {
-        if(!mode.equals("r") && !mode.equals("w") && !mode.equals("rw"))throw new FileNotFoundException();
+        if(mode==null || (!mode.equals("r") && !mode.equals("w") && !mode.equals("rw")))throw new FileNotFoundException();
         File file=resolve(uri);
         if(!mode.equals("r") && "clipboard.png".equals(file.getName()))throw new FileNotFoundException();
         if(!mode.equals("r") && file.getParentFile().getName().startsWith(CLIPBOARD_PREFIX))throw new FileNotFoundException();

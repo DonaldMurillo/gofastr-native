@@ -102,7 +102,11 @@ func OpenShare(id string) (int, error) {
 		return 0, errShareTransfer
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := opCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
 	s := &shareSession{
 		id:          id,
 		ctx:         ctx,
@@ -112,16 +116,8 @@ func OpenShare(id string) (int, error) {
 		activeIndex: -1,
 	}
 
-	var stopOp func() bool
-	if opCtx != nil {
-		stopOp = context.AfterFunc(opCtx, s.triggerRevoke)
-		if opCtx.Err() != nil {
-			s.triggerRevoke()
-		}
-	}
-
 	stops := make([]func(), 0, len(s.files))
-	if !s.revoked.Load() {
+	if !s.revoked.Load() && s.ctx.Err() == nil {
 		for _, sf := range s.files {
 			stops = append(stops, filebridge.HandleOnRevoke(sf.Handle, s.triggerRevoke))
 			if !filebridge.HandleActive(sf.Handle) {
@@ -134,9 +130,6 @@ func OpenShare(id string) (int, error) {
 	var stopOnce sync.Once
 	s.unregister = func() {
 		stopOnce.Do(func() {
-			if stopOp != nil {
-				stopOp()
-			}
 			for _, stop := range stops {
 				stop()
 			}
@@ -144,13 +137,15 @@ func OpenShare(id string) (int, error) {
 	}
 	s.stopAuto = context.AfterFunc(ctx, s.unregister)
 
-	if s.revoked.Load() || s.ctx.Err() != nil {
+	shareMu.Lock()
+	if s.revoked.Load() || s.ctx.Err() != nil || sharebridge.Check(id) != nil {
+		shareMu.Unlock()
 		s.cleanup()
-		sharebridge.Release(id)
+		if opCtx == nil || opCtx.Err() == nil {
+			sharebridge.Release(id)
+		}
 		return 0, filebridge.ErrRevoked
 	}
-
-	shareMu.Lock()
 	previous := shareSessions[id]
 	shareSessions[id] = s
 	shareMu.Unlock()
@@ -345,6 +340,9 @@ func CheckShareActive(id string) error {
 	if s.closed || s.revoked.Load() || s.ctx.Err() != nil {
 		return filebridge.ErrRevoked
 	}
+	if s.failed {
+		return errShareTransfer
+	}
 	if sharebridge.Check(id) != nil {
 		s.triggerRevoke()
 		return filebridge.ErrRevoked
@@ -364,6 +362,7 @@ func CloseShare(id string) {
 	if id == "" {
 		return
 	}
+	sharebridge.Release(id)
 	shareMu.Lock()
 	s := shareSessions[id]
 	delete(shareSessions, id)
@@ -376,5 +375,4 @@ func CloseShare(id string) {
 		_ = s.closeReaderLocked()
 		s.mu.Unlock()
 	}
-	sharebridge.Release(id)
 }

@@ -198,9 +198,9 @@ final class StreamShare {
 
         Task task = new Task(serviceId, owner, settlement);
         active = task;
-        task.dismissProgress = host.showProgress("Preparing files to share...", this::cancel);
 
         try {
+            task.dismissProgress = host.showProgress("Preparing files to share...", this::cancel);
             host.runOnWorker(() -> stageOnWorker(task, validated));
         } catch (RuntimeException e) {
             settle(task, "failed", "Could not prepare files for sharing.");
@@ -341,10 +341,13 @@ final class StreamShare {
         chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             host.launchChooser(chooser);
+            File handedOffDir;
             synchronized (task.lock) {
+                handedOffDir = task.stagingDir;
                 task.handedOff = true;
                 task.stagingDir = null;
             }
+            TransferProvider.unpinShareDirectory(handedOffDir);
             task.phase = Phase.PRESENTING;
             closeBridge(task.serviceId);
         } catch (ActivityNotFoundException e) {

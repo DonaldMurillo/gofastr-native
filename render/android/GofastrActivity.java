@@ -926,7 +926,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if ((invalid || "nativeui: folder import requires streamed files".equals(message))
                             && fileOps.contains("folder-import")) {
                         fileOps = omitFileOperation(hello, fileOps, "folder-import");
-                    sharingOps = omitCapabilityOperation(hello, "sharing/v1", sharingOps, "stream-files");
                         continue;
                     }
                     if (invalid && fileOps.contains("bookmarks")) {
