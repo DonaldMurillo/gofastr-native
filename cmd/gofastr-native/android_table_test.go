@@ -862,11 +862,12 @@ import org.json.JSONObject;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 public class GofastrActivity {
     static class Frame {
-        boolean busy;
+        boolean busy, recovered, retired;
         long revision;
-        String instance = "stock";
+        String instance = "stock", dataVersion = "";
         JSONObject screen;
         Map<String, String> values;
         void update() {}
@@ -878,13 +879,21 @@ public class GofastrActivity {
     static class Handler {
         void post(Runnable task) { task.run(); }
     }
-    boolean foreground = true, destroyed;
+    boolean foreground = true, destroyed, navigationPending;
+    int privacyGeneration;
+    String connection = "c1";
     Frame current;
     JSONObject openRequest;
     final Backend backend = new Backend();
     final Executor workers = Runnable::run;
     final Handler main = new Handler();
 
+    private void shortCall(JSONObject req, Consumer<JSONObject> done) {
+        // Force fallback to open() so this fixture exercises the refresh query stripping path.
+        done.accept(JSON.object("error", JSON.object("code", "stale")));
+    }
+    private void stopWatch() {}
+    private void watch(Frame f) {}
     private void open(String route, Map<String, String> values, String kind, Frame reuse) {
         if (!kind.equals("refresh") || reuse != current) throw new AssertionError("expected to reopen the current frame");
         openRequest = JSON.object("kind", "open", "route", route, "values", new JSONObject(values));
