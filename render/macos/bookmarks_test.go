@@ -38,17 +38,28 @@ func TestBookmarkWiringGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	filesSource, err := Sources.ReadFile("GofastrMacFiles.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, check := range []struct{ name, source, body string }{
-		{"uses component-wise O_NOFOLLOW | O_DIRECTORY traversal", string(bookmarksSource), "Darwin.openat(currentFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)"},
+		{"uses O_SEARCH for root directory traversal", string(bookmarksSource), `Darwin.open("/", O_SEARCH | O_DIRECTORY | O_CLOEXEC)`},
+		{"uses component-wise O_SEARCH | O_DIRECTORY | O_NOFOLLOW traversal", string(bookmarksSource), "Darwin.openat(currentFD, component, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)"},
 		{"opens regular files with O_RDONLY | O_NOFOLLOW | O_NONBLOCK", string(bookmarksSource), "Darwin.openat(parentFD, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)"},
 		{"verifies S_IFREG and inode on opened fd", string(bookmarksSource), "(st.st_mode & S_IFMT) == S_IFREG"},
 		{"verifies canonical path with F_GETPATH", string(bookmarksSource), "fcntl(fd, F_GETPATH, &pathBuf)"},
+		{"coordinates bookmarked reads with NSFileCoordinator", string(bookmarksSource), "stream.coordinateRead(at: resolvedURL)"},
+		{"tracks pendingRollback synchronously for immediate cancel", string(bookmarksSource), "private var pendingRollback: MacBookmarkRollbackGuard?"},
+		{"drains in-flight bookmark persistence on cancelAll", string(filesSource), "bookmarkPersistGroup.wait()"},
 		{"writes store atomically with 0600, fsync, and renameat", string(bookmarksSource), "Darwin.renameat(dirFD, tempName, dirFD, Self.storeFileName)"},
 		{"excludes store from backups", string(bookmarksSource), "rv.isExcludedFromBackup = true"},
 		{"enforces 32-entry and 256 KiB store caps", string(bookmarksSource), "static let maxBookmarks = 32\n    static let maxStoreBytes = 256 << 10"},
 		{"streams directly from validated file descriptor", string(streamsSource), "func importValidatedDescriptor("},
 		{"advertises bookmarks under files/v1", string(macSource), `if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop", "bookmarks"] }`},
 		{"selectively downgrades only bookmarks on legacy hello", string(macSource), "Self.downgradeBookmarkHelloOperations(currentOperations, for: result)"},
+		{"tracks negotiated bookmarks support from hello contract", string(macSource), "self.bookmarksEnabled = macContractSupportsBookmarks(reply.contract, advertised: bookmarks)"},
+		{"gates showFile bookmarks on negotiated capability", string(macSource), "bookmarksSupported: bookmarksEnabled && backend.fileStreams != nil"},
+		{"checks effectiveOutcome.isImport on validation error", string(macSource), "if effectiveOutcome.isImport, error.code == \"validation\""},
 		{"rolls back newly picked bookmarks when delivery is cancelled or rejected", string(macSource), "bookmarkRollback?.rollbackAfterRejection()"},
 	} {
 		t.Run(check.name, func(t *testing.T) {
@@ -699,7 +710,7 @@ func checkBookmarkRollbackAndSecondaryWindows(in root: URL) throws {
             log.record(input, raw: raw)
             switch input["kind"] as? String {
             case "hello":
-                return #"{"version":1,"connection":"c-reopen-cancel"}"#
+                return #"{"version":1,"connection":"c-reopen-cancel","contract":{"version":1,"renderer":"appkit","capabilities":{"files/v1":"available"},"operations":{"files/v1":["stream","drop","bookmarks"]}}}"#
             case "open":
                 return #"{"version":1,"instance":"i-reopen","screen":"# + reopenScreen + "}"
             case "complete":
@@ -746,11 +757,358 @@ func checkBookmarkRollbackAndSecondaryWindows(in root: URL) throws {
     }
 }
 
+func checkBookmarkImmediateCancelAndDrainRaces(in root: URL) throws {
+    let docsDir = root.appendingPathComponent("race-docs", isDirectory: true)
+    let storeDir = root.appendingPathComponent("race-store", isDirectory: true)
+    try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+    let docURL = docsDir.appendingPathComponent("race.txt")
+    try Data("race payload bytes".utf8).write(to: docURL)
+    let store = MacBookmarkStore(baseDirectory: storeDir)
+    let pick = MacFiles.PickBookmark(title: "Pin Race", extensions: [".txt"], maxBytes: 4096)
+    let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+
+    // 1. Direct MacBookmarkPickTask race: worker finishes createBookmark and queues
+    // main.async, then cancelForStop() runs BEFORE the main RunLoop pumps.
+    do {
+        let worker = DispatchQueue(label: "dev.gofastr.test.pick-race")
+        var delivered: (MacFileOutcome, MacBookmarkRollbackGuard?)?
+        var deliveryCount = 0
+        let task = MacBookmarkPickTask(
+            picker: NSOpenPanel(),
+            owner: owner,
+            worker: worker,
+            store: store,
+            pick: pick
+        ) { outcome, rollback in
+            deliveryCount += 1
+            delivered = (outcome, rollback)
+        }
+        task.selected(.OK, [docURL])
+        // Wait for worker to persist and enqueue main.async WITHOUT pumping RunLoop.
+        worker.sync {}
+        guard case .bookmarkListed(let beforeCancel) = store.listBookmarks(), beforeCancel.count == 1 else {
+            expect(false, "worker persisted bookmark before cancelForStop")
+            return
+        }
+        // Cancel BEFORE main.async runs -> must roll back synchronously right now!
+        task.cancelForStop()
+        expect(deliveryCount == 1 && delivered?.0 == .cancelled && delivered?.1 == nil,
+               "cancelForStop delivers cancelled immediately")
+        guard case .bookmarkListed(let afterCancel) = store.listBookmarks(), afterCancel.isEmpty else {
+            expect(false, "cancelForStop rolled back persisted bookmark synchronously before main.async")
+            return
+        }
+        // Pump RunLoop so queued main.async drains cleanly with no double delivery or revival.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        expect(deliveryCount == 1, "queued main.async does not double-deliver after cancelForStop")
+        guard case .bookmarkListed(let afterPump) = store.listBookmarks(), afterPump.isEmpty else {
+            expect(false, "store remains empty after main.async drains")
+            return
+        }
+    }
+
+    // 2. MacFilePanel.cancelAll() while bookmarkPickTask is persisting: must drain
+    // in-flight worker persistence and leave zero orphaned bookmarks immediately!
+    for i in 0..<20 {
+        var selection: MacFilePanel.MultiSelection?
+        let panel = MacFilePanel(presentMultiple: { _, _, cb in selection = cb })
+        var gotOutcome: MacFileOutcome?
+        panel.show(.pickBookmark(pick), on: owner, bookmarkStore: store, bookmarksSupported: true) { outcome, _ in
+            gotOutcome = outcome
+        }
+        expect(selection != nil, "panel presented picker on iteration \(i)")
+        let cb = selection!
+        selection = nil
+        cb(.OK, [docURL])
+        // Cancel immediately while worker is persisting (no RunLoop pump!).
+        panel.cancelAll()
+        expect(gotOutcome == .cancelled, "cancelAll delivers cancelled on iteration \(i)")
+        guard case .bookmarkListed(let afterCancelAll) = store.listBookmarks(), afterCancelAll.isEmpty else {
+            expect(false, "cancelAll drained worker and left zero orphaned bookmarks on iteration \(i)")
+            return
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        guard case .bookmarkListed(let afterDrain) = store.listBookmarks(), afterDrain.isEmpty else {
+            expect(false, "store stayed empty after RunLoop pump on iteration \(i)")
+            return
+        }
+    }
+
+    // 3. Normal delivery disarms pendingRollback so valid picks are NEVER rolled back!
+    do {
+        let worker = DispatchQueue(label: "dev.gofastr.test.pick-normal")
+        var deliveredOutcome: MacFileOutcome?
+        var deliveredGuard: MacBookmarkRollbackGuard?
+        let task = MacBookmarkPickTask(
+            picker: NSOpenPanel(),
+            owner: owner,
+            worker: worker,
+            store: store,
+            pick: pick
+        ) { outcome, rollback in
+            deliveredOutcome = outcome
+            deliveredGuard = rollback
+        }
+        task.selected(.OK, [docURL])
+        awaitUI("normal pick delivered") { deliveredOutcome != nil }
+        guard case .bookmarkPicked(let info) = deliveredOutcome, let guardObj = deliveredGuard else {
+            expect(false, "normal pick returned bookmarkPicked and rollback guard")
+            return
+        }
+        // Calling cancelForStop() after normal handoff must NOT roll back the handed-off bookmark.
+        task.cancelForStop()
+        guardObj.commit()
+        guard case .bookmarkListed(let preserved) = store.listBookmarks(),
+              preserved.count == 1 && preserved[0].id == info.id else {
+            expect(false, "normal pick disarms pendingRollback and preserves valid bookmark")
+            return
+        }
+        expect(store.forgetBookmark(.init(bookmarkId: info.id)) == .bookmarkForgotten, "cleanup normal pick")
+    }
+}
+
+func checkBookmarkTraverseOnlyAncestors(in root: URL) throws {
+    let parentDir = root.appendingPathComponent("traverse-0111", isDirectory: true)
+    let childDir = parentDir.appendingPathComponent("nested-0111", isDirectory: true)
+    let storeDir = root.appendingPathComponent("traverse-store", isDirectory: true)
+    try FileManager.default.createDirectory(at: childDir, withIntermediateDirectories: true)
+
+    let readableFile = childDir.appendingPathComponent("note.txt")
+    let payload = Data("readable under 0111 ancestors".utf8)
+    try payload.write(to: readableFile)
+    expect(chmod(readableFile.path, 0o644) == 0, "chmod 0644 readable file")
+
+    let targetFile = root.appendingPathComponent("outside.txt")
+    try Data("outside".utf8).write(to: targetFile)
+    let symlinkUnder0111 = childDir.appendingPathComponent("sneaky.txt")
+    try FileManager.default.createSymbolicLink(at: symlinkUnder0111, withDestinationURL: targetFile)
+
+    // Remove read permission from both ancestor directories (traverse-only 0111).
+    expect(chmod(childDir.path, 0o111) == 0, "chmod 0111 child dir")
+    expect(chmod(parentDir.path, 0o111) == 0, "chmod 0111 parent dir")
+    defer {
+        _ = chmod(parentDir.path, 0o755)
+        _ = chmod(childDir.path, 0o755)
+    }
+
+    let store = MacBookmarkStore(baseDirectory: storeDir)
+    let pick = MacFiles.PickBookmark(title: "Pin 0111", extensions: [".txt"], maxBytes: 4096)
+
+    // Pick must succeed via O_SEARCH without needing directory-read permission.
+    let created = store.createBookmark(for: readableFile, pick: pick)
+    guard case .bookmarkPicked(let info) = created.outcome else {
+        expect(false, "pickBookmark succeeds beneath traverse-only 0111 ancestor directories")
+        return
+    }
+    created.rollback?.commit()
+    expect(info.name == "note.txt" && info.size == Int64(payload.count), "0111 picked metadata matches")
+
+    // List must report active.
+    guard case .bookmarkListed(let listed) = store.listBookmarks(),
+          listed.count == 1 && listed[0].id == info.id && listed[0].status == "active" else {
+        expect(false, "listBookmarks reports active beneath 0111 ancestors")
+        return
+    }
+
+    // Reopen must stream exact bytes.
+    let (bridge, getFinished, _) = makeMemoryStreams()
+    let stream = MacFileStream(bridge, id: "reopen-0111", directory: root.path)
+    let reopened = store.reopenBookmark(.init(bookmarkId: info.id, maxBytes: 4096), stream: stream)
+    guard case .bookmarkReopened(let reopenedInfo) = reopened else {
+        expect(false, "reopenBookmark succeeds beneath traverse-only 0111 ancestor directories")
+        return
+    }
+    expect(reopenedInfo.id == info.id && getFinished()["reopen-0111"]?.data == payload,
+           "reopenBookmark beneath 0111 streamed exact bytes")
+
+    // Symlink beneath 0111 ancestor must STILL be rejected!
+    let symRes = store.createBookmark(for: symlinkUnder0111, pick: pick)
+    expect(symRes.outcome == .failed && symRes.rollback == nil, "symlink beneath 0111 ancestor still rejected")
+}
+
+func checkBookmarkCoordinatedRead(in root: URL) throws {
+    let docsDir = root.appendingPathComponent("coord-docs", isDirectory: true)
+    let storeDir = root.appendingPathComponent("coord-store", isDirectory: true)
+    try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+    let docURL = docsDir.appendingPathComponent("shared.txt")
+    let size = 64 << 10 // 2 full 32 KiB chunks
+    let oldBytes = Data(repeating: 0x41, count: size)
+    let newBytes = Data(repeating: 0x42, count: size)
+    try oldBytes.write(to: docURL)
+
+    let store = MacBookmarkStore(baseDirectory: storeDir)
+    let pick = MacFiles.PickBookmark(title: "Pin Shared", extensions: [".txt"], maxBytes: 1 << 20)
+    let created = store.createBookmark(for: docURL, pick: pick)
+    guard case .bookmarkPicked(let info) = created.outcome else {
+        expect(false, "pick coordinated doc")
+        return
+    }
+    created.rollback?.commit()
+
+    // 1. Concurrent coordinated in-place same-length writer must block until reopenBookmark
+    // finishes reading ALL chunks, preventing a torn/mixed read!
+    let stateLock = NSLock()
+    var writeChunkCount = 0
+    var chunksSeenWhenWriterEntered = -1
+    let writerGroup = DispatchGroup()
+
+    let (bridge, getFinished, _) = makeMemoryStreams(
+        chunkSize: 32 << 10,
+        onWrite: { id, _ in
+            guard id == "coord-reopen-1" else { return }
+            let isFirst = stateLock.withLock { () -> Bool in
+                writeChunkCount += 1
+                return writeChunkCount == 1
+            }
+            if isFirst {
+                writerGroup.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { writerGroup.leave() }
+                    let writerCoord = NSFileCoordinator(filePresenter: nil)
+                    var werr: NSError?
+                    writerCoord.coordinate(writingItemAt: docURL, options: [], error: &werr) { target in
+                        stateLock.withLock {
+                            chunksSeenWhenWriterEntered = writeChunkCount
+                        }
+                        if let fh = try? FileHandle(forWritingTo: target) {
+                            try? fh.truncate(atOffset: 0)
+                            try? fh.write(contentsOf: newBytes)
+                            try? fh.close()
+                        }
+                    }
+                    expect(werr == nil, "coordinated writer succeeded without error")
+                }
+                // Give an uncoordinated writer ample time to tear between chunk 1 and chunk 2.
+                Thread.sleep(forTimeInterval: 0.15)
+            }
+        }
+    )
+
+    let stream1 = MacFileStream(bridge, id: "coord-reopen-1", directory: root.path)
+    let reopen1 = store.reopenBookmark(.init(bookmarkId: info.id, maxBytes: 1 << 20), stream: stream1)
+    writerGroup.wait()
+
+    guard case .bookmarkReopened(let reopened1) = reopen1 else {
+        expect(false, "coordinated reopen 1 succeeded")
+        return
+    }
+    expect(stateLock.withLock { chunksSeenWhenWriterEntered == 2 },
+           "NSFileCoordinator blocked concurrent writer until all chunks were read")
+    expect(reopened1.size == Int64(size) && getFinished()["coord-reopen-1"]?.data == oldBytes,
+           "reopenBookmark read 100% consistent pre-write bytes with zero tearing")
+
+    // Second reopen after writer completed must read 100% newBytes.
+    let stream2 = MacFileStream(bridge, id: "coord-reopen-2", directory: root.path)
+    let reopen2 = store.reopenBookmark(.init(bookmarkId: info.id, maxBytes: 1 << 20), stream: stream2)
+    guard case .bookmarkReopened(let reopened2) = reopen2 else {
+        expect(false, "coordinated reopen 2 succeeded")
+        return
+    }
+    expect(reopened2.size == Int64(size) && getFinished()["coord-reopen-2"]?.data == newBytes,
+           "subsequent reopenBookmark read 100% consistent post-write bytes")
+
+    // 2. Cancelling a reopenBookmark blocked waiting on an active coordinated writer
+    // cancels promptly via coordinator.cancel() and preserves the valid bookmark!
+    let writerHolding = DispatchSemaphore(value: 0)
+    let releaseWriter = DispatchSemaphore(value: 0)
+    let holdGroup = DispatchGroup()
+    holdGroup.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+        defer { holdGroup.leave() }
+        var werr: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: docURL, options: [], error: &werr) { _ in
+            writerHolding.signal()
+            _ = releaseWriter.wait(timeout: .now() + 5)
+        }
+    }
+    expect(writerHolding.wait(timeout: .now() + 5) == .success, "writer acquired coordination lock")
+
+    let cancelStream = MacFileStream(bridge, id: "coord-cancel", directory: root.path)
+    var cancelOutcome: MacFileOutcome?
+    let readDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async {
+        cancelOutcome = store.reopenBookmark(.init(bookmarkId: info.id, maxBytes: 1 << 20), stream: cancelStream)
+        readDone.signal()
+    }
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) {
+        cancelStream.cancel()
+    }
+    expect(readDone.wait(timeout: .now() + 5) == .success, "cancelled coordinated reopen unblocked promptly")
+    releaseWriter.signal()
+    holdGroup.wait()
+
+    expect(cancelOutcome == .cancelled, "cancelling during coordination returns .cancelled")
+    guard case .bookmarkListed(let stillValid) = store.listBookmarks(),
+          stillValid.count == 1 && stillValid[0].id == info.id && stillValid[0].status == "active" else {
+        expect(false, "cancelling during coordination preserves valid bookmark")
+        return
+    }
+}
+
+func openFDCount() -> Int {
+    (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
+}
+
+func checkBookmarkZeroFDLeaks(in root: URL) throws {
+    let docsDir = root.appendingPathComponent("fd-docs", isDirectory: true)
+    let storeDir = root.appendingPathComponent("fd-store", isDirectory: true)
+    try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+    let docURL = docsDir.appendingPathComponent("fd-check.txt")
+    try Data(repeating: 0x33, count: 40 << 10).write(to: docURL)
+
+    let store = MacBookmarkStore(baseDirectory: storeDir)
+    let pick = MacFiles.PickBookmark(title: "FD Check", extensions: [".txt"], maxBytes: 1 << 20)
+    let (bridge, _, _) = makeMemoryStreams()
+
+    func runCycle(_ i: Int) {
+        let created = store.createBookmark(for: docURL, pick: pick)
+        guard case .bookmarkPicked(let info) = created.outcome else {
+            expect(false, "fd cycle \(i) pick")
+            return
+        }
+        created.rollback?.commit()
+        _ = store.listBookmarks()
+        let s1 = MacFileStream(bridge, id: "fd-ok-\(i)", directory: root.path)
+        let r1 = store.reopenBookmark(.init(bookmarkId: info.id, maxBytes: 1 << 20), stream: s1)
+        guard case .bookmarkReopened = r1 else {
+            expect(false, "fd cycle \(i) reopen")
+            return
+        }
+        // Oversized failure path (must close fd without leaking or pruning).
+        let s2 = MacFileStream(bridge, id: "fd-big-\(i)", directory: root.path)
+        expect(store.reopenBookmark(.init(bookmarkId: info.id, maxBytes: 8), stream: s2) == .failed,
+               "fd cycle \(i) oversized failed")
+        expect(store.forgetBookmark(.init(bookmarkId: info.id)) == .bookmarkForgotten, "fd cycle \(i) forget")
+    }
+
+    // Warm up Foundation/NSFileCoordinator one-time descriptors before taking baseline.
+    runCycle(0)
+    let before = openFDCount()
+    expect(before > 0, "read /dev/fd baseline count")
+    for i in 1...25 {
+        runCycle(i)
+    }
+    let after = openFDCount()
+    expect(after == before, "zero /dev/fd leaks across 25 bookmark cycles (before=\(before), after=\(after))")
+}
+
 func checkBookmarkLegacyHelloDowngrade(in root: URL) throws {
-    let rootScreen = #"{"route":"/","title":"Legacy Bookmarks","text":"Ready."}"#
-    for mode in ["generic-files-error", "named-bookmarks-error", "requires-stream-error"] {
+    let listReq = #"{"id":"list-bm","listBookmarks":{}}"#
+    let pickReq = #"{"id":"pick-bm","pickBookmark":{"title":"Pin","extensions":[".txt"],"maxBytes":1024}}"#
+    let rootScreen = #"{"route":"/","title":"Legacy Bookmarks","text":"Ready.","actions":[{"id":"list","label":"List","primary":true},{"id":"pick","label":"Pin","icon":"file"}]}"#
+    let modes = [
+        "generic-files-error",
+        "named-bookmarks-error",
+        "requires-stream-error",
+        "omitted-bookmarks-in-contract",
+        "contract-omitted",
+    ]
+    for mode in modes {
         let log = BookmarkWireLog()
         let (streams, _, _) = makeMemoryStreams(includeMultiImport: true)
+        var pickerOpened = false
         let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
             let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
             log.record(input, raw: raw)
@@ -759,6 +1117,12 @@ func checkBookmarkLegacyHelloDowngrade(in root: URL) throws {
                 let hello = input["hello"] as! [String: Any]
                 let ops = hello["operations"] as! [String: [String]]
                 let fileOps = ops["files/v1"] ?? []
+                if mode == "omitted-bookmarks-in-contract" {
+                    return #"{"version":1,"connection":"legacy-bm","contract":{"version":1,"renderer":"appkit","capabilities":{"files/v1":"available","secondary-windows/v1":"available"},"operations":{"files/v1":["stream","drop","multi-import"]}}}"#
+                }
+                if mode == "contract-omitted" {
+                    return #"{"version":1,"connection":"legacy-bm"}"#
+                }
                 if fileOps.contains("bookmarks") {
                     switch mode {
                     case "generic-files-error":
@@ -781,18 +1145,55 @@ func checkBookmarkLegacyHelloDowngrade(in root: URL) throws {
                 return #"{"version":1,"connection":"legacy-bm","contract":{"version":1,"renderer":"appkit","capabilities":{"files/v1":"available","secondary-windows/v1":"available"},"operations":{"files/v1":["stream","drop","multi-import"]}}}"#
             case "open":
                 return #"{"version":1,"instance":"legacy-1","screen":"# + rootScreen + "}"
+            case "complete":
+                let req = input["requestId"] as? String
+                if let action = log.matching("action").first(where: { $0["requestId"] as? String == req })?["action"] as? String {
+                    if action == "list" {
+                        return #"{"version":1,"fileId":"legacy-list-1","response":{"version":1,"files":"# + listReq + "}}"
+                    }
+                    if action == "pick" {
+                        return #"{"version":1,"fileId":"legacy-pick-1","response":{"version":1,"files":"# + pickReq + "}}"
+                    }
+                }
+                return #"{"version":1,"response":{"version":1}}"#
+            case "file-result":
+                return #"{"version":1,"response":{"version":1}}"#
             default:
                 return #"{"version":1}"#
             }
         }, fileStreams: streams)
-        let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel())
+        let panel = MacFilePanel(presentMultiple: { _, _, _ in pickerOpened = true })
+        var hooks = MacWindowHooks()
+        hooks.presentError = { _, _ in }
+        let renderer = GofastrMacRenderer(backend: backend, filePanel: panel, hooks: hooks)
         renderer.start(directory: root.path, title: "Legacy " + mode)
         let host = NSApp.windows.first { $0.delegate === renderer }!
         defer { host.orderOut(nil); renderer.stop() }
         let split = host.contentViewController as! NSSplitViewController
         let content = split.splitViewItems[1].viewController as! MacPaneController
-        awaitUI("legacy bookmark downgrade opened root for " + mode) { content.screen?.route == "/" }
-        expect(log.matching("hello").count == 2, "exactly two hellos for selective bookmark downgrade (" + mode + ")")
+        awaitUI("legacy bookmark downgrade opened root for " + mode) {
+            content.screen?.route == "/" && host.toolbar?.items.contains { $0.label == "List" } == true
+        }
+        let expectedHellos = (mode == "omitted-bookmarks-in-contract" || mode == "contract-omitted") ? 1 : 2
+        expect(log.matching("hello").count == expectedHellos, "hello count for " + mode)
+
+        // Negotiated bookmarks=false must refuse bookmark requests with status=unsupported.
+        let listBtn = host.toolbar!.items.first { $0.label == "List" }!
+        expect(NSApp.sendAction(listBtn.action!, to: listBtn.target, from: listBtn), "trigger List on " + mode)
+        awaitUI("list refused as unsupported on " + mode) {
+            !renderer.isBusy && log.matching("file-result").count == 1
+        }
+        let listResult = (log.matching("file-result")[0]["fileResult"] as? [String: Any])?["status"] as? String
+        expect(listResult == "unsupported", "listBookmarks refused cleanly as unsupported on " + mode)
+
+        let pinBtn = host.toolbar!.items.first { $0.label == "Pin" }!
+        expect(NSApp.sendAction(pinBtn.action!, to: pinBtn.target, from: pinBtn), "trigger Pin on " + mode)
+        awaitUI("pick refused as unsupported on " + mode) {
+            !renderer.isBusy && log.matching("file-result").count == 2
+        }
+        let pickResult = (log.matching("file-result")[1]["fileResult"] as? [String: Any])?["status"] as? String
+        expect(pickResult == "unsupported" && !pickerOpened,
+               "pickBookmark refused cleanly as unsupported without opening picker on " + mode)
     }
 }
 
@@ -800,6 +1201,10 @@ _ = NSApplication.shared
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 try checkBookmarkStoreSemantics(in: root)
 try checkBookmarkRollbackAndSecondaryWindows(in: root)
+try checkBookmarkImmediateCancelAndDrainRaces(in: root)
+try checkBookmarkTraverseOnlyAncestors(in: root)
+try checkBookmarkCoordinatedRead(in: root)
+try checkBookmarkZeroFDLeaks(in: root)
 try checkBookmarkLegacyHelloDowngrade(in: root)
 print("ok")
 `

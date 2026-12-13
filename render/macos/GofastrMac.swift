@@ -818,6 +818,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var windowClosed = false
     private var dataDirectory = ""
     private var fileDropEnabled = false
+    private var bookmarksEnabled = false
     private var dropBlockedByModal = false
     private var initialTitle = ""
     private var retiredSheets: [MacSession] = []
@@ -1202,6 +1203,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 }
                 if case .success(let reply) = result, reply.error == nil {
                     self.fileDropEnabled = macContractSupportsFileDrop(reply.contract, advertised: drop)
+                    self.bookmarksEnabled = macContractSupportsBookmarks(reply.contract, advertised: bookmarks)
                 }
                 done(result, secondary)
             }
@@ -2685,7 +2687,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             on: owner,
             stream: stream,
             bookmarkStore: resolvedBookmarkStore(),
-            bookmarksSupported: backend.fileStreams != nil,
+            bookmarksSupported: bookmarksEnabled && backend.fileStreams != nil,
             onEndSheet: restoreFocus,
             done: settle
         )
@@ -2734,7 +2736,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             let effectiveOutcome = sentOutcome
             if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
                 bookmarkRollback?.rollbackAfterRejection()
-                if outcome.isImport, error.code == "validation" {
+                if effectiveOutcome.isImport, error.code == "validation" {
                     // Go rejected the bytes or inputs before invoking the
                     // continuation. Release this admission with no payload.
                     return self.fileResult(.failed, id: id, session: session, column: column, values: values)

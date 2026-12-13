@@ -303,6 +303,7 @@ final class MacFilePanel {
     typealias PresentMultiple = (NSSavePanel, NSWindow, @escaping MultiSelection) -> Void
     private let present: PresentMultiple
     private let worker = DispatchQueue(label: "dev.gofastr.macos.files", qos: .userInitiated)
+    private let bookmarkPersistGroup = DispatchGroup()
     private var streamTask: MacFileStreamTask?
     private var settling: MacFileSettlement?
     private var bookmarkPickTask: MacBookmarkPickTask?
@@ -367,6 +368,7 @@ final class MacFilePanel {
         bookmarkQueryTask = nil
         bookmarkSettling?.cancelAndEnd()
         bookmarkSettling = nil
+        bookmarkPersistGroup.wait()
     }
 
     func streamDropped(_ url: URL, pick: MacFiles.Pick, on owner: NSWindow?, stream: MacFileStream?,
@@ -520,6 +522,7 @@ final class MacFilePanel {
                 picker: panel,
                 owner: owner,
                 worker: worker,
+                persistGroup: bookmarkPersistGroup,
                 store: store,
                 pick: pick,
                 onEndSheet: onEndSheet

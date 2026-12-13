@@ -112,6 +112,23 @@ final class MacFileStream {
         return .imported
     }
 
+    /// Coordinates a read of `url` against concurrent document writers using
+    /// this stream's cancellable `NSFileCoordinator`.
+    func coordinateRead<T>(at url: URL, _ body: (URL) throws -> T) throws -> T {
+        try check()
+        var coordinationError: NSError?
+        var result: Result<T, Error>?
+        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { source in
+            result = Result {
+                try self.check()
+                return try body(source)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw MacFileAccess.Failure.invalid }
+        return try result.get()
+    }
+
     /// Streams directly from an already-opened, O_NOFOLLOW-validated regular-file
     /// descriptor into `macfilebind` in bounded chunks without reopening by path.
     func importValidatedDescriptor(
