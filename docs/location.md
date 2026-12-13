@@ -267,6 +267,14 @@ prompting or opening providers.
   using `ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION` on API 29+/34+ and a
   low-importance `NotificationChannel` on API 26+) and registers bounded
   `LocationManager` updates with zero Play Services dependencies.
+- Only one foreground service may be active or pending per activity: when an
+  Android build enables both `--android-background-location` and
+  `--android-background-audio`, `BackgroundLocationService` and
+  `MediaPlaybackService` are mutually exclusive. Starting background location
+  while background audio playback is active or pending—or starting background
+  audio playback while background location is active or pending—settles as
+  `failed` without launching a second foreground service until the active
+  service stops.
 - Subscribe to validated `location.Fix` updates with
   `nativeui.AppEvents.SubscribeBackgroundLocation()`. Validated fixes are
   buffered in a bounded 64-entry ring buffer (dropping the oldest fix on

@@ -151,6 +151,10 @@ final class MediaControls {
             clearInternal();
             return JSON.object("status", "completed");
         }
+        boolean needsForegroundService = background && (STATE_PLAYING.equals(state) || STATE_BUFFERING.equals(state));
+        if (needsForegroundService && BackgroundLocationService.isActiveOrPending()) {
+            return outcome("failed", "Stop active background location updates before starting background audio playback.");
+        }
 
         try {
             configureSession(title, artist, album, androidState, positionMillis, durationMillis, playbackRate, actions);
@@ -170,7 +174,10 @@ final class MediaControls {
             publishing = null;
             if (!success) {
                 clearInternal();
-                settled.accept(outcome("failed", "Android could not run the media playback service."));
+                String message = BackgroundLocationService.isActiveOrPending()
+                        ? "Stop active background location updates before starting background audio playback."
+                        : "Android could not run the media playback service.";
+                settled.accept(outcome("failed", message));
                 return;
             }
             try {
@@ -191,7 +198,7 @@ final class MediaControls {
                     ? JSON.object("status", "completed", "mediaControlsId", generation)
                     : JSON.object("status", "completed"));
         };
-        if (background && (STATE_PLAYING.equals(state) || STATE_BUFFERING.equals(state))) {
+        if (needsForegroundService) {
             MediaPlaybackService.startOrUpdate(context, snapshot, onPublication);
         } else if (background) {
             onPublication.accept(MediaPlaybackService.pauseIfRunning(snapshot));

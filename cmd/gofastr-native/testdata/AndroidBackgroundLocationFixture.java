@@ -17,6 +17,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
@@ -190,6 +192,29 @@ public final class AndroidBackgroundLocationFixture {
         bgInterrupted.permissionsResult(BackgroundLocation.FOREGROUND_PERMISSION_REQUEST, new int[0]);
         check(out.get() != null && "cancelled".equals(out.get().optString("status")),
                 "interrupted permission dialog must cancel");
+
+        // API 34 external foreground grant (no "requested" pref) + user revokes location to
+        // "Don't allow" during Step 2 Settings -> must settle "denied" without re-prompting foreground.
+        GofastrActivity external34 = new GofastrActivity();
+        external34.bgEnabled = true;
+        external34.locationManager.locationEnabled = true;
+        external34.grant(Manifest.permission.ACCESS_FINE_LOCATION);
+        BackgroundLocation bgExternal = new BackgroundLocation(external34);
+        out.set(null);
+        bgExternal.perform(JSON.object("operation", "authorize-background"), true, true, out::set);
+        check(out.get() == null && external34.permissionRequests.size() == 1
+                        && external34.lastRequestCode == BackgroundLocation.BACKGROUND_PERMISSION_REQUEST,
+                "external foreground grant must go straight to Step 2 background prompt");
+        // User revokes foreground permission during Step 2 Settings (even if prefs were never set or cleared).
+        external34.revoke(Manifest.permission.ACCESS_FINE_LOCATION);
+        external34.prefs.clear();
+        bgExternal.permissionsResult(BackgroundLocation.BACKGROUND_PERMISSION_REQUEST,
+                new int[]{PackageManager.PERMISSION_DENIED});
+        check(out.get() != null
+                        && "denied".equals(out.get().optString("status"))
+                        && "denied".equals(out.get().optString("permission"))
+                        && external34.permissionRequests.size() == 1,
+                "revoking foreground permission during Step 2 must settle denied without re-prompting: " + out.get());
     }
 
     private static void tracking() {
@@ -310,6 +335,74 @@ public final class AndroidBackgroundLocationFixture {
                 && controller.stops == stopsBefore + 1
                 && !out.get().optJSONObject("location").optBoolean("backgroundActive", false),
                 "stop-background must tear down listener, stop service, and report inactive");
+
+        // Blocking #2: trackingManager MUST come from appContext (not Activity-scoped host.manager),
+        // and null appManager must fail cleanly before starting the foreground service.
+        Context distinctAppCtx = new Context();
+        distinctAppCtx.grant(Manifest.permission.ACCESS_FINE_LOCATION);
+        distinctAppCtx.grant(BackgroundLocation.BACKGROUND_PERMISSION);
+        distinctAppCtx.locationManager.locationEnabled = true;
+        distinctAppCtx.locationManager.gpsEnabled = true;
+        GofastrActivity activityWithApp = new GofastrActivity();
+        activityWithApp.bgEnabled = true;
+        activityWithApp.applicationContext = distinctAppCtx;
+        activityWithApp.grant(Manifest.permission.ACCESS_FINE_LOCATION);
+        activityWithApp.grant(BackgroundLocation.BACKGROUND_PERMISSION);
+        activityWithApp.locationManager.locationEnabled = true;
+        activityWithApp.locationManager.gpsEnabled = true;
+        BackgroundLocation bgDistinct = new BackgroundLocation(activityWithApp);
+
+        int startsBefore = controller.starts;
+        distinctAppCtx.nullLocationManager = true;
+        out.set(null);
+        bgDistinct.perform(JSON.object("operation", "start-background", "intervalMillis", 5000), true, true, out::set);
+        check("failed".equals(out.get().optString("status")) && controller.starts == startsBefore
+                        && !BackgroundLocation.isActive(),
+                "null appContext LocationManager must fail before starting foreground service");
+        distinctAppCtx.nullLocationManager = false;
+
+        out.set(null);
+        bgDistinct.perform(JSON.object("operation", "start-background", "accuracy", "best", "intervalMillis", 5000),
+                true, true, out::set);
+        check("completed".equals(out.get().optString("status")) && BackgroundLocation.isActive(),
+                "start-background with distinct appContext failed");
+        check(distinctAppCtx.locationManager.activeListener != null
+                        && activityWithApp.locationManager.activeListener == null,
+                "trackingManager must be obtained from appContext, not the Activity instance");
+
+        // DeviceLocation status after background permission revocation must not emit backgroundActive=true
+        // and must tear down stale tracking.
+        activityWithApp.revoke(BackgroundLocation.BACKGROUND_PERMISSION);
+        distinctAppCtx.revoke(BackgroundLocation.BACKGROUND_PERMISSION);
+        DeviceLocation fgDistinct = new DeviceLocation(activityWithApp);
+        statusOut.set(null);
+        fgDistinct.perform(JSON.object("operation", "status"), statusOut::set);
+        check("completed".equals(statusOut.get().optString("status"))
+                        && "when_in_use".equals(statusOut.get().optJSONObject("location").optString("permission"))
+                        && !statusOut.get().optJSONObject("location").optBoolean("backgroundActive", false)
+                        && !BackgroundLocation.isActive(),
+                "status after background permission revocation must not report backgroundActive=true");
+
+        // Blocking #1: start-background must fail cleanly without starting BackgroundLocationService
+        // when MediaPlaybackService is active or pending.
+        activityWithApp.grant(BackgroundLocation.BACKGROUND_PERMISSION);
+        distinctAppCtx.grant(BackgroundLocation.BACKGROUND_PERMISSION);
+        MediaPlaybackService.activeOrPending = true;
+        startsBefore = controller.starts;
+        out.set(null);
+        bgDistinct.perform(JSON.object("operation", "start-background", "intervalMillis", 5000), true, true, out::set);
+        check("failed".equals(out.get().optString("status"))
+                        && out.get().optString("message").contains("background audio")
+                        && controller.starts == startsBefore
+                        && !BackgroundLocation.isActive()
+                        && distinctAppCtx.locationManager.activeListener == null,
+                "start-background must reject cleanly while MediaPlaybackService is active/pending: " + out.get());
+        MediaPlaybackService.activeOrPending = false;
+        out.set(null);
+        bgDistinct.perform(JSON.object("operation", "start-background", "intervalMillis", 5000), true, true, out::set);
+        check("completed".equals(out.get().optString("status")) && BackgroundLocation.isActive(),
+                "start-background must succeed after MediaPlaybackService stops");
+        BackgroundLocation.stopTracking();
     }
 
     private static void service() {
@@ -369,6 +462,18 @@ public final class AndroidBackgroundLocationFixture {
         svcRace.onStartCommand(ctxRace.foregroundServiceIntents.get(0), 0, 7);
         check(!BackgroundLocationService.isRunning() && svcRace.stopSelfCalls >= 1 && svcRace.stopForegroundCalls >= 1,
                 "cancelled start must enter and exit foreground cleanly");
+
+        // Blocking #1: BackgroundLocationService refuses startOrUpdate when MediaPlaybackService is active/pending.
+        MediaPlaybackService.activeOrPending = true;
+        GofastrActivity ctxBlocked = new GofastrActivity();
+        promoted.set(null);
+        BackgroundLocationService.startOrUpdate(ctxBlocked, "Blocked", promoted::set);
+        check(Boolean.FALSE.equals(promoted.get())
+                        && ctxBlocked.foregroundServiceIntents.isEmpty()
+                        && ctxBlocked.serviceIntents.isEmpty()
+                        && !BackgroundLocationService.isActiveOrPending(),
+                "BackgroundLocationService must refuse startOrUpdate while MediaPlaybackService is active/pending");
+        MediaPlaybackService.activeOrPending = false;
     }
 
     private static void relay() {
@@ -453,6 +558,55 @@ public final class AndroidBackgroundLocationFixture {
         BackgroundLocation.recordFix(fix3);
         check(controlQueue.isEmpty() && BackgroundLocation.bufferedCount() == 1,
                 "closed relay must detach listener while ring buffer retains fixes");
+
+        // Blocking #3: EventRelay.close() racing with shut-down executors must never throw
+        // RejectedExecutionException from poll(), scheduleDrain(), or drain() re-schedule.
+        BackgroundLocation.resetForTests(null);
+        BackgroundLocation.recordFix(fix1);
+        AtomicBoolean controlShutdown = new AtomicBoolean(false);
+        AtomicBoolean waitsShutdown = new AtomicBoolean(false);
+        Queue<Runnable> raceMain = new ArrayDeque<>();
+        Queue<Runnable> raceControl = new ArrayDeque<>();
+        Queue<Runnable> raceWaits = new ArrayDeque<>();
+        Executor guardedControl = task -> {
+            if (controlShutdown.get()) throw new RejectedExecutionException("snapshots shut down");
+            raceControl.add(task);
+        };
+        Executor guardedWaits = task -> {
+            if (waitsShutdown.get()) throw new RejectedExecutionException("backgroundLocationWaits shut down");
+            raceWaits.add(task);
+        };
+        Queue<JSONObject> raceWatch = new ArrayDeque<>();
+        raceWatch.add(JSON.object("backgroundLocationWatch", JSON.object("generation", 5L, "active", true)));
+        AtomicBoolean recordDuringSend = new AtomicBoolean(true);
+        BackgroundLocation.EventRelay raceRelay = new BackgroundLocation.EventRelay("conn-race", req -> {
+            if ("background-location-interest".equals(req.optString("kind"))) {
+                return raceWatch.poll();
+            }
+            if ("background-location-fix".equals(req.optString("kind"))) {
+                if (recordDuringSend.compareAndSet(true, false)) {
+                    // Queue a second fix while draining (sets requestedDrain), then shut down executor
+                    // right before drain()'s finally block attempts to re-submit to control.
+                    BackgroundLocation.recordFix(fix2);
+                    controlShutdown.set(true);
+                }
+                return JSON.object();
+            }
+            return JSON.object();
+        }, raceMain::add, guardedControl, guardedWaits);
+
+        raceRelay.start();
+        raceWaits.remove().run();
+        // Shut down waits before main runs interest() -> poll() catches RejectedExecutionException cleanly.
+        waitsShutdown.set(true);
+        raceMain.remove().run();
+        // Run drain(): inside send(), fix2 arrives (setting requestedDrain) and control shuts down ->
+        // drain()'s finally re-schedule catches RejectedExecutionException without escaping!
+        check(raceControl.size() == 1, "expected initial drain task");
+        raceControl.remove().run();
+        // Close relay cleanly after shutdown; additional recordFix must not throw.
+        raceRelay.close();
+        BackgroundLocation.recordFix(fix3);
     }
 
     private static final class FakeServiceController implements BackgroundLocation.ServiceController {

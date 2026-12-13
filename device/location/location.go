@@ -300,6 +300,9 @@ func (request Request) Accept(result Result) error {
 		if len(result.Fixes) != 0 || len(result.Geofences) != 0 {
 			return errors.New("location: permission result contains fixes or geofences")
 		}
+		if result.BackgroundActive && (!result.ServicesEnabled || result.Permission != Always) {
+			return errors.New("location: backgroundActive requires enabled location and always permission")
+		}
 	case Authorize:
 		if len(result.Fixes) != 0 || len(result.Geofences) != 0 || result.BackgroundActive {
 			return errors.New("location: permission result contains unexpected fields")
