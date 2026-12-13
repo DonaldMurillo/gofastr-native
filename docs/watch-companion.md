@@ -80,11 +80,13 @@ Apple's `WatchConnectivity` framework with zero external dependencies.
 
 - **Pure-Foundation policy and session bridge**: `WatchCompanionPolicy.swift`
   isolates strict wire parsing, UTF-8 byte and token validation, monotonic state
-  persistence in app-private storage (`Application Support/gofastr-watch/`),
-  bounded 32-entry FIFO inbox storage with deduplication, single-settlement
-  guards, and an injectable `WatchSessionClient` / `WatchSessionBridge` seam so
-  policy and delegate lifecycle checks execute directly under both macOS Swift
-  and Linux Swift.
+  persistence in app-private storage (`Application Support/gofastr-watch/`,
+  excluded from backups and written with
+  `.completeFileProtectionUntilFirstUserAuthentication` on iOS, failing closed
+  on corrupt or unreadable files), bounded 32-entry FIFO inbox storage with
+  deduplication, single-settlement guards, and an injectable
+  `WatchSessionClient` / `WatchSessionBridge` seam so policy and delegate
+  lifecycle checks execute directly under both macOS Swift and Linux Swift.
 - **No-prompt capability discovery**: `capabilities()` checks
   `WCSession.isSupported()` without prompting or accessing `WCSession.default`
   on unsupported hardware (such as iPad), reporting `"unavailable"` cleanly and
@@ -95,11 +97,17 @@ Apple's `WatchConnectivity` framework with zero external dependencies.
   `update-state` persists monotonic revisions durably and publishes plist-safe
   application context via `updateApplicationContext(_:)`, reporting
   `delivered: true` only when the watch is reachable and the update succeeds.
-  `send-message` requires a live foreground screen action and reachable watch,
-  maps `WCError` failures to fixed adapter-owned messages, and cancels cleanly
-  on timeout, pause/background, session deactivation, or `cancel()`.
-  `sessionDidDeactivate(_:)` re-activates `WCSession.default` for watch
-  switches. `didReceiveMessage` (with and without `replyHandler`),
+  Snapshots persisted before activation, while unpaired/uninstalled, or after a
+  transient publish failure flush automatically once
+  `activationDidCompleteWith`, `sessionWatchStateDidChange(_:)`, or
+  `sessionReachabilityDidChange(_:)` observes a paired and installed watch.
+  Failed initial activation clears the activation guard so subsequent calls can
+  retry `activate()`. `send-message` requires a live foreground screen action
+  and reachable watch, maps `WCError` failures to fixed adapter-owned messages,
+  and cancels cleanly on timeout, pause/background, session deactivation, or
+  `cancel()`. `sessionDidDeactivate(_:)` re-activates `WCSession.default` for
+  watch switches unless the client/bridge has been detached during teardown.
+  `didReceiveMessage` (with and without `replyHandler`),
   `didReceiveApplicationContext`, and `didReceiveUserInfo` validate and enqueue
   watch-originated messages into the bounded 32-entry app-private inbox with
   opaque `wmsg-` IDs.
@@ -160,15 +168,19 @@ Verified:
 
 - Executable Swift policy and wire round-trip tests compiling and running
   unmodified `WatchCompanionPolicy.swift` for unsupported hardware
-  (`WCSession.isSupported() == false`), activation and honest reachability
-  status, monotonic state persistence and restart reload, `updateApplicationContext`
-  queuing and delivery reporting, foreground `send-message` authority, timeout,
+  (`WCSession.isSupported() == false`), activation and retry after transient
+  activation failure, honest reachability status, monotonic state persistence,
+  backup exclusion, fail-closed corruption/I/O error handling, restart reload,
+  slash-heavy 8 KiB `update-state` round-trips, `updateApplicationContext`
+  queuing, pre-activation and `sessionWatchStateDidChange` pending-snapshot
+  flush, delivery reporting, foreground `send-message` authority, timeout,
   error mapping, `WCSessionDelegate` lifecycle (`activationDidCompleteWith`,
-  `sessionDidBecomeInactive`, `sessionDidDeactivate` re-activation,
-  `didReceiveMessage` with and without `replyHandler`,
-  `didReceiveApplicationContext`, `didReceiveUserInfo`), deduplication, 32-entry
-  FIFO eviction, strict request validation, thread-safe single settlement, and
-  Go `AcceptService` validation of Swift-encoded results.
+  `sessionDidBecomeInactive`, `sessionDidDeactivate` re-activation and
+  post-detach tombstone protection, `sessionWatchStateDidChange`,
+  `sessionReachabilityDidChange`, `didReceiveMessage` with and without
+  `replyHandler`, `didReceiveApplicationContext`, `didReceiveUserInfo`),
+  deduplication, 32-entry FIFO eviction, strict request validation, thread-safe
+  single settlement, and Go `AcceptService` validation of Swift-encoded results.
 - Real Xcode iOS Simulator SDK compilation of unmodified `GofastrWatch.swift`
   and `WatchCompanionPolicy.swift` with the bundled UIKit renderer and
   `MobileServiceExtensions.install([GofastrWatch.self])`

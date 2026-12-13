@@ -25,10 +25,13 @@ private final class RealWatchSessionClient: NSObject, WCSessionDelegate, WatchSe
     private let lock = NSLock()
     private weak var bridge: WatchSessionBridge?
     private var delegateAttached = false
+    private var detached = false
 
     func attach(bridge: WatchSessionBridge) {
         lock.lock()
-        self.bridge = bridge
+        if !detached {
+            self.bridge = bridge
+        }
         lock.unlock()
     }
 
@@ -67,6 +70,10 @@ private final class RealWatchSessionClient: NSObject, WCSessionDelegate, WatchSe
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return
+        }
         if !delegateAttached {
             session.delegate = self
             delegateAttached = true
@@ -77,19 +84,23 @@ private final class RealWatchSessionClient: NSObject, WCSessionDelegate, WatchSe
 
     func detach() {
         lock.lock()
+        detached = true
         let wasAttached = delegateAttached
         delegateAttached = false
         bridge = nil
-        lock.unlock()
         if wasAttached && WCSession.isSupported() {
             let session = WCSession.default
             if session.delegate === self {
                 session.delegate = nil
             }
         }
+        lock.unlock()
     }
 
     func updateApplicationContext(_ context: [String: Any]) throws {
+        guard !isDetached else {
+            throw NSError(domain: WCErrorDomain, code: WCError.sessionNotActivated.rawValue)
+        }
         guard WCSession.isSupported() else {
             throw NSError(domain: WCErrorDomain, code: WCError.sessionNotSupported.rawValue)
         }
@@ -101,6 +112,10 @@ private final class RealWatchSessionClient: NSObject, WCSessionDelegate, WatchSe
         replyHandler: (([String: Any]) -> Void)?,
         errorHandler: ((Error) -> Void)?
     ) {
+        guard !isDetached else {
+            errorHandler?(NSError(domain: WCErrorDomain, code: WCError.sessionNotActivated.rawValue))
+            return
+        }
         guard WCSession.isSupported() else {
             errorHandler?(NSError(domain: WCErrorDomain, code: WCError.sessionNotSupported.rawValue))
             return
@@ -109,7 +124,7 @@ private final class RealWatchSessionClient: NSObject, WCSessionDelegate, WatchSe
     }
 
     func transferUserInfo(_ userInfo: [String: Any]) {
-        guard WCSession.isSupported() else { return }
+        guard !isDetached, WCSession.isSupported() else { return }
         _ = WCSession.default.transferUserInfo(userInfo)
     }
 
@@ -132,6 +147,10 @@ private final class RealWatchSessionClient: NSObject, WCSessionDelegate, WatchSe
 
     func sessionDidDeactivate(_ session: WCSession) {
         currentBridge()?.handleSessionDidDeactivate()
+    }
+
+    func sessionWatchStateDidChange(_ session: WCSession) {
+        currentBridge()?.handleWatchStateDidChange()
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
@@ -162,9 +181,16 @@ private final class RealWatchSessionClient: NSObject, WCSessionDelegate, WatchSe
         _ = currentBridge()?.handleDidReceiveUserInfo(userInfo)
     }
 
+    private var isDetached: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return detached
+    }
+
     private func currentBridge() -> WatchSessionBridge? {
         lock.lock()
         defer { lock.unlock() }
+        guard !detached else { return nil }
         return bridge
     }
 
@@ -227,25 +253,30 @@ enum GofastrWatch: MobileServiceExtensionFactory {
 
         func installTransport(_ transport: WatchCompanionTransport?) {
             let oldPolicy: WatchCompanionPolicy?
+            let oldBridge: WatchSessionBridge?
             let oldClient: RealWatchSessionClient?
             lock.lock()
             oldPolicy = policy
+            oldBridge = sessionBridge
             oldClient = sessionClient
             policy = nil
             sessionBridge = nil
             sessionClient = nil
             customTransport = transport
             lock.unlock()
+            oldBridge?.detach()
             oldPolicy?.dispose()
             oldClient?.detach()
         }
 
         func teardown() {
             let oldPolicy: WatchCompanionPolicy?
+            let oldBridge: WatchSessionBridge?
             let oldClient: RealWatchSessionClient?
             let oldObservers: [NSObjectProtocol]
             lock.lock()
             oldPolicy = policy
+            oldBridge = sessionBridge
             oldClient = sessionClient
             oldObservers = observers
             policy = nil
@@ -256,6 +287,7 @@ enum GofastrWatch: MobileServiceExtensionFactory {
             for token in oldObservers {
                 NotificationCenter.default.removeObserver(token)
             }
+            oldBridge?.detach()
             oldPolicy?.dispose()
             oldClient?.detach()
         }

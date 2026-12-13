@@ -51,9 +51,21 @@ func TestIOSWatchPolicyAndWireContract(t *testing.T) {
 		t.Fatalf("compile Swift watch policy: %v\n%s", err, output)
 	}
 
+	slashHeavyEntries := map[string]string{
+		"p0": strings.Repeat("/", 987),
+		"p1": strings.Repeat("/", 987),
+		"p2": strings.Repeat("/", 987),
+		"p3": strings.Repeat("/", 987),
+		"p4": strings.Repeat("/", 987),
+		"p5": strings.Repeat("/", 987),
+		"p6": strings.Repeat("/", 987),
+		"p7": strings.Repeat("/", 991),
+	}
+
 	requests := []watch.Request{
 		{Operation: watch.Status},
 		{Operation: watch.UpdateState, Revision: 5, Entries: map[string]string{"workout": "running", "note": "<\n☃"}},
+		{Operation: watch.UpdateState, Revision: 6, Entries: slashHeavyEntries},
 		{Operation: watch.UpdateState, Revision: 9223372036854775807},
 		{Operation: watch.SendMessage, Topic: "workout.pause", Payload: `{"reason":"user"}`},
 		{Operation: watch.SendMessage, Topic: "ping", Payload: "", TimeoutMillis: 2500},
@@ -70,6 +82,9 @@ func TestIOSWatchPolicyAndWireContract(t *testing.T) {
 		op, err := watch.Service(req)
 		if err != nil {
 			t.Fatalf("watch.Service(%+v): %v", req, err)
+		}
+		if i == 2 && len(op.Payload) != 8017 {
+			t.Fatalf("slash-heavy Go update-state payload length = %d, want 8017", len(op.Payload))
 		}
 		cmdArgs = append(cmdArgs, op.Payload)
 	}
@@ -113,26 +128,30 @@ func TestIOSWatchPolicyAndWireContract(t *testing.T) {
 				t.Fatalf("unexpected reachable update-state result: %+v", res)
 			}
 		case 2:
+			if res.AcceptedRevision != 6 || !res.Delivered {
+				t.Fatalf("unexpected slash-heavy update-state result: %+v", res)
+			}
+		case 3:
 			if res.AcceptedRevision != 9223372036854775807 || res.Delivered {
 				t.Fatalf("unexpected unreachable Int64.max update-state result: %+v", res)
 			}
-		case 3:
+		case 4:
 			if !watch.ValidMessageID(res.MessageID) || res.ReplyPayload != `{"ok":true}` {
 				t.Fatalf("unexpected send-message with reply: %+v", res)
 			}
-		case 4:
+		case 5:
 			if !watch.ValidMessageID(res.MessageID) || res.ReplyPayload != "" || strings.Contains(replies[i], "replyPayload") {
 				t.Fatalf("unexpected send-message empty reply: %s", replies[i])
 			}
-		case 5:
+		case 6:
 			if res.HasMessage || res.Message != nil || strings.Contains(replies[i], `"message"`) {
 				t.Fatalf("unexpected empty next-message: %s", replies[i])
 			}
-		case 6:
+		case 7:
 			if !res.HasMessage || res.Message == nil || !watch.ValidMessageID(res.Message.ID) || res.Message.Topic != "workout.lap" || res.Message.Payload != `{"lap":2}` {
 				t.Fatalf("unexpected populated next-message: %+v", res)
 			}
-		case 7:
+		case 8:
 			if res.MessageID != validMessageID || res.PendingMessages != 1 {
 				t.Fatalf("unexpected acknowledge result: %+v", res)
 			}
