@@ -288,16 +288,22 @@ Round-tripping the calendar components rejects invalid dates and nonexistent
 DST wall times. A time must be strictly future both before permission and after
 the permission sheet returns. Repeated fall-back times use Calendar's selected
 occurrence. Requests are one-shot `UNCalendarNotificationTrigger`s; permission
-is requested only by schedule (requesting `.badge` alongside `.alert` and
-`.sound` when `badgeCount` is set). Status and cancellation do not prompt.
-Status returns permission plus `scheduled`/`not scheduled`; cancellation removes
-the identifier's pending and delivered notifications, its per-reminder
-`UNNotificationCategory`, and its active delivery token. Identifiers use a
-private `gofastr.notification.` prefix in this app's notification-center
-namespace. If cancellation arrives while UN is adding a request, settlement
-waits for that callback and rolls back the accepted request, category, and
-delivery token before reporting cancellation; a late add cannot silently leave
-a reminder scheduled after a cancelled result.
+is requested only by schedule (native UIKit requests `.badge` alongside
+`.alert` and `.sound` even for plain reminders so a later badged reminder does
+not lose badge authorization, and checks `badgeSetting` when `badgeCount` is
+set; WebView hosts request `.alert` and `.sound`). Status and cancellation do
+not prompt. Status returns permission plus `scheduled`/`not scheduled`;
+cancellation removes the identifier's pending and delivered notifications, its
+per-reminder `UNNotificationCategory`, and its active delivery token.
+Identifiers use a private `gofastr.notification.` prefix in this app's
+notification-center namespace. Category and per-identifier mutations are
+serialized and fenced by attempt generation so overlapping schedules preserve
+sibling categories and a late rollback cannot disturb a newer schedule. If
+rescheduling fails in `UNUserNotificationCenter.add` or cancels before `add`,
+any previously scheduled reminder, category, and active delivery token stay
+intact; if cancellation races after `add` succeeds (even if `GofastrServiceRunner`
+is already deallocated), the newly added request, category, and token are rolled
+back before reporting cancellation.
 
 Native UIKit advertises `notification-actions/v1` and `notifications/v1`
 operations `status`, `schedule`, `cancel`, `inline-reply`, and `badge-count`,
@@ -345,14 +351,18 @@ failures fail closed.
 
 Executable macOS Swift tests cover `UNTextInputNotificationAction` and regular
 `UNNotificationAction` category registration and preservation, `badgeCount`
-(`nil`, `0`, positive, and out-of-range rejection), warm and cold inline-reply
+(`nil`, `0`, positive, disabled `badgeSetting` diagnostics, UIKit vs WebView
+badge authorization, and out-of-range rejection), warm and cold inline-reply
 delivery, durable single-delivery deduplication across relaunches and duplicate
 callbacks, stale/cancelled/rescheduled/corrupt-store/malformed/oversized reply
-rejection, mid-flight schedule cancellation rollback, and legacy `hello`
-downgrade. Go tests cover `nativeui` UIKit admission and `notification-reply`
-delivery, `inspect` profile parity, and full iOS Simulator SDK compilation.
-Live APNs/banner interaction, interactive iOS Simulator notification replies,
-physical iPhone testing, and VoiceOver checks are **NOT RUN**.
+rejection, overlapping category serialization, fenced late rollback, failed and
+pre-`add`-cancelled reschedule preservation, mid-flight cancellation rollback
+after `GofastrServiceRunner`/`MobileServiceTask` deallocation (via Mac Catalyst
+UIKit), and legacy `hello` downgrade. Go tests cover `nativeui` UIKit admission
+and `notification-reply` delivery, `inspect` profile parity, and full iOS
+Simulator SDK compilation. Live APNs/banner interaction, interactive iOS
+Simulator notification replies, physical iPhone testing, and VoiceOver checks
+are **NOT RUN**.
 
 ## Sharing and clipboard
 

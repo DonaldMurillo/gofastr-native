@@ -59,9 +59,11 @@ Scheduled reminders register up to three actions on a per-reminder
 `UNNotificationCategory` using `UNTextInputNotificationAction` for inline
 replies and `UNNotificationAction` for regular buttons while preserving
 unrelated host and sibling reminder categories. `BadgeCount` (`0..9999`) sets
-`UNMutableNotificationContent.badge` (including `0` to clear) and requests
-`.badge` authorization alongside `.alert` and `.sound`; omitting `BadgeCount`
-leaves `badge` unset. Warm and cold-launch inline replies are verified against
+`UNMutableNotificationContent.badge` (including `0` to clear); UIKit reminder
+scheduling requests `.badge` alongside `.alert` and `.sound` even for plain
+reminders (leaving `badge` unset when `BadgeCount` is omitted) and checks
+`badgeSetting` when `BadgeCount` is set so later badged reminders do not
+silently lose badge permission. Warm and cold-launch inline replies are verified against
 notification metadata and a durable app-private claim store before queuing
 `notification-reply` events to `AppEvents.SubscribeNotificationReplies` and
 opening the action route, preventing double delivery across duplicate
@@ -73,12 +75,14 @@ Go checks cover `device/notifications` validation, `nativeui` UIKit admission
 and `notification-reply` delivery with redaction, CLI scene hook wiring, and
 `inspect` profile parity. Executable macOS Swift checks cover
 `UNTextInputNotificationAction` and regular action category registration and
-preservation, `badgeCount` (`nil`, `0`, positive, and out-of-range rejection),
-warm and cold inline-reply delivery, durable deduplication, stale/oversized/
-malformed/corrupt-store rejection, mid-flight cancellation rollback, and legacy
-`hello` downgrade; full iOS Simulator SDK compilation passes. Live APNs/banner
-interaction, interactive iOS Simulator notification replies, physical iPhone
-testing, and VoiceOver checks are **NOT RUN**.
+preservation, `badgeCount` (`nil`, `0`, positive, disabled `badgeSetting`, and
+out-of-range rejection), warm and cold inline-reply delivery, durable
+deduplication, stale/oversized/malformed/corrupt-store rejection, serialized
+overlapping categories, fenced rollback, failed/pre-`add`-cancelled reschedule
+preservation, mid-flight cancellation rollback after runner/task deallocation,
+and legacy `hello` downgrade; full iOS Simulator SDK compilation passes. Live
+APNs/banner interaction, interactive iOS Simulator notification replies,
+physical iPhone testing, and VoiceOver checks are **NOT RUN**.
 
 ## iOS push inbox
 
