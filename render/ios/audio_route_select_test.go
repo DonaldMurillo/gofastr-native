@@ -737,10 +737,9 @@ enum AudioRouteCatalystChecks {
         if case .unsupported = noButtonOutcome {} else { preconditionFailure("missing button should be unsupported") }
         precondition(vc.view.subviews.isEmpty)
 
-        // Active window with triggerable UIButton triggers action once, returns coarse route, and leaves zero subviews.
+        // Triggering a button alone does not confirm that the system picker opened.
         var triggered = 0
-        var activeOutcome: MobileAudioRoutePickerOutcome?
-        let stubPickerRoute = GofastrAudioRouteSnapshot.snapshot(outputPorts: [.bluetoothA2DP])!
+        var unpresentedOutcome: MobileAudioRoutePickerOutcome?
         GofastrAudioRoutePickerPresenter(
             presenter: vc,
             isForegroundActive: { true },
@@ -750,26 +749,36 @@ enum AudioRouteCatalystChecks {
                 container.addSubview(UIButton(type: .system))
                 return container
             },
-            readCurrentRoute: { stubPickerRoute },
+            readCurrentRoute: { preconditionFailure("an unopened picker must not read a route") },
             triggerButton: { _ in triggered += 1 },
             cleanupDelay: 0
-        ).presentRoutePicker { activeOutcome = $0 }
+        ).presentRoutePicker { unpresentedOutcome = $0 }
         precondition(triggered == 1)
-        precondition(activeOutcome == .handedOff(stubPickerRoute))
+        if case .unsupported = unpresentedOutcome {} else { preconditionFailure("unopened picker should be unsupported") }
         precondition(vc.view.subviews.isEmpty, "transient route picker view must be cleaned up")
 
-        // Real AVRoutePickerView instantiation and cleanup on active window (never crashes or leaves views behind).
-        var realPickerOutcome: MobileAudioRoutePickerOutcome?
-        GofastrAudioRoutePickerPresenter(
+        // The delegate must report both presentation and dismissal.
+        let picker = AVRoutePickerView(frame: .zero)
+        picker.addSubview(UIButton(type: .system))
+        let stubPickerRoute = GofastrAudioRouteSnapshot.snapshot(outputPorts: [.bluetoothA2DP])!
+        var routeReads = 0
+        var presentedOutcomes: [MobileAudioRoutePickerOutcome] = []
+        let pickerPresenter = GofastrAudioRoutePickerPresenter(
             presenter: vc,
             isForegroundActive: { true },
             requireForegroundActiveScene: false,
-            makeRoutePickerView: { AVRoutePickerView(frame: .zero) },
-            triggerButton: { _ in },
+            makeRoutePickerView: { picker },
+            readCurrentRoute: { routeReads += 1; return stubPickerRoute },
+            triggerButton: { _ in picker.delegate?.routePickerViewWillBeginPresentingRoutes?(picker) },
             cleanupDelay: 0
-        ).presentRoutePicker { realPickerOutcome = $0 }
-        precondition(realPickerOutcome != nil)
-        precondition(vc.view.subviews.isEmpty, "real AVRoutePickerView must be cleaned up")
+        )
+        pickerPresenter.presentRoutePicker { presentedOutcomes.append($0) }
+        precondition(presentedOutcomes.isEmpty && routeReads == 0 && picker.superview === vc.view)
+        let delegate = picker.delegate
+        delegate?.routePickerViewDidEndPresentingRoutes?(picker)
+        delegate?.routePickerViewDidEndPresentingRoutes?(picker)
+        precondition(presentedOutcomes == [.handedOff(stubPickerRoute)] && routeReads == 1)
+        precondition(vc.view.subviews.isEmpty, "dismissed route picker view must be cleaned up")
 
         // 4. Real GofastrServiceRunner: WebView refusal, downgraded session refusal, missing-mic record refusal, single active slot.
         let webViewRunner = GofastrServiceRunner(presenter: vc, openRoute: { _ in false }, nativeServices: false, admittedAction: true, isForegroundActive: { true })

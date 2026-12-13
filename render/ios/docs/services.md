@@ -651,9 +651,10 @@ and invokes `AVKit.AVRoutePickerView` on the main thread only for an explicit,
 admitted, non-committing screen action in an active, non-privacy-shielded
 foreground window without an active modal. The transient picker view is attached
 and cleaned up after route presentation ends (or on fallback timeout /
-backgrounding) without leaking observers or leaving views behind. When no
-triggerable picker button is available, the service settles `unsupported`
-without stranding the active foreground slot. Completed results carry
+backgrounding) without leaking observers or leaving views behind. If the button
+is unavailable or the picker never reports presentation, the service settles
+`unsupported`. A completed result requires the picker to report both
+presentation and dismissal. Completed results carry
 `{ "handedOff": true }` and an optional coarse `route` snapshot read from
 `AVAudioSession.sharedInstance().currentRoute` without activating or changing
 the audio session category/mode and without exposing `portName`, `uid`,

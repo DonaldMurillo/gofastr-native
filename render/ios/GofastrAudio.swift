@@ -286,14 +286,16 @@ private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerVie
 
     private weak var picker: UIView?
     private let cleanupDelay: TimeInterval
-    private(set) var didBeginPresenting = false
+    private var didBeginPresenting = false
     private var timer: Timer?
     private var backgroundObserver: NSObjectProtocol?
-    private var cleanedUp = false
+    enum Outcome { case dismissed, unavailable, cancelled }
+    private var completion: ((Outcome) -> Void)?
 
-    init(picker: UIView, cleanupDelay: TimeInterval) {
+    init(picker: UIView, cleanupDelay: TimeInterval, completion: @escaping (Outcome) -> Void) {
         self.picker = picker
         self.cleanupDelay = cleanupDelay
+        self.completion = completion
         super.init()
     }
 
@@ -305,20 +307,24 @@ private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerVie
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.cleanup()
+            self?.cancel()
         }
         if cleanupDelay > 0 {
             timer = Timer.scheduledTimer(withTimeInterval: cleanupDelay, repeats: false) { [weak self] _ in
                 guard let self, !self.didBeginPresenting else { return }
-                self.cleanup()
+                self.finish(.unavailable)
             }
         }
     }
 
     func finishTriggerIfUnpresented() {
         if cleanupDelay <= 0 && !didBeginPresenting {
-            cleanup()
+            finish(.unavailable)
         }
+    }
+
+    func cancel() {
+        finish(.cancelled)
     }
 
     func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
@@ -326,6 +332,7 @@ private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerVie
             DispatchQueue.main.async { self.routePickerViewWillBeginPresentingRoutes(routePickerView) }
             return
         }
+        guard completion != nil else { return }
         didBeginPresenting = true
         timer?.invalidate()
         timer = nil
@@ -336,12 +343,12 @@ private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerVie
             DispatchQueue.main.async { self.routePickerViewDidEndPresentingRoutes(routePickerView) }
             return
         }
-        cleanup()
+        finish(didBeginPresenting ? .dismissed : .unavailable)
     }
 
-    func cleanup() {
-        guard !cleanedUp else { return }
-        cleanedUp = true
+    private func finish(_ outcome: Outcome) {
+        guard let finish = completion else { return }
+        completion = nil
         timer?.invalidate()
         timer = nil
         if let backgroundObserver {
@@ -356,6 +363,7 @@ private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerVie
             self.picker = nil
         }
         Self.active.removeValue(forKey: ObjectIdentifier(self))
+        finish(outcome)
     }
 
     deinit {
@@ -375,6 +383,7 @@ final class GofastrAudioRoutePickerPresenter: MobileAudioRoutePickerPresenter {
     private let triggerButton: (UIButton) -> Void
     private let cleanupDelay: TimeInterval
     private var cancelled = false
+    private var attachment: MobileAudioRoutePickerAttachment?
 
     init(
         presenter: UIViewController?,
@@ -423,7 +432,19 @@ final class GofastrAudioRoutePickerPresenter: MobileAudioRoutePickerPresenter {
             return
         }
 
-        let attachment = MobileAudioRoutePickerAttachment(picker: picker, cleanupDelay: cleanupDelay)
+        let readRoute = readCurrentRoute
+        let attachment = MobileAudioRoutePickerAttachment(picker: picker, cleanupDelay: cleanupDelay) { [weak self] outcome in
+            self?.attachment = nil
+            switch outcome {
+            case .dismissed:
+                completion(.handedOff(readRoute()))
+            case .unavailable:
+                completion(.unsupported("System audio output picker did not open."))
+            case .cancelled:
+                completion(.cancelled(nil))
+            }
+        }
+        self.attachment = attachment
         if let routePicker = picker as? AVRoutePickerView {
             routePicker.delegate = attachment
         }
@@ -431,12 +452,11 @@ final class GofastrAudioRoutePickerPresenter: MobileAudioRoutePickerPresenter {
 
         triggerButton(button)
         attachment.finishTriggerIfUnpresented()
-        let route = readCurrentRoute()
-        completion(.handedOff(route))
     }
 
     func cancel() {
         cancelled = true
+        attachment?.cancel()
     }
 
     static func findTriggerButton(in root: UIView) -> UIButton? {
