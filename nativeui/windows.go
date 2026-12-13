@@ -116,5 +116,6 @@ func (runtime *Runtime) retireSession(session *runtimeSession) {
 	runtime.releasePresentation(session)
 	runtime.releaseFiles(session)
 	runtime.releaseService(session)
+	session.handles = nil
 	runtime.releaseDraft(session)
 }

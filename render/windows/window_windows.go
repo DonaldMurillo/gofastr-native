@@ -131,6 +131,8 @@ type window struct {
 	ocrWorkers     sync.WaitGroup
 	cancelSpeech   context.CancelFunc
 	speechWorkers  sync.WaitGroup
+	cancelShare    context.CancelFunc
+	shareWorkers   sync.WaitGroup
 	fileWorkers    sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
@@ -1880,8 +1882,8 @@ func (w *window) requestClose() {
 }
 
 func (w *window) busyForClose() bool {
-	// CloseWithCancel can cancel active recognition or speech and resume closing.
-	return w.controller != nil && w.controller.Busy() && !w.controller.RecognizingText() && !w.controller.SpeakingText()
+	// CloseWithCancel can cancel active recognition, speech, or streamed sharing and resume closing.
+	return w.controller != nil && w.controller.Busy() && !w.controller.RecognizingText() && !w.controller.SpeakingText() && !w.controller.SharingStreamFiles()
 }
 
 func (w *window) checkClose(proceed, cancelled func()) {
@@ -1963,6 +1965,10 @@ func (w *window) destroy() {
 	if w.cancelSpeech != nil {
 		w.cancelSpeech()
 		w.speechWorkers.Wait()
+	}
+	if w.cancelShare != nil {
+		w.cancelShare()
+		w.shareWorkers.Wait()
 	}
 	w.pdf.clear()
 	for _, p := range w.panes {
