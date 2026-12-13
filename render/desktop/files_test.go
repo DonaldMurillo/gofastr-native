@@ -156,6 +156,7 @@ func TestAsyncFileDialogShutdownSettlesCancellation(t *testing.T) {
 		}
 		w := newScreensWithFileDialogs(nativeframe.App{}, t.TempDir(), nil, nil, dialogs, nil)
 		var result nativeui.FileResult
+		var replies int
 		var timerFired bool
 		var latePostRan bool
 		done := make(chan error, 1)
@@ -164,6 +165,7 @@ func TestAsyncFileDialogShutdownSettlesCancellation(t *testing.T) {
 				w.After(20*time.Millisecond, func() { timerFired = true })
 				w.File(nativeui.FileRequest{Pick: &files.Pick{Title: "Open", MaxBytes: 16}}, func(reply nativeui.FileResult) {
 					result = reply
+					replies++
 				})
 				<-entered
 				return nil
@@ -177,14 +179,15 @@ func TestAsyncFileDialogShutdownSettlesCancellation(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("window shutdown hung waiting for async file dialog")
 		}
-		// Match Linux portal shutdown tests that also call drain after runWindow.
-		w.post(func() { latePostRan = true })
-		w.drain()
 		if result.Status != nativeui.EffectCancelled {
 			t.Fatalf("async file status = %q, want %q", result.Status, nativeui.EffectCancelled)
 		}
+		w.post(func() { latePostRan = true })
 		time.Sleep(40 * time.Millisecond)
 		w.drain()
+		if replies != 1 {
+			t.Fatalf("async chooser settled %d times, want once", replies)
+		}
 		if timerFired {
 			t.Fatal("cancelled window timer fired after shutdown")
 		}
@@ -222,7 +225,6 @@ func TestAsyncFileDialogShutdownSettlesCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w.drain()
 		if result.Status != nativeui.EffectCancelled || startedTransfer {
 			t.Fatalf("late completion during shutdown: status=%q startedTransfer=%v", result.Status, startedTransfer)
 		}
