@@ -230,6 +230,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		} else {
 			response := previous.response
 			response.Service = actionService(response.Service, session.contract.Renderer)
+			adaptResponseForContract(session.contract, &response)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		return reply
@@ -461,6 +462,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	observed := record.response
 	observed.Service = actionService(observed.Service, session.contract.Renderer)
+	adaptResponseForContract(session.contract, &observed)
 	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }

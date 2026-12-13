@@ -52,11 +52,15 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   bold emphasis. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1`.
 - `nativeui.Screen.Video` holds a bounded `*video.Player` (`device/video`) for
   foreground playback of either a relative app-private `.mp4`/`.webm`/`.m4v`
-  file or a credential-free `https://` stream. Go adds a strict `video/v1`
-  requirement and gates `open`/`render-media` on the required operation
-  (`play-local` or `play-stream`, plus `seek` when `InitialPositionMillis > 0`).
-  Native Android advertises `video/v1` with `play-local`, `play-stream`, and
-  `seek`. See [foreground video playback](../video.md).
+  file or a credential-free `https://` stream, with optional opt-in
+  `AllowPictureInPicture`. Go adds a strict `video/v1` requirement and gates
+  `open`/`render-media` on the required operation (`play-local` or
+  `play-stream`, plus `seek` when `InitialPositionMillis > 0`), while
+  gracefully omitting `allowPictureInPicture` on renderers that do not
+  advertise `picture-in-picture`. Native Android advertises `video/v1` with
+  `play-local`, `play-stream`, and `seek`, plus opt-in `picture-in-picture`
+  when built with `--picture-in-picture` on API 26+ devices supporting PiP. See
+  [foreground video playback](../video.md).
 
 JSON names are lower camel case, including `required`, `disabled`, `options`,
 `filters`, `selection`, `maximum`, `paging`, `leadingActions`, `trailingActions`,

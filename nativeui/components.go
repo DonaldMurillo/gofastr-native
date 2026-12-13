@@ -550,3 +550,25 @@ func checkScreenOperations(contract Contract, screen Screen) error {
 	}
 	return nil
 }
+
+// adaptScreenForContract degrades optional renderer-advertised features on a
+// screen copy when the negotiated connection does not advertise them.
+func adaptScreenForContract(contract Contract, screen *Screen) {
+	if screen == nil || screen.Video == nil {
+		return
+	}
+	if screen.Video.AllowPictureInPicture && contract.OperationSupport(CapabilityVideo, video.PictureInPicture) != SupportAvailable {
+		player := *screen.Video
+		player.AllowPictureInPicture = false
+		screen.Video = &player
+	}
+}
+
+func adaptResponseForContract(contract Contract, response *Response) {
+	if response == nil || response.Screen == nil {
+		return
+	}
+	screen := *response.Screen
+	adaptScreenForContract(contract, &screen)
+	response.Screen = &screen
+}

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,84 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
+
+func TestAndroidVideoPictureInPictureBuildGatingAndManifest(t *testing.T) {
+	const (
+		pipAttr = `android:supportsPictureInPicture="true"`
+		pipHook = `protected boolean pictureInPictureEnabled() { return true; }`
+	)
+	for _, enabled := range []bool{false, true} {
+		a := nativeApp(t).forAndroid(34)
+		a.PictureInPicture = enabled
+		if err := validateDeviceFeatures(a, "android-emu"); err != nil {
+			t.Fatalf("enabled=%t android-emu: %v", enabled, err)
+		}
+		if err := validateDeviceFeatures(a, "android-device"); err != nil {
+			t.Fatalf("enabled=%t android-device: %v", enabled, err)
+		}
+		host, err := render("templates/android/NativeActivity.java.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(host, []byte(pipHook)) != enabled {
+			t.Errorf("enabled=%t: unexpected pictureInPictureEnabled override in NativeActivity", enabled)
+		}
+		manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wellFormed(t, "Android PiP manifest", manifest)
+		if bytes.Contains(manifest, []byte(pipAttr)) != enabled {
+			t.Errorf("enabled=%t: unexpected supportsPictureInPicture attribute in manifest", enabled)
+		}
+		if enabled {
+			for _, cfg := range []string{"orientation", "screenSize", "smallestScreenSize", "screenLayout"} {
+				if !bytes.Contains(manifest, []byte(cfg)) {
+					t.Errorf("PiP manifest missing required configChanges entry %q", cfg)
+				}
+			}
+			if validateDeviceFeatures(a, "ios-sim") == nil || validateDeviceFeatures(a, "ios-device") == nil {
+				t.Fatal("iOS accepted --picture-in-picture")
+			}
+			webview := a
+			webview.Renderer = "webview"
+			if validateDeviceFeatures(webview, "android-emu") == nil {
+				t.Fatal("WebView accepted --picture-in-picture")
+			}
+		}
+	}
+
+	// Verify baseline android inspect profile excludes opt-in picture-in-picture while keeping baseline video ops.
+	profiles := inspectProfiles()
+	idx := slices.IndexFunc(profiles, func(p inspectProfile) bool { return p.Name == "android" })
+	if idx < 0 {
+		t.Fatal("missing android inspect profile")
+	}
+	ops := profiles[idx].Operations[string(nativeui.CapabilityVideo)]
+	if !slices.Equal(ops, []string{video.PlayLocal, video.PlayStream, video.Seek}) {
+		t.Fatalf("baseline android video ops = %v, want [play-local play-stream seek]", ops)
+	}
+
+	// CLI flag gating: doctor and desktop reject --picture-in-picture; native Android dry-run accepts it.
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"doctor", "--platform", "android-emu", "--picture-in-picture"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("doctor accepted --picture-in-picture: code=%d stderr=%s", code, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(context.Background(), []string{"build", "--platform", "windows", "--renderer", "native", "--pkg", "../../examples/gallery/gallerynative", "--picture-in-picture", "--dry-run"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("desktop accepted --picture-in-picture: code=%d stderr=%s", code, &stderr)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	outDir := filepath.Join(t.TempDir(), "unwritten")
+	if code := run(context.Background(), []string{"build", "--platform", "android-emu", "--renderer", "native", "--pkg", "../../examples/gallery/gallerynative", "--picture-in-picture", "--out", outDir, "--dry-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("native Android dry-run with --picture-in-picture failed: code=%d stderr=%s", code, &stderr)
+	}
+	if _, err := os.Stat(outDir); !os.IsNotExist(err) {
+		t.Fatal("dry-run wrote output directory")
+	}
+}
 
 func TestAndroidVideoLifecycleWiring(t *testing.T) {
 	raw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
@@ -22,17 +102,23 @@ func TestAndroidVideoLifecycleWiring(t *testing.T) {
 	activity := string(raw)
 	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
 	if !strings.Contains(hello, `caps.put(VideoPlayer.CAPABILITY, "available");`) ||
-		!strings.Contains(hello, `operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations());`) {
-		t.Fatal("hello must advertise video/v1 and VideoPlayer.operations()")
+		!strings.Contains(hello, `operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations(this, pictureInPictureEnabled()));`) {
+		t.Fatal("hello must advertise video/v1 and VideoPlayer.operations(this, pictureInPictureEnabled())")
 	}
 	for _, check := range []struct{ start, end, want string }{
-		{"protected void onStop()", "protected void onResume()", "if (current != null) current.suspend();"},
+		{"protected void onStop()", "protected void onResume()", "if (inPictureInPictureMode || pipOwner != null)"},
+		{"protected void onStop()", "protected void onResume()", "if (current != null) current.suspend(false);"},
+		{"public void onPictureInPictureModeChanged(", "private void lockProtectedFrames()", "handlePictureInPictureModeChanged(isInPictureInPictureMode);"},
+		{"boolean shouldPreserveVideoForPictureInPicture(", "boolean enterVideoPictureInPicture(", "isActivityInPictureInPictureMode()"},
+		{"protected void onPause()", "protected void onSaveInstanceState(", "if(current!=null)current.suspend();"},
+		{"private JSONObject connect(", "private JSONObject request(", "omitVideoOperation(hello, videoOps, VideoPlayer.PICTURE_IN_PICTURE)"},
 		{"private JSONObject connect(", "private JSONObject request(", "omitUnknownCapability(hello, VideoPlayer.CAPABILITY, message)"},
 		{"private JSONObject connect(", "private JSONObject request(", "advertised.remove(VideoPlayer.CAPABILITY);"},
 		{"void reconcileComponents()", "void resumeComponents()", `JSONObject videoModel=screen.optJSONObject("video");`},
 		{"void reconcileComponents()", "void resumeComponents()", "video.release();"},
 		{"void resumeComponents()", "void suspend()", "if(video!=null)video.resume();"},
-		{"void suspend()", "void dispose()", "if(video!=null)video.suspend();"},
+		{"void suspend()", "void dispose()", "suspend(shouldPreserveVideoForPictureInPicture(this));"},
+		{"void suspend()", "void dispose()", "if(video!=null && !keepVideoForPip)video.suspend();"},
 		{"void dispose()", "private static class ComponentSlot", "if(video!=null){video.release();video=null;}"},
 	} {
 		if !strings.Contains(androidJavaSection(t, activity, check.start, check.end), check.want) {
@@ -71,37 +157,58 @@ class AndroidVideoHelloChecks {
         }
     }
 
-    final boolean rejectOperationsField;
+    final int mode; // 0 = reject video/v1, 1 = reject operations field, 2 = reject picture-in-picture op (named), 3 = reject picture-in-picture op (generic)
     int calls;
-    AndroidVideoHelloChecks(boolean rejectOperationsField) { this.rejectOperationsField = rejectOperationsField; }
+    AndroidVideoHelloChecks(int mode) { this.mode = mode; }
 
     JSONObject command(JSONObject request) throws Exception {
         calls++;
         JSONObject hello = request.getJSONObject("hello");
-        if (rejectOperationsField && hello.has("operations")) throw new Exception("nativeui: invalid command");
+        if (mode == 1 && hello.has("operations")) throw new Exception("nativeui: invalid command");
         JSONObject caps = hello.getJSONObject("capabilities");
-        if (caps.has(VideoPlayer.CAPABILITY)) {
+        JSONObject ops = hello.optJSONObject("operations");
+        if (mode == 0 && caps.has(VideoPlayer.CAPABILITY)) {
             return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"video/v1\""));
+        }
+        if ((mode == 2 || mode == 3) && ops != null && ops.has(VideoPlayer.CAPABILITY)) {
+            Object raw = ops.get(VideoPlayer.CAPABILITY);
+            if (raw instanceof Collection && ((Collection<?>) raw).contains(VideoPlayer.PICTURE_IN_PICTURE)) {
+                String msg = mode == 2
+                        ? "nativeui: invalid operation \"picture-in-picture\" for capability \"video/v1\""
+                        : "nativeui: invalid operation for capability \"video/v1\"";
+                return JSON.object("error", JSON.object("message", msg));
+            }
         }
         return hello;
     }
 
     public static void main(String[] args) throws Exception {
         Map<String,String> caps = Map.of("navigation/v1", "available", "editor/v1", "available", VideoPlayer.CAPABILITY, "available");
-        Map<String,List<String>> ops = Map.of(VideoPlayer.CAPABILITY, List.of("play-local", "play-stream", "seek"));
+        Map<String,List<String>> ops = Map.of(VideoPlayer.CAPABILITY, List.of("play-local", "play-stream", "seek", VideoPlayer.PICTURE_IN_PICTURE));
 
-        AndroidVideoHelloChecks rejectVideo = new AndroidVideoHelloChecks(false);
+        AndroidVideoHelloChecks rejectVideo = new AndroidVideoHelloChecks(0);
         JSONObject accepted = rejectVideo.connect(caps, ops);
         if (rejectVideo.calls != 2 || accepted.getJSONObject("capabilities").has(VideoPlayer.CAPABILITY)
                 || accepted.getJSONObject("operations").has(VideoPlayer.CAPABILITY)) {
             throw new AssertionError("legacy Go runtime video/v1 downgrade failed: " + accepted);
         }
 
-        AndroidVideoHelloChecks legacyCommand = new AndroidVideoHelloChecks(true);
+        AndroidVideoHelloChecks legacyCommand = new AndroidVideoHelloChecks(1);
         JSONObject fallback = legacyCommand.connect(caps, ops);
         if (legacyCommand.calls != 2 || fallback.getJSONObject("capabilities").has(VideoPlayer.CAPABILITY)
                 || fallback.has("operations")) {
             throw new AssertionError("legacy Go runtime invalid-command downgrade failed: " + fallback);
+        }
+
+        for (int m : new int[]{2, 3}) {
+            AndroidVideoHelloChecks rejectPip = new AndroidVideoHelloChecks(m);
+            JSONObject downgraded = rejectPip.connect(caps, ops);
+            List<String> kept = (List<String>) downgraded.getJSONObject("operations").get(VideoPlayer.CAPABILITY);
+            if (rejectPip.calls != 2
+                    || !"available".equals(downgraded.getJSONObject("capabilities").optString(VideoPlayer.CAPABILITY))
+                    || !List.of("play-local", "play-stream", "seek").equals(kept)) {
+                throw new AssertionError("selective picture-in-picture downgrade mode=" + m + " failed: " + downgraded);
+            }
         }
     }
     `+connect+"\n}")
@@ -221,6 +328,7 @@ func TestAndroidVideoPlayerFixture(t *testing.T) {
 	if len(lines) < 10 {
 		t.Fatalf("expected >= 10 emitted playback events, got %d", len(lines))
 	}
+	sawPipTrue, sawPipFalse := false, false
 	for i, line := range lines {
 		var event video.PlaybackEvent
 		dec := json.NewDecoder(strings.NewReader(line))
@@ -231,6 +339,14 @@ func TestAndroidVideoPlayerFixture(t *testing.T) {
 		if err := event.Validate(); err != nil {
 			t.Fatalf("event %d (%s): Go contract rejected event: %v", i, line, err)
 		}
+		if event.PictureInPicture {
+			sawPipTrue = true
+		} else {
+			sawPipFalse = true
+		}
+	}
+	if !sawPipTrue || !sawPipFalse {
+		t.Fatalf("expected both pictureInPicture=true and pictureInPicture=false events in wire output, got true=%t false=%t", sawPipTrue, sawPipFalse)
 	}
 }
 
@@ -335,9 +451,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONObject;
 
-public class GofastrActivity extends Context {
+public class GofastrActivity extends android.app.Activity {
     private final File filesDir;
     final Handler main = new Handler();
+    final VideoPlayer.PictureInPictureHost videoPipHost = new VideoPlayer.PictureInPictureHost() {
+        @Override public boolean isPictureInPictureSupported() { return false; }
+        @Override public boolean enterPictureInPicture(VideoPlayer player, int w, int h) { return false; }
+        @Override public void clearPictureInPictureOwner(VideoPlayer player) {}
+    };
 
     GofastrActivity(AudioManager audio, File filesDir) {
         super(audio);
@@ -346,6 +467,7 @@ public class GofastrActivity extends Context {
 
     File getFilesDir() { return filesDir; }
     void failure(String msg, Exception e) { throw new RuntimeException(msg, e); }
+    boolean shouldPreserveVideoForPictureInPicture(Frame frame) { return false; }
 
     static class Component { void resume() {} void suspend() {} }
     static class ComponentSlot { final Component component = new Component(); }
@@ -513,16 +635,78 @@ public class Resources {
     private final DisplayMetrics metrics = new DisplayMetrics();
     public DisplayMetrics getDisplayMetrics() { return metrics; }
 }`,
+	"android/content/pm/PackageManager.java": `package android.content.pm;
+public class PackageManager {
+    public static final String FEATURE_PICTURE_IN_PICTURE = "android.software.picture_in_picture";
+    public boolean pictureInPictureSupported = true;
+    public boolean hasSystemFeature(String name) {
+        return FEATURE_PICTURE_IN_PICTURE.equals(name) && pictureInPictureSupported;
+    }
+}`,
+	"android/util/Rational.java": `package android.util;
+public final class Rational {
+    private final int numerator;
+    private final int denominator;
+    public Rational(int numerator, int denominator) {
+        this.numerator = numerator;
+        this.denominator = denominator;
+    }
+    public int getNumerator() { return numerator; }
+    public int getDenominator() { return denominator; }
+    @Override public String toString() { return numerator + "/" + denominator; }
+}`,
+	"android/app/PictureInPictureParams.java": `package android.app;
+import android.util.Rational;
+public final class PictureInPictureParams {
+    public final Rational aspectRatio;
+    private PictureInPictureParams(Rational aspectRatio) { this.aspectRatio = aspectRatio; }
+    public static final class Builder {
+        private Rational aspectRatio;
+        public Builder setAspectRatio(Rational ratio) {
+            if (ratio != null) {
+                double value = (double) ratio.getNumerator() / (double) ratio.getDenominator();
+                if (value < 100.0 / 239.0 - 1e-9 || value > 239.0 / 100.0 + 1e-9) {
+                    throw new IllegalArgumentException("aspectRatio out of Android PiP bounds: " + ratio);
+                }
+            }
+            this.aspectRatio = ratio;
+            return this;
+        }
+        public PictureInPictureParams build() { return new PictureInPictureParams(aspectRatio); }
+    }
+}`,
+	"android/app/Activity.java": `package android.app;
+import android.content.Context;
+import android.media.AudioManager;
+public class Activity extends Context {
+    public boolean pipMode;
+    public boolean enterPipResult = true;
+    public RuntimeException enterPipException;
+    public PictureInPictureParams lastPipParams;
+    public int enterPipCalls;
+    public Activity(AudioManager audioManager) { super(audioManager); }
+    public boolean isInPictureInPictureMode() { return pipMode; }
+    public boolean enterPictureInPictureMode(PictureInPictureParams params) {
+        enterPipCalls++;
+        lastPipParams = params;
+        if (enterPipException != null) throw enterPipException;
+        if (enterPipResult) pipMode = true;
+        return enterPipResult;
+    }
+}`,
 	"android/content/Context.java": `package android.content;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.media.AudioManager;
 public class Context {
     public static final String AUDIO_SERVICE = "audio";
     private final AudioManager audioManager;
     private final Resources resources = new Resources();
+    public PackageManager packageManager = new PackageManager();
     public Context(AudioManager audioManager) { this.audioManager = audioManager; }
     public Object getSystemService(String name) { return AUDIO_SERVICE.equals(name) ? audioManager : null; }
     public Resources getResources() { return resources; }
+    public PackageManager getPackageManager() { return packageManager; }
 }`,
 	"android/net/Uri.java": `package android.net;
 import java.io.File;
@@ -695,7 +879,26 @@ public class MediaPlayer {
 }`,
 	"android/view/Gravity.java": `package android.view;
 public final class Gravity {
-    public static final int CENTER_VERTICAL = 16, CENTER_HORIZONTAL = 1;
+    public static final int NO_GRAVITY = 0, CENTER_VERTICAL = 16, CENTER_HORIZONTAL = 1, CENTER = 17;
+}`,
+	"android/view/ViewGroup.java": `package android.view;
+import android.content.Context;
+import java.util.ArrayList;
+import java.util.List;
+public class ViewGroup extends View {
+    public static class LayoutParams {
+        public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+        public int width, height;
+        public LayoutParams(int w, int h) { this.width = w; this.height = h; }
+    }
+    public final List<View> children = new ArrayList<>();
+    public ViewGroup(Context context) { super(context); }
+    public int getChildCount() { return children.size(); }
+    public View getChildAt(int index) { return children.get(index); }
+    public void addView(View child) { children.add(child); }
+    public void addView(View child, int index) { children.add(index, child); }
+    public void addView(View child, LayoutParams params) { child.setLayoutParams(params); children.add(child); }
+    public void removeView(View child) { children.remove(child); }
 }`,
 	"android/view/View.java": `package android.view;
 import android.content.Context;
@@ -708,8 +911,10 @@ public class View {
     public boolean enabled = true;
     public CharSequence contentDescription;
     public OnClickListener clickListener;
+    public ViewGroup.LayoutParams layoutParams;
     public View(Context context) {}
     public void setTag(Object tag) { this.tag = tag; }
+    public int getVisibility() { return visibility; }
     public void setVisibility(int visibility) { this.visibility = visibility; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public void setContentDescription(CharSequence desc) { this.contentDescription = desc; }
@@ -717,6 +922,8 @@ public class View {
     public void setAccessibilityLiveRegion(int mode) {}
     public void setOnClickListener(OnClickListener listener) { this.clickListener = listener; }
     public void performClick() { if (enabled && clickListener != null) clickListener.onClick(this); }
+    public ViewGroup.LayoutParams getLayoutParams() { return layoutParams; }
+    public void setLayoutParams(ViewGroup.LayoutParams params) { this.layoutParams = params; }
     public void requestLayout() {}
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {}
     public int getMeasuredWidth() { return 0; }
@@ -726,32 +933,28 @@ public class View {
 	"android/widget/LinearLayout.java": `package android.widget;
 import android.content.Context;
 import android.view.View;
-import java.util.ArrayList;
-import java.util.List;
-public class LinearLayout extends View {
+import android.view.ViewGroup;
+public class LinearLayout extends ViewGroup {
     public static final int HORIZONTAL = 0, VERTICAL = 1;
-    public static class LayoutParams {
-        public static final int MATCH_PARENT = -1, WRAP_CONTENT = -2;
+    public static class LayoutParams extends ViewGroup.LayoutParams {
         public int gravity;
-        public LayoutParams(int w, int h) {}
+        public LayoutParams(int w, int h) { super(w, h); }
     }
-    public final List<View> children = new ArrayList<>();
+    public int gravity;
     public LinearLayout(Context context) { super(context); }
     public void setOrientation(int orientation) {}
-    public void setGravity(int gravity) {}
-    public void addView(View child) { children.add(child); }
-    public void addView(View child, int index) { children.add(index, child); }
-    public void addView(View child, LayoutParams params) { children.add(child); }
-    public void removeView(View child) { children.remove(child); }
+    public void setGravity(int gravity) { this.gravity = gravity; }
 }`,
 	"android/widget/TextView.java": `package android.widget;
 import android.content.Context;
 import android.view.View;
 public class TextView extends View {
     public CharSequence text = "";
+    public int maxLines = Integer.MAX_VALUE;
     public TextView(Context context) { super(context); }
     public void setText(CharSequence text) { this.text = text; }
     public void setTextSize(float size) {}
+    public void setMaxLines(int maxLines) { this.maxLines = maxLines; }
 }`,
 	"android/widget/Button.java": `package android.widget;
 import android.content.Context;

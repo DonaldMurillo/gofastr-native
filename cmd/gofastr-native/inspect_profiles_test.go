@@ -172,8 +172,10 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	videoSource := read("render/android/VideoPlayer.java")
 	videoCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(videoSource)
-	if len(videoCapability) != 2 || !strings.Contains(androidHello, `caps.put(VideoPlayer.CAPABILITY, "available")`) ||
-		!strings.Contains(activity, "operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations())") {
+	videoPipOp := regexp.MustCompile(`static final String PICTURE_IN_PICTURE = "([a-z-]+)"`).FindStringSubmatch(videoSource)
+	if len(videoCapability) != 2 || len(videoPipOp) != 2 || videoPipOp[1] != "picture-in-picture" ||
+		!strings.Contains(androidHello, `caps.put(VideoPlayer.CAPABILITY, "available")`) ||
+		!strings.Contains(activity, "operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations(this, pictureInPictureEnabled()))") {
 		t.Fatal("could not find the Android video capability and operations")
 	}
 	android[videoCapability[1]] = "available"

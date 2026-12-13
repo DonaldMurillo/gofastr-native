@@ -97,6 +97,7 @@ Flags (build, run):
   --android-health-rationale  Java activity source for the app's Health Connect privacy policy
   --android-document-scan  enable multi-page camera scans on native Android
   --android-background-audio  enable background audio playback and lock-screen media controls on native Android
+  --picture-in-picture  enable Picture-in-Picture video playback on native Android
   --widgets     package a home-screen widget; requires --url-scheme
   --background-refresh  let Go schedule periodic work while the app is closed
                 (iOS BGTaskScheduler, Android JobScheduler);

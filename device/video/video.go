@@ -22,6 +22,8 @@ const (
 	PlayStream = "play-stream"
 	// Seek repositions playback within the media's bounds.
 	Seek = "seek"
+	// PictureInPicture floats foreground video playback in an OS Picture-in-Picture window.
+	PictureInPicture = "picture-in-picture"
 
 	// VideoComponent names the built-in foreground video player component.
 	VideoComponent = "video"
@@ -79,15 +81,17 @@ type Player struct {
 	Muted                 bool   `json:"muted,omitempty"`
 	Loop                  bool   `json:"loop,omitempty"`
 	AutoPlay              bool   `json:"autoPlay,omitempty"`
+	AllowPictureInPicture bool   `json:"allowPictureInPicture,omitempty"`
 	PosterLabel           string `json:"posterLabel,omitempty"`
 }
 
 // PlaybackEvent reports a bounded playback state transition from a renderer.
 type PlaybackEvent struct {
-	State          State     `json:"state"`
-	PositionMillis int64     `json:"positionMillis"`
-	DurationMillis int64     `json:"durationMillis"`
-	ErrorCode      ErrorCode `json:"errorCode,omitempty"`
+	State            State     `json:"state"`
+	PositionMillis   int64     `json:"positionMillis"`
+	DurationMillis   int64     `json:"durationMillis"`
+	ErrorCode        ErrorCode `json:"errorCode,omitempty"`
+	PictureInPicture bool      `json:"pictureInPicture,omitempty"`
 }
 
 var hostLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
+	"github.com/DonaldMurillo/gofastr-native/device/video"
 )
 
 // ProtocolVersion identifies the compiled mobile command contract, not an app release.
@@ -215,6 +216,15 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 			case "publish", "clear", "observe-controls":
 			default:
 				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityMediaControls)
+			}
+		}
+	}
+	if ops := contract.Operations[CapabilityVideo]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch operation {
+			case video.PlayLocal, video.PlayStream, video.Seek, video.PictureInPicture:
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityVideo)
 			}
 		}
 	}
