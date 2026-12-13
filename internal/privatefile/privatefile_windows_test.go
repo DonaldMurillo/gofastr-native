@@ -1,9 +1,12 @@
 package privatefile
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -47,11 +50,45 @@ func TestWindowsACLRejectsOtherUsersAndInheritsToChildren(t *testing.T) {
 	if err := os.WriteFile(newFile, []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Replace(newFile, path); err != nil {
+	if err := replace(t.Context(), newFile, path); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(path)
 	if err != nil || string(content) != "new" {
 		t.Fatalf("replacement: %q %v", content, err)
+	}
+}
+
+func TestReplaceWithOpenReader(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "new"), filepath.Join(dir, "old")
+	if err := os.WriteFile(from, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := replace(t.Context(), from, to); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("persistent reader: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := replace(ctx, from, to); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cancelled replacement: %v", err)
+	}
+	if data, err := os.ReadFile(to); err != nil || string(data) != "old" {
+		t.Fatalf("original file: %q, %v", data, err)
+	}
+	time.AfterFunc(10*time.Millisecond, func() { reader.Close() })
+	if err := replace(t.Context(), from, to); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(to); err != nil || string(data) != "new" {
+		t.Fatalf("replacement: %q, %v", data, err)
 	}
 }

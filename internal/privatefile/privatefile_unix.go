@@ -4,6 +4,7 @@
 package privatefile
 
 import (
+	"context"
 	"errors"
 	"os"
 )
@@ -27,7 +28,12 @@ func Check(path string) error {
 	return nil
 }
 
-func Replace(from, to string) error { return os.Rename(from, to) }
+func replace(ctx context.Context, from, to string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return os.Rename(from, to)
+}
 
 func SyncDirectory(path string) error {
 	f, err := os.Open(path)
