@@ -190,11 +190,20 @@ The CLI embeds `webcredentials:<domain>` entries into the app's
 `applinks:<domain>` entries from `--app-link-hosts` without clobbering them)
 and injects `MobilePasskeysConfiguration` into the generated native host.
 Before presenting `ASAuthorizationController`, `GofastrPasskeys.swift` parses
-and validates the WebAuthn options JSON and refuses any request whose `rp.id`
+and validates the WebAuthn options JSON (treating explicit JSON `null` on
+optional fields as omitted) and refuses any request whose `rp.id`
 (for `create`) or `rpId` (for `sign-in`) does not exactly match one of the
-build-time configured domains. Without `--ios-passkeys-rp-id`, or on iOS
-WKWebView hosts, `passkeys/v1` is unavailable and passkey requests are refused
-as `unsupported` without calling `AuthenticationServices`.
+build-time configured domains. For creation requests, it also requires ES256
+(`-7`) when `pubKeyCredParams` is non-empty, validates and refuses
+`"cross-platform"` `authenticatorSelection.authenticatorAttachment` (since
+`ASAuthorizationPlatformPublicKeyCredentialProvider` creates platform passkeys),
+and refuses non-empty `excludeCredentials` on iOS 16.0–17.3 where the OS does
+not enforce `excludedCredentials` (enforcing them on iOS 17.4+ / macCatalyst
+16.6+). Returned credentials report the OS-provided `authenticatorAttachment`
+(`"platform"` or `"cross-platform"`) on iOS 16.6+ and default to `"platform"` on
+iOS 16.0–16.5. Without `--ios-passkeys-rp-id`, or on iOS WKWebView hosts,
+`passkeys/v1` is unavailable and passkey requests are refused as `unsupported`
+without calling `AuthenticationServices`.
 
 For physical iOS device builds (`--platform ios-device`), your explicit App ID
 and provisioning profile must grant the Associated Domains entitlement covering

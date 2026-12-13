@@ -581,14 +581,23 @@ runtime rejects `passkeys/v1` or its operations. WebView hosts
 
 `GofastrPasskeys.swift` parses and validates WebAuthn creation and sign-in
 options strictly (unpadded base64url, bounds, optional `attestation`,
-`userVerification`, `excludeCredentials`/`allowCredentials`, `pubKeyCredParams`)
-and enforces exact build-time RP ID matching before presenting
-`ASAuthorizationController` via
+`userVerification`, `authenticatorSelection.authenticatorAttachment`,
+`excludeCredentials`/`allowCredentials`, `pubKeyCredParams`, with explicit JSON
+`null` on optional fields treated as omitted) and enforces exact build-time RP
+ID matching before presenting `ASAuthorizationController` via
 `ASAuthorizationPlatformPublicKeyCredentialProvider` on a `foregroundActive`
-`UIWindowScene`. Returned WebAuthn credentials are encoded with unpadded
-base64url and `.withoutEscapingSlashes` without interpreting or verifying them
-on-device. One passkey request may be active at a time; backgrounding, owner
-departure, protected-screen locking, or host teardown cancels the active
-`ASAuthorizationController`, fences stale delegate callbacks, and settles once.
+`UIWindowScene`. Creation requests with non-empty `pubKeyCredParams` omitting
+ES256 (`-7`), with `"cross-platform"` `authenticatorAttachment`, or with
+non-empty `excludeCredentials` on iOS 16.0–17.3 (where `excludedCredentials` is
+unavailable) are refused as `unsupported` before starting authorization.
+Returned WebAuthn credentials report the dynamic `attachment` (`"platform"` or
+`"cross-platform"`) on iOS 16.6+ (falling back to `"platform"` on iOS 16.0–16.5)
+and are encoded with unpadded base64url and `.withoutEscapingSlashes` without
+interpreting or verifying them on-device. One passkey request may be active at a
+time; each flight binds an immutable per-flight delegate token that hops
+off-main-thread callbacks to the main queue before checking active generation,
+and backgrounding, owner departure, protected-screen locking, or host teardown
+cancels the active `ASAuthorizationController`, fences stale delegate callbacks,
+and settles once.
 Interactive iOS Simulator and physical iPhone passkey UI, Apple AASA
 `webcredentials` domain verification, and VoiceOver checks are **NOT RUN**.

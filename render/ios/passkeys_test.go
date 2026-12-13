@@ -55,12 +55,24 @@ func TestPasskeysSwiftContracts(t *testing.T) {
 	createOutPath := filepath.Join(directory, "create-result.json")
 	signInOutPath := filepath.Join(directory, "signin-result.json")
 	signInNoHandleOutPath := filepath.Join(directory, "signin-nohandle-result.json")
+	createCrossPlatformOutPath := filepath.Join(directory, "create-crossplatform-result.json")
+	signInCrossPlatformOutPath := filepath.Join(directory, "signin-crossplatform-result.json")
+	signInOmittedAttachOutPath := filepath.Join(directory, "signin-omitted-attachment-result.json")
 
 	sources := swiftSources(t, directory, Sources, rendererSourceFiles...)
 	compileRunChecks(t, directory, "passkeys-checks", "import Foundation\n"+draftDTOs(t)+passkeysSwiftChecks,
 		"passkeys Swift checks do not compile", "passkeys Swift contract regression",
 		append([]string{"-O"}, sources...),
-		[]string{createReqPath, signInReqPath, createOutPath, signInOutPath, signInNoHandleOutPath})
+		[]string{
+			createReqPath,
+			signInReqPath,
+			createOutPath,
+			signInOutPath,
+			signInNoHandleOutPath,
+			createCrossPlatformOutPath,
+			signInCrossPlatformOutPath,
+			signInOmittedAttachOutPath,
+		})
 
 	// Round-trip Swift registration output through Go's device/passkeys validator and inspect WebAuthn JSON.
 	decodeResult := func(path string, req *passkeys.Request) map[string]any {
@@ -132,6 +144,21 @@ func TestPasskeysSwiftContracts(t *testing.T) {
 	if _, present := noHandleResp["userHandle"]; present {
 		t.Fatalf("empty/nil userHandle must be omitted from assertion responseJSON: %+v", noHandleResp)
 	}
+
+	crossRegPayload := decodeResult(createCrossPlatformOutPath, createReq.Passkey)
+	if crossRegPayload["authenticatorAttachment"] != "cross-platform" {
+		t.Fatalf("cross-platform registration authenticatorAttachment = %v, want cross-platform", crossRegPayload["authenticatorAttachment"])
+	}
+
+	crossAssertPayload := decodeResult(signInCrossPlatformOutPath, signInReq.Passkey)
+	if crossAssertPayload["authenticatorAttachment"] != "cross-platform" {
+		t.Fatalf("cross-platform assertion authenticatorAttachment = %v, want cross-platform", crossAssertPayload["authenticatorAttachment"])
+	}
+
+	omittedAttachPayload := decodeResult(signInOmittedAttachOutPath, signInReq.Passkey)
+	if _, present := omittedAttachPayload["authenticatorAttachment"]; present {
+		t.Fatalf("unknown/nil authenticatorAttachment must be omitted from responseJSON: %+v", omittedAttachPayload)
+	}
 }
 
 func TestPasskeysUIKitWiringAndSimulatorCompile(t *testing.T) {
@@ -140,6 +167,13 @@ func TestPasskeysUIKitWiringAndSimulatorCompile(t *testing.T) {
 			"import AuthenticationServices",
 			"ASAuthorizationPlatformPublicKeyCredentialProvider",
 			"ASAuthorizationController",
+			"ASAuthorizationPublicKeyCredentialAttachment",
+			"registration.attachment",
+			"assertion.attachment",
+			"registration.excludedCredentials",
+			"MobilePasskeysFlightFence",
+			"FlightDelegate",
+			"es256Algorithm",
 			"presentationAnchor(for controller: ASAuthorizationController)",
 			"windowScene.activationState == .foregroundActive",
 			"UIApplication.shared.applicationState == .active",
@@ -308,9 +342,25 @@ enum PasskeysChecks {
             "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\",\"displayName\":123}}",
             "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"attestation\":\"bogus\"}",
             "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"userVerification\":\"bogus\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"bogus\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":123}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"PLATFORM\"}}",
             "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"other\",\"id\":\"AQID\"}]}",
             "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"bad+id=\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":null,\"id\":\"AQID\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":null}]}",
             "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":true}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7.5}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":\"-7\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":null}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"other\",\"alg\":-7}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[null]}",
+            "{\"challenge\":null,\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":null,\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":null},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":null}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":null,\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":null}}",
             "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\"}"
         ]
         for bad in badCreatePayloads {
@@ -324,11 +374,14 @@ enum PasskeysChecks {
             "",
             "{}",
             oversized,
+            "{\"challenge\":null,\"rpId\":\"example.com\"}",
+            "{\"challenge\":\"\(validChallenge)\",\"rpId\":null}",
             "{\"challenge\":\"\(paddedChallenge)\",\"rpId\":\"example.com\"}",
             "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"https://example.com\"}",
             "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"127.0.0.1\"}",
             "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\",\"userVerification\":\"bogus\"}",
             "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":\"bad+id=\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":null}]}",
             "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"}}"
         ]
         for bad in badSignInPayloads {
@@ -336,6 +389,43 @@ enum PasskeysChecks {
                 _ = try MobilePasskeysParser.parse(operation: "sign-in", requestJSON: bad)
                 preconditionFailure("accepted invalid sign-in payload: \(bad)")
             } catch MobileServiceFailure.invalid {}
+        }
+
+        // 3b. Explicit JSON null on optional fields is treated as omitted.
+        let createAllOptionalNull = """
+        {"challenge":"\(validChallenge)","rp":{"id":"example.com","name":null},"user":{"id":"dTE","name":"alice","displayName":null},"attestation":null,"authenticatorSelection":null,"excludeCredentials":null,"pubKeyCredParams":null,"timeout":null}
+        """
+        if case .create(let parsedNulls) = try MobilePasskeysParser.parse(operation: "create", requestJSON: createAllOptionalNull) {
+            precondition(parsedNulls.relyingPartyID == "example.com")
+            precondition(parsedNulls.userDisplayName == nil)
+            precondition(parsedNulls.attestation == nil)
+            precondition(parsedNulls.userVerification == nil)
+            precondition(parsedNulls.authenticatorAttachment == nil)
+            precondition(parsedNulls.excludeCredentialIDs.isEmpty)
+            precondition(parsedNulls.pubKeyCredAlgs.isEmpty)
+        } else {
+            preconditionFailure("expected parsed create options with optional nulls")
+        }
+
+        let createNestedSelectionNull = """
+        {"challenge":"\(validChallenge)","rp":{"id":"example.com"},"user":{"id":"dTE","name":"alice"},"authenticatorSelection":{"userVerification":null,"authenticatorAttachment":null}}
+        """
+        if case .create(let parsedNestedNulls) = try MobilePasskeysParser.parse(operation: "create", requestJSON: createNestedSelectionNull) {
+            precondition(parsedNestedNulls.userVerification == nil)
+            precondition(parsedNestedNulls.authenticatorAttachment == nil)
+        } else {
+            preconditionFailure("expected parsed create options with nested optional nulls")
+        }
+
+        let signInAllOptionalNull = """
+        {"challenge":"\(validChallenge)","rpId":"example.com","userVerification":null,"allowCredentials":null,"timeout":null}
+        """
+        if case .signIn(let parsedSignInNulls) = try MobilePasskeysParser.parse(operation: "sign-in", requestJSON: signInAllOptionalNull) {
+            precondition(parsedSignInNulls.relyingPartyID == "example.com")
+            precondition(parsedSignInNulls.userVerification == nil)
+            precondition(parsedSignInNulls.allowCredentialIDs.isEmpty)
+        } else {
+            preconditionFailure("expected parsed sign-in options with optional nulls")
         }
 
         // 4. RP ID mismatch refusal with zero presenter invocations and zero secret leakage.
@@ -579,6 +669,252 @@ enum PasskeysChecks {
         precondition(legacyNoOps.capabilities["passkeys/v1"] == nil)
         precondition(legacyNoOps.capabilities["navigation/v1"] == "available")
         precondition(legacyNoOps.helloPayload()["operations"] == nil)
+
+        // 11. pubKeyCredParams algorithm enforcement (ES256 -7 required when non-empty).
+        let algPresenter = FakePasskeysPresenter()
+        let algController = MobilePasskeysController(configuration: config, presenter: algPresenter, isForegroundActive: { true })
+        for unsupportedParams in [
+            #"[{"type":"public-key","alg":-257}]"#,
+            #"[{"type":"public-key","alg":-8},{"type":"public-key","alg":-257}]"#
+        ] {
+            let payload = "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":\(unsupportedParams)}"
+            var out: [MobileServiceResult] = []
+            algController.perform(MobilePasskeyRequest(operation: "create", requestJSON: payload), nativeServices: true, admittedAction: true) {
+                out.append($0)
+            }
+            precondition(out.count == 1 && out[0].status == "unsupported" && out[0].wire["passkey"] == nil)
+            let msg = out[0].message ?? ""
+            precondition(!msg.contains("example.com") && !msg.contains(validChallenge))
+        }
+        precondition(algPresenter.startCalls == 0, "unsupported pubKeyCredParams must never invoke presenter")
+
+        for supportedParams in [
+            #"[{"type":"public-key","alg":-7}]"#,
+            #"[{"type":"public-key","alg":-257},{"type":"public-key","alg":-7}]"#,
+            #"[]"#,
+            #"null"#
+        ] {
+            let p = FakePasskeysPresenter()
+            let c = MobilePasskeysController(configuration: config, presenter: p, isForegroundActive: { true })
+            let payload = "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":\(supportedParams)}"
+            var out: [MobileServiceResult] = []
+            c.perform(MobilePasskeyRequest(operation: "create", requestJSON: payload), nativeServices: true, admittedAction: true) {
+                out.append($0)
+            }
+            precondition(p.startCalls == 1 && out.isEmpty && c.isActive, "supported pubKeyCredParams \(supportedParams) must reach presenter")
+        }
+
+        // 12. excludeCredentials capability gating (iOS 17.4+ supported vs iOS 16.0-17.3 refused).
+        let createWithExclusions = MobilePasskeyRequest(
+            operation: "create",
+            requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"AQID\"}]}"
+        )
+        let ios174Config = MobilePasskeysConfiguration(relyingPartyIDs: ["example.com"], platformSupported: true, supportsExcludedCredentials: true)
+        let ios174Presenter = FakePasskeysPresenter()
+        let ios174Controller = MobilePasskeysController(configuration: ios174Config, presenter: ios174Presenter, isForegroundActive: { true })
+        var ios174Out: [MobileServiceResult] = []
+        ios174Controller.perform(createWithExclusions, nativeServices: true, admittedAction: true) { ios174Out.append($0) }
+        precondition(ios174Presenter.startCalls == 1 && ios174Controller.isActive && ios174Out.isEmpty)
+
+        let ios16Config = MobilePasskeysConfiguration(relyingPartyIDs: ["example.com"], platformSupported: true, supportsExcludedCredentials: false)
+        let ios16Presenter = FakePasskeysPresenter()
+        let ios16Controller = MobilePasskeysController(configuration: ios16Config, presenter: ios16Presenter, isForegroundActive: { true })
+        var ios16Out: [MobileServiceResult] = []
+        ios16Controller.perform(createWithExclusions, nativeServices: true, admittedAction: true) { ios16Out.append($0) }
+        precondition(ios16Presenter.startCalls == 0, "non-empty excludeCredentials on iOS 16.0-17.3 must never invoke presenter")
+        precondition(ios16Out.count == 1 && ios16Out[0].status == "unsupported" && ios16Out[0].wire["passkey"] == nil)
+        precondition(!(ios16Out[0].message ?? "").contains(validChallenge) && !(ios16Out[0].message ?? "").contains("example.com"))
+
+        // Empty/omitted/null excludeCredentials still succeeds on iOS 16.0-17.3.
+        for emptyExclusions in [
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":null}"
+        ] {
+            let p = FakePasskeysPresenter()
+            let c = MobilePasskeysController(configuration: ios16Config, presenter: p, isForegroundActive: { true })
+            var out: [MobileServiceResult] = []
+            c.perform(MobilePasskeyRequest(operation: "create", requestJSON: emptyExclusions), nativeServices: true, admittedAction: true) { out.append($0) }
+            precondition(p.startCalls == 1 && out.isEmpty && c.isActive)
+        }
+
+        // 13. authenticatorSelection.authenticatorAttachment validation and enforcement.
+        let attachPresenter = FakePasskeysPresenter()
+        let attachController = MobilePasskeysController(configuration: config, presenter: attachPresenter, isForegroundActive: { true })
+        let crossPlatformCreate = MobilePasskeyRequest(
+            operation: "create",
+            requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"cross-platform\"}}"
+        )
+        var crossPlatformOut: [MobileServiceResult] = []
+        attachController.perform(crossPlatformCreate, nativeServices: true, admittedAction: true) { crossPlatformOut.append($0) }
+        precondition(attachPresenter.startCalls == 0, "cross-platform create must never invoke presenter")
+        precondition(crossPlatformOut.count == 1 && crossPlatformOut[0].status == "unsupported" && crossPlatformOut[0].wire["passkey"] == nil)
+        precondition(!(crossPlatformOut[0].message ?? "").contains(validChallenge) && !(crossPlatformOut[0].message ?? "").contains("example.com"))
+
+        for malformedAttach in [#"{"authenticatorAttachment":"bogus"}"#, #"{"authenticatorAttachment":123}"#] {
+            let req = MobilePasskeyRequest(
+                operation: "create",
+                requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":\(malformedAttach)}"
+            )
+            var out: [MobileServiceResult] = []
+            attachController.perform(req, nativeServices: true, admittedAction: true) { out.append($0) }
+            precondition(out.count == 1 && out[0].status == "failed" && out[0].wire["passkey"] == nil)
+        }
+        precondition(attachPresenter.startCalls == 0)
+
+        let platformCreate = MobilePasskeyRequest(
+            operation: "create",
+            requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"platform\",\"userVerification\":\"required\"}}"
+        )
+        var platformOut: [MobileServiceResult] = []
+        attachController.perform(platformCreate, nativeServices: true, admittedAction: true) { platformOut.append($0) }
+        precondition(attachPresenter.startCalls == 1 && attachController.isActive && platformOut.isEmpty)
+        if case .create(let parsedPlatform)? = attachPresenter.lastRequest {
+            precondition(parsedPlatform.authenticatorAttachment == .platform)
+            precondition(parsedPlatform.userVerification == .required)
+        } else {
+            preconditionFailure("expected parsed platform create request")
+        }
+
+        // 14. Dynamic authenticatorAttachment encoding (cross-platform and omitted/nil) round-tripped through Go.
+        let crossRegPresenter = FakePasskeysPresenter()
+        let crossRegController = MobilePasskeysController(configuration: config, presenter: crossRegPresenter, isForegroundActive: { true })
+        var crossRegResults: [MobileServiceResult] = []
+        crossRegController.perform(createPasskey, nativeServices: true, admittedAction: true) { crossRegResults.append($0) }
+        crossRegPresenter.callbacks[0](.registration(MobilePasskeyRegistrationPayload(
+            credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.create","origin":"https://example.com"}"#.utf8),
+            attestationObject: Data([0xa1, 0xfb, 0xff, 0x01]),
+            authenticatorAttachment: .crossPlatform
+        )))
+        precondition(crossRegResults.count == 1 && crossRegResults[0].status == "completed")
+        try Data(crossRegResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[6]))
+
+        let crossAssertPresenter = FakePasskeysPresenter()
+        let crossAssertController = MobilePasskeysController(configuration: config, presenter: crossAssertPresenter, isForegroundActive: { true })
+        var crossAssertResults: [MobileServiceResult] = []
+        crossAssertController.perform(signInPasskey, nativeServices: true, admittedAction: true) { crossAssertResults.append($0) }
+        crossAssertPresenter.callbacks[0](.assertion(MobilePasskeyAssertionPayload(
+            credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.get","origin":"https://auth.example.com"}"#.utf8),
+            authenticatorData: Data([0x11, 0x22, 0xfb, 0xfe]),
+            signature: Data([0x30, 0x44, 0xff, 0x02]),
+            userHandle: nil,
+            authenticatorAttachment: .crossPlatform
+        )))
+        precondition(crossAssertResults.count == 1 && crossAssertResults[0].status == "completed")
+        try Data(crossAssertResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[7]))
+
+        var omittedAttachResults: [MobileServiceResult] = []
+        crossAssertController.perform(signInPasskey, nativeServices: true, admittedAction: true) { omittedAttachResults.append($0) }
+        crossAssertPresenter.callbacks[1](.assertion(MobilePasskeyAssertionPayload(
+            credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.get","origin":"https://auth.example.com"}"#.utf8),
+            authenticatorData: Data([0x11, 0x22, 0xfb, 0xfe]),
+            signature: Data([0x30, 0x44, 0xff, 0x02]),
+            userHandle: nil,
+            authenticatorAttachment: nil
+        )))
+        precondition(omittedAttachResults.count == 1 && omittedAttachResults[0].status == "completed")
+        try Data(omittedAttachResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[8]))
+
+        // 15. Per-flight delegate generation fencing: off-main-thread delivery, stale flight fencing, and zero retain cycles.
+        let flightFence = MobilePasskeysFlightFence()
+        var bgDeliveredOnMain = false
+        var bgOutcomes: [MobilePasskeyPresenterOutcome] = []
+        var bgBeforeCalled = false
+        let bgFlight = flightFence.begin { outcome in
+            precondition(Thread.isMainThread, "flight completion must execute on main thread")
+            precondition(bgBeforeCalled, "beforeCallback must run before completion")
+            bgDeliveredOnMain = true
+            bgOutcomes.append(outcome)
+        }
+        let bgDispatched = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            precondition(!Thread.isMainThread)
+            bgFlight.deliver(.registration(regPayload)) {
+                precondition(Thread.isMainThread)
+                bgBeforeCalled = true
+            }
+            bgDispatched.signal()
+        }
+        precondition(bgDispatched.wait(timeout: .now() + 5) == .success)
+        let bgDeadline = Date().addingTimeInterval(5)
+        while !bgDeliveredOnMain && Date() < bgDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        precondition(bgDeliveredOnMain && bgOutcomes == [.registration(regPayload)] && !flightFence.isActive)
+        // Duplicate delivery on already-settled flight is ignored.
+        bgFlight.deliver(.error(.failed))
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        precondition(bgOutcomes.count == 1)
+
+        // Stale flight 1 callback arriving from a background queue AFTER cancel + flight 2 start must be ignored!
+        var staleFlight1Outcomes: [MobilePasskeyPresenterOutcome] = []
+        let flight1 = flightFence.begin { staleFlight1Outcomes.append($0) }
+        flightFence.cancel()
+        var flight2Outcomes: [MobilePasskeyPresenterOutcome] = []
+        let flight2 = flightFence.begin { outcome in
+            precondition(Thread.isMainThread)
+            flight2Outcomes.append(outcome)
+        }
+        let staleDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            precondition(!Thread.isMainThread)
+            flight1.deliver(.registration(regPayload))
+            flight1.deliver(.error(.failed))
+            staleDone.signal()
+        }
+        precondition(staleDone.wait(timeout: .now() + 5) == .success)
+        flight1.deliver(.error(.canceled))
+        let staleDrain = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { staleDrain.signal() }
+        let staleDeadline = Date().addingTimeInterval(5)
+        while staleDrain.wait(timeout: .now()) != .success && Date() < staleDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        precondition(staleFlight1Outcomes.isEmpty && flight2Outcomes.isEmpty && flightFence.isActive)
+
+        // Flight 2 settles cleanly from a background queue.
+        let flight2Assertion = MobilePasskeyAssertionPayload(
+            credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.get"}"#.utf8),
+            authenticatorData: Data([0x01, 0x02]),
+            signature: Data([0x03, 0x04]),
+            userHandle: nil,
+            authenticatorAttachment: .crossPlatform
+        )
+        let f2Dispatched = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            precondition(!Thread.isMainThread)
+            flight2.deliver(.assertion(flight2Assertion))
+            f2Dispatched.signal()
+        }
+        precondition(f2Dispatched.wait(timeout: .now() + 5) == .success)
+        let f2Deadline = Date().addingTimeInterval(5)
+        while flight2Outcomes.isEmpty && Date() < f2Deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        precondition(flight2Outcomes == [.assertion(flight2Assertion)] && !flightFence.isActive)
+
+        // Verify zero retain cycles on cancel and completion.
+        weak var weakCancelledFlight: MobilePasskeysFlightFence.Flight?
+        do {
+            let scopedFence = MobilePasskeysFlightFence()
+            let f = scopedFence.begin { _ in }
+            weakCancelledFlight = f
+            scopedFence.cancel()
+        }
+        precondition(weakCancelledFlight == nil, "cancelled flight leaked")
+
+        weak var weakCompletedFlight: MobilePasskeysFlightFence.Flight?
+        do {
+            let scopedFence = MobilePasskeysFlightFence()
+            let f = scopedFence.begin { _ in }
+            weakCompletedFlight = f
+            f.deliver(.error(.canceled))
+        }
+        precondition(weakCompletedFlight == nil, "completed flight leaked")
     }
 }
 `
