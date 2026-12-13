@@ -330,11 +330,11 @@ See [UIKit typed files adapter](../render/ios/docs/files.md).
 
 ## Import a folder
 
-macOS AppKit, Win32, Windows GPU and native Android support
+macOS AppKit, Win32, Windows GPU, native Android, and native iOS UIKit support
 `FileFolderImportOperation` (`folder-import`) alongside `stream` under
-`files/v1` (AppKit advertises it when `GofastrMacFileStreams` supplies
-`finishMultiImport`, with selective legacy `hello` downgrade when an older Go
-runtime rejects `folder-import`). Linux GPU advertises it
+`files/v1`. AppKit advertises it when `GofastrMacFileStreams` supplies
+`finishMultiImport` and selectively drops it during `hello` when an older Go
+runtime rejects the operation. Linux GPU advertises it
 when the XDG Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
 Versions 1 and 2 still support Open, Save, streams and multi-file import.
 Check `nativeui.RendererContract(ctx)` and
@@ -422,6 +422,24 @@ over-count batches, oversized files, combined-byte overflow, changed file
 identity or size, and cancellations fail the whole batch and release earlier
 snapshots. Windows requires a read handle that excludes writes and renames
 while each file is copied. If a writer already holds the file, the batch fails.
+
+Native iOS UIKit advertises `folder-import` alongside `stream`, `multi-import`,
+and `bookmarks` when `GofastrIOSFileStreams` (`iosfilebind`) is wired (with
+selective legacy `hello` downgrade stripping only `folder-import` against older
+Go runtimes; iOS WKWebView never advertises it). UIKit presents
+`UIDocumentPickerViewController(forOpeningContentTypes: [.folder])` with
+`allowsMultipleSelection = false`, pairs `startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()`, and runs a hardened two-phase
+descriptor-pinned scan and copy off the main thread (`O_SEARCH | O_DIRECTORY |
+O_NOFOLLOW | O_CLOEXEC` ancestor resolution, `openat` + `fdopendir` descent up
+to depth 4 skipping deeper directories and package bundles, `NSFileCoordinator`
+per-file read coordination, `O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`
+descriptor streaming, `com.apple.FinderInfo` alias checks, and pre-copy/post-EOF
+`fstat` modification detection). Any symlink, Finder alias, FIFO/device,
+package root, limit overflow, mid-copy modification, permission error, user
+cancel, swipe-dismiss, backgrounding, owner departure, or privacy lock discards
+all staged scratch files whole without calling `FinishMultiImport`. See
+[UIKit typed files adapter](../render/ios/docs/files.md#bounded-folder-import-filesv1-folder-import).
 
 On completion, the Go continuation receives `FileResult.Handles` sorted
 deterministically by relative POSIX name, reusing the multi-import ownership

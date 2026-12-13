@@ -734,6 +734,10 @@ struct MobileHelloNegotiation {
                 return true
             }
         }
+        if message == "nativeui: folder import requires streamed files" ||
+            (message.contains(#""files/v1""#) && message.contains(#""folder-import""#)) {
+            return removeOperations(["folder-import"], for: "files/v1")
+        }
         if message == "nativeui: document bookmarks require streamed files" ||
             (message.contains(#""files/v1""#) && message.contains(#""bookmarks""#)) {
             return removeOperations(["bookmarks"], for: "files/v1")
@@ -744,6 +748,9 @@ struct MobileHelloNegotiation {
         }
         if message == #"nativeui: invalid operation for capability "files/v1""# ||
             message == #"nativeui: invalid operations for capability "files/v1""# {
+            if removeOperations(["folder-import"], for: "files/v1") {
+                return true
+            }
             if removeOperations(["bookmarks"], for: "files/v1") {
                 return true
             }

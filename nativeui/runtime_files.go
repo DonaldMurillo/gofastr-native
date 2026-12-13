@@ -134,7 +134,7 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 			reply.Error = commandFailure("unsupported", "Folder import is unavailable in this renderer.")
 			return
 		}
-		if record.resolves != "" {
+		if record.resolves != "" || record.dropRevision != nil {
 			reply.Response.Files = nil
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to import a folder.")
 			return

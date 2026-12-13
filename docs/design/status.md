@@ -21,7 +21,7 @@ and the [implementation log](agent-notes.md).
 | Renderer | Added in v0.5.0 |
 |---|---|
 | UIKit and native Android | [Speech policies and provider status](../speech.md#processing-policy) and an [independent chart component](#independent-native-chart). |
-| UIKit | Opt-in [camera controls](../camera-controls.md), [read-only HealthKit](../health.md), [in-process transfers](../resumable-transfers.md), [Apple Pay](../wallet-payments.md), [PhotoKit and system picker access](../media-library.md), and [notification actions, inline replies, badge counts, and rich image attachments](#ios-uikit-notification-actions-inline-replies-badge-counts-and-attachments). |
+| UIKit | Opt-in [camera controls](../camera-controls.md), [read-only HealthKit](../health.md), [in-process transfers](../resumable-transfers.md), [Apple Pay](../wallet-payments.md), [PhotoKit and system picker access](../media-library.md), [bounded folder import](#ios-uikit-bounded-folder-import) (`files/v1` `folder-import`), and [notification actions, inline replies, badge counts, and rich image attachments](#ios-uikit-notification-actions-inline-replies-badge-counts-and-attachments). |
 | iOS WKWebView | [Origin and navigation checks](../webview-hosting.md#ios-simulator-verification) for calls to Go. |
 | Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions). |
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
@@ -807,6 +807,60 @@ updates, and legacy-hello downgrade in `GofastrActivity.connect`. The native
 Android renderer compiles against the Android SDK and generated Go bindings.
 Android emulator runtime checks, physical-device keyboard/IME/slider
 interaction, and TalkBack accessibility acceptance: **NOT RUN**.
+
+## iOS UIKit bounded folder import
+
+Native iOS UIKit (`render/ios`) advertises `folder-import` alongside `stream`,
+`multi-import`, and `bookmarks` under `files/v1` when `GofastrIOSFileStreams`
+(`iosfilebind`) is wired, with selective legacy `hello` downgrade in
+`MobileHelloNegotiation` stripping only `folder-import` against older Go
+runtimes while preserving `stream`, `multi-import`, `bookmarks`, and all other
+operations. `nativeui` admits `uikit` only when `files/v1` negotiates both
+`stream` and `folder-import` from an explicit, non-committing foreground action
+(refusing continuations and file-drop records); iOS WKWebView (`webview`) never
+advertises `folder-import` and continues refusing requests as `unsupported`.
+
+`GofastrFolderImport.swift` presents
+`UIDocumentPickerViewController(forOpeningContentTypes: [.folder])`
+(`allowsMultipleSelection = false`) behind an injectable
+`MobileFolderPickerPresenting` seam, pairs
+`startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()` via `defer`, and runs a two-phase
+descriptor-pinned scan and 32 KiB chunked copy strictly off the main thread
+(`O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` root resolution handling
+`0111` execute-only ancestors, `openat` + `fdopendir` traversal up to
+`files.MaxFolderDepth` 4 skipping deeper subtrees and package bundles, 8,192
+scanned-entry cap, deterministic UTF-8 relative POSIX path ordering,
+`NSFileCoordinator` per-file read coordination, `O_RDONLY | O_NOFOLLOW |
+O_NONBLOCK | O_CLOEXEC` descriptor opens, `com.apple.FinderInfo` `kIsAlias`
+xattr checks, fail-closed `entryResourceFlags` / `F_GETPATH` verification, and
+pre-copy/post-EOF `fstat` `(st_dev, st_ino, st_size, st_mtimespec, st_ctimespec)`
+checks before `FinishImport`). Symlinks, Finder aliases, FIFOs/devices, package
+roots, empty match sets, count/byte/scan-cap overflows, mid-copy growth or
+same-size in-place overwrites, permission errors (`denied`), user cancel,
+swipe-to-dismiss, owner departure, privacy lock, scene backgrounding
+(`didEnterBackground`), Go-side cancellation before commit, and host teardown
+discard all staged scratch files whole without calling `FinishMultiImport`. Raw
+OS paths never cross the wire. See
+[Import a folder](../files-services.md#import-a-folder-on-windows-or-android)
+and [UIKit typed files adapter](../../render/ios/docs/files.md#bounded-folder-import-filesv1-folder-import).
+
+Automated Go, executable macOS Swift, and Mac Catalyst UIKit checks
+(`GOWORK=off`) cover `device/files` validation, `nativeui` `"uikit"` admission,
+continuation/file-drop refusal, and forged `file-result` rejection,
+`cmd/gofastr-native` `inspect` profile parity, zero-warning iOS Simulator SDK
+typechecking, flat and recursive traversal (depth bound 4, UTF-8 ordering,
+0-byte exact budget, count/per-file/total/8,192-entry caps), security hardening
+(symlinks, `0111` ancestor, `0000` denied file, packages, Finder aliases and
+TOCTOU xattr swap, fail-closed resource flags, FIFO, mid-copy growth and
+same-size overwrite, `NSFileCoordinator`/`NSFilePresenter` coordination, Go-side
+cancellation before commit, security-scoped start/stop pairing), Mac Catalyst
+presenter lifecycle (cancel, swipe-dismiss, concurrent busy refusal,
+backgrounding, owner departure, privacy lock, selective legacy `hello`
+downgrade), and end-to-end `iosfilebind` + `nativeui.Runtime` streaming.
+Interactive iOS Simulator and physical iPhone `UIDocumentPickerViewController`
+folder selection, iCloud and third-party File Provider folders, and VoiceOver
+acceptance are **NOT RUN**.
 
 ## iOS UIKit persistent document bookmarks
 
