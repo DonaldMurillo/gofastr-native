@@ -1,6 +1,7 @@
 package webkitgtk
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -133,8 +134,9 @@ func TestPlacementRoundTrip(t *testing.T) {
 }
 
 func TestWebKitDirs(t *testing.T) {
-	data, cache := webKitDirs("/home/you/.local/share/dev.gofastr.notes")
-	if !strings.HasPrefix(data, "/home/you/.local/share/dev.gofastr.notes/") || !strings.HasPrefix(cache, "/home/you/.local/share/dev.gofastr.notes/") || data == cache {
+	dir := t.TempDir()
+	data, cache := webKitDirs(dir)
+	if data != filepath.Join(dir, "WebKit", "data") || cache != filepath.Join(dir, "WebKit", "cache") {
 		t.Errorf("webKitDirs = %q, %q: both belong apart under the app's data", data, cache)
 	}
 }
