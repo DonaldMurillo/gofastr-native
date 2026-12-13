@@ -84,6 +84,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean eventSource;
     private boolean appVisible;
     private AppEventRelay events;
+    private final ArrayDeque<JSONObject> pendingReplies = new ArrayDeque<>();
+    private boolean acceptsReplies;
     private MediaControls.EventRelay mediaControlsEvents;
     private final DeviceLocale deviceLocale = new DeviceLocale(this);
     private String connection = "", activeTab = "", pendingRoute = "";
@@ -169,7 +171,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         viewport = new FrameLayout(this); shell.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
         tabs = row(); shell.addView(tabs); setContentView(shell); systemBars();
         viewport.addView(text("Opening app...", 18));
-        pendingRoute = state != null && state.containsKey("route") ? state.getString("route", "") : routeFrom(getIntent());
+        pendingRoute = launchRoute(state);
         lifecycle.execute(() -> {
             try {
                 BackendRuntime.acquire(backend,getFilesDir().getAbsolutePath()+"/app");
@@ -247,6 +249,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 if (backgroundAudioEnabled()) operations.put("media-controls/v1", MediaControls.operations());
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
+                operations.put("notifications/v1", Arrays.asList("status", "schedule", "cancel", "inline-reply", "badge-count"));
                 if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
                 operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations());
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
@@ -352,6 +355,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         }
                     }
                     started = true;
+                    acceptsReplies = eventSource && acceptedOperations != null
+                            && hasOperation(acceptedOperations.optJSONArray("notifications/v1"), "inline-reply");
+                    flushNotificationReplies();
                     String route = pendingRoute;
                     pendingRoute = "";
                     open(route.isEmpty()?backend.root():route, new LinkedHashMap<>(), "root", null);
@@ -544,9 +550,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (services.isOAuthCallback(intent)) return;
-        setIntent(intent); String route=routeFrom(intent);
+        setIntent(intent); String route=launchRoute(null);
         if (incomingSharesEnabled()) captureIncomingShare(intent, null);
         if(!route.isEmpty()) { if(current!=null) navigate(route); else pendingRoute=route; }
+    }
+    private String launchRoute(Bundle state) {
+        Intent intent = getIntent();
+        if (intent != null && (intent.getBooleanExtra("gofastr.reminder", false) || intent.getBooleanExtra("gofastr.push", false))) {
+            // Drop the activity's copy, including RemoteInput clip data, even on restore.
+            setIntent(new Intent(Intent.ACTION_MAIN));
+            if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) intent = null;
+        }
+        return state != null && state.containsKey("route") ? state.getString("route", "") : routeFrom(intent);
     }
     private void captureIncomingShare(Intent intent, Bundle state) {
         if(intent==null)return;
@@ -559,15 +574,42 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }else if(current!=null)current.status("The shared content could not be received.");
         });
     }
+    private void flushNotificationReplies() {
+        if (!started) return;
+        while (!pendingReplies.isEmpty()) {
+            JSONObject event = pendingReplies.removeFirst();
+            if (!acceptsReplies) continue;
+            eventControl.execute(() -> {
+                try {
+                    command(JSON.object("kind", "notification-reply", "connection", connection, "notificationReply", event));
+                } catch (Exception ignored) {
+                    // Delivery is uncertain. Never retry or log reply text.
+                }
+            });
+        }
+    }
+
+    private String reminderRoute(Intent intent) {
+        if (intent.getBooleanExtra(ReminderReceiver.REPLY, false)) {
+            JSONObject reply = ReminderReceiver.takeReply(this, intent);
+            if (reply == null) return "";
+            if (pendingReplies.size() == 64) pendingReplies.removeFirst();
+            pendingReplies.addLast(reply);
+            flushNotificationReplies();
+            return localRoute(reply.optString("route"));
+        }
+        String route = ReminderReceiver.tapRoute(this, intent);
+        if (route == null) return "";
+        ReminderReceiver.dismissNotification(this, intent);
+        return localRoute(route);
+    }
+
     private String routeFrom(Intent intent) {
         if(intent==null) return "";
         if(intent.hasExtra(HomeWidget.ACTION_ID_EXTRA)) return "";
         if(HomeWidget.OPEN_ACTION.equals(intent.getAction())) return widgetsEnabled() ? HomeWidget.actionRoute(this, intent) : "";
         if(intent.getBooleanExtra("gofastr.reminder", false)) {
-            String route = ReminderReceiver.tapRoute(this, intent);
-            if (route == null) return "";
-            ReminderReceiver.dismissNotification(this, intent);
-            return localRoute(route);
+            return reminderRoute(intent);
         }
         if(intent.getBooleanExtra("gofastr.push", false)) return localRoute(intent.getStringExtra("route"));
         if(!Intent.ACTION_VIEW.equals(intent.getAction()))return "";

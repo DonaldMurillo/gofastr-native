@@ -154,6 +154,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityStoreReview):  {storereview.RequestReview},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
+			string(nativeui.CapabilityNotifications):     {"status", "schedule", "cancel", "inline-reply", "badge-count"},
 			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions},
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
 			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
@@ -231,7 +232,7 @@ func inspectProfiles() []inspectProfile {
 		if name == "linux-gpu-portal" {
 			setSupport(caps, "available", "files")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
+				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 			}
 		}
 		profiles = append(profiles, profile)

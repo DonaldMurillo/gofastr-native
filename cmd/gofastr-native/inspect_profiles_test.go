@@ -20,7 +20,7 @@ func TestInspectLinuxPortalProfile(t *testing.T) {
 	}
 	profile := profiles[index]
 	if profile.Renderer != "gpu" || profile.Caps["files/v1"] != "available" ||
-		!slices.Equal(profile.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation}) {
+		!slices.Equal(profile.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
 		t.Fatalf("Linux portal profile = %+v", profile)
 	}
 }
@@ -212,6 +212,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		t.Fatal("could not find the Android files operation declaration")
 	}
 	androidFilesOps := []string{fileStreamOp[1], bookmarkOp[1], fileMultiOp[1], fileFolderOp[1]}
+	notificationOps := block(activity, `operations.put("notifications/v1", Arrays.asList(`, "))")
+	var androidNotifications []string
+	for _, match := range quoted.FindAllStringSubmatch(notificationOps, -1) {
+		androidNotifications = append(androidNotifications, match[1])
+	}
 	androidPrint := regexp.MustCompile(`operations\.put\("print/v1",\s*Collections\.singletonList\("([a-z-]+)"\)\)`).FindStringSubmatch(activity)
 	if len(androidPrint) != 2 {
 		t.Fatal("could not find the Android print operation declaration")
@@ -393,6 +398,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations["files/v1"]; !slices.Equal(modes, androidFilesOps) {
 					t.Errorf("files/v1 operations are %v in the profile and %v in the renderer", modes, androidFilesOps)
+				}
+				if modes := profile.Operations["notifications/v1"]; !slices.Equal(modes, androidNotifications) {
+					t.Errorf("notification operations are %v in the profile and %v in the renderer", modes, androidNotifications)
 				}
 				if modes := profile.Operations["print/v1"]; !slices.Equal(modes, []string{androidPrint[1]}) {
 					t.Errorf("print operations are %v in the profile and %q in the renderer", modes, androidPrint[1])
