@@ -326,3 +326,91 @@ func TestWindowBookmarkReopenCancelStopsTransfer(t *testing.T) {
 		t.Fatalf("cancelled reopen left a live transfer or bad result: %+v", got)
 	}
 }
+
+func TestWindowBookmarkPickDestroyedBeforeDrainRollsBackOnDisk(t *testing.T) {
+	usePrivateTestDesktop(t)
+	w := newStreamWindow(t, App{Name: "Docs"})
+	docPath := filepath.Join(t.TempDir(), "orphan.txt")
+	dataDir := t.TempDir()
+	if err := os.WriteFile(docPath, []byte("orphan"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.chooseFile = func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus) {
+		return docPath, nativeui.EffectCompleted
+	}
+	answered := false
+	adapter := &fileWindow{window: w, dataDir: dataDir}
+	adapter.StreamFile(t.Name(), nativeui.FileRequest{
+		PickBookmark: &files.PickBookmark{Title: "Pin", Extensions: []string{".txt"}, MaxBytes: 64},
+	}, func(nativeui.FileResult) {
+		answered = true
+	})
+
+	// Wait deterministically until CreateBookmark has persisted the bookmark and queued the completion callback.
+	w.fileWorkers.Wait()
+	w.work.Lock()
+	queued := len(w.work.queue)
+	w.work.Unlock()
+	if queued == 0 {
+		t.Fatal("expected queued bookmark completion callback before destroy")
+	}
+	if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 1 {
+		t.Fatalf("expected persisted bookmark before destroy, got %+v", listed)
+	}
+
+	// Destroy the window without pumping wmWork; queued completion must roll back on disk.
+	w.destroy()
+	if answered {
+		t.Fatal("destroyed window unexpectedly delivered bookmark completion")
+	}
+	if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 0 {
+		t.Fatalf("orphaned bookmark survived Win32 destroy: %+v", listed)
+	}
+}
+
+func TestWindowBookmarkPickClosingDrainRollsBackOnDisk(t *testing.T) {
+	usePrivateTestDesktop(t)
+	w := newStreamWindow(t, App{Name: "Docs"})
+	docPath := filepath.Join(t.TempDir(), "closing.txt")
+	dataDir := t.TempDir()
+	if err := os.WriteFile(docPath, []byte("closing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.chooseFile = func(uintptr, nativeui.FileRequest) (string, nativeui.EffectStatus) {
+		return docPath, nativeui.EffectCompleted
+	}
+	answered := false
+	adapter := &fileWindow{window: w, dataDir: dataDir}
+	adapter.StreamFile(t.Name(), nativeui.FileRequest{
+		PickBookmark: &files.PickBookmark{Title: "Pin", Extensions: []string{".txt"}, MaxBytes: 64},
+	}, func(nativeui.FileResult) {
+		answered = true
+	})
+
+	w.fileWorkers.Wait()
+	if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 1 {
+		t.Fatalf("expected persisted bookmark before closing drain, got %+v", listed)
+	}
+
+	// Simulate w.close() setting w.closing=true before wmWork runs w.drain().
+	w.closing = true
+	w.drain()
+	w.destroy()
+	if answered {
+		t.Fatal("closing window unexpectedly delivered bookmark completion")
+	}
+	if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 0 {
+		t.Fatalf("orphaned bookmark survived Win32 closing drain: %+v", listed)
+	}
+}
+
+func TestWindowPostCancelableAfterCloseRunsCancel(t *testing.T) {
+	w := &window{}
+	w.work.closed = true
+	applyRan := false
+	cancelRan := false
+	w.postCancelable(func() { applyRan = true }, func() { cancelRan = true })
+	if applyRan || !cancelRan {
+		t.Fatalf("postCancelable after close: applyRan=%v cancelRan=%v, want false/true", applyRan, cancelRan)
+	}
+}

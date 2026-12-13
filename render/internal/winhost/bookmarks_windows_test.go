@@ -312,6 +312,141 @@ func TestBookmarksRefusesSymlinkReparsePointDirectoryAndNonRegular(t *testing.T)
 	}
 }
 
+func TestBookmarksRejectsNonCanonicalAndDevicePathsBeforeCreateFile(t *testing.T) {
+	realDir := t.TempDir()
+	realFile := filepath.Join(realDir, "valid.txt")
+	if err := os.WriteFile(realFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origCreateFile := bookmarkCreateFile
+	t.Cleanup(func() { bookmarkCreateFile = origCreateFile })
+
+	var createFilePaths []string
+	bookmarkCreateFile = func(name *uint16, access, mode uint32, sa *windows.SecurityAttributes, createmode, attrs uint32, templatefile windows.Handle) (windows.Handle, error) {
+		createFilePaths = append(createFilePaths, windows.UTF16PtrToString(name))
+		return origCreateFile(name, access, mode, sa, createmode, attrs, templatefile)
+	}
+
+	disallowedPaths := []struct {
+		name string
+		path string
+	}{
+		{"globalroot named pipe", `\\?\GLOBALROOT\Device\NamedPipe\gofastr-test-pipe`},
+		{"globalroot lowercase", `\\?\globalroot\device\namedpipe\gofastr-test-pipe`},
+		{"device pipe", `\\.\pipe\gofastr-test-pipe`},
+		{"device nul", `\\.\NUL`},
+		{"nt object path", `\??\C:\Windows\win.ini`},
+		{"extended unc", `\\?\UNC\server\share\doc.txt`},
+		{"plain unc", `\\server\share\doc.txt`},
+		{"volume guid", `\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\doc.txt`},
+		{"non-canonical dotdot", `\\?\C:\a\..\b.txt`},
+		{"non-canonical dot", `\\?\C:\a\.\b.txt`},
+		{"extended ads", `\\?\C:\dir\file.txt:stream`},
+		{"extended forward slash", `\\?\C:\dir/file.txt`},
+		{"extended trailing dot", `\\?\C:\dir\file.txt.`},
+		{"extended trailing space", `\\?\C:\dir\file.txt `},
+		{"extended reserved CON", `\\?\C:\dir\CON`},
+		{"extended reserved NUL ext", `\\?\C:\dir\NUL.txt`},
+		{"extended reserved COM1", `\\?\C:\dir\COM1`},
+		{"extended reserved LPT9", `\\?\C:\dir\LPT9.txt`},
+		{"extended embedded nul", `\\?\C:\dir\file` + "\x00" + `.txt`},
+		{"extended control char", `\\?\C:\dir\file` + "\n" + `.txt`},
+	}
+
+	const testBookmarkID = "bm-0123456789abcdef0123456789abcdef"
+	for _, tc := range disallowedPaths {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := toExtendedPath(tc.path); err == nil {
+				t.Fatalf("toExtendedPath(%q) = %q, nil; want error", tc.path, got)
+			}
+			tamperedEntry := storedBookmark{
+				ID:          testBookmarkID,
+				Path:        tc.path,
+				Name:        "doc.txt",
+				MediaType:   "text/plain",
+				Size:        2,
+				HasIdentity: true,
+			}
+			if err := validateStoredBookmark(tamperedEntry); err == nil {
+				t.Fatalf("validateStoredBookmark(%q) = nil; want error", tc.path)
+			}
+
+			// PickBookmark (CreateBookmark) must reject before CreateFile.
+			dataDir := t.TempDir()
+			createFilePaths = nil
+			res := CreateBookmark(context.Background(), dataDir, tc.path, files.PickBookmark{Title: "Pin", MaxBytes: 64})
+			if res.Status != nativeui.EffectFailed {
+				t.Fatalf("CreateBookmark(%q) = %+v, want failed", tc.path, res)
+			}
+			if len(createFilePaths) != 0 {
+				t.Fatalf("CreateBookmark(%q) called CreateFile: %v", tc.path, createFilePaths)
+			}
+
+			// ReopenBookmark and ListBookmarks on tampered document_bookmarks.json must reject before CreateFile on the target path.
+			rawStore, err := json.Marshal(bookmarkStoreFile{Version: 1, Bookmarks: []storedBookmark{tamperedEntry}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			storePath := filepath.Join(dataDir, bookmarkStoreFileName)
+			if err := os.WriteFile(storePath, rawStore, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			createFilePaths = nil
+			reopened, _ := runReopenTest(t, dataDir, files.ReopenBookmark{BookmarkID: testBookmarkID, MaxBytes: 64})
+			if reopened.Status != nativeui.EffectFailed || reopened.GrantStatus != "" {
+				t.Fatalf("ReopenBookmark tampered %q = %+v, want failed", tc.path, reopened)
+			}
+			for _, opened := range createFilePaths {
+				if !strings.EqualFold(filepath.Base(opened), bookmarkStoreFileName) {
+					t.Fatalf("ReopenBookmark tampered %q called CreateFile on %q", tc.path, opened)
+				}
+			}
+			createFilePaths = nil
+			listed := ListBookmarks(context.Background(), dataDir)
+			if listed.Status != nativeui.EffectFailed {
+				t.Fatalf("ListBookmarks tampered %q = %+v, want failed", tc.path, listed)
+			}
+			for _, opened := range createFilePaths {
+				if !strings.EqualFold(filepath.Base(opened), bookmarkStoreFileName) {
+					t.Fatalf("ListBookmarks tampered %q called CreateFile on %q", tc.path, opened)
+				}
+			}
+		})
+	}
+
+	// Picker inputs starting with \\?\, containing ADS colons, or naming reserved DOS devices
+	// must also be rejected before CreateFile even when pointing at a real directory/file.
+	pickerDisallowed := []string{
+		`\\?\` + realFile,
+		realFile + ":stream",
+		filepath.Join(realDir, "CON.txt"),
+		filepath.Join(realDir, "valid.txt."),
+		filepath.Join(realDir, "valid.txt "),
+	}
+	for _, p := range pickerDisallowed {
+		dataDir := t.TempDir()
+		createFilePaths = nil
+		if res := CreateBookmark(context.Background(), dataDir, p, files.PickBookmark{Title: "Pin", MaxBytes: 64}); res.Status != nativeui.EffectFailed {
+			t.Fatalf("CreateBookmark(%q) = %+v, want failed", p, res)
+		}
+		if len(createFilePaths) != 0 {
+			t.Fatalf("CreateBookmark(%q) called CreateFile: %v", p, createFilePaths)
+		}
+	}
+
+	// Valid canonical local drive path succeeds and stores a canonical \\?\<Drive>:\... path.
+	dataDir := t.TempDir()
+	created := CreateBookmark(context.Background(), dataDir, realFile, files.PickBookmark{Title: "Pin", Extensions: []string{".txt"}, MaxBytes: 64})
+	if created.Status != nativeui.EffectCompleted || created.Bookmark == nil {
+		t.Fatalf("CreateBookmark valid file = %+v", created)
+	}
+	reopened, body := runReopenTest(t, dataDir, files.ReopenBookmark{BookmarkID: created.Bookmark.ID, MaxBytes: 64})
+	if reopened.Status != nativeui.EffectCompleted || body != "ok" {
+		t.Fatalf("ReopenBookmark valid file = %+v body=%q", reopened, body)
+	}
+}
+
 func TestBookmarksOversizedExtensionAndForgedIDs(t *testing.T) {
 	dataDir := t.TempDir()
 	docDir := t.TempDir()

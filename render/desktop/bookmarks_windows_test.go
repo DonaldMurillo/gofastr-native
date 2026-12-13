@@ -13,7 +13,9 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
+	"github.com/hajimehoshi/ebiten/v2"
 )
 
 func TestGPUWindowDocumentBookmarksRestartReopenAndForget(t *testing.T) {
@@ -218,4 +220,85 @@ func TestGPUWindowDocumentBookmarksRestartReopenAndForget(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Name() != "document_bookmarks.json" {
 		t.Fatalf("unexpected files left in dataDir: %v (%v)", entries, err)
 	}
+}
+
+func TestGPUWindowBookmarkPickShutdownLeavesZeroOrphanedBookmarks(t *testing.T) {
+	t.Run("primary GPU window close before drain removes persisted bookmark", func(t *testing.T) {
+		dataDir, docDir := t.TempDir(), t.TempDir()
+		docPath := filepath.Join(docDir, "orphan.txt")
+		if err := os.WriteFile(docPath, []byte("orphan"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dialogs := platformFileDialogs(context.Background())
+		dialogs.choose = func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+			return docPath, nativeui.EffectCompleted
+		}
+		w := newScreensWithFileDialogs(nativeframe.App{}, dataDir, nil, nil, dialogs, nil)
+		var got nativeui.FileResult
+		w.StreamFile("pick-primary", nativeui.FileRequest{
+			PickBookmark: &files.PickBookmark{Title: "Pin", Extensions: []string{".txt"}, MaxBytes: 64},
+		}, func(res nativeui.FileResult) {
+			got = res
+		})
+		// Wait until winhost.CreateBookmark has persisted the entry and queued the callback.
+		w.fileWorkers.Wait()
+		if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 1 {
+			t.Fatalf("expected persisted bookmark before shutdown, got %+v", listed)
+		}
+		// Close without draining posted callbacks.
+		if err := w.stopServices(); err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != nativeui.EffectCancelled || got.Bookmark != nil {
+			t.Fatalf("shutdown pick result = %+v, want cancelled", got)
+		}
+		if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 0 {
+			t.Fatalf("orphaned bookmark survived primary GPU stopServices: %+v", listed)
+		}
+	})
+
+	t.Run("secondary GPU window close before drain removes persisted bookmark", func(t *testing.T) {
+		dataDir, docDir := t.TempDir(), t.TempDir()
+		docPath := filepath.Join(docDir, "sec-orphan.txt")
+		if err := os.WriteFile(docPath, []byte("sec-orphan"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f := newGPUSecondaryFixture(t)
+		host, err := newWindowsGPUHostWithOptions(context.Background(), f.app, dataDir, windowsGPUHostOptions{
+			runMain:   func(fn func()) { fn() },
+			hideMain:  func() {},
+			setFPS:    func(ebiten.FPSModeType) {},
+			wake:      func() {},
+			newWindow: newFakeSecondaryWindow,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = host.finish() })
+		host.openSecondary(host.primaryScreens, "/draft")
+		if len(host.secondary) != 1 {
+			t.Fatalf("secondary count = %d, want 1", len(host.secondary))
+		}
+		sec := host.secondary[0]
+		sec.screens.fileDialogs.choose = func(nativeui.FileRequest) (string, nativeui.EffectStatus) {
+			return docPath, nativeui.EffectCompleted
+		}
+		var got nativeui.FileResult
+		sec.screens.StreamFile("pick-secondary", nativeui.FileRequest{
+			PickBookmark: &files.PickBookmark{Title: "Pin", Extensions: []string{".txt"}, MaxBytes: 64},
+		}, func(res nativeui.FileResult) {
+			got = res
+		})
+		sec.screens.fileWorkers.Wait()
+		if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 1 {
+			t.Fatalf("expected persisted bookmark before secondary close, got %+v", listed)
+		}
+		host.closeSecondary(sec)
+		if got.Status != nativeui.EffectCancelled || got.Bookmark != nil {
+			t.Fatalf("secondary close pick result = %+v, want cancelled", got)
+		}
+		if listed := winhost.ListBookmarks(context.Background(), dataDir); listed.Status != nativeui.EffectCompleted || len(listed.Bookmarks) != 0 {
+			t.Fatalf("orphaned bookmark survived secondary GPU close: %+v", listed)
+		}
+	})
 }

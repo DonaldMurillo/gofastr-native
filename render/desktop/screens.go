@@ -189,6 +189,7 @@ type screens struct {
 	updates        chan struct{}
 	after          func(time.Duration, func()) func() bool
 	run            nativeframe.Runner
+	customRun      bool
 	fileDialogs    fileDialogs
 	fileDrops      bool
 	fileTransfer   string
@@ -284,12 +285,14 @@ func newScreensWithHost(app nativeframe.App, dir string, run nativeframe.Runner,
 	if w.after == nil {
 		w.after = func(delay time.Duration, run func()) func() bool { return time.AfterFunc(delay, run).Stop }
 	}
+	customRun := run != nil
 	if run == nil {
 		run = func(work func() func()) {
 			go func() { w.post(work()) }()
 		}
 	}
 	w.run = run
+	w.customRun = customRun
 	renderer := screensRenderer
 	if dialogs.choose != nil || w.decodePDF != nil || runtime.GOOS == "windows" {
 		renderer.Capabilities = maps.Clone(renderer.Capabilities)
@@ -328,13 +331,14 @@ func (w *screens) post(done func()) {
 	w.postWork(screensWork{done: done})
 }
 
-// Only picker workers post cancellation callbacks, before decrementing
-// fileWorkers. Closing can therefore collect them after waiting for workers.
-func (w *screens) postWork(work screensWork) {
+// Only workers that need shutdown cleanup post cancellation callbacks, before
+// decrementing fileWorkers. Closing can therefore collect them after waiting
+// for workers. Returns true when work was queued.
+func (w *screens) postWork(work screensWork) bool {
 	w.mu.Lock()
 	if w.closed || (w.stopping && work.cancel == nil) {
 		w.mu.Unlock()
-		return
+		return false
 	}
 	w.posted = append(w.posted, work)
 	stopping := w.stopping
@@ -342,6 +346,29 @@ func (w *screens) postWork(work screensWork) {
 	if !stopping {
 		w.signal()
 	}
+	return true
+}
+
+// runFileWork runs work off the window thread (or through a custom runner) and
+// keeps fileWorkers active until the completion work item is queued. If posting
+// is rejected after close, onDrop runs on the worker without invoking window
+// thread callbacks.
+func (w *screens) runFileWork(work func() screensWork, onDrop func()) {
+	w.fileWorkers.Add(1)
+	if w.customRun {
+		w.run(func() func() {
+			defer w.fileWorkers.Done()
+			return work().done
+		})
+		return
+	}
+	go func() {
+		defer w.fileWorkers.Done()
+		item := work()
+		if !w.postWork(item) && onDrop != nil {
+			onDrop()
+		}
+	}()
 }
 
 func (w *screens) signal() {

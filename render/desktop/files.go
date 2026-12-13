@@ -306,25 +306,49 @@ func (w *screens) streamBookmark(id string, request nativeui.FileRequest, answer
 				answer(nativeui.FileResult{Status: status})
 				return
 			}
-			w.fileWorkers.Add(1)
-			w.run(func() func() {
-				defer w.fileWorkers.Done()
+			var mu sync.Mutex
+			var createdID string
+			var settled bool
+			rollback := func() {
+				mu.Lock()
+				id := createdID
+				if settled || id == "" {
+					mu.Unlock()
+					return
+				}
+				settled = true
+				mu.Unlock()
+				_ = handlers.forget(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: id})
+			}
+			w.runFileWork(func() screensWork {
 				result := handlers.create(ctx, dataDir, path, pick)
-				if (ctx.Err() != nil || w.isClosed()) && result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
-					_ = handlers.forget(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: result.Bookmark.ID})
+				if result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
+					mu.Lock()
+					createdID = result.Bookmark.ID
+					mu.Unlock()
+				}
+				if ctx.Err() != nil || w.isClosed() {
+					rollback()
 					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
 				}
-				return func() {
-					if w.isClosed() {
-						if result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
-							_ = handlers.forget(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: result.Bookmark.ID})
+				return screensWork{
+					done: func() {
+						if w.isClosed() {
+							rollback()
+							answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+							return
 						}
+						mu.Lock()
+						settled = true
+						mu.Unlock()
+						answer(result)
+					},
+					cancel: func() {
+						rollback()
 						answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
-						return
-					}
-					answer(result)
+					},
 				}
-			})
+			}, rollback)
 		}
 		if !w.fileDialogs.async {
 			path, status := w.fileDialogs.choose(request)
