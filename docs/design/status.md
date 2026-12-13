@@ -315,13 +315,17 @@ and injects `MobilePasskeysConfiguration` into the generated UIKit host. Without
 and passkey requests are refused as `unsupported`.
 
 `GofastrPasskeys.swift` validates WebAuthn request JSON and unpadded base64url
-fields strictly, enforces exact build-time RP ID matching before presenting
+fields strictly (treating explicit JSON `null` on optional fields as omitted),
+enforces exact build-time RP ID matching, ES256 (`-7`) algorithm compatibility,
+`authenticatorAttachment` validation/platform enforcement, and iOS 17.4+
+`excludeCredentials` capability gating before presenting
 `ASAuthorizationController` (`ASAuthorizationPlatformPublicKeyCredentialProvider`)
-on a `foregroundActive` `UIWindowScene`, encodes registration and assertion
-responses with unpadded base64url and `.withoutEscapingSlashes`, maps
-`ASAuthorizationError` codes to generic non-sensitive outcomes, and enforces
-single active flight, single settlement, and cancellation/stale-callback fencing
-on backgrounding, owner departure, protected-screen lock, and teardown. Legacy
+on a `foregroundActive` `UIWindowScene`, reports dynamic `authenticatorAttachment`
+on iOS 16.6+, encodes registration and assertion responses with unpadded
+base64url and `.withoutEscapingSlashes`, maps `ASAuthorizationError` codes to
+generic non-sensitive outcomes, and enforces single active flight, single
+settlement, and per-flight main-thread cancellation/stale-callback fencing on
+backgrounding, owner departure, protected-screen lock, and teardown. Legacy
 `hello` negotiation selectively downgrades `passkeys/v1` when connecting to
 older Go runtimes. Challenge issuance and cryptographic verification remain
 strictly in Go. See [passkeys](../passkeys.md) and

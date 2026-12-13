@@ -8,12 +8,21 @@ public struct MobilePasskeysConfiguration: Equatable {
 
     public let relyingPartyIDs: [String]
     private let platformSupported: Bool
+    let supportsExcludedCredentials: Bool
 
     public init(relyingPartyIDs: [String]) {
-        self.init(relyingPartyIDs: relyingPartyIDs, platformSupported: Self.defaultPlatformSupported)
+        self.init(
+            relyingPartyIDs: relyingPartyIDs,
+            platformSupported: Self.defaultPlatformSupported,
+            supportsExcludedCredentials: Self.defaultSupportsExcludedCredentials
+        )
     }
 
-    init(relyingPartyIDs: [String], platformSupported: Bool) {
+    init(
+        relyingPartyIDs: [String],
+        platformSupported: Bool,
+        supportsExcludedCredentials: Bool = Self.defaultSupportsExcludedCredentials
+    ) {
         var unique: [String] = []
         var seen = Set<String>()
         for rpID in relyingPartyIDs {
@@ -23,6 +32,7 @@ public struct MobilePasskeysConfiguration: Equatable {
         }
         self.relyingPartyIDs = unique
         self.platformSupported = platformSupported
+        self.supportsExcludedCredentials = supportsExcludedCredentials
     }
 
     public var isAvailable: Bool {
@@ -36,6 +46,17 @@ public struct MobilePasskeysConfiguration: Equatable {
     private static var defaultPlatformSupported: Bool {
         #if canImport(UIKit)
         if #available(iOS 16.0, *) {
+            return true
+        }
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    static var defaultSupportsExcludedCredentials: Bool {
+        #if canImport(UIKit)
+        if #available(iOS 17.4, macCatalyst 16.6, *) {
             return true
         }
         return false
@@ -79,6 +100,11 @@ enum MobilePasskeyAttestation: String, Equatable {
     case enterprise
 }
 
+enum MobilePasskeyAuthenticatorAttachment: String, Equatable {
+    case platform = "platform"
+    case crossPlatform = "cross-platform"
+}
+
 struct MobilePasskeyCreateOptions: Equatable {
     let relyingPartyID: String
     let challenge: Data
@@ -87,6 +113,7 @@ struct MobilePasskeyCreateOptions: Equatable {
     let userDisplayName: String?
     let attestation: MobilePasskeyAttestation?
     let userVerification: MobilePasskeyUserVerification?
+    let authenticatorAttachment: MobilePasskeyAuthenticatorAttachment?
     let excludeCredentialIDs: [Data]
     let pubKeyCredAlgs: [Int]
 }
@@ -121,6 +148,19 @@ struct MobilePasskeyRegistrationPayload: Equatable {
     let credentialID: Data
     let clientDataJSON: Data
     let attestationObject: Data
+    let authenticatorAttachment: MobilePasskeyAuthenticatorAttachment?
+
+    init(
+        credentialID: Data,
+        clientDataJSON: Data,
+        attestationObject: Data,
+        authenticatorAttachment: MobilePasskeyAuthenticatorAttachment? = .platform
+    ) {
+        self.credentialID = credentialID
+        self.clientDataJSON = clientDataJSON
+        self.attestationObject = attestationObject
+        self.authenticatorAttachment = authenticatorAttachment
+    }
 }
 
 struct MobilePasskeyAssertionPayload: Equatable {
@@ -129,6 +169,23 @@ struct MobilePasskeyAssertionPayload: Equatable {
     let authenticatorData: Data
     let signature: Data
     let userHandle: Data?
+    let authenticatorAttachment: MobilePasskeyAuthenticatorAttachment?
+
+    init(
+        credentialID: Data,
+        clientDataJSON: Data,
+        authenticatorData: Data,
+        signature: Data,
+        userHandle: Data?,
+        authenticatorAttachment: MobilePasskeyAuthenticatorAttachment? = .platform
+    ) {
+        self.credentialID = credentialID
+        self.clientDataJSON = clientDataJSON
+        self.authenticatorData = authenticatorData
+        self.signature = signature
+        self.userHandle = userHandle
+        self.authenticatorAttachment = authenticatorAttachment
+    }
 }
 
 enum MobilePasskeyErrorCode: Equatable {
@@ -162,6 +219,7 @@ enum MobilePasskeysValidation {
     static let maxUserNameBytes = 256
     static let maxRPIDBytes = 253
     static let maxCredentialIDBytes = 1023
+    static let es256Algorithm = -7
 
     static func encodeBase64URL(_ data: Data) -> String {
         data.base64EncodedString()
@@ -285,7 +343,7 @@ enum MobilePasskeysParser {
             }
 
             var displayName: String?
-            if let rawDisplayName = user["displayName"] {
+            if let rawDisplayName = presentOptional(user["displayName"]) {
                 guard let name = rawDisplayName as? String,
                       MobilePasskeysValidation.isPlainText(name, maxBytes: MobilePasskeysValidation.maxUserNameBytes) else {
                     throw MobileServiceFailure.invalid
@@ -294,7 +352,7 @@ enum MobilePasskeysParser {
             }
 
             var attestation: MobilePasskeyAttestation?
-            if let rawAttestation = object["attestation"] {
+            if let rawAttestation = presentOptional(object["attestation"]) {
                 guard let value = rawAttestation as? String,
                       let parsed = MobilePasskeyAttestation(rawValue: value) else {
                     throw MobileServiceFailure.invalid
@@ -303,16 +361,24 @@ enum MobilePasskeysParser {
             }
 
             var userVerification: MobilePasskeyUserVerification?
-            if let rawSelection = object["authenticatorSelection"] {
+            var authenticatorAttachment: MobilePasskeyAuthenticatorAttachment?
+            if let rawSelection = presentOptional(object["authenticatorSelection"]) {
                 guard let selection = rawSelection as? [String: Any] else {
                     throw MobileServiceFailure.invalid
                 }
-                if let rawUV = selection["userVerification"] {
+                if let rawUV = presentOptional(selection["userVerification"]) {
                     guard let value = rawUV as? String,
                           let parsed = MobilePasskeyUserVerification(rawValue: value) else {
                         throw MobileServiceFailure.invalid
                     }
                     userVerification = parsed
+                }
+                if let rawAttachment = presentOptional(selection["authenticatorAttachment"]) {
+                    guard let value = rawAttachment as? String,
+                          let parsed = MobilePasskeyAuthenticatorAttachment(rawValue: value) else {
+                        throw MobileServiceFailure.invalid
+                    }
+                    authenticatorAttachment = parsed
                 }
             }
 
@@ -327,6 +393,7 @@ enum MobilePasskeysParser {
                 userDisplayName: displayName,
                 attestation: attestation,
                 userVerification: userVerification,
+                authenticatorAttachment: authenticatorAttachment,
                 excludeCredentialIDs: excludeCredentialIDs,
                 pubKeyCredAlgs: pubKeyCredAlgs
             ))
@@ -338,7 +405,7 @@ enum MobilePasskeysParser {
             }
 
             var userVerification: MobilePasskeyUserVerification?
-            if let rawUV = object["userVerification"] {
+            if let rawUV = presentOptional(object["userVerification"]) {
                 guard let value = rawUV as? String,
                       let parsed = MobilePasskeyUserVerification(rawValue: value) else {
                     throw MobileServiceFailure.invalid
@@ -360,8 +427,13 @@ enum MobilePasskeysParser {
         }
     }
 
+    private static func presentOptional(_ raw: Any?) -> Any? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        return raw
+    }
+
     private static func parseCredentialDescriptors(_ raw: Any?) throws -> [Data] {
-        guard let raw else { return [] }
+        guard let raw = presentOptional(raw) else { return [] }
         guard let list = raw as? [Any] else { throw MobileServiceFailure.invalid }
         var ids: [Data] = []
         ids.reserveCapacity(list.count)
@@ -383,7 +455,7 @@ enum MobilePasskeysParser {
     }
 
     private static func parsePubKeyCredParams(_ raw: Any?) throws -> [Int] {
-        guard let raw else { return [] }
+        guard let raw = presentOptional(raw) else { return [] }
         guard let list = raw as? [Any] else { throw MobileServiceFailure.invalid }
         var algs: [Int] = []
         algs.reserveCapacity(list.count)
@@ -404,9 +476,14 @@ enum MobilePasskeysParser {
         #if canImport(CoreFoundation)
         if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
         #endif
-        let value = number.intValue
-        guard Double(value) == number.doubleValue else { return nil }
-        return value
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite,
+              doubleValue >= Double(Int32.min),
+              doubleValue <= Double(Int32.max),
+              doubleValue.rounded(.towardZero) == doubleValue else {
+            return nil
+        }
+        return Int(doubleValue)
     }
 }
 
@@ -420,7 +497,7 @@ enum MobilePasskeysEncoding {
         let id: String
         let rawId: String
         let type: String
-        let authenticatorAttachment: String
+        let authenticatorAttachment: String?
         let response: Response
     }
 
@@ -435,7 +512,7 @@ enum MobilePasskeysEncoding {
         let id: String
         let rawId: String
         let type: String
-        let authenticatorAttachment: String
+        let authenticatorAttachment: String?
         let response: Response
     }
 
@@ -450,7 +527,7 @@ enum MobilePasskeysEncoding {
             id: encodedID,
             rawId: encodedID,
             type: "public-key",
-            authenticatorAttachment: "platform",
+            authenticatorAttachment: payload.authenticatorAttachment?.rawValue,
             response: RegistrationResponseWire.Response(
                 clientDataJSON: MobilePasskeysValidation.encodeBase64URL(payload.clientDataJSON),
                 attestationObject: MobilePasskeysValidation.encodeBase64URL(payload.attestationObject)
@@ -477,7 +554,7 @@ enum MobilePasskeysEncoding {
             id: encodedID,
             rawId: encodedID,
             type: "public-key",
-            authenticatorAttachment: "platform",
+            authenticatorAttachment: payload.authenticatorAttachment?.rawValue,
             response: AssertionResponseWire.Response(
                 clientDataJSON: MobilePasskeysValidation.encodeBase64URL(payload.clientDataJSON),
                 authenticatorData: MobilePasskeysValidation.encodeBase64URL(payload.authenticatorData),
@@ -524,10 +601,99 @@ enum MobilePasskeysErrorMapper {
     }
 }
 
+/// Main-thread-confined flight fence that binds each in-flight passkey request
+/// to an immutable per-flight token. Delegate callbacks arriving off the main
+/// thread read only the immutable flight generation, hop to the main queue, and
+/// compare flight identity and generation strictly on the main thread.
+final class MobilePasskeysFlightFence {
+    final class Flight {
+        let generation: UInt64
+        private weak var fence: MobilePasskeysFlightFence?
+        private let deliverOnMain: (@escaping () -> Void) -> Void
+
+        fileprivate init(
+            generation: UInt64,
+            fence: MobilePasskeysFlightFence,
+            deliverOnMain: @escaping (@escaping () -> Void) -> Void
+        ) {
+            self.generation = generation
+            self.fence = fence
+            self.deliverOnMain = deliverOnMain
+        }
+
+        /// Safe to call from any thread; reads no mutable state off the main thread.
+        func deliver(_ outcome: MobilePasskeyPresenterOutcome, beforeCallback: (() -> Void)? = nil) {
+            let flightGeneration = generation
+            deliverOnMain { [weak self] in
+                guard let self else { return }
+                self.fence?.complete(
+                    flight: self,
+                    generation: flightGeneration,
+                    outcome: outcome,
+                    beforeCallback: beforeCallback
+                )
+            }
+        }
+    }
+
+    private var generation: UInt64 = 0
+    private var activeFlight: Flight?
+    private var activeCompletion: ((MobilePasskeyPresenterOutcome) -> Void)?
+    private let deliverOnMain: (@escaping () -> Void) -> Void
+
+    init(deliverOnMain: @escaping (@escaping () -> Void) -> Void = { block in
+        if Thread.isMainThread {
+            block()
+        } else {
+            DispatchQueue.main.async(execute: block)
+        }
+    }) {
+        self.deliverOnMain = deliverOnMain
+    }
+
+    var isActive: Bool {
+        precondition(Thread.isMainThread)
+        return activeFlight != nil
+    }
+
+    func begin(completion: @escaping (MobilePasskeyPresenterOutcome) -> Void) -> Flight {
+        precondition(Thread.isMainThread)
+        generation &+= 1
+        let flight = Flight(generation: generation, fence: self, deliverOnMain: deliverOnMain)
+        activeFlight = flight
+        activeCompletion = completion
+        return flight
+    }
+
+    func cancel() {
+        precondition(Thread.isMainThread)
+        generation &+= 1
+        activeFlight = nil
+        activeCompletion = nil
+    }
+
+    private func complete(
+        flight: Flight,
+        generation flightGeneration: UInt64,
+        outcome: MobilePasskeyPresenterOutcome,
+        beforeCallback: (() -> Void)?
+    ) {
+        precondition(Thread.isMainThread)
+        guard activeFlight === flight, self.generation == flightGeneration else { return }
+        self.generation &+= 1
+        activeFlight = nil
+        let callback = activeCompletion
+        activeCompletion = nil
+        beforeCallback?()
+        callback?(outcome)
+    }
+}
+
 final class MobilePasskeysController {
     private let configuration: MobilePasskeysConfiguration
     private let presenter: MobilePasskeysPresenter
     private let isForegroundActive: () -> Bool
+    private let supportsExcludedCredentials: Bool
     private var generation: UInt64 = 0
     private var activeToken: UInt64?
     private var activeOperation: String?
@@ -536,11 +702,13 @@ final class MobilePasskeysController {
     init(
         configuration: MobilePasskeysConfiguration,
         presenter: MobilePasskeysPresenter,
-        isForegroundActive: @escaping () -> Bool
+        isForegroundActive: @escaping () -> Bool,
+        supportsExcludedCredentials: Bool? = nil
     ) {
         self.configuration = configuration
         self.presenter = presenter
         self.isForegroundActive = isForegroundActive
+        self.supportsExcludedCredentials = supportsExcludedCredentials ?? configuration.supportsExcludedCredentials
     }
 
     var isActive: Bool { activeToken != nil }
@@ -581,6 +749,21 @@ final class MobilePasskeysController {
         guard configuration.allows(relyingPartyID: parsed.relyingPartyID) else {
             completion(MobileServiceResult(status: "failed", message: "The passkey request is invalid."))
             return
+        }
+        if case .create(let options) = parsed {
+            if !options.pubKeyCredAlgs.isEmpty
+                && !options.pubKeyCredAlgs.contains(MobilePasskeysValidation.es256Algorithm) {
+                completion(MobileServiceResult(status: "unsupported", message: "The requested passkey algorithm is not supported on this device."))
+                return
+            }
+            if options.authenticatorAttachment == .crossPlatform {
+                completion(MobileServiceResult(status: "unsupported", message: "Cross-platform passkey creation is not supported on this device."))
+                return
+            }
+            if !options.excludeCredentialIDs.isEmpty && !supportsExcludedCredentials {
+                completion(MobileServiceResult(status: "unsupported", message: "Passkey credential exclusions require iOS 17.4 or newer."))
+                return
+            }
         }
         guard activeToken == nil else {
             completion(MobileServiceResult(status: "failed", message: "A passkey request is already active."))
@@ -650,16 +833,62 @@ final class MobilePasskeysController {
 import AuthenticationServices
 import UIKit
 
-final class UIKitPasskeysPresenter: NSObject, MobilePasskeysPresenter,
-    ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
-    private weak var presenter: UIViewController?
-    private var anchorWindow: UIWindow?
-    private var controller: ASAuthorizationController?
-    private var completion: ((MobilePasskeyPresenterOutcome) -> Void)?
-    private var generation: UInt64 = 0
+final class UIKitPasskeysPresenter: NSObject, MobilePasskeysPresenter {
+    private final class FlightDelegate: NSObject,
+        ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+        let flight: MobilePasskeysFlightFence.Flight
+        private weak var anchorWindow: UIWindow?
+        private weak var fallbackPresenter: UIViewController?
+        private let onClearActive: (MobilePasskeysFlightFence.Flight) -> Void
 
-    init(presenter: UIViewController?) {
+        init(
+            flight: MobilePasskeysFlightFence.Flight,
+            anchorWindow: UIWindow,
+            fallbackPresenter: UIViewController?,
+            onClearActive: @escaping (MobilePasskeysFlightFence.Flight) -> Void
+        ) {
+            self.flight = flight
+            self.anchorWindow = anchorWindow
+            self.fallbackPresenter = fallbackPresenter
+            self.onClearActive = onClearActive
+        }
+
+        func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+            anchorWindow ?? fallbackPresenter?.viewIfLoaded?.window ?? ASPresentationAnchor()
+        }
+
+        func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+            let outcome = UIKitPasskeysPresenter.extractOutcome(from: authorization)
+            let flight = self.flight
+            let onClearActive = self.onClearActive
+            flight.deliver(outcome) {
+                onClearActive(flight)
+            }
+        }
+
+        func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+            let outcome = MobilePasskeyPresenterOutcome.error(UIKitPasskeysPresenter.mapError(error))
+            let flight = self.flight
+            let onClearActive = self.onClearActive
+            flight.deliver(outcome) {
+                onClearActive(flight)
+            }
+        }
+    }
+
+    private weak var presenter: UIViewController?
+    private let supportsExcludedCredentials: Bool
+    private let fence = MobilePasskeysFlightFence()
+    private var anchorWindow: UIWindow?
+    private var activeController: ASAuthorizationController?
+    private var activeDelegate: FlightDelegate?
+
+    init(
+        presenter: UIViewController?,
+        supportsExcludedCredentials: Bool = MobilePasskeysConfiguration.defaultSupportsExcludedCredentials
+    ) {
         self.presenter = presenter
+        self.supportsExcludedCredentials = supportsExcludedCredentials
     }
 
     func start(_ request: MobilePasskeyParsedRequest, completion: @escaping (MobilePasskeyPresenterOutcome) -> Void) -> Bool {
@@ -681,6 +910,15 @@ final class UIKitPasskeysPresenter: NSObject, MobilePasskeysPresenter,
         let authorizationRequest: ASAuthorizationRequest
         switch request {
         case .create(let options):
+            if !options.pubKeyCredAlgs.isEmpty
+                && !options.pubKeyCredAlgs.contains(MobilePasskeysValidation.es256Algorithm) {
+                completion(.error(.unavailable))
+                return true
+            }
+            if options.authenticatorAttachment == .crossPlatform {
+                completion(.error(.unavailable))
+                return true
+            }
             let registration = provider.createCredentialRegistrationRequest(
                 challenge: options.challenge,
                 name: options.userName,
@@ -695,9 +933,18 @@ final class UIKitPasskeysPresenter: NSObject, MobilePasskeysPresenter,
             if let attestation = options.attestation {
                 registration.attestationPreference = Self.mapAttestation(attestation)
             }
-            if #available(iOS 17.4, macCatalyst 16.6, *), !options.excludeCredentialIDs.isEmpty {
-                registration.excludedCredentials = options.excludeCredentialIDs.map {
-                    ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
+            if !options.excludeCredentialIDs.isEmpty {
+                guard supportsExcludedCredentials else {
+                    completion(.error(.unavailable))
+                    return true
+                }
+                if #available(iOS 17.4, macCatalyst 16.6, *) {
+                    registration.excludedCredentials = options.excludeCredentialIDs.map {
+                        ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
+                    }
+                } else {
+                    completion(.error(.unavailable))
+                    return true
                 }
             }
             authorizationRequest = registration
@@ -714,24 +961,32 @@ final class UIKitPasskeysPresenter: NSObject, MobilePasskeysPresenter,
             authorizationRequest = assertion
         }
 
-        generation &+= 1
+        let flight = fence.begin(completion: completion)
+        let flightDelegate = FlightDelegate(
+            flight: flight,
+            anchorWindow: window,
+            fallbackPresenter: presenter,
+            onClearActive: { [weak self] finishedFlight in
+                self?.clearActive(matching: finishedFlight)
+            }
+        )
         anchorWindow = window
-        self.completion = completion
+        activeDelegate = flightDelegate
         let authController = ASAuthorizationController(authorizationRequests: [authorizationRequest])
-        authController.delegate = self
-        authController.presentationContextProvider = self
-        controller = authController
+        authController.delegate = flightDelegate
+        authController.presentationContextProvider = flightDelegate
+        activeController = authController
         authController.performRequests()
         return true
     }
 
     func cancel() {
         precondition(Thread.isMainThread)
-        generation &+= 1
-        let active = controller
-        controller = nil
+        fence.cancel()
+        let active = activeController
+        activeController = nil
+        activeDelegate = nil
         anchorWindow = nil
-        completion = nil
         active?.delegate = nil
         active?.presentationContextProvider = nil
         if #available(iOS 16.0, *) {
@@ -739,61 +994,64 @@ final class UIKitPasskeysPresenter: NSObject, MobilePasskeysPresenter,
         }
     }
 
-    func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
-        anchorWindow ?? presenter?.viewIfLoaded?.window ?? ASPresentationAnchor()
-    }
-
-    func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
-        let activeGeneration = generation
-        let handle = {
-            guard self.controller === controller, self.generation == activeGeneration else { return }
-            if let registration = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
-                guard let attestationObject = registration.rawAttestationObject else {
-                    self.finish(controller: controller, outcome: .error(.invalidResponse))
-                    return
-                }
-                self.finish(controller: controller, outcome: .registration(MobilePasskeyRegistrationPayload(
-                    credentialID: registration.credentialID,
-                    clientDataJSON: registration.rawClientDataJSON,
-                    attestationObject: attestationObject
-                )))
-            } else if let assertion = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion {
-                guard let authenticatorData = assertion.rawAuthenticatorData,
-                      let signature = assertion.signature else {
-                    self.finish(controller: controller, outcome: .error(.invalidResponse))
-                    return
-                }
-                self.finish(controller: controller, outcome: .assertion(MobilePasskeyAssertionPayload(
-                    credentialID: assertion.credentialID,
-                    clientDataJSON: assertion.rawClientDataJSON,
-                    authenticatorData: authenticatorData,
-                    signature: signature,
-                    userHandle: assertion.userID
-                )))
-            } else {
-                self.finish(controller: controller, outcome: .error(.invalidResponse))
-            }
-        }
-        if Thread.isMainThread { handle() } else { DispatchQueue.main.async(execute: handle) }
-    }
-
-    func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        let activeGeneration = generation
-        let handle = {
-            guard self.controller === controller, self.generation == activeGeneration else { return }
-            self.finish(controller: controller, outcome: .error(Self.mapError(error)))
-        }
-        if Thread.isMainThread { handle() } else { DispatchQueue.main.async(execute: handle) }
-    }
-
-    private func finish(controller: ASAuthorizationController, outcome: MobilePasskeyPresenterOutcome) {
-        guard self.controller === controller else { return }
-        generation &+= 1
-        self.controller = nil
+    private func clearActive(matching flight: MobilePasskeysFlightFence.Flight) {
+        precondition(Thread.isMainThread)
+        guard activeDelegate?.flight === flight else { return }
+        activeController?.delegate = nil
+        activeController?.presentationContextProvider = nil
+        activeController = nil
+        activeDelegate = nil
         anchorWindow = nil
-        let callback = completion
-        completion = nil
-        callback?(outcome)
+    }
+
+    private static func extractOutcome(from authorization: ASAuthorization) -> MobilePasskeyPresenterOutcome {
+        if let registration = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
+            guard let attestationObject = registration.rawAttestationObject else {
+                return .error(.invalidResponse)
+            }
+            let attachment: MobilePasskeyAuthenticatorAttachment?
+            if #available(iOS 16.6, macCatalyst 16.6, *) {
+                attachment = mapAttachment(registration.attachment)
+            } else {
+                attachment = .platform
+            }
+            return .registration(MobilePasskeyRegistrationPayload(
+                credentialID: registration.credentialID,
+                clientDataJSON: registration.rawClientDataJSON,
+                attestationObject: attestationObject,
+                authenticatorAttachment: attachment
+            ))
+        } else if let assertion = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion {
+            guard let authenticatorData = assertion.rawAuthenticatorData,
+                  let signature = assertion.signature else {
+                return .error(.invalidResponse)
+            }
+            let attachment: MobilePasskeyAuthenticatorAttachment?
+            if #available(iOS 16.6, macCatalyst 16.6, *) {
+                attachment = mapAttachment(assertion.attachment)
+            } else {
+                attachment = .platform
+            }
+            return .assertion(MobilePasskeyAssertionPayload(
+                credentialID: assertion.credentialID,
+                clientDataJSON: assertion.rawClientDataJSON,
+                authenticatorData: authenticatorData,
+                signature: signature,
+                userHandle: assertion.userID,
+                authenticatorAttachment: attachment
+            ))
+        } else {
+            return .error(.invalidResponse)
+        }
+    }
+
+    @available(iOS 16.6, macCatalyst 16.6, *)
+    private static func mapAttachment(_ attachment: ASAuthorizationPublicKeyCredentialAttachment) -> MobilePasskeyAuthenticatorAttachment? {
+        switch attachment {
+        case .platform: return .platform
+        case .crossPlatform: return .crossPlatform
+        @unknown default: return nil
+        }
     }
 
     private static func mapUserVerification(_ preference: MobilePasskeyUserVerification) -> ASAuthorizationPublicKeyCredentialUserVerificationPreference {
