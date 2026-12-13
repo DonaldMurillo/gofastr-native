@@ -286,12 +286,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.DraftNumbers = contract.Capabilities[CapabilityNumberField] == SupportAvailable
 		reply.AppEvents = runtime.options.Events.attach(reply.Connection, contract)
 		android := contract.Renderer == "android"
+		notificationExtras := android || contract.Renderer == "uikit"
 		androidOrWebView := android || contract.Renderer == "webview"
 		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
 		if ops := contract.Operations[CapabilityNotifications]; len(ops) > 0 {
 			ops = slices.DeleteFunc(ops, func(op string) bool {
-				return op == notifications.InlineReply && (!android || !reply.AppEvents || contract.Capabilities[CapabilityNotificationActions] != SupportAvailable) ||
-					op == notifications.BadgeCount && !android
+				return op == notifications.InlineReply && (!notificationExtras || !reply.AppEvents || contract.Capabilities[CapabilityNotificationActions] != SupportAvailable) ||
+					op == notifications.BadgeCount && !notificationExtras
 			})
 			if len(ops) == 0 {
 				delete(contract.Operations, CapabilityNotifications)

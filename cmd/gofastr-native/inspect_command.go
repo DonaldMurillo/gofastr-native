@@ -109,7 +109,7 @@ func inspectProfiles() []inspectProfile {
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
 	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
 		"table", "grid", "rich-text", "sectioned-list", "list-reorder",
-		"browser", "open-url", "contacts", "notifications", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print", "store-review")
+		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print", "store-review")
 	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
 	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "number-field", "secure-text-field", "slider", "progress", "rich-text", "grid", "table")
@@ -144,14 +144,15 @@ func inspectProfiles() []inspectProfile {
 	}
 	profiles := []inspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
-			string(nativeui.CapabilityAR):           {string(ar.Check)},
-			string(nativeui.CapabilityClipboard):    {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
-			string(nativeui.CapabilityFiles):        {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
-			string(nativeui.CapabilityNetwork):      {network.Status},
-			string(nativeui.CapabilityDeviceInfo):   {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
-			string(nativeui.CapabilityPrint):        {nativeui.PrintPDFOperation},
-			string(nativeui.CapabilityTextToSpeech): {string(speech.Speak)},
-			string(nativeui.CapabilityStoreReview):  {storereview.RequestReview},
+			string(nativeui.CapabilityAR):            {string(ar.Check)},
+			string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage},
+			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
+			string(nativeui.CapabilityNetwork):       {network.Status},
+			string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel", "inline-reply", "badge-count"},
+			string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
+			string(nativeui.CapabilityPrint):         {nativeui.PrintPDFOperation},
+			string(nativeui.CapabilityTextToSpeech):  {string(speech.Speak)},
+			string(nativeui.CapabilityStoreReview):   {storereview.RequestReview},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
 			string(nativeui.CapabilityNotifications):     {"status", "schedule", "cancel", "inline-reply", "badge-count"},
