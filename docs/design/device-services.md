@@ -397,11 +397,14 @@ process exited before cleanup.
 
 ### Streamed file sharing on Windows
 
-Win32 and Windows GPU advertise `sharing.ShareStreamFiles` (`stream-files`)
-alongside `text` and `files` under `sharing/v1` when Windows file sharing is
+Win32, Windows GPU, and native Android advertise `sharing.ShareStreamFiles`
+(`stream-files`) alongside `text` and `files` under `sharing/v1` when file
+sharing (and on Android, `streambind` plus the private `TransferProvider`) is
 available. Non-Windows GPU (Linux and macOS) and other renderers omit
 `stream-files`, and the runtime strips `stream-files` during `hello` for
-renderers other than `win32` and `gpu`.
+renderers other than `android`, `win32`, and `gpu`. Native Android selectively
+strips only `stream-files` during `hello` if an older Go runtime rejects it,
+keeping `text` and `files` intact.
 
 Check `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareStreamFiles)`
 for `nativeui.SupportAvailable` before offering a streamed share action. From an
@@ -421,21 +424,34 @@ snapshots via `sharing.StreamFileFromHandle(handle)` (optionally accompanied by
 - **Wire boundary and chunked staging**: `StreamFile.Handle` is excluded from
   JSON (`json:"-"`). Only wire metadata (`name`, `mediaType`, `size`) crosses
   JSON; validated handles move once in process through `internal/sharebridge`
-  keyed by the opaque `ServiceID`. The Windows host streams each snapshot off
-  the UI thread in 32 KiB chunks into private, pinned, fixed-drive staging
+  keyed by the opaque `ServiceID`. On Windows, the host streams each snapshot
+  off the UI thread in 32 KiB chunks into private, pinned, fixed-drive staging
   subdirectories (`<temp>/gofastr-native-outgoing/share-<rand>/<index>/<name>`)
   without buffering multi-MiB payloads in RAM, re-verifying safe Windows leaf
   filenames, byte sizes, and `MaxStreamBytes` during copy, then hands the staged
-  paths to `IDataTransferManagerInterop` (`DataPackage.SetStorageItems`).
+  paths to `IDataTransferManagerInterop` (`DataPackage.SetStorageItems`). On
+  native Android, `render/android/streambind` exposes a one-shot, read-only
+  chunked bridge (`<= 32 KiB` chunks) observing source-handle revocation without
+  exposing raw OS paths or handle pointers to Java; `StreamShare.java` streams
+  each file off the main thread into per-index subdirectories under the private
+  read-only `TransferProvider` (`<cacheDir>/mobile-transfers/sh-<uuid>/<index>/<name>`)
+  so duplicate filenames never collide, re-checks source-handle revocation right
+  before launching `Intent.createChooser` with `Intent.ACTION_SEND` (1 file) or
+  `Intent.ACTION_SEND_MULTIPLE` (2–4 files), `ClipData`,
+  `FLAG_GRANT_READ_URI_PERMISSION`, and a package-scoped, nonce-matched
+  one-shot `PendingIntent` (`FLAG_ONE_SHOT | FLAG_IMMUTABLE`) target-chosen
+  callback registered with `RECEIVER_NOT_EXPORTED` on Android 13+. Choosing a
+  target app settles as `completed` (noting Android does not confirm recipient
+  delivery), while dismissing the chooser without choosing a target settles as
+  `cancelled`.
 - **Cancellation and cleanup**: User cancellation, provider failure, source
-  handle revocation, privacy lock, screen departure, or window teardown cancels
-  the share context, closes all pinned file handles, and removes the staging
-  directory immediately. On live Windows Share UI completion, staged copies
-  follow the same 15-minute post-handoff retention as `ShareFiles` so the
-  chooser or target can finish reading them after settlement (and a later file
-  share or clipboard write prunes expired copies if the process exits first).
-  Settlement is one-shot with replay rejection and preserves the live editor
-  draft.
+  handle revocation, privacy lock, screen departure, or window/activity teardown
+  cancels the share context, closes all open readers/file handles, and removes
+  the staging directory immediately before handoff. On live share handoff,
+  staged copies follow a 15-minute post-handoff retention (with bounded cache
+  sweeping on Android) so the chooser or target app can finish reading them
+  after settlement. Settlement is one-shot with replay rejection and preserves
+  the live editor draft.
 
 ### AppKit clipboard and external links
 

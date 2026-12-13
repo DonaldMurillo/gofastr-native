@@ -109,9 +109,9 @@ them into JSON or RAM, check
 `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareStreamFiles)`
 and pass `sharing.StreamFileFromHandle(handle)` entries in
 `sharing.Request.StreamFiles` (up to `sharing.MaxFiles` files and
-`files.MaxStreamBytes`, 64 MiB combined). Win32 and Windows GPU support
-streamed outgoing file shares; see
-[Streamed file sharing on Windows](design/device-services.md#streamed-file-sharing-on-windows).
+`files.MaxStreamBytes`, 64 MiB combined). Native Android, Win32, and Windows GPU
+support streamed outgoing file shares; see
+[Streamed file sharing on Windows and Android](design/device-services.md#streamed-file-sharing-on-windows).
 
 UIKit uses a Files folder picker for streamed exports. Dismissing it leaves
 the source unopened. After selection, UIKit stages the copy in the chosen

@@ -2,7 +2,6 @@
 package {{.ID}};
 
 import dev.gofastr.nativeui.GofastrActivity;
-import dev.gofastr.nativeui.Extensions;
 import dev.gofastr.nativeui.StreamFiles;
 import streambind.Streambind;
 import {{.JavaPkg}}.{{.JavaClass}};
@@ -10,65 +9,67 @@ import {{.JavaPkg}}.{{.JavaClass}};
 public final class MainActivity extends GofastrActivity {
     @Override protected Backend createBackend() { return newBackend(); }
 
+    private static final StreamFiles.Bridge STREAMS = new StreamFiles.Bridge() {
+        public int chunkSize() { return (int) Streambind.ChunkSize; }
+        public void beginImport(String id, String d, String n, String t) throws Exception { Streambind.beginImport(id, d, n, t); }
+        public void writeImport(String id, byte[] b, int c) throws Exception { Streambind.writeImport(id, b, c); }
+        public void finishImport(String id) throws Exception { Streambind.finishImport(id); }
+        public void finishMultiImport(String id) throws Exception { Streambind.finishMultiImport(id); }
+        public int readExport(String id, byte[] b) throws Exception { return (int) Streambind.readExport(id, b); }
+        public void cancel(String id) { Streambind.cancel(id); }
+        public void release(String id) { Streambind.release(id); }
+        public boolean supportsStreamShare() { return true; }
+        public int openShare(String id) throws Exception { return (int) Streambind.openShare(id); }
+        public String shareFileName(String id, int i) throws Exception { return Streambind.shareFileName(id, i); }
+        public String shareFileMediaType(String id, int i) throws Exception { return Streambind.shareFileMediaType(id, i); }
+        public long shareFileSize(String id, int i) throws Exception { return Streambind.shareFileSize(id, i); }
+        public int readShareChunk(String id, int i, byte[] b) throws Exception { return (int) Streambind.readShareChunk(id, i, b); }
+        public void checkShareActive(String id) throws Exception { Streambind.checkShareActive(id); }
+        public void closeShare(String id) { Streambind.closeShare(id); }
+    };
+
     static Backend newBackend() {
         CompiledExtensions.install();
         return new Backend() {
-            public void start(String directory) throws Exception { {{.JavaClass}}.start(directory); }
+            public void start(String d) throws Exception { {{.JavaClass}}.start(d); }
             public void stop() throws Exception { {{.JavaClass}}.stop(); }
             public String root() { return {{.JavaClass}}.root(); }
-            public String command(String payload) throws Exception { return {{.JavaClass}}.command(payload); }
-            public String render(String route, String values) throws Exception { return {{.JavaClass}}.render(route, values); }
-            public StreamFiles.Bridge streamFiles() {
-                return new StreamFiles.Bridge() {
-                    public int chunkSize() { return (int) Streambind.ChunkSize; }
-                    public void beginImport(String id, String directory, String name, String type) throws Exception {
-                        Streambind.beginImport(id, directory, name, type);
-                    }
-                    public void writeImport(String id, byte[] bytes, int count) throws Exception { Streambind.writeImport(id, bytes, count); }
-                    public void finishImport(String id) throws Exception { Streambind.finishImport(id); }
-                    public void finishMultiImport(String id) throws Exception { Streambind.finishMultiImport(id); }
-                    public int readExport(String id, byte[] bytes) throws Exception { return (int) Streambind.readExport(id, bytes); }
-                    public void cancel(String id) { Streambind.cancel(id); }
-                    public void release(String id) { Streambind.release(id); }
-                };
-            }
+            public String command(String p) throws Exception { return {{.JavaClass}}.command(p); }
+            public String render(String r, String v) throws Exception { return {{.JavaClass}}.render(r, v); }
+            public StreamFiles.Bridge streamFiles() { return STREAMS; }
         };
     }
-    @Override protected String urlScheme() { return "{{.URLScheme}}"; }
-{{if .OAuthRedirect.URI}}    @Override protected String oauthRedirectURI() { return "{{.OAuthRedirect.URI}}"; }
+    protected String urlScheme() { return "{{.URLScheme}}"; }
+{{if .OAuthRedirect.URI}}    protected String oauthRedirectURI() { return "{{.OAuthRedirect.URI}}"; }
 {{end -}}
-{{if .AndroidPasskeysRPIDs}}    @Override protected java.util.List<String> passkeyRPIDs() {
-        return java.util.Arrays.asList({{range $i, $rp := .AndroidPasskeysRPIDs}}{{if $i}}, {{end}}"{{$rp}}"{{end}});
-    }
+{{if .AndroidPasskeysRPIDs}}    protected java.util.List<String> passkeyRPIDs() { return java.util.Arrays.asList({{range $i, $rp := .AndroidPasskeysRPIDs}}{{if $i}}, {{end}}"{{$rp}}"{{end}}); }
 {{end -}}
-{{if .AppLinkHosts}}    @Override protected java.util.List<String> appLinkHosts() {
-        return java.util.Arrays.asList({{range $i, $host := .AppLinkHosts}}{{if $i}}, {{end}}"{{$host}}"{{end}});
-    }
-{{end}}    @Override protected boolean cameraEnabled() { return {{if .CameraUsage}}true{{else}}false{{end}}; }
-{{if .AndroidDocumentScan}}    @Override protected boolean documentScanEnabled() { return true; }
+{{if .AppLinkHosts}}    protected java.util.List<String> appLinkHosts() { return java.util.Arrays.asList({{range $i, $host := .AppLinkHosts}}{{if $i}}, {{end}}"{{$host}}"{{end}}); }
+{{end}}    protected boolean cameraEnabled() { return {{if .CameraUsage}}true{{else}}false{{end}}; }
+{{if .AndroidDocumentScan}}    protected boolean documentScanEnabled() { return true; }
 {{end -}}
-{{if .AndroidBackgroundAudio}}    @Override protected boolean backgroundAudioEnabled() { return true; }
+{{if .AndroidBackgroundAudio}}    protected boolean backgroundAudioEnabled() { return true; }
 {{end -}}
-{{if .PictureInPicture}}    @Override protected boolean pictureInPictureEnabled() { return true; }
+{{if .PictureInPicture}}    protected boolean pictureInPictureEnabled() { return true; }
 {{end -}}
-{{if .AndroidSteps}}    @Override protected boolean stepsEnabled() { return true; }
+{{if .AndroidSteps}}    protected boolean stepsEnabled() { return true; }
 {{end -}}
-    @Override protected boolean microphoneEnabled() { return {{if .MicrophoneUsage}}true{{else}}false{{end}}; }
-    @Override protected boolean incomingSharesEnabled() { return {{.ReceiveShares}}; }
-    @Override protected boolean locationEnabled() { return {{if .Location}}true{{else}}false{{end}}; }
-    @Override protected boolean geofencesEnabled() { return {{if .AndroidGeofences}}true{{else}}false{{end}}; }
-{{if .AndroidBackgroundLocation}}    @Override protected boolean backgroundLocationEnabled() { return true; }
+    protected boolean microphoneEnabled() { return {{if .MicrophoneUsage}}true{{else}}false{{end}}; }
+    protected boolean incomingSharesEnabled() { return {{.ReceiveShares}}; }
+    protected boolean locationEnabled() { return {{if .Location}}true{{else}}false{{end}}; }
+    protected boolean geofencesEnabled() { return {{if .AndroidGeofences}}true{{else}}false{{end}}; }
+{{if .AndroidBackgroundLocation}}    protected boolean backgroundLocationEnabled() { return true; }
 {{end -}}
-    @Override protected boolean bluetoothLEEnabled() { return {{.BluetoothLE}}; }
-    @Override protected boolean nfcEnabled() { return {{.AndroidNFC}}; }
-    @Override protected boolean calendarProviderEnabled() { return {{if .Calendar}}true{{else}}false{{end}}; }
-    @Override protected boolean contactsProviderEnabled() { return {{if .Contacts}}true{{else}}false{{end}}; }
-    @Override protected boolean secureStorageEnabled() { return {{.SecureStorage}}; }
-    @Override protected boolean networkStatusEnabled() { return {{.NetworkStatus}}; }
-    @Override protected boolean biometricsEnabled() { return {{if .BiometricUsage}}true{{else}}false{{end}}; }
-    @Override protected boolean widgetsEnabled() { return {{.Widgets}}; }
-    @Override protected boolean backgroundRefreshEnabled() { return {{.BackgroundRefresh}}; }
-{{if .AndroidBackgroundJobs}}    @Override protected java.util.Map<String, Integer> backgroundJobIDs() { return NamedBackgroundService.JOB_IDS; }
+    protected boolean bluetoothLEEnabled() { return {{.BluetoothLE}}; }
+    protected boolean nfcEnabled() { return {{.AndroidNFC}}; }
+    protected boolean calendarProviderEnabled() { return {{if .Calendar}}true{{else}}false{{end}}; }
+    protected boolean contactsProviderEnabled() { return {{if .Contacts}}true{{else}}false{{end}}; }
+    protected boolean secureStorageEnabled() { return {{.SecureStorage}}; }
+    protected boolean networkStatusEnabled() { return {{.NetworkStatus}}; }
+    protected boolean biometricsEnabled() { return {{if .BiometricUsage}}true{{else}}false{{end}}; }
+    protected boolean widgetsEnabled() { return {{.Widgets}}; }
+    protected boolean backgroundRefreshEnabled() { return {{.BackgroundRefresh}}; }
+{{if .AndroidBackgroundJobs}}    protected java.util.Map<String, Integer> backgroundJobIDs() { return NamedBackgroundService.JOB_IDS; }
 {{end}}
 {{if .PlayBillingConfig}}    @Override protected dev.gofastr.nativeui.IAP createIAP(java.util.function.BooleanSupplier foreground) {
         return dev.gofastr.nativeui.PlayBilling.create(this, "{{.PlayBilling.LicenseKey}}",

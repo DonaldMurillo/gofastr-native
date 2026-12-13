@@ -321,6 +321,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if (services.supportsFolderImport()) fileOps.add(FolderImport.OPERATION);
                     operations.put("files/v1", fileOps);
                 }
+                operations.put(StreamShare.CAPABILITY, services.sharingOperations());
                 applyPasskeySupport(caps, operations);
                 JSONObject reply = connect(caps, operations);
                 if (reply.has("error")) throw new IllegalStateException(reply.optJSONObject("error").optString("message"));
@@ -684,6 +685,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             services.cancelDocumentScan();
             services.cancelContacts();
             services.cancelPrint();
+            services.cancelStreamShare();
             ArrayList<Frame> frames=stack();
             current=null;viewport.removeAllViews();
             if(!frames.isEmpty())show(frames.get(frames.size()-1));
@@ -850,6 +852,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         List<String> fileOps = operations.get("files/v1");
+        List<String> sharingOps = operations.get("sharing/v1");
         List<String> clipboardOps = operations.get("clipboard/v1");
         List<String> notificationOps = operations.get("notifications/v1");
         List<String> videoOps = operations.get(VideoPlayer.CAPABILITY);
@@ -934,6 +937,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         fileOps = omitFileOperation(hello, fileOps, "multi-import");
                         continue;
                     }
+                }
+                if (sharingOps != null && sharingOps.contains("stream-files")
+                        && ("nativeui: invalid operation \"stream-files\" for capability \"sharing/v1\"".equals(message)
+                            || "nativeui: invalid operation for capability \"sharing/v1\"".equals(message)
+                            || "nativeui: invalid operations for capability \"sharing/v1\"".equals(message))) {
+                    sharingOps = omitCapabilityOperation(hello, "sharing/v1", sharingOps, "stream-files");
+                    continue;
                 }
                 if (clipboardOps != null
                         && ("nativeui: invalid operation for capability \"clipboard/v1\"".equals(message)
@@ -1053,6 +1063,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     fileOps = omitFileOperation(hello, fileOps, "bookmarks");
                     fileOps = omitFileOperation(hello, fileOps, "multi-import");
                     fileOps = omitFileOperation(hello, fileOps, "folder-import");
+                    sharingOps = omitCapabilityOperation(hello, "sharing/v1", sharingOps, "stream-files");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "attachment");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "inline-reply");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "badge-count");
@@ -1479,11 +1490,43 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             workers.execute(()->{try{JSONObject response=new JSONObject(backend.render(route,values));main.post(()->{if(!destroyed && f==current && !f.busy && revision==f.revision && instance.equals(f.instance) && response.optJSONObject("screen")!=null){f.screen=response.optJSONObject("screen");f.update();toolbar();}});}catch(Exception e){main.post(()->{if(f==current)f.status("The attachment list could not refresh. Your text is still here.");});}});
             return;
         }
+        String route = f.screen.optString("route");
         Map<String,String> query = new LinkedHashMap<>(f.values);
+        Map<String,String> screenQuery = JSON.values(f.screen.optJSONObject("values"));
         JSONObject table = f.screen.optJSONObject("table");
         JSONObject selection = table == null ? null : table.optJSONObject("selection");
-        if (selection != null) query.remove(selection.optString("key"));
-        open(f.screen.optString("route"),query,"refresh",f);
+        if (selection != null) {
+            String key = selection.optString("key");
+            query.remove(key);
+            screenQuery.remove(key);
+        }
+        if (!f.recovered && !f.instance.isEmpty() && query.equals(screenQuery)) {
+            String instance = f.instance;
+            long revision = f.revision;
+            int generation = privacyGeneration;
+            JSONObject req = JSON.object("kind", "render-screen", "connection", connection, "instance", instance, "revision", revision);
+            shortCall(req, reply -> {
+                if (destroyed || generation != privacyGeneration || navigationPending || f != current || f.busy || f.retired
+                        || revision != f.revision || !instance.equals(f.instance)) {
+                    return;
+                }
+                JSONObject updated = reply.optJSONObject("screen");
+                if (reply.has("error") || updated == null || updated.has("form") || updated.has("protection") != f.screen.has("protection")) {
+                    open(route, query, "refresh", f);
+                    return;
+                }
+                f.screen = updated;
+                f.values = JSON.values(updated.optJSONObject("values"));
+                JSONObject live = updated.optJSONObject("live");
+                f.dataVersion = live == null ? "" : reply.optString("dataVersion", live.optString("version"));
+                f.update();
+                toolbar();
+                stopWatch();
+                if (foreground && !f.busy) watch(f);
+            });
+            return;
+        }
+        open(route,query,"refresh",f);
     }
     private boolean interactionsAllowed(Frame f) {
         return !destroyed && f == current && !f.retired && !f.busy && !f.settling
@@ -1634,6 +1677,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             services.files(id, files, false, null, result -> mutate(f, "file-result", JSON.object("fileId", id, "fileResult", result), null, null, null));
             return;
         }
+        if (!foreground && StreamShare.handles(service)) {
+            String id = reply.optString("serviceId");
+            services.cancelUnstartedStreamShare(id);
+            settleService(f, id, Services.outcome("cancelled", "File sharing cancelled."));
+            return;
+        }
         if(!foreground){f.deferredResponse=response;f.deferredReply=reply;return;}
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
@@ -1663,7 +1712,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(service!=null) {
             JSONObject brightness = service.optJSONObject("brightness");
             String id = reply.optString("serviceId");
-            if (brightness == null) {
+            if (StreamShare.handles(service)) {
+                services.runStreamShare(id, service.optJSONObject("share"), admittedAction, f==current?f:null, result ->
+                    settleService(f, id, result));
+            } else if (brightness == null) {
                 Long lease = service.has("orientation")
                     ? (orientationForeground(f) ? orientationLease : ScreenOrientation.INELIGIBLE)
                     : null;
@@ -1671,7 +1723,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     settleService(f,reply.optString("serviceId"),result,lease));
             } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
-        if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
+        if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("screen") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void applyMutation(Frame frame, JSONObject response, JSONObject reply, JSONObject sent, long actionGeneration, long generation,
             boolean brightnessResult, KeepAwake.Scope scope, ClipboardAccess.Owner clipboardOwner, long orientationLease, boolean orientationReceipt) {

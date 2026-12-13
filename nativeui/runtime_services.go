@@ -167,7 +167,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Streamed file sharing requires an explicit screen action.")
 			return
 		}
-		if (session.contract.Renderer != "win32" && session.contract.Renderer != "gpu") ||
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu") ||
 			session.contract.OperationSupport(CapabilitySharing, sharing.ShareStreamFiles) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "Streamed file sharing is unavailable in this window.")
 			return
