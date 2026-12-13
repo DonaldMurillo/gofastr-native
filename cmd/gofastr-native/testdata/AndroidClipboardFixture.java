@@ -630,6 +630,8 @@ public class AndroidClipboardFixture {
         Cursor(String displayName) { this.displayName = displayName; }
         boolean moveToFirst() { return displayName != null; }
         String getString(int column) { return displayName; }
+        int getColumnIndex(String column) { return OpenableColumns.DISPLAY_NAME.equals(column) ? 0 : -1; }
+        boolean isNull(int column) { return displayName == null; }
         @Override public void close() {}
     }
 

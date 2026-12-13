@@ -81,6 +81,12 @@ final class ClipboardText {
         return JSON.object("status", "cancelled", "message", "Clipboard read cancelled.");
     }
 
+    static boolean isBlankName(String name) {
+        if (name == null) return true;
+        // Match Go's clipboard validation, including Unicode spaces and NEL.
+        return name.codePoints().allMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85);
+    }
+
     private static JSONObject noText() {
         return JSON.object("status", "failed", "message", "The clipboard does not contain one plain-text item.");
     }

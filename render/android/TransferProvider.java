@@ -40,13 +40,8 @@ public final class TransferProvider extends ContentProvider {
         return createInternal(context, name, "", null);
     }
     static File createClipboard(Context context,String name,String mediaType) throws IOException {
-        if (isBlankClipboardName(name) || name.indexOf(':') >= 0) throw new IOException("Invalid transfer name");
+        if (ClipboardText.isBlankName(name) || name.indexOf(':') >= 0) throw new IOException("Invalid transfer name");
         return createInternal(context, name, CLIPBOARD_PREFIX, mediaType);
-    }
-    static boolean isBlankClipboardName(String name) {
-        if (name == null) return true;
-        // Match Go's clipboard validation, including Unicode spaces and NEL.
-        return name.codePoints().allMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85);
     }
     private static File createInternal(Context context,String name,String prefix,String mediaType) throws IOException {
         if(name==null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length>200 || name.contains("/") || name.contains("\\") || name.equals(".") || name.equals("..") || hasControlOrSurrogate(name))throw new IOException("Invalid transfer name");
