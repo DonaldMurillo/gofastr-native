@@ -3,6 +3,10 @@
   "api": 2,
   "kind": "service",
   "capabilities": ["gofastr.car/v1"],
+  "ios": {
+    "factory": "GofastrCar",
+    "sources": ["GofastrCar.swift", "CarTemplatePolicy.swift"]
+  },
   "android": {
     "factory": "GofastrCar",
     "sources": ["GofastrCar.java", "CarTemplatePolicy.java"]
