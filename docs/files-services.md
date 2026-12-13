@@ -347,8 +347,9 @@ An edit that supersedes the screen revision before the folder copy settles
 cancels the import and preserves the newer draft.
 
 Persistent document grants are specific to native Android.
-[Resumable transfers](resumable-transfers.md) run in the app process and
-do not provide background recovery after process death.
+[Resumable transfers](resumable-transfers.md) run in the app process on
+native Android and UIKit. After a restart, query `status` and explicitly
+`resume` paused work. No system background job continues the transfer.
 
 ## File cards in a screen
 

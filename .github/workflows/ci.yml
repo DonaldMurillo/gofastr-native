@@ -99,6 +99,9 @@ jobs:
       - name: Check camera controls and compile with UIKit
         run: go test -v -count=1 ./extension/camera -run '^TestIOSCamera'
 
+      - name: Check resumable transfers with Swift and UIKit
+        run: go test -v -count=1 ./extension/transfers -run '^TestIOS'
+
       - name: Check HealthKit policy and compile with UIKit
         run: go test -v -count=1 ./extension/health -run '^TestIOSHealth'
 
