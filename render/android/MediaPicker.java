@@ -21,7 +21,6 @@ import org.json.JSONObject;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,7 +42,7 @@ final class MediaPicker {
     static final int MAX_MEDIA_DIMENSION = 16384;
     static final long MAX_DURATION_MILLIS = 24L * 60L * 60L * 1000L;
     static final int MAX_NAME_BYTES = 200;
-    private static final int SNIFF_MIN_BYTES = 64;
+    private static final int SNIFF_HEADER_BYTES = 64;
 
     static final class VideoMetadata {
         final int width;
@@ -213,7 +212,9 @@ final class MediaPicker {
         }
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT)
                 .addCategory(Intent.CATEGORY_OPENABLE);
-        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        if (request.maxItems > 1) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
         intent.putExtra(Intent.EXTRA_TITLE, request.title);
         if (request.allowPhoto && request.allowVideo) {
             intent.setType("*/*");
@@ -302,79 +303,215 @@ final class MediaPicker {
                 && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') {
             return "image/webp";
         }
-        if (isIsoFtyp(data, len)) {
-            // Use the major brand. HEIF and AVIF can list generic compatible brands.
-            // Keep this list in sync with device/photos/media.go.
-            switch (new String(data, 8, 4, StandardCharsets.US_ASCII)) {
-                case "qt  ":
-                    return "video/quicktime";
-                case "isom": case "iso2": case "iso3": case "iso4": case "iso5":
-                case "iso6": case "iso7": case "iso8": case "iso9":
-                case "mp41": case "mp42": case "avc1": case "M4V ": case "MSNV":
-                    return "video/mp4";
-                default:
-                    return null;
-            }
+        String isoType = sniffIsoFtyp(data, len);
+        if (isoType != null) {
+            return isoType;
         }
-        return hasWebMDocType(data, Math.min(len, SNIFF_MIN_BYTES)) ? "video/webm" : null;
+        if (isWebMHeader(data, len)) {
+            return "video/webm";
+        }
+        return null;
     }
 
-    private static boolean hasWebMDocType(byte[] data, int len) {
-        if (len < 5 || int32BE(data, 0) != 0x1a45dfa3) return false;
-        ByteBuffer header = ByteBuffer.wrap(data, 4, len - 4);
-        long length = readEbmlVInt(header);
-        if (length < 0 || length > header.remaining()) return false;
-        header.limit(header.position() + (int) length);
-
-        boolean found = false;
-        while (header.hasRemaining()) {
-            int startId = header.position();
-            long id = readEbmlVInt(header);
-            int idWidth = header.position() - startId;
-            if (id < 0 || idWidth > 4) return false;
-            long size = readEbmlVInt(header);
-            if (size < 0 || size > header.remaining()) return false;
-
-            // VINT decoding strips the width marker bit from the two-byte 0x4282 ID.
-            if (idWidth == 2 && id == 0x282) {
-                if (found || size != 4 || header.getInt(header.position()) != 0x7765626d) return false;
-                found = true;
-            }
-            header.position(header.position() + (int) size);
-        }
-        return found;
-    }
-
-    private static long readEbmlVInt(ByteBuffer header) {
-        if (!header.hasRemaining()) return -1;
-        int first = header.get() & 0xff;
-        if (first == 0) return -1;
-        int mask = 0x80;
-        int width = 1;
-        while ((first & mask) == 0) {
-            mask >>>= 1;
-            width++;
-        }
-        if (width - 1 > header.remaining()) return -1;
-        long value = first & (mask - 1);
-        for (int i = 1; i < width; i++) {
-            value = (value << 8) | (header.get() & 0xff);
-        }
-        return value;
-    }
-
-    private static boolean isIsoFtyp(byte[] data, int len) {
-        if (len < 12) return false;
-        if (data[4] != 'f' || data[5] != 't' || data[6] != 'y' || data[7] != 'p') return false;
+    private static String sniffIsoFtyp(byte[] data, int len) {
+        if (len < 16) return null;
+        if (data[4] != 'f' || data[5] != 't' || data[6] != 'y' || data[7] != 'p') return null;
         long boxSize = ((data[0] & 0xFFL) << 24)
                 | ((data[1] & 0xFFL) << 16)
                 | ((data[2] & 0xFFL) << 8)
                 | (data[3] & 0xFFL);
-        if (boxSize != 1L && boxSize < 12L) return false;
-        for (int i = 8; i < 12; i++) {
+        if (boxSize < 16L || boxSize > len || ((boxSize - 16L) % 4L) != 0L) return null;
+        if (!isPrintableBrand(data, 8)) return null;
+        String major = brandString(data, 8);
+        int end = (int) boxSize;
+        for (int off = 16; off < end; off += 4) {
+            if (data[off] == 0 && data[off + 1] == 0 && data[off + 2] == 0 && data[off + 3] == 0) {
+                continue;
+            }
+            if (!isPrintableBrand(data, off)) return null;
+            if (isRejectedIsoBmffBrand(brandString(data, off))) return null;
+        }
+        if ("qt  ".equals(major)) return "video/quicktime";
+        if (isRejectedIsoBmffBrand(major)) return null;
+        if (isMp4VideoBrand(major)) return "video/mp4";
+        return null;
+    }
+
+    private static boolean isPrintableBrand(byte[] data, int off) {
+        for (int i = off; i < off + 4; i++) {
             int b = data[i] & 0xFF;
             if (b < 0x20 || b > 0x7E) return false;
         }
+        return true;
+    }
+
+    private static String brandString(byte[] data, int off) {
+        return new String(data, off, 4, StandardCharsets.US_ASCII);
+    }
+
+    private static boolean isRejectedIsoBmffBrand(String brand) {
+        switch (brand) {
+            case "heic":
+            case "heix":
+            case "hevc":
+            case "hevx":
+            case "heim":
+            case "heis":
+            case "hevm":
+            case "hevs":
+            case "mif1":
+            case "msf1":
+            case "miaf":
+            case "avif":
+            case "avis":
+            case "M4A ":
+            case "m4a ":
+            case "M4B ":
+            case "m4b ":
+            case "M4P ":
+            case "m4p ":
+            case "f4a ":
+            case "f4b ":
+            case "F4A ":
+            case "F4B ":
+            case "jp2 ":
+            case "jpx ":
+            case "jpm ":
+            case "jxl ":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isMp4VideoBrand(String brand) {
+        switch (brand) {
+            case "isom":
+            case "iso2":
+            case "iso3":
+            case "iso4":
+            case "iso5":
+            case "iso6":
+            case "iso7":
+            case "iso8":
+            case "iso9":
+            case "mp41":
+            case "mp42":
+            case "avc1":
+            case "M4V ":
+            case "m4v ":
+            case "f4v ":
+            case "F4V ":
+            case "3gp4":
+            case "3gp5":
+            case "3gp6":
+            case "3gp7":
+            case "3g2a":
+            case "mp71":
+            case "dash":
+            case "msdh":
+            case "msix":
+            case "msnv":
+            case "MSNV":
+            case "ndas":
+            case "ndsc":
+            case "ndsh":
+            case "ndsm":
+            case "ndsp":
+            case "ndss":
+            case "ndxc":
+            case "ndxh":
+            case "ndxm":
+            case "ndxp":
+            case "ndxs":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isWebMHeader(byte[] data, int len) {
+        if (len < 6
+                || (data[0] & 0xFF) != 0x1A
+                || (data[1] & 0xFF) != 0x45
+                || (data[2] & 0xFF) != 0xDF
+                || (data[3] & 0xFF) != 0xA3) {
+            return false;
+        }
+        long[] headerSizeOut = new long[2];
+        if (!readEbmlVintSize(data, 4, len, headerSizeOut)) return false;
+        long headerSize = headerSizeOut[0];
+        int pos = (int) headerSizeOut[1];
+        if (headerSize <= 0L || headerSize > (len - pos)) return false;
+        int headerEnd = pos + (int) headerSize;
+        boolean sawDocType = false;
+        long[] idOut = new long[2];
+        long[] sizeOut = new long[2];
+        while (pos < headerEnd) {
+            if (!readEbmlElementId(data, pos, headerEnd, idOut)) return false;
+            int elemId = (int) idOut[0];
+            int afterId = (int) idOut[1];
+            if (!readEbmlVintSize(data, afterId, headerEnd, sizeOut)) return false;
+            long elemSize = sizeOut[0];
+            int afterSize = (int) sizeOut[1];
+            if (elemSize < 0L || elemSize > (headerEnd - afterSize)) return false;
+            int payloadEnd = afterSize + (int) elemSize;
+            if (elemId == 0x4282) {
+                if (sawDocType
+                        || elemSize != 4L
+                        || data[afterSize] != 'w'
+                        || data[afterSize + 1] != 'e'
+                        || data[afterSize + 2] != 'b'
+                        || data[afterSize + 3] != 'm') {
+                    return false;
+                }
+                sawDocType = true;
+            }
+            pos = payloadEnd;
+        }
+        return pos == headerEnd && sawDocType;
+    }
+
+    private static boolean readEbmlElementId(byte[] data, int pos, int limit, long[] out) {
+        if (pos >= limit) return false;
+        int first = data[pos] & 0xFF;
+        int width;
+        if ((first & 0x80) != 0) width = 1;
+        else if ((first & 0x40) != 0) width = 2;
+        else if ((first & 0x20) != 0) width = 3;
+        else if ((first & 0x10) != 0) width = 4;
+        else return false;
+        if (pos + width > limit) return false;
+        int id = 0;
+        for (int i = 0; i < width; i++) {
+            id = (id << 8) | (data[pos + i] & 0xFF);
+        }
+        int dataMask = (1 << (7 * width)) - 1;
+        if ((id & dataMask) == 0 || (id & dataMask) == dataMask) return false;
+        out[0] = id;
+        out[1] = pos + width;
+        return true;
+    }
+
+    private static boolean readEbmlVintSize(byte[] data, int pos, int limit, long[] out) {
+        if (pos >= limit) return false;
+        int first = data[pos] & 0xFF;
+        if (first == 0) return false;
+        int width = 1;
+        int mask = 0x80;
+        while ((first & mask) == 0) {
+            mask >>= 1;
+            width++;
+        }
+        if (pos + width > limit) return false;
+        long val = first & (mask - 1);
+        for (int i = 1; i < width; i++) {
+            val = (val << 8) | (data[pos + i] & 0xFFL);
+        }
+        long unknown = (1L << (7 * width)) - 1L;
+        if (val == unknown) return false;
+        out[0] = val;
+        out[1] = pos + width;
         return true;
     }
 
@@ -445,7 +582,8 @@ final class MediaPicker {
         int w = 0;
         int h = 0;
         if ("image/png".equals(mediaType)) {
-            if (len >= 24 && data[12] == 'I' && data[13] == 'H' && data[14] == 'D' && data[15] == 'R') {
+            if (len >= 33 && int32BE(data, 8) == 13
+                    && data[12] == 'I' && data[13] == 'H' && data[14] == 'D' && data[15] == 'R') {
                 w = int32BE(data, 16);
                 h = int32BE(data, 20);
             }
@@ -514,6 +652,10 @@ final class MediaPicker {
         private final byte[] sof = new byte[5];
         int width;
         int height;
+
+        boolean failed() {
+            return state == S_DONE && (width < 1 || height < 1);
+        }
 
         void feed(byte[] buf, int off, int len) {
             int end = off + len;
@@ -900,11 +1042,12 @@ final class MediaPicker {
                     throw new IOException("Invalid media selection");
                 }
                 int chunkSize = bridge.chunkSize();
-                if (chunkSize < SNIFF_MIN_BYTES) throw new IOException("Invalid stream chunk size");
+                if (chunkSize < 1) throw new IOException("Invalid stream chunk size");
 
                 List<SourceMeta> sources = precheckSources(resolver, uris);
                 long totalBytes = 0;
                 byte[] buffer = new byte[chunkSize];
+                byte[] sniff = new byte[SNIFF_HEADER_BYTES];
                 JSONArray items = new JSONArray();
 
                 for (int i = 0; i < sources.size(); i++) {
@@ -933,11 +1076,11 @@ final class MediaPicker {
                             if (input == null) throw new IOException("No provider input stream");
                             track(input);
                             try {
-                                int firstLen = 0;
+                                int sniffLen = 0;
                                 boolean eof = false;
-                                while (firstLen < SNIFF_MIN_BYTES) {
+                                while (sniffLen < SNIFF_HEADER_BYTES) {
                                     checkCancelled();
-                                    int maxRead = (int) Math.min(buffer.length - firstLen,
+                                    int maxRead = (int) Math.min(SNIFF_HEADER_BYTES - sniffLen,
                                             Math.min(request.maxItemBytes - fileBytes, request.maxTotalBytes - totalBytes));
                                     if (maxRead <= 0) {
                                         if (input.read() != -1) {
@@ -946,33 +1089,56 @@ final class MediaPicker {
                                         eof = true;
                                         break;
                                     }
-                                    int n = input.read(buffer, firstLen, maxRead);
+                                    int n = input.read(sniff, sniffLen, maxRead);
                                     if (n == -1) {
                                         eof = true;
                                         break;
                                     }
                                     if (n == 0) throw new IOException("Provider made no progress");
-                                    firstLen += n;
+                                    sniffLen += n;
                                     fileBytes += n;
                                     totalBytes += n;
                                 }
-                                if (firstLen == 0) throw new IOException("Selected media item is empty");
-                                mediaType = sniffMediaType(buffer, firstLen);
+                                if (sniffLen == 0) throw new IOException("Selected media item is empty");
+                                mediaType = sniffMediaType(sniff, sniffLen);
                                 kind = kindForMediaType(mediaType);
                                 if (mediaType == null || kind == null || !request.allowsKind(kind)) {
                                     throw new IOException("Unsupported or disallowed media content");
                                 }
-                                byte[] header = new byte[32];
-                                int headerLen = Math.min(firstLen, header.length);
-                                System.arraycopy(buffer, 0, header, 0, headerLen);
                                 JpegDimensionScanner jpegScanner = "image/jpeg".equals(mediaType)
                                         ? new JpegDimensionScanner() : null;
-                                if (jpegScanner != null) {
-                                    jpegScanner.feed(buffer, 0, firstLen);
+                                if (KIND_PHOTO.equals(kind)) {
+                                    if (jpegScanner != null) {
+                                        jpegScanner.feed(sniff, 0, sniffLen);
+                                        if (jpegScanner.failed()) {
+                                            throw new IOException("Selected photo header or dimensions are invalid");
+                                        }
+                                        if (request.maxImageDimension > 0 && jpegScanner.width > 0
+                                                && (jpegScanner.width > request.maxImageDimension
+                                                        || jpegScanner.height > request.maxImageDimension)) {
+                                            throw new IOException("Selected photo exceeds dimension limit");
+                                        }
+                                    } else {
+                                        int[] dims = parseImageDimensions(sniff, sniffLen, mediaType);
+                                        if (dims == null) {
+                                            throw new IOException("Selected photo header or dimensions are invalid");
+                                        }
+                                        width = dims[0];
+                                        height = dims[1];
+                                        if (request.maxImageDimension > 0
+                                                && (width > request.maxImageDimension
+                                                        || height > request.maxImageDimension)) {
+                                            throw new IOException("Selected photo exceeds dimension limit");
+                                        }
+                                    }
                                 }
                                 name = sanitizeDisplayName(source.displayName, kind, mediaType, i);
                                 bridge.beginImport(id, directory, name, mediaType);
-                                bridge.writeImport(id, buffer, firstLen);
+                                for (int off = 0; off < sniffLen; off += chunkSize) {
+                                    int part = Math.min(chunkSize, sniffLen - off);
+                                    System.arraycopy(sniff, off, buffer, 0, part);
+                                    bridge.writeImport(id, buffer, part);
+                                }
                                 if (!eof) {
                                     int count;
                                     while ((count = input.read(buffer)) != -1) {
@@ -982,13 +1148,11 @@ final class MediaPicker {
                                                 || count > request.maxTotalBytes - totalBytes) {
                                             throw new IOException("Selected media exceeds byte limit");
                                         }
-                                        if (headerLen < header.length) {
-                                            int copy = Math.min(count, header.length - headerLen);
-                                            System.arraycopy(buffer, 0, header, headerLen, copy);
-                                            headerLen += copy;
-                                        }
                                         if (jpegScanner != null) {
                                             jpegScanner.feed(buffer, 0, count);
+                                            if (jpegScanner.failed()) {
+                                                throw new IOException("Selected photo header or dimensions are invalid");
+                                            }
                                             if (request.maxImageDimension > 0 && jpegScanner.width > 0
                                                     && (jpegScanner.width > request.maxImageDimension
                                                             || jpegScanner.height > request.maxImageDimension)) {
@@ -1008,18 +1172,15 @@ final class MediaPicker {
                                     if (jpegScanner != null) {
                                         width = jpegScanner.width;
                                         height = jpegScanner.height;
-                                    } else {
-                                        int[] dims = parseImageDimensions(header, headerLen, mediaType);
-                                        if (dims != null) {
-                                            width = dims[0];
-                                            height = dims[1];
-                                        }
                                     }
-                                    if (width < 1 || height < 1) {
-                                        throw new IOException("Selected photo dimensions are invalid");
+                                    if (width < 1 || height < 1
+                                            || width > MAX_MEDIA_DIMENSION
+                                            || height > MAX_MEDIA_DIMENSION) {
+                                        throw new IOException("Selected photo header or dimensions are invalid");
                                     }
                                     if (request.maxImageDimension > 0
-                                            && (width > request.maxImageDimension || height > request.maxImageDimension)) {
+                                            && (width > request.maxImageDimension
+                                                    || height > request.maxImageDimension)) {
                                         throw new IOException("Selected photo exceeds dimension limit");
                                     }
                                 }
