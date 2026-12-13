@@ -45,6 +45,69 @@ struct MobileStreamExport: Decodable {
     }
 }
 
+enum MobileBookmarkGrantStatus: String, Equatable {
+    case active
+    case revoked
+    case expired
+}
+
+/// Opaque document bookmark metadata transmitted over the wire (never OS paths).
+struct MobileBookmarkInfo: Equatable {
+    let id: String
+    let name: String
+    let mediaType: String
+    let size: Int64
+    let status: String
+
+    var wire: [String: Any] {
+        [
+            "id": id,
+            "name": name,
+            "mediaType": mediaType,
+            "size": size,
+            "status": status,
+        ]
+    }
+}
+
+struct MobilePickBookmark: Decodable {
+    let title: String
+    let extensions: [String]?
+    let maxBytes: Int64
+
+    var isValid: Bool {
+        !title.isEmpty && title.utf8.count <= 200 && maxBytes >= 1 &&
+            (try? MobileFileAccess.streamExtensions(extensions)) != nil
+    }
+}
+
+struct MobileReopenBookmark: Decodable {
+    let bookmarkId: String
+    let maxBytes: Int64
+    let extensions: [String]?
+
+    init(bookmarkId: String, maxBytes: Int64, extensions: [String]? = nil) {
+        self.bookmarkId = bookmarkId
+        self.maxBytes = maxBytes
+        self.extensions = extensions
+    }
+
+    var isValid: Bool {
+        MobileFileAccess.isValidBookmarkID(bookmarkId) && maxBytes >= 1 &&
+            (try? MobileFileAccess.streamExtensions(extensions)) != nil
+    }
+}
+
+struct MobileForgetBookmark: Decodable {
+    let bookmarkId: String
+
+    var isValid: Bool {
+        MobileFileAccess.isValidBookmarkID(bookmarkId)
+    }
+}
+
+struct MobileListBookmarks: Decodable {}
+
 struct MobileFiles: Decodable {
     let id: String
     let pick: MobileFilePick?
@@ -54,6 +117,10 @@ struct MobileFiles: Decodable {
     let streamPick: MobileStreamPick?
     let multiPick: MobileMultiPick?
     let streamExport: MobileStreamExport?
+    let pickBookmark: MobilePickBookmark?
+    let reopenBookmark: MobileReopenBookmark?
+    let forgetBookmark: MobileForgetBookmark?
+    let listBookmarks: MobileListBookmarks?
 
     init(
         id: String,
@@ -63,7 +130,11 @@ struct MobileFiles: Decodable {
         `extension`: MobileFileExtension? = nil,
         streamPick: MobileStreamPick? = nil,
         multiPick: MobileMultiPick? = nil,
-        streamExport: MobileStreamExport? = nil
+        streamExport: MobileStreamExport? = nil,
+        pickBookmark: MobilePickBookmark? = nil,
+        reopenBookmark: MobileReopenBookmark? = nil,
+        forgetBookmark: MobileForgetBookmark? = nil,
+        listBookmarks: MobileListBookmarks? = nil
     ) {
         self.id = id
         self.pick = pick
@@ -73,9 +144,15 @@ struct MobileFiles: Decodable {
         self.streamPick = streamPick
         self.multiPick = multiPick
         self.streamExport = streamExport
+        self.pickBookmark = pickBookmark
+        self.reopenBookmark = reopenBookmark
+        self.forgetBookmark = forgetBookmark
+        self.listBookmarks = listBookmarks
     }
 
     var isStream: Bool { streamPick != nil || multiPick != nil || streamExport != nil }
+    var isBookmark: Bool { pickBookmark != nil || reopenBookmark != nil || forgetBookmark != nil || listBookmarks != nil }
+    var usesStreamBridge: Bool { isStream || reopenBookmark != nil }
 
     var operation: MobileFileExtension? {
         if let operation = self.extension { return operation }
@@ -86,11 +163,13 @@ struct MobileFiles: Decodable {
     var isValid: Bool {
         !id.isEmpty && [
             pick != nil, export != nil, photo != nil, self.extension != nil,
-            streamPick != nil, multiPick != nil, streamExport != nil
+            streamPick != nil, multiPick != nil, streamExport != nil,
+            pickBookmark != nil, reopenBookmark != nil, forgetBookmark != nil, listBookmarks != nil
         ].filter { $0 }.count == 1 &&
             (pick.map { (0...MobileFileAccess.maximumBytes).contains($0.maxBytes) } ?? true) &&
             (photo?.isValid ?? true) && (self.extension?.isValid ?? true) &&
-            (streamPick?.isValid ?? true) && (multiPick?.isValid ?? true) && (streamExport?.isValid ?? true)
+            (streamPick?.isValid ?? true) && (multiPick?.isValid ?? true) && (streamExport?.isValid ?? true) &&
+            (pickBookmark?.isValid ?? true) && (reopenBookmark?.isValid ?? true) && (forgetBookmark?.isValid ?? true)
     }
 }
 
@@ -122,20 +201,48 @@ enum MobileFileStatus: String {
     case completed, cancelled, denied, unsupported, failed
 }
 
-struct MobileFilePayload {
+struct MobileFilePayload: Equatable {
     let name: String
     let mediaType: String
     let data: String
 }
 
-struct MobileFileResult {
+struct MobileFileResult: Equatable {
     let status: MobileFileStatus
     var file: MobileFilePayload?
+    var bookmark: MobileBookmarkInfo?
+    var bookmarks: [MobileBookmarkInfo]?
+    var grantStatus: MobileBookmarkGrantStatus?
+
+    init(
+        status: MobileFileStatus,
+        file: MobileFilePayload? = nil,
+        bookmark: MobileBookmarkInfo? = nil,
+        bookmarks: [MobileBookmarkInfo]? = nil,
+        grantStatus: MobileBookmarkGrantStatus? = nil
+    ) {
+        self.status = status
+        self.file = file
+        self.bookmark = bookmark
+        self.bookmarks = bookmarks
+        self.grantStatus = grantStatus
+    }
 
     var wire: [String: Any] {
         var result: [String: Any] = ["status": status.rawValue]
         if status == .completed, let file {
             result["file"] = ["name": file.name, "mediaType": file.mediaType, "data": file.data]
+        }
+        if status == .completed, let bookmark {
+            result["bookmark"] = bookmark.wire
+        }
+        if status == .completed, let bookmarks {
+            result["bookmarks"] = bookmarks.map(\.wire)
+        }
+        if let grantStatus {
+            if status == .completed || ((status == .denied || status == .failed) && grantStatus != .active) {
+                result["grantStatus"] = grantStatus.rawValue
+            }
         }
         return result
     }
@@ -148,6 +255,12 @@ struct MobileFileTaskState {
     mutating func present() -> Bool {
         guard phase == .preparing else { return false }
         phase = .presented
+        return true
+    }
+
+    mutating func beginReading() -> Bool {
+        guard phase == .preparing else { return false }
+        phase = .reading
         return true
     }
 
@@ -181,6 +294,34 @@ enum MobileFileAccess {
     static func isLeafName(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 200 && name != "." && name != ".." &&
             name.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) && $0 != "/" && $0 != "\\" }
+    }
+
+    static func isValidBookmarkID(_ id: String) -> Bool {
+        let bytes = Array(id.utf8)
+        guard (1...64).contains(bytes.count) else { return false }
+        let first = bytes[0]
+        guard (first >= 0x61 && first <= 0x7A) || (first >= 0x30 && first <= 0x39) else { return false }
+        for b in bytes.dropFirst() {
+            let ok = (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) || b == 0x2E || b == 0x5F || b == 0x2D
+            if !ok { return false }
+        }
+        return true
+    }
+
+    static func isValidExtensionSuffix(_ suffix: String) -> Bool {
+        suffix.hasPrefix(".") && (2...16).contains(suffix.utf8.count) &&
+            suffix.dropFirst().unicodeScalars.allSatisfy {
+                !CharacterSet.controlCharacters.contains($0) && !"./\\,; :".unicodeScalars.contains($0)
+            }
+    }
+
+    static func isValidMediaType(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= 128 else { return false }
+        guard value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { return false }
+        let main = value.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)[0]
+            .trimmingCharacters(in: .whitespaces)
+        let parts = main.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty
     }
 
     static func sanitizedName(_ value: String) -> String {

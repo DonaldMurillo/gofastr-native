@@ -628,6 +628,63 @@ Android renderer compiles against the Android SDK and generated Go bindings.
 Android emulator runtime checks, physical-device keyboard/IME/slider
 interaction, and TalkBack accessibility acceptance: **NOT RUN**.
 
+## iOS UIKit persistent document bookmarks
+
+Native iOS UIKit (`render/ios`) advertises `bookmarks` alongside `stream` and
+`multi-import` under `files/v1` when `GofastrIOSFileStreams` (`iosfilebind`) is
+wired, with selective legacy `hello` downgrade in `MobileHelloNegotiation`
+stripping only `bookmarks` against older Go runtimes while preserving `stream`,
+`multi-import`, and all other operations. `nativeui` admits `uikit` only when
+`files/v1` negotiates both `stream` and `bookmarks`; iOS WKWebView (`webview`)
+and non-advertising renderers continue to refuse bookmark requests as
+unsupported.
+
+`GofastrBookmarks.swift` persists opaque `bm-<32 hex>` identifiers (capped at
+32 entries and 256 KiB) in `document_bookmarks.json` inside an app-private
+`0700` directory via atomic `0600` temp file + `fsync` + `renameat`, excluded
+from backups. `PickBookmark` presents `UIDocumentPickerViewController(...,
+asCopy: false)` so iOS provides a live security-scoped URL, pairs
+`startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()` via `defer`, opens the selected regular
+file via component-wise `O_SEARCH | O_DIRECTORY | O_NOFOLLOW` traversal and
+final `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` plus `fstat`
+(`S_IFREG`) and `F_GETPATH` (rejecting symlinks, ancestor symlinks,
+directories, FIFOs, Finder aliases, and packages), and persists iOS
+`.minimalBookmark` data (`URL.bookmarkData(options: .minimalBookmark, ...)`)
+alongside canonical POSIX path and `(st_dev, st_ino)` file identity.
+`ReopenBookmark` resolves the stored bookmark
+(`URL(resolvingBookmarkData:options:[], ...)`), pairs security-scoped access,
+coordinates reads via `NSFileCoordinator`, revalidates regular-file identity
+via `O_SEARCH | O_NOFOLLOW`, refreshes stale bookmark data atomically when
+`isStale` is true, and streams directly from the validated descriptor into
+`iosfilebind` with `MaxBytes` enforcement. `ListBookmarks` probes live
+`active`/`revoked`/`expired` status without reading file bytes;
+`ForgetBookmark` removes entries atomically and is idempotent. Corrupt store
+files fail closed without overwriting disk state. Newly persisted bookmarks
+roll back synchronously if `PickBookmark` is cancelled (by user, backgrounding,
+owner/screen loss, privacy lock, or host teardown) or rejected by Go before
+settlement, and teardown drains in-flight bookmark persistence cleanly. Raw OS
+paths never cross the wire. See
+[persistent document bookmarks](../files-services.md#persistent-document-bookmarks)
+and [UIKit typed files adapter](../../render/ios/docs/files.md#persistent-document-bookmarks).
+
+Automated Go, executable macOS Swift, and Mac Catalyst UIKit checks
+(`GOWORK=off`) cover `device/files` validation, `nativeui` `uikit` admission
+and refusal, `cmd/gofastr-native` inspect profile parity, zero-warning iOS Simulator SDK
+compilation (strict `-warnings-as-errors` on the standalone Foundation
+bookmark/file sources and zero warnings across all bookmark-touched UIKit files
+in full simulator typecheck), selective legacy `hello` downgrade, `PickBookmark` -> `ListBookmarks` -> reload -> `ReopenBookmark`
+streaming through `iosfilebind` -> `ForgetBookmark` -> expired reopen, stale
+bookmark atomic refresh, `O_SEARCH` traversal through execute-only (`0111`)
+ancestor directories, `NSFileCoordinator` concurrent read serialization,
+security-scoped resource pairing on every path, `chmod 000`/deleted/replaced-
+inode/symlink/ancestor-symlink/directory/FIFO/alias/oversized/extension-
+mismatch/32-entry-cap/corrupt-store handling, synchronous rollback and teardown
+drain on cancel/background/owner-loss/stop/Go-rejection, and zero OS paths on
+the wire. Interactive iOS Simulator Files picker runs, iCloud/third-party file
+providers, physical iPhone runs, and VoiceOver accessibility checks are
+**NOT RUN**.
+
 ## macOS AppKit persistent document bookmarks
 
 Native macOS AppKit (`render/macos`) advertises `bookmarks` alongside `stream`

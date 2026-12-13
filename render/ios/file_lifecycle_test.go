@@ -23,7 +23,7 @@ func TestStreamedFilePickerLifecycle(t *testing.T) {
 	}
 	coordinator := strings.TrimPrefix(before, "import UIKit\n")
 	directory := t.TempDir()
-	sources := swiftSources(t, directory, Sources, "GofastrFiles.swift", "GofastrFileStreams.swift")
+	sources := swiftSources(t, directory, Sources, "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrBookmarks.swift")
 	checks := controller + "\n" + coordinator + "\n" + filePickerLifecycleChecks
 	executable := compileRunChecks(t, directory, "file-lifecycle-checks", checks,
 		"file lifecycle checks do not compile", "", sources, nil)

@@ -24,7 +24,7 @@ func TestFileStreamsUIKitSimulatorCompile(t *testing.T) {
 func TestFileStreamsSourceContracts(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
-			`if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }`,
+			`if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks"] }`,
 			"negotiation.connect(send:",
 			"if !preservePermissionPrompts { host.foreground.suspendFileStreams() }",
 			"host.foreground.cancelFileStream(ownedBy: self)",
