@@ -674,7 +674,7 @@ final class ClipboardAccess {
     }
 
     private static boolean isValidClipboardFilename(String name) {
-        if (TransferProvider.isBlankClipboardName(name)) return false;
+        if (ClipboardText.isBlankName(name)) return false;
         if (".".equals(name) || "..".equals(name)) return false;
         if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0) return false;
         return isPlainText(name, MAX_FILENAME_BYTES);
@@ -783,7 +783,7 @@ final class ClipboardAccess {
             }
         }
         String trimmed = clean.toString().trim();
-        if (TransferProvider.isBlankClipboardName(trimmed) || ".".equals(trimmed) || "..".equals(trimmed)) return fallback;
+        if (ClipboardText.isBlankName(trimmed) || ".".equals(trimmed) || "..".equals(trimmed)) return fallback;
         String bounded = boundFilenameUtf8(trimmed, MAX_FILENAME_BYTES).trim();
         if (!isValidClipboardFilename(bounded)) return fallback;
         return bounded;
