@@ -23,7 +23,7 @@ and the [implementation log](agent-notes.md).
 | UIKit and native Android | [Speech policies and provider status](../speech.md#processing-policy) and an [independent chart component](#independent-native-chart). |
 | UIKit | Opt-in [camera controls](../camera-controls.md), [read-only HealthKit](../health.md), [in-process transfers](../resumable-transfers.md), [Apple Pay](../wallet-payments.md), [PhotoKit and system picker access](../media-library.md), [bounded folder import](#ios-uikit-bounded-folder-import) (`files/v1` `folder-import`), and [notification actions, inline replies, badge counts, and rich image attachments](#ios-uikit-notification-actions-inline-replies-badge-counts-and-attachments). |
 | iOS WKWebView | [Origin and navigation checks](../webview-hosting.md#ios-simulator-verification) for calls to Go. |
-| Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions). |
+| Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions), and [streamed outgoing file shares](#android-streamed-outgoing-file-shares) (`sharing/v1` `stream-files`, up to 64 MiB combined). |
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
 | macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
 | Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total, [persistent document bookmarks](#windows-persistent-document-bookmarks), and [streamed outgoing file shares](#windows-streamed-outgoing-file-shares) (`sharing/v1` `stream-files`, up to 64 MiB combined). |
@@ -35,6 +35,60 @@ cancellation and preservation of the original file under a persistent lock.
 
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
+
+## Android streamed outgoing file shares
+
+Native Android (`render/android`, `render/android/streambind`, `nativeui`, and
+`cmd/gofastr-native`) supports streamed outgoing file shares under `sharing/v1`
+(`stream-files`), achieving parity with the shared Go contract used by Win32 and
+Windows GPU. `GofastrActivity` advertises `text`, `files`, and `stream-files`
+under `sharing/v1` when `StreamFiles.Bridge` (`streambind`) and the private
+`TransferProvider` are available, and selectively strips only `stream-files`
+during `hello` if an older Go runtime rejects it while preserving `text` and
+`files`.
+
+`render/android/streambind` exposes a bounded, one-shot, read-only Go stream
+bridge (`OpenShare`, `ShareFileName`, `ShareFileMediaType`, `ShareFileSize`,
+`ReadShareChunk`, `CheckShareActive`, `CloseShare`) keyed by the opaque
+`ServiceID` (`sharebridge.Take`) without exposing raw OS paths or handle
+pointers to Java. It streams each snapshot in `<= 32 KiB` chunks while enforcing
+declared byte lengths, `files.MaxStreamBytes` (64 MiB combined), and live
+source-handle revocation watchers (`filebridge.HandleOnRevoke`). Off the main
+UI thread, `StreamShare.java` stages files into private read-only per-index
+subdirectories under `TransferProvider` (`sh-<uuid>/<index>/<name>`) so
+duplicate filenames never collide, re-checks source-handle revocation right
+before launching `Intent.createChooser` (`Intent.ACTION_SEND` for 1 file,
+`Intent.ACTION_SEND_MULTIPLE` for 2–4 files, `ClipData`,
+`FLAG_GRANT_READ_URI_PERMISSION`, and a package-scoped, nonce-matched one-shot
+`PendingIntent` callback registered with `RECEIVER_NOT_EXPORTED` on Android 13+
+so choosing a target settles `completed` while dismissing settles `cancelled`,
+without claiming recipient delivery), immediately removes the staging directory
+and closes the Go bridge on any error, user/Back cancellation, `onPause` during
+staging, owner loss, privacy lock, activity destroy, or source-handle
+revocation, and sweeps expired/excess share staging directories safely after
+handoff. Non-form same-query refreshes use `render-screen` in place so active
+session snapshot handles survive post-import and post-dialog refreshes. See
+[Streamed file sharing on Windows and Android](device-services.md#streamed-file-sharing-on-windows).
+
+Go checks (`GOWORK=off`) cover `nativeui` `"android"` admission/refusal/forged-
+and-revoked-handle rejection/file-drop and continuation refusal/privacy-lock/
+close/disconnect revocation/non-form `render-screen` handle ownership
+preservation, `render/android/streambind` multi-MiB (> 1 MiB)
+chunked streaming, combined `MaxStreamBytes` enforcement, replay rejection, and
+mid-copy/post-copy revocation cleanup, `cmd/gofastr-native` `inspect` profile
+parity, cross-OS Linux/macOS compilation, and full Android SDK + `gobind`
+generated-binding compilation (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`).
+Controlled JVM checks cover `StreamShare.java`, `TransferProvider.java`,
+`GofastrActivity.refresh`, and `GofastrActivity.connect` across discovery, > 1 MiB
+single-file and multi-file duplicate-filename isolation, chooser target
+selection (`completed` on `RESULT_CANCELED` with target chosen before or during
+main-thread drain) vs dismissal (`cancelled` with receiver/PendingIntent
+cleanup), `TransferProvider` read-only enforcement, mid-stream and pre-chooser
+source-handle revocation cleanup, `onPause`/cancel/owner-loss/dispose cleanup,
+error/validation mapping, bounded cache sweeping, non-form in-place
+`render-screen` refresh, and selective legacy `hello` downgrade. Live Android
+share sheet presentation, recipient app URI handoff, and TalkBack checks are
+**NOT RUN**.
 
 ## Windows streamed outgoing file shares
 
@@ -49,7 +103,7 @@ arbitrary OS paths or remote URLs.
 
 `nativeui` validates `sharing/v1` operations in `Negotiate` while preserving
 legacy renderers, strips `stream-files` during `hello` on renderers other than
-`win32` and `gpu`, withholds streamed shares behind `actionService` and
+`android`, `win32`, and `gpu`, withholds streamed shares behind `actionService` and
 `complete`, requires an explicit non-committing screen action, verifies every
 requested handle belongs to the current session's active snapshot table before
 admission, passes validated handles once in process through `internal/sharebridge`

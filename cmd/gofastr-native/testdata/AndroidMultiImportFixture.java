@@ -759,7 +759,7 @@ public final class AndroidMultiImportFixture {
         final OtherServices nfc = new OtherServices(), passkeys = new OtherServices(), mediaControls = new OtherServices(),
                 mediaPicker = new OtherServices();
         final OtherServices bluetoothLE = new OtherServices(), documentScan = new OtherServices(),
-                bookmarks = new OtherServices(), pdfPrint = new OtherServices(),
+                bookmarks = new OtherServices(), pdfPrint = new OtherServices(), streamShare = new OtherServices(),
                 browser = new OtherServices(), contacts = new OtherServices(), speech = new OtherServices(),
                 secureStorage = new OtherServices(), location = new OtherServices(),
                 backgroundLocation = new OtherServices();

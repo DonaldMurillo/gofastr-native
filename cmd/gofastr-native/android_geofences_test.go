@@ -492,6 +492,7 @@ class GeofencesEligibilityAndLifecycleChecks {
         void foregroundScreenLost() {}
         final NoOpComponent bookmarks = new NoOpComponent();
         final NoOpComponent pdfPrint = new NoOpComponent();
+        final NoOpComponent streamShare = new NoOpComponent();
         final NoOpComponent multiImport = new NoOpComponent();
         final NoOpComponent mediaPicker = new NoOpComponent();
         final NoOpComponent clipboard = new NoOpComponent();

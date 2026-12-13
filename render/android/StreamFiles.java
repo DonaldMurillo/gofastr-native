@@ -27,6 +27,26 @@ public final class StreamFiles {
         int readExport(String id, byte[] bytes) throws Exception;
         void cancel(String id);
         void release(String id);
+        default boolean supportsStreamShare() { return false; }
+        default int openShare(String id) throws Exception {
+            throw new UnsupportedOperationException("Streamed file sharing is unavailable");
+        }
+        default String shareFileName(String id, int index) throws Exception {
+            throw new UnsupportedOperationException("Streamed file sharing is unavailable");
+        }
+        default String shareFileMediaType(String id, int index) throws Exception {
+            throw new UnsupportedOperationException("Streamed file sharing is unavailable");
+        }
+        default long shareFileSize(String id, int index) throws Exception {
+            throw new UnsupportedOperationException("Streamed file sharing is unavailable");
+        }
+        default int readShareChunk(String id, int index, byte[] bytes) throws Exception {
+            throw new UnsupportedOperationException("Streamed file sharing is unavailable");
+        }
+        default void checkShareActive(String id) throws Exception {
+            throw new UnsupportedOperationException("Streamed file sharing is unavailable");
+        }
+        default void closeShare(String id) {}
     }
 
     private final Bridge bridge;

@@ -29,7 +29,7 @@ func TestInspectLinuxPortalProfile(t *testing.T) {
 func TestInspectStreamShareProfiles(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		hasStreamShare := slices.Contains(profile.Operations[string(nativeui.CapabilitySharing)], sharing.ShareStreamFiles)
-		want := profile.Name == "win32" || profile.Name == "windows-gpu"
+		want := profile.Name == "android" || profile.Name == "win32" || profile.Name == "windows-gpu"
 		if hasStreamShare != want {
 			t.Errorf("profile %q stream-files advertised = %t, want %t (ops=%v)", profile.Name, hasStreamShare, want, profile.Operations[string(nativeui.CapabilitySharing)])
 		}
@@ -262,6 +262,15 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	if len(androidPrint) != 2 {
 		t.Fatal("could not find the Android print operation declaration")
 	}
+	streamShareSource := read("render/android/StreamShare.java")
+	streamShareText := regexp.MustCompile(`\bOP_TEXT\s*=\s*"([a-z-]+)"`).FindStringSubmatch(streamShareSource)
+	streamShareFiles := regexp.MustCompile(`\bOP_FILES\s*=\s*"([a-z-]+)"`).FindStringSubmatch(streamShareSource)
+	streamShareStream := regexp.MustCompile(`\bOP_STREAM_FILES\s*=\s*"([a-z-]+)"`).FindStringSubmatch(streamShareSource)
+	if len(streamShareText) != 2 || len(streamShareFiles) != 2 || len(streamShareStream) != 2 ||
+		!strings.Contains(activity, `operations.put(StreamShare.CAPABILITY, services.sharingOperations());`) {
+		t.Fatal("could not find the Android sharing/v1 operation declaration")
+	}
+	androidSharingOps := []string{streamShareText[1], streamShareFiles[1], streamShareStream[1]}
 
 	webview := dictionaryFacts(block(read("render/webview/webview.js"), "renderer: 'webview', capabilities: {", "operations:"))
 	webviewServices := read("render/webview/services.js")
@@ -446,6 +455,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 				if modes := profile.Operations["print/v1"]; !slices.Equal(modes, []string{androidPrint[1]}) {
 					t.Errorf("print operations are %v in the profile and %q in the renderer", modes, androidPrint[1])
+				}
+				if modes := profile.Operations["sharing/v1"]; !slices.Equal(modes, androidSharingOps) {
+					t.Errorf("sharing operations are %v in the profile and %v in the renderer", modes, androidSharingOps)
 				}
 			}
 			if profile.Name == "uikit" {

@@ -339,6 +339,7 @@ class NfcHelloAdvertisementChecks {
         }
     }
     static class PdfPrint { static boolean available(Object host) { return false; } }
+    static class StreamShare { static final String CAPABILITY = "sharing/v1"; }
     static class DocumentBookmarks { static final String OPERATION = "bookmarks"; }
     static class FolderImport { static final String OPERATION = "folder-import"; }
     static class MultiImport { static final String OPERATION = "multi-import"; }
@@ -366,6 +367,7 @@ class NfcHelloAdvertisementChecks {
         boolean supportsPasskeys() { return false; }
         List<String> iapOperations() { return Collections.emptyList(); }
         List<String> clipboardOperations() { return List.of("read", "write"); }
+        List<String> sharingOperations() { return List.of("text", "files"); }
         boolean supportsFileStreams() { return false; }
         boolean supportsDocumentScan() { return false; }
         boolean supportsDocumentBookmarks() { return false; }
