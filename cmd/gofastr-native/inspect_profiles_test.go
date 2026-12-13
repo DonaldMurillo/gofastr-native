@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -22,6 +23,16 @@ func TestInspectLinuxPortalProfile(t *testing.T) {
 	if profile.Renderer != "gpu" || profile.Caps["files/v1"] != "available" ||
 		!slices.Equal(profile.Operations["files/v1"], []string{nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
 		t.Fatalf("Linux portal profile = %+v", profile)
+	}
+}
+
+func TestInspectStreamShareProfiles(t *testing.T) {
+	for _, profile := range inspectProfiles() {
+		hasStreamShare := slices.Contains(profile.Operations[string(nativeui.CapabilitySharing)], sharing.ShareStreamFiles)
+		want := profile.Name == "win32" || profile.Name == "windows-gpu"
+		if hasStreamShare != want {
+			t.Errorf("profile %q stream-files advertised = %t, want %t (ops=%v)", profile.Name, hasStreamShare, want, profile.Operations[string(nativeui.CapabilitySharing)])
+		}
 	}
 }
 
@@ -412,6 +423,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 			}
 			if profile.Name == "uikit" {
+				if profile.Caps["photos/v1"] != "available" || !slices.Equal(profile.Operations["photos/v1"], []string{"pick-media"}) {
+					t.Errorf("uikit photos/v1 = %q ops=%v, want available [pick-media]", profile.Caps["photos/v1"], profile.Operations["photos/v1"])
+				}
 				for capability, declared := range iosOperations {
 					expected := declared
 					if profile.Caps[capability] != "available" {

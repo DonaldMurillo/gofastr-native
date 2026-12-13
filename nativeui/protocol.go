@@ -8,9 +8,11 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
 	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/photos"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/video"
 )
 
@@ -238,6 +240,26 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 			case motion.Accelerometer, motion.Gyroscope, motion.Compass, motion.Barometer, motion.Steps:
 			default:
 				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityMotion)
+			}
+		}
+	}
+	if ops := contract.Operations[CapabilityLocation]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch location.Operation(operation) {
+			case location.Status, location.Authorize, location.Current, location.Track,
+				location.RegisterGeofence, location.RemoveGeofence, location.ListGeofences, location.ObserveGeofences,
+				location.AuthorizeBackground, location.StartBackground, location.StopBackground, location.ObserveBackground:
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityLocation)
+			}
+		}
+	}
+	if ops := contract.Operations[CapabilitySharing]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch operation {
+			case sharing.ShareText, sharing.ShareFiles, sharing.ShareStreamFiles:
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilitySharing)
 			}
 		}
 	}

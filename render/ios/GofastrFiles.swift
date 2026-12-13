@@ -108,11 +108,130 @@ struct MobileForgetBookmark: Decodable {
 
 struct MobileListBookmarks: Decodable {}
 
+struct MobileMediaPick: Decodable, Equatable {
+    static let maxMediaItems = 10
+    static let maxMediaItemBytes: Int64 = 64 << 20
+    static let maxMediaTotalBytes: Int64 = 256 << 20
+    static let maxImageDimensionLimit = 2048
+    static let maxMediaDimension = 16384
+    static let maxDurationMillis: Int64 = 24 * 60 * 60 * 1000
+
+    let title: String
+    let kinds: [String]
+    let maxItems: Int
+    let maxItemBytes: Int64
+    let maxTotalBytes: Int64
+    let maxImageDimension: Int?
+
+    init(
+        title: String,
+        kinds: [String],
+        maxItems: Int,
+        maxItemBytes: Int64,
+        maxTotalBytes: Int64,
+        maxImageDimension: Int? = nil
+    ) {
+        self.title = title
+        self.kinds = kinds
+        self.maxItems = maxItems
+        self.maxItemBytes = maxItemBytes
+        self.maxTotalBytes = maxTotalBytes
+        self.maxImageDimension = maxImageDimension
+    }
+
+    var effectiveMaxImageDimension: Int { maxImageDimension ?? 0 }
+    var allowsPhoto: Bool { kinds.contains("photo") }
+    var allowsVideo: Bool { kinds.contains("video") }
+
+    func allowsKind(_ kind: String) -> Bool {
+        (kind == "photo" && allowsPhoto) || (kind == "video" && allowsVideo)
+    }
+
+    var isValid: Bool {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.utf8.count <= 200,
+              !title.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return false
+        }
+        guard (1...2).contains(kinds.count) else { return false }
+        var seen = Set<String>()
+        for kind in kinds {
+            guard (kind == "photo" || kind == "video"), seen.insert(kind).inserted else {
+                return false
+            }
+        }
+        guard (1...Self.maxMediaItems).contains(maxItems),
+              (1...Self.maxMediaItemBytes).contains(maxItemBytes),
+              maxTotalBytes >= maxItemBytes,
+              maxTotalBytes <= Self.maxMediaTotalBytes else {
+            return false
+        }
+        let dim = effectiveMaxImageDimension
+        guard (0...Self.maxImageDimensionLimit).contains(dim) else { return false }
+        if dim > 0 && !seen.contains("photo") { return false }
+        return true
+    }
+}
+
+struct MobileMediaItem: Equatable {
+    let kind: String
+    let name: String
+    let mediaType: String
+    let size: Int64
+    let width: Int
+    let height: Int
+    let durationMillis: Int64
+
+    init(
+        kind: String,
+        name: String,
+        mediaType: String,
+        size: Int64,
+        width: Int = 0,
+        height: Int = 0,
+        durationMillis: Int64 = 0
+    ) {
+        self.kind = kind
+        self.name = name
+        self.mediaType = mediaType
+        self.size = size
+        self.width = width
+        self.height = height
+        self.durationMillis = durationMillis
+    }
+
+    var wire: [String: Any] {
+        var out: [String: Any] = [
+            "kind": kind,
+            "name": name,
+            "mediaType": mediaType,
+            "size": size,
+        ]
+        if width > 0 && height > 0 {
+            out["width"] = width
+            out["height"] = height
+        }
+        if kind == "video" && durationMillis > 0 {
+            out["durationMillis"] = durationMillis
+        }
+        return out
+    }
+}
+
+struct MobileMediaPickResult: Equatable {
+    let items: [MobileMediaItem]
+
+    var wire: [String: Any] {
+        ["items": items.map(\.wire)]
+    }
+}
+
 struct MobileFiles: Decodable {
     let id: String
     let pick: MobileFilePick?
     let export: MobileFileExport?
     let photo: MobilePhoto?
+    let mediaPick: MobileMediaPick?
     let `extension`: MobileFileExtension?
     let streamPick: MobileStreamPick?
     let multiPick: MobileMultiPick?
@@ -127,6 +246,7 @@ struct MobileFiles: Decodable {
         pick: MobileFilePick? = nil,
         export: MobileFileExport? = nil,
         photo: MobilePhoto? = nil,
+        mediaPick: MobileMediaPick? = nil,
         `extension`: MobileFileExtension? = nil,
         streamPick: MobileStreamPick? = nil,
         multiPick: MobileMultiPick? = nil,
@@ -140,6 +260,7 @@ struct MobileFiles: Decodable {
         self.pick = pick
         self.export = export
         self.photo = photo
+        self.mediaPick = mediaPick
         self.extension = `extension`
         self.streamPick = streamPick
         self.multiPick = multiPick
@@ -150,7 +271,8 @@ struct MobileFiles: Decodable {
         self.listBookmarks = listBookmarks
     }
 
-    var isStream: Bool { streamPick != nil || multiPick != nil || streamExport != nil }
+    var isMediaPick: Bool { mediaPick != nil }
+    var isStream: Bool { streamPick != nil || multiPick != nil || streamExport != nil || mediaPick != nil }
     var isBookmark: Bool { pickBookmark != nil || reopenBookmark != nil || forgetBookmark != nil || listBookmarks != nil }
     var usesStreamBridge: Bool { isStream || reopenBookmark != nil }
 
@@ -162,12 +284,12 @@ struct MobileFiles: Decodable {
 
     var isValid: Bool {
         !id.isEmpty && [
-            pick != nil, export != nil, photo != nil, self.extension != nil,
+            pick != nil, export != nil, photo != nil, mediaPick != nil, self.extension != nil,
             streamPick != nil, multiPick != nil, streamExport != nil,
             pickBookmark != nil, reopenBookmark != nil, forgetBookmark != nil, listBookmarks != nil
         ].filter { $0 }.count == 1 &&
             (pick.map { (0...MobileFileAccess.maximumBytes).contains($0.maxBytes) } ?? true) &&
-            (photo?.isValid ?? true) && (self.extension?.isValid ?? true) &&
+            (photo?.isValid ?? true) && (mediaPick?.isValid ?? true) && (self.extension?.isValid ?? true) &&
             (streamPick?.isValid ?? true) && (multiPick?.isValid ?? true) && (streamExport?.isValid ?? true) &&
             (pickBookmark?.isValid ?? true) && (reopenBookmark?.isValid ?? true) && (forgetBookmark?.isValid ?? true)
     }
@@ -210,6 +332,7 @@ struct MobileFilePayload: Equatable {
 struct MobileFileResult: Equatable {
     let status: MobileFileStatus
     var file: MobileFilePayload?
+    var media: MobileMediaPickResult?
     var bookmark: MobileBookmarkInfo?
     var bookmarks: [MobileBookmarkInfo]?
     var grantStatus: MobileBookmarkGrantStatus?
@@ -217,12 +340,14 @@ struct MobileFileResult: Equatable {
     init(
         status: MobileFileStatus,
         file: MobileFilePayload? = nil,
+        media: MobileMediaPickResult? = nil,
         bookmark: MobileBookmarkInfo? = nil,
         bookmarks: [MobileBookmarkInfo]? = nil,
         grantStatus: MobileBookmarkGrantStatus? = nil
     ) {
         self.status = status
         self.file = file
+        self.media = media
         self.bookmark = bookmark
         self.bookmarks = bookmarks
         self.grantStatus = grantStatus
@@ -232,6 +357,9 @@ struct MobileFileResult: Equatable {
         var result: [String: Any] = ["status": status.rawValue]
         if status == .completed, let file {
             result["file"] = ["name": file.name, "mediaType": file.mediaType, "data": file.data]
+        }
+        if status == .completed, let media {
+            result["media"] = media.wire
         }
         if status == .completed, let bookmark {
             result["bookmark"] = bookmark.wire

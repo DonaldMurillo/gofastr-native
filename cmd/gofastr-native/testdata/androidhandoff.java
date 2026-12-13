@@ -174,6 +174,12 @@ final class AudioObserver {
     static final String SELECT_ROUTE = "select-route";
     static JSONObject cancelled() { return Services.outcome("cancelled", "Audio route selection cancelled."); }
 }
+final class BackgroundLocation {
+    static final String AUTHORIZE = "authorize-background";
+    static final String START = "start-background";
+    static final String STOP = "stop-background";
+    static final String OBSERVE = "observe-background";
+}
 final class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
 final class Grids { static final String CAPABILITY = "grid/v1"; }
 final class VideoPlayer { static final String CAPABILITY = "video/v1"; static final String PICTURE_IN_PICTURE = "picture-in-picture"; }

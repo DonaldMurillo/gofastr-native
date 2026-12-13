@@ -363,6 +363,9 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 		if result.Service.Print != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: printing requires an explicit action that preserves the screen and editor")
 		}
+		if result.Service.Share != nil && len(result.Service.Share.StreamFiles) != 0 && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: streamed file sharing requires an explicit action that preserves the screen and editor")
+		}
 		if result.Service.SavePhoto != nil && (result.Saved != nil || result.ClearDraft) {
 			return Response{}, errors.New("nativeui: photo save requires an action that preserves the screen and editor")
 		}
@@ -420,6 +423,10 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 			// Keep the snapshot with the action until the runtime admits it.
 			response.Service.OCR.Image = source.Image
 			response.Service.OCR.Image.Data = slices.Clone(source.Image.Data)
+		}
+		if source := result.Service.Share; source != nil && len(source.StreamFiles) != 0 {
+			// Keep the validated snapshot handles with the action until the runtime admits or refuses it.
+			response.Service.Share.StreamFiles = slices.Clone(source.StreamFiles)
 		}
 	}
 	if result.Files != nil {

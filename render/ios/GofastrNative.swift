@@ -242,6 +242,7 @@ final class MobileHost {
     private var connected = false
     private(set) var routeCapabilities: [String: String]?
     private(set) var bookmarksEnabled = false
+    private(set) var mediaPickEnabled = false
     private(set) var supportsDraftNumbers = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
@@ -254,6 +255,7 @@ final class MobileHost {
     }()
 
     var supportsBookmarks: Bool { bookmarksEnabled && backend.fileStreams != nil }
+    var supportsMediaPick: Bool { mediaPickEnabled && backend.fileStreams != nil }
 
     init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator(),
          bookmarkStore: MobileBookmarkStore = MobileBookmarkStore()) {
@@ -335,10 +337,11 @@ final class MobileHost {
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
-            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available"
+            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available",
+            "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
-            .merging(MobileFileExtensions.capabilities()) { _, service in service }
+            .merging(MobileFileExtensions.capabilities()) { current, service in current == "available" ? current : service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
     }
@@ -367,6 +370,11 @@ final class MobileHost {
         var operations = MobileComponentExtensions.operations()
         operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks"] }
+        if backend.fileStreams != nil { operations["photos/v1"] = ["pick-media"] }
+        if backend.fileStreams != nil, let extensionPhotos = MobileFileExtensions.capabilities()["photos/v1"],
+           extensionPhotos == "available" || extensionPhotos == "fallback" {
+            operations["photos/v1"]?.insert("library", at: 0)
+        }
         operations["network/v1"] = ["status"]
         operations["notifications/v1"] = ["status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"]
         operations["deviceinfo/v1"] = ["info", "battery"]
@@ -400,6 +408,12 @@ final class MobileHost {
                 )
                 self.supportsAudioRouteSelection = capabilities["audio/v1"] == "available" &&
                     (acceptedOps["audio/v1"]?.contains("select-route") ?? false)
+                self.mediaPickEnabled = MobileMediaPickerPolicy.contractSupportsMediaPick(
+                    capabilities: reply.contract?.capabilities,
+                    operations: reply.contract?.operations,
+                    advertised: negotiation.operations["photos/v1"]?.contains("pick-media") == true &&
+                        negotiation.operations["files/v1"]?.contains("stream") == true
+                )
                 self.routeCapabilities = capabilities
                 self.supportsDraftNumbers = reply.draftNumbers == true
             }
@@ -3350,6 +3364,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 fileResult(fileID, result: MobileFileResult(status: .unsupported), streamed: false)
                 return
             }
+            if files.isMediaPick && !host.supportsMediaPick {
+                fileResult(fileID, result: MobileFileResult(status: .unsupported), streamed: false)
+                return
+            }
             if files.isStream || files.isBookmark, !host.active || fileGeneration != host.filePresentationGeneration || viewIfLoaded?.window == nil {
                 fileResult(fileID, result: MobileFileResult(status: .cancelled), streamed: true)
                 return
@@ -3358,6 +3376,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             let exportInstance = files.streamExport == nil ? nil : instance
             if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams,
                                      bookmarkStore: host.bookmarkStore, bookmarksSupported: host.supportsBookmarks,
+                                     mediaPickSupported: host.supportsMediaPick,
                                      respond: { [weak self] result, rollback in
                 guard let self else {
                     rollback?.cancelBeforeSend()

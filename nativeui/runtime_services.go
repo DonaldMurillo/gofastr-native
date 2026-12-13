@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
@@ -22,6 +23,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/internal/ocrbridge"
+	"github.com/DonaldMurillo/gofastr-native/internal/sharebridge"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
@@ -53,6 +55,18 @@ func withholdNotificationAttachment(request *ServiceRequest) bool {
 // succeeds or refuses the request.
 func withholdNFCWrite(request *ServiceRequest) bool {
 	return request != nil && request.NFC != nil && request.NFC.Operation == nfc.WriteNDEF
+}
+
+// Keep background location requests behind complete until contract admission
+// checks the negotiated renderer and explicit screen action policy.
+func withholdBackgroundLocation(request *ServiceRequest) bool {
+	return request != nil && request.Location != nil && request.Location.IsBackground()
+}
+
+// Keep streamed file share requests behind complete until contract admission
+// and snapshot ownership checks succeed or refuse the request.
+func withholdStreamShare(request *ServiceRequest) bool {
+	return request != nil && request.Share != nil && len(request.Share.StreamFiles) != 0
 }
 
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
@@ -147,6 +161,25 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable {
 		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
 		return
+	}
+	if share := definition.Share; share != nil && len(share.StreamFiles) != 0 {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Streamed file sharing requires an explicit screen action.")
+			return
+		}
+		if (session.contract.Renderer != "win32" && session.contract.Renderer != "gpu") ||
+			session.contract.OperationSupport(CapabilitySharing, sharing.ShareStreamFiles) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Streamed file sharing is unavailable in this window.")
+			return
+		}
+		if err := share.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return
+		}
+		if err := session.ownsStreamFiles(share.StreamFiles); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return
+		}
 	}
 	if share := definition.Share; share != nil && session.contract.Renderer == "appkit" {
 		if record.resolves != "" || record.dropRevision != nil {
@@ -261,6 +294,17 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 		if record.resolves != "" {
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to manage geofences.")
+			return
+		}
+	}
+	if req := definition.Location; req != nil && req.IsBackground() {
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Error = commandFailure("invalid_request", "Background location operations require an explicit screen action.")
+			return
+		}
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityLocation, string(req.Operation)) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Background location is unavailable in this window.")
 			return
 		}
 	}
@@ -413,6 +457,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		reply.Error = commandFailure("stale", "The service source changed before admission.")
 		return
 	}
+	if share := definition.Share; share != nil && len(share.StreamFiles) != 0 {
+		if err := share.Validate(); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return
+		}
+		if err := session.ownsStreamFiles(share.StreamFiles); err != nil {
+			reply.Error = commandFailure("validation", err.Error())
+			return
+		}
+	}
 	runtime.presentationMu.Lock()
 	defer runtime.presentationMu.Unlock()
 	if runtime.presentationOwners[session.connection] != "" {
@@ -430,6 +484,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 		definition.OCR = &ocr.Request{Operation: source.Operation}
 	}
+	if share := definition.Share; share != nil && len(share.StreamFiles) != 0 {
+		shareCopy := *share
+		shareCopy.StreamFiles = slices.Clone(share.StreamFiles)
+		sharebridge.Claim(identifier, shareCopy)
+		stripped := make([]sharing.StreamFile, len(share.StreamFiles))
+		for i, sf := range share.StreamFiles {
+			stripped[i] = sharing.StreamFile{Name: sf.Name, MediaType: sf.MediaType, Size: sf.Size}
+		}
+		definition.Share = &sharing.Request{Title: share.Title, Text: share.Text, StreamFiles: stripped}
+	}
 	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
@@ -437,6 +501,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		withholdClipboard(definition) ||
 		withholdNotificationAttachment(definition) ||
 		withholdNFCWrite(definition) ||
+		withholdBackgroundLocation(definition) ||
+		withholdStreamShare(definition) ||
 		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
 		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil
@@ -450,6 +516,9 @@ func (runtime *Runtime) releaseService(session *runtimeSession) {
 	runtime.releaseOwned(session, session.service.id)
 	if session.service.definition.OCR != nil {
 		ocrbridge.Release(session.service.id)
+	}
+	if withholdStreamShare(&session.service.definition) {
+		sharebridge.Release(session.service.id)
 	}
 	session.service = nil
 }
@@ -497,6 +566,14 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			return reply
 		}
 	}
+	if content := command.ServiceResult.Location; content != nil {
+		for _, fix := range content.Fixes {
+			if err := fix.Validate(); err != nil {
+				reply.Error = commandFailure("validation", err.Error())
+				return reply
+			}
+		}
+	}
 	encoded, _ := json.Marshal(struct {
 		ServiceID string
 		Revision  uint64
@@ -527,6 +604,11 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	if pending.definition.OCR != nil && command.ServiceResult.Status == EffectCompleted &&
 		session.contract.OperationSupport(CapabilityOCR, pending.definition.OCR.Operation) != SupportAvailable {
 		reply.Error = commandFailure("validation", "This window did not advertise local text recognition.")
+		return reply
+	}
+	if withholdStreamShare(&pending.definition) && command.ServiceResult.Status == EffectCompleted &&
+		session.contract.OperationSupport(CapabilitySharing, sharing.ShareStreamFiles) != SupportAvailable {
+		reply.Error = commandFailure("validation", "This window did not advertise streamed file sharing.")
 		return reply
 	}
 	var outcome ServiceResult
@@ -570,6 +652,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
 		sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
 	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
+	if withholdStreamShare(&pending.definition) {
+		sharebridge.Release(pending.id)
+	}
 	definition, screen := pending.definition, session.screen
 	session.mu.Unlock()
 	if definition.MediaControls != nil && outcome.Status == EffectCompleted {
@@ -601,6 +686,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			}
 			if err == nil && definition.Orientation != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
 				err = errors.New("nativeui: orientation results cannot change the draft or open another task")
+			}
+			if err == nil && definition.Location != nil && definition.Location.IsBackground() && (result.Saved != nil || result.ClearDraft) {
+				err = errors.New("nativeui: background location results cannot commit or clear editor drafts")
 			}
 			if err == nil && outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft) {
 				err = errors.New("nativeui: an unsuccessful service cannot commit editor state")

@@ -21,6 +21,13 @@ func (w *window) platformServices() nativeframe.DesktopServices {
 		use(w.dialogOwner())
 	}
 	services := winhost.Services(withOwner, w.post)
+	if services.ShareStreamFiles != nil {
+		shareCtx, cancelShare := context.WithCancel(context.Background())
+		w.cancelShare = cancelShare
+		services.ShareStreamFiles = winhost.StreamFileSharer(shareCtx, withOwner, w.post, winhost.ShareStreamOptions{
+			Workers: &w.shareWorkers,
+		})
+	}
 	if w.keepAwake != nil {
 		services.KeepAwake = w.keepAwake.Bind(withOwner)
 	}

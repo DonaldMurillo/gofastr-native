@@ -684,6 +684,9 @@ struct MobileHelloNegotiation {
         if let audioOps = operations["audio/v1"], audioOps == ["select-route"] {
             capabilities["audio/v1"] = "unavailable"
         }
+        if let photoOps = operations["photos/v1"], !photoOps.contains("library") {
+            capabilities["photos/v1"] = "unavailable"
+        }
         includeOperations = false
         operations.removeAll()
         for capability in Self.downgradableCapabilities {
@@ -718,6 +721,18 @@ struct MobileHelloNegotiation {
                 return true
             }
             return removeOperations(["read-image", "write-image"], for: "clipboard/v1")
+        }
+        if message == "nativeui: media pick requires streamed files" ||
+            message == #"nativeui: invalid operation "pick-media" for capability "photos/v1""# ||
+            message == #"nativeui: invalid operation for capability "photos/v1""# ||
+            message == #"nativeui: invalid operations for capability "photos/v1""# ||
+            (message.contains(#""photos/v1""#) && message.contains(#""pick-media""#)) {
+            if removeOperations(["pick-media"], for: "photos/v1") {
+                if operations["photos/v1"] == nil {
+                    capabilities["photos/v1"] = "unavailable"
+                }
+                return true
+            }
         }
         if message == "nativeui: document bookmarks require streamed files" ||
             (message.contains(#""files/v1""#) && message.contains(#""bookmarks""#)) {
