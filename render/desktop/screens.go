@@ -67,34 +67,50 @@ func RunScreens(ctx context.Context, app nativeframe.App) error {
 	if err != nil {
 		return err
 	}
-	fileContext, cancelFiles := context.WithCancel(ctx)
-	defer cancelFiles()
-	w := newScreensWithFileDialogs(app, dir, nil, nil, platformFileDialogs(fileContext), platformPDFDecoder())
-	w.bindServices = func(serviceCtx context.Context) {
-		w.services = w.platformServices(serviceCtx)
-	}
-	return w.runWindow(ctx, Run)
+	return runPlatformScreens(ctx, app, dir)
 }
 
-func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
+func (w *screens) startServices(ctx context.Context) {
 	serviceContext, cancelServices := context.WithCancel(ctx)
-	defer cancelServices()
+	w.cancelServices = cancelServices
 	if w.bindServices != nil {
 		w.bindServices(serviceContext)
 	}
 	printContext, cancelPrint := context.WithCancel(ctx)
-	defer cancelPrint()
+	w.cancelPrint = cancelPrint
 	w.services.PrintPDF = w.platformPDFPrinter(printContext)
 	speechContext, cancelSpeech := context.WithCancel(ctx)
+	w.cancelSpeech = cancelSpeech
 	newSpeaker := w.newSpeaker
 	if newSpeaker == nil {
 		newSpeaker = w.platformSpeaker
 	}
 	w.services.SpeakText = newSpeaker(speechContext)
-	err := run(ctx, w.view, w.updates)
-	cancelServices()
-	cancelPrint()
-	cancelSpeech()
+}
+
+func (w *screens) stopServices() error {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return nil
+	}
+	w.closed = true
+	timers := w.timers
+	w.timers = nil
+	w.posted = nil
+	w.mu.Unlock()
+	for _, cancel := range timers {
+		cancel()
+	}
+	if w.cancelServices != nil {
+		w.cancelServices()
+	}
+	if w.cancelPrint != nil {
+		w.cancelPrint()
+	}
+	if w.cancelSpeech != nil {
+		w.cancelSpeech()
+	}
 	if w.fileDialogs.close != nil {
 		w.fileDialogs.close()
 	}
@@ -104,7 +120,13 @@ func (w *screens) runWindow(ctx context.Context, run func(context.Context, func(
 	w.fileWorkers.Wait()
 	w.printWorkers.Wait()
 	w.speechWorkers.Wait()
-	return errors.Join(err, w.controller.Shutdown())
+	return w.controller.Shutdown()
+}
+
+func (w *screens) runWindow(ctx context.Context, run func(context.Context, func() View, <-chan struct{}) error) error {
+	w.startServices(ctx)
+	err := run(ctx, w.view, w.updates)
+	return errors.Join(err, w.stopServices())
 }
 
 // ScreensDataDir is the per-user data directory for app id, created if
@@ -142,6 +164,12 @@ type screens struct {
 	dir            string
 	controller     *nativeframe.Controller
 	started        bool
+	secondary      bool
+	closed         bool
+	checkingClose  bool
+	openWindow     func(string)
+	ownerHWND      func() uintptr
+	keepAwake      *winhost.KeepAwakeGroup
 	updates        chan struct{}
 	after          func(time.Duration, func()) func() bool
 	run            nativeframe.Runner
@@ -152,6 +180,9 @@ type screens struct {
 	printWorkers   sync.WaitGroup
 	serviceWorkers sync.WaitGroup
 	bindServices   func(context.Context)
+	cancelServices context.CancelFunc
+	cancelPrint    context.CancelFunc
+	cancelSpeech   context.CancelFunc
 	services       nativeframe.DesktopServices
 	decodePDF      pdfDecoder
 	pdf            *pdfPreview
@@ -159,8 +190,10 @@ type screens struct {
 	speechWorkers  sync.WaitGroup
 	newSpeaker     func(context.Context) func(context.Context, speech.Request, func(nativeui.ServiceResult))
 
-	mu     sync.Mutex
-	posted []func()
+	mu        sync.Mutex
+	posted    []func()
+	timers    map[uint64]func()
+	nextTimer uint64
 
 	alerts     []string
 	asking     *screensAsk
@@ -203,10 +236,28 @@ type screensPresent struct {
 // screens, so they take none of it.
 const splitWidth = 360 + 480
 
+type screensHostOptions struct {
+	openWindow func(string)
+	ownerHWND  func() uintptr
+	keepAwake  *winhost.KeepAwakeGroup
+	secondary  bool
+}
+
 // newScreensWithFileDialogs makes the window's state. run and after default to a
 // goroutine and time.AfterFunc; tests pass their own.
 func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, dialogs fileDialogs, decodePDF pdfDecoder) *screens {
-	w := &screens{app: app, dir: dir, updates: make(chan struct{}, 1), after: after, fileDialogs: dialogs, typed: map[string]string{}, decodePDF: decodePDF}
+	return newScreensWithHost(app, dir, run, after, dialogs, decodePDF, screensHostOptions{})
+}
+
+func newScreensWithHost(app nativeframe.App, dir string, run nativeframe.Runner, after func(time.Duration, func()) func() bool, dialogs fileDialogs, decodePDF pdfDecoder, opts screensHostOptions) *screens {
+	if opts.secondary {
+		app.NotificationAreaIcon = false
+	}
+	w := &screens{
+		app: app, dir: dir, secondary: opts.secondary,
+		openWindow: opts.openWindow, ownerHWND: opts.ownerHWND, keepAwake: opts.keepAwake,
+		updates: make(chan struct{}, 1), after: after, fileDialogs: dialogs, typed: map[string]string{}, decodePDF: decodePDF,
+	}
 	if w.after == nil {
 		w.after = func(delay time.Duration, run func()) func() bool { return time.AfterFunc(delay, run).Stop }
 	}
@@ -237,6 +288,9 @@ func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.
 		renderer.Capabilities[nativeui.CapabilityTable] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityProgress] = nativeui.SupportAvailable
 		renderer.Capabilities[nativeui.CapabilityListReorder] = nativeui.SupportAvailable
+		if opts.openWindow != nil {
+			renderer.Capabilities[nativeui.CapabilitySecondaryWindows] = nativeui.SupportAvailable
+		}
 	}
 	if w.decodePDF != nil {
 		renderer.Capabilities[nativeui.CapabilityPDFPreview] = nativeui.SupportAvailable
@@ -248,6 +302,10 @@ func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.
 // post runs done on the window thread at the next view.
 func (w *screens) post(done func()) {
 	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
 	w.posted = append(w.posted, done)
 	w.mu.Unlock()
 	w.signal()
@@ -282,6 +340,20 @@ func (w *screens) Changed() { w.signal() }
 // DesktopServices exposes the capabilities installed by RunScreens.
 func (w *screens) DesktopServices() nativeframe.DesktopServices { return w.services }
 
+func (w *screens) isClosed() bool {
+	w.mu.Lock()
+	closed := w.closed
+	w.mu.Unlock()
+	return closed
+}
+
+// OpenWindow implements nativeframe.WindowSurface.
+func (w *screens) OpenWindow(route string) {
+	if w.openWindow != nil && !w.isClosed() {
+		w.openWindow(route)
+	}
+}
+
 // Alert implements nativeframe.Surface.
 func (w *screens) Alert(message string) {
 	w.alerts = append(w.alerts, message)
@@ -297,18 +369,55 @@ func (w *screens) Ask(prompt nativeframe.LeavePrompt, answer func(string)) {
 
 // After implements nativeframe.Surface.
 func (w *screens) After(delay time.Duration, run func()) func() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return func() {}
+	}
+	w.nextTimer++
+	id := w.nextTimer
+	if w.timers == nil {
+		w.timers = map[uint64]func(){}
+	}
 	cancelled := false
-	stop := w.after(delay, func() {
+	var stop func() bool
+	cancel := func() {
+		w.mu.Lock()
+		if cancelled {
+			w.mu.Unlock()
+			return
+		}
+		cancelled = true
+		delete(w.timers, id)
+		s := stop
+		w.mu.Unlock()
+		if s != nil {
+			s()
+		}
+	}
+	w.timers[id] = cancel
+	w.mu.Unlock()
+	s := w.after(delay, func() {
 		w.post(func() {
-			if !cancelled {
+			w.mu.Lock()
+			active := !cancelled && !w.closed
+			if active {
+				delete(w.timers, id)
+			}
+			w.mu.Unlock()
+			if active {
 				run()
 			}
 		})
 	})
-	return func() {
-		cancelled = true
-		stop()
+	w.mu.Lock()
+	stop = s
+	alreadyCancelled := cancelled
+	w.mu.Unlock()
+	if alreadyCancelled && s != nil {
+		s()
 	}
+	return cancel
 }
 
 // Present implements nativeframe.Surface.
@@ -320,7 +429,7 @@ func (w *screens) Present(view nativeframe.PresentView, answer func(string, []st
 // view starts the app on the first call, runs posted work and describes
 // the window.
 func (w *screens) view() View {
-	if !w.started {
+	if !w.started && !w.secondary {
 		w.started = true
 		w.controller.Start(w.dir)
 	}
@@ -392,9 +501,13 @@ func (w *screens) build() View {
 			focus = w.refocus(frame, content)
 		}
 	}
+	var tray screenNotificationArea
+	if !w.secondary {
+		tray = w.screenNotificationArea(frame)
+	}
 	return View{
 		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
-		appMenu: w.screenAppMenu(frame), notificationArea: w.screenNotificationArea(frame),
+		appMenu: w.screenAppMenu(frame), notificationArea: tray,
 		teardown: w.controller.FinalizeKeepAwake,
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {
 			return w.pressScreenShortcut(frame, focus, dialog, letter, shift)
@@ -459,10 +572,16 @@ func hasKey(node Node, key string) bool {
 // the window stays open. A second request while the question is open
 // waits for its answer.
 func (w *screens) close(proceed func()) {
-	if w.asking != nil {
+	if w.asking != nil || w.checkingClose {
 		return
 	}
-	w.controller.Close(proceed)
+	w.checkingClose = true
+	w.controller.CloseWithCancel(func() {
+		w.checkingClose = false
+		proceed()
+	}, func() {
+		w.checkingClose = false
+	})
 }
 
 // focusRequest is, once, the key of a newly shown form's empty title, so

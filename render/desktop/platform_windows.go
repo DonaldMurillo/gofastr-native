@@ -38,6 +38,13 @@ func findGPUWindow() uintptr {
 	return found
 }
 
+func (w *gpuWindow) windowHWND() uintptr {
+	if w.ownerHWND != nil {
+		return w.ownerHWND()
+	}
+	return findGPUWindow()
+}
+
 var gpuWindowCallback = syscall.NewCallback(func(hwnd uintptr, target *uintptr) uintptr {
 	var buf [16]uint16
 	n, _, _ := getClassName.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
