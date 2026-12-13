@@ -146,10 +146,17 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe)}
 	args = append(args, sources...)
-	if a.Push && !t.device {
-		entitlements := filepath.Join(work, "ios", "SimulatorPush.entitlements")
-		if err := r.do("embed simulator push entitlements", func() error {
-			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, app{Push: true})
+	// The simulator supports push and Associated Domains through linker entitlements.
+	if !t.device && (a.Push || len(a.IOSAssociatedDomains()) != 0) {
+		entitlements := filepath.Join(work, "ios", "SimulatorLinked.entitlements")
+		if err := r.do("embed simulator entitlements", func() error {
+			simulator := app{
+				Renderer:         a.Renderer,
+				Push:             a.Push,
+				AppLinkHosts:     a.AppLinkHosts,
+				IOSPasskeysRPIDs: a.IOSPasskeysRPIDs,
+			}
+			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, simulator)
 		}); err != nil {
 			return "", err
 		}
@@ -174,11 +181,10 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return appDir, signer.sign(r, "app", a.ID, appDir)
 	}
 	signArgs := []string{"--force", "--sign", "-", "--timestamp=none"}
-	if a.AppGroup != "" || a.SecureStorage || len(a.IOSAssociatedDomains()) != 0 {
+	if a.AppGroup != "" || a.SecureStorage {
 		entitlements := filepath.Join(work, "ios", "Host.entitlements")
 		if err := r.do("generate simulator host entitlements", func() error {
-			signing := a
-			signing.Push = false
+			signing := app{ID: a.ID, AppGroup: a.AppGroup, SecureStorage: a.SecureStorage}
 			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, signing)
 		}); err != nil {
 			return "", err
