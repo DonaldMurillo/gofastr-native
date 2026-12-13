@@ -9,6 +9,19 @@ struct MobileMediaVideoMetadata: Equatable {
     let width: Int
     let height: Int
     let durationMillis: Int64
+
+    static func bounded(durationSeconds: Double, transformedSize: CGSize) -> Self? {
+        let millis = (durationSeconds * 1_000).rounded()
+        let duration = (1...Double(MobileMediaPick.maxDurationMillis)).contains(millis) ? Int64(millis) : 0
+        let width = abs(transformedSize.width).rounded()
+        let height = abs(transformedSize.height).rounded()
+        let dimensions = 1...CGFloat(MobileMediaPick.maxMediaDimension)
+        if dimensions.contains(width), dimensions.contains(height) {
+            return Self(width: Int(width), height: Int(height), durationMillis: duration)
+        }
+        guard duration > 0 else { return nil }
+        return Self(width: 0, height: 0, durationMillis: duration)
+    }
 }
 
 private final class MobileMediaSendableBox<Value>: @unchecked Sendable {
@@ -511,29 +524,16 @@ enum MobileMediaPickerPolicy {
         let box = MobileMediaSendableBox<MobileMediaVideoMetadata?>(nil)
         let task = Task.detached(priority: .userInitiated) {
             defer { semaphore.signal() }
-            var width = 0
-            var height = 0
-            var durationMillis: Int64 = 0
-            if let duration = try? await asset.load(.duration), duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 {
-                let millis = Int64((duration.seconds * 1000.0).rounded())
-                if millis > 0 && millis <= MobileMediaPick.maxDurationMillis {
-                    durationMillis = millis
-                }
+            var durationSeconds = 0.0
+            if let duration = try? await asset.load(.duration), duration.isNumeric {
+                durationSeconds = duration.seconds
             }
+            var transformedSize = CGSize.zero
             if let tracks = try? await asset.loadTracks(withMediaType: .video), let track = tracks.first,
                let (naturalSize, preferredTransform) = try? await track.load(.naturalSize, .preferredTransform) {
-                let transformed = naturalSize.applying(preferredTransform)
-                let w = Int(abs(transformed.width).rounded())
-                let h = Int(abs(transformed.height).rounded())
-                if (1...MobileMediaPick.maxMediaDimension).contains(w),
-                   (1...MobileMediaPick.maxMediaDimension).contains(h) {
-                    width = w
-                    height = h
-                }
+                transformedSize = naturalSize.applying(preferredTransform)
             }
-            if width > 0 || durationMillis > 0 {
-                box.value = MobileMediaVideoMetadata(width: width, height: height, durationMillis: durationMillis)
-            }
+            box.value = MobileMediaVideoMetadata.bounded(durationSeconds: durationSeconds, transformedSize: transformedSize)
         }
         if semaphore.wait(timeout: .now() + .seconds(2)) == .timedOut {
             task.cancel()
