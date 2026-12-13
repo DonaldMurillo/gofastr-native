@@ -238,11 +238,11 @@ func (c *Controller) stopMediaControls() {
 		close(relay.stopCh)
 	}
 	relay.mu.Unlock()
-	if c.connected != "" {
+	if c.connection != "" {
 		_, _ = call(c.app, nativeui.Command{
 			Version:    nativeui.ProtocolVersion,
 			Kind:       "events-close",
-			Connection: c.connected,
+			Connection: c.connection,
 		})
 	}
 	<-relay.sendDone

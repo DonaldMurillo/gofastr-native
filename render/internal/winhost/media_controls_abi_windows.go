@@ -333,6 +333,8 @@ func withWinRT(fn func() nativeui.EffectStatus) nativeui.EffectStatus {
 			return nativeui.EffectUnsupported
 		}
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	hr, _, _ := roInitialize.Call(0) // RO_INIT_SINGLETHREADED
 	if int32(hr) >= 0 {
 		defer roUninitialize.Call()
