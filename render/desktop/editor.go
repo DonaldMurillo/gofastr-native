@@ -206,6 +206,9 @@ func (w *gpuWindow) confirmInput() {
 }
 
 func (w *gpuWindow) startInput(key string) {
+	if w.kb().update == nil {
+		return
+	}
 	item, ok := w.scene.find(key)
 	// Secure inputs use direct keyboard characters. Starting a composer on
 	// Windows would associate the input method with the window again.
@@ -332,9 +335,7 @@ func (w *gpuWindow) resumeInput(item placedNode) {
 	w.startInput(item.node.key)
 }
 
-// gpuKeyboard supplies editor input and screen shortcuts. Tests replace
-// it to run the keyboard loop without a game.
-var gpuKeyboard = struct {
+type gpuKeyboardSource struct {
 	focused           func() bool
 	chars             func([]rune) []rune
 	justPressed       func(ebiten.Key) bool
@@ -344,7 +345,11 @@ var gpuKeyboard = struct {
 	readClipboard     func() (string, bool)
 	writeClipboard    func(string) bool
 	update            func(*textinput.Composer) (bool, error)
-}{
+}
+
+// gpuKeyboard supplies editor input and screen shortcuts. Tests replace
+// it to run the keyboard loop without a game.
+var gpuKeyboard = gpuKeyboardSource{
 	focused:           ebiten.IsFocused,
 	chars:             ebiten.AppendInputChars,
 	justPressed:       inpututil.IsKeyJustPressed,
@@ -356,9 +361,30 @@ var gpuKeyboard = struct {
 	update:            (*textinput.Composer).Update,
 }
 
+func (w *gpuWindow) insertTypedInput(key string, runes []rune) bool {
+	item, ok := w.scene.find(key)
+	if !ok || !item.editable() {
+		return false
+	}
+	var filtered []rune
+	for _, r := range runes {
+		if r >= 0x20 && r != 0x7f {
+			filtered = append(filtered, r)
+		}
+	}
+	if len(filtered) == 0 {
+		return false
+	}
+	b := item.state.edit
+	start, end := b.selection()
+	w.replaceInput(item, start, end, string(filtered))
+	return true
+}
+
 func (w *gpuWindow) inputKeys(letter byte) bool {
+	kb := w.kb()
 	item, ok := w.scene.find(w.scene.focus)
-	if !ok || !item.isText() || !item.focusable() || !gpuKeyboard.focused() {
+	if !ok || !item.isText() || !item.focusable() || !kb.focused() {
 		w.confirmInput()
 		return false
 	}
@@ -367,12 +393,17 @@ func (w *gpuWindow) inputKeys(letter byte) bool {
 	}
 	if item.node.value.(Field).secure {
 		w.confirmInput()
-		if w.insertSecureInput(item.node.key, gpuKeyboard.chars(nil)) {
+		if w.insertSecureInput(item.node.key, kb.chars(nil)) {
+			return true
+		}
+	} else if kb.update == nil {
+		w.confirmInput()
+		if letter == 0 && w.insertTypedInput(item.node.key, kb.chars(nil)) {
 			return true
 		}
 	} else {
 		w.resumeInput(item)
-		handled, err := gpuKeyboard.update(&w.text.composer)
+		handled, err := kb.update(&w.text.composer)
 		if err != nil {
 			w.err = err
 			return true
@@ -385,8 +416,8 @@ func (w *gpuWindow) inputKeys(letter byte) bool {
 	if !ok || !item.isText() || !item.focusable() {
 		return false
 	}
-	just := gpuKeyboard.justPressed
-	ctrl, shift := gpuKeyboard.pressed(shortcutKey), gpuKeyboard.pressed(ebiten.KeyShift)
+	just := kb.justPressed
+	ctrl, shift := kb.pressed(shortcutKey), kb.pressed(ebiten.KeyShift)
 	w.wrapText(item)
 	b := item.state.edit
 	start, end := b.selection()
@@ -409,7 +440,7 @@ func (w *gpuWindow) inputKeys(letter byte) bool {
 			w.replaceInput(item, start, end, "")
 		}
 	case letter == 'V':
-		if value, ok := gpuKeyboard.readClipboard(); ok && item.editable() {
+		if value, ok := kb.readClipboard(); ok && item.editable() {
 			restart()
 			w.replaceInput(item, start, end, value)
 		}
@@ -473,10 +504,10 @@ func (w *gpuWindow) inputKeys(letter byte) bool {
 		return false
 	}
 	// Restart now so the very next character goes to the new caret session.
-	if next, ok := w.scene.find(w.scene.focus); w.err == nil && w.text.key == "" && ok && next.isText() && next.focusable() {
+	if next, ok := w.scene.find(w.scene.focus); w.err == nil && w.text.key == "" && ok && next.isText() && next.focusable() && kb.update != nil {
 		w.startInput(next.node.key)
 		if w.text.key != "" {
-			_, w.err = gpuKeyboard.update(&w.text.composer)
+			_, w.err = kb.update(&w.text.composer)
 		}
 	}
 	return true

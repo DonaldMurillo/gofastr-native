@@ -1723,7 +1723,7 @@ func (w *gpuWindow) accessibilityUpdate() {
 	if acc.provider == nil && acc.attempts < 600 {
 		acc.attempts++
 		ebiten.RunOnMainThread(func() {
-			if hwnd := findGPUWindow(); hwnd != 0 {
+			if hwnd := w.windowHWND(); hwnd != 0 {
 				darkTitleBar(hwnd)
 				acc.provider, _ = accAttachProvider(hwnd, w.accDefaultActions())
 			}
