@@ -321,8 +321,9 @@ What the tests cover:
   answers the probe, so the tests also cover mode 2027 being turned on, wide
   clusters laid out to the column, and the mode turned off on exit.
 
-Not yet verified: Windows has been compiled and vetted, not run, and so has
-netmon's netstat source and the PowerShell clipboard path. Images have not
+The Go tests passed on Windows, including pasted file paths and local file
+URLs. Interactive checks of the Windows console, netmon's netstat source
+and the PowerShell clipboard path are **NOT RUN**. Images have not
 been looked at in a real kitty, WezTerm, iTerm2 or sixel terminal; tests use
 the emulator. Images inside tmux or screen need passthrough, which is not
 implemented. The console

@@ -43,7 +43,13 @@ func TestImagePath(t *testing.T) {
 	}
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
-	fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+	// A drive letter belongs in the URL path, after the leading slash.
+	urlPath := filepath.ToSlash(path)
+	if !strings.HasPrefix(urlPath, "/") {
+		urlPath = "/" + urlPath
+	}
+	fileURL := (&url.URL{Scheme: "file", Path: urlPath}).String()
+	localURL := (&url.URL{Scheme: "file", Host: "localhost", Path: urlPath}).String()
 	for _, test := range []struct {
 		name, paste string
 		ok          bool
@@ -54,7 +60,7 @@ func TestImagePath(t *testing.T) {
 		{"double quotes", `"` + path + `"`, true},
 		{"escaped spaces", strings.ReplaceAll(path, " ", `\ `), true},
 		{"url", fileURL, true},
-		{"localhost url", strings.Replace(fileURL, "file:///", "file://localhost/", 1), true},
+		{"localhost url", localURL, true},
 		{"home", "~/dropped image.PNG", true},
 		{"missing", filepath.Join(dir, "missing.png"), false},
 		{"multiple", path + "\n" + path, false},
