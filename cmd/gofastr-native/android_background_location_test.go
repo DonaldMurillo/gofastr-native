@@ -441,6 +441,7 @@ public class Log {
 public class Manifest {
     public static class permission {
         public static final String ACCESS_FINE_LOCATION = "android.permission.ACCESS_FINE_LOCATION";
+        public static final String POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
         public static final String ACCESS_COARSE_LOCATION = "android.permission.ACCESS_COARSE_LOCATION";
         public static final String ACCESS_BACKGROUND_LOCATION = "android.permission.ACCESS_BACKGROUND_LOCATION";
     }
@@ -538,12 +539,18 @@ public class NotificationChannel {
     public NotificationChannel(String id, CharSequence name, int importance) {
         this.id = id; this.name = name.toString(); this.importance = importance;
     }
+    public int getImportance() { return importance; }
     public void setShowBadge(boolean show) { this.showBadge = show; }
 }`,
 	"NotificationManager.java": `package android.app;
 import java.util.*;
 public class NotificationManager {
+    public static final int IMPORTANCE_NONE = 0;
     public static final int IMPORTANCE_LOW = 2;
+    public boolean enabled = true;
+    public NotificationChannel channel;
+    public boolean areNotificationsEnabled() { return enabled; }
+    public NotificationChannel getNotificationChannel(String id) { return channel; }
     public final List<String> channels = new ArrayList<>();
     public final List<Integer> cancelled = new ArrayList<>();
     public void createNotificationChannel(NotificationChannel ch) { channels.add(ch.id); }

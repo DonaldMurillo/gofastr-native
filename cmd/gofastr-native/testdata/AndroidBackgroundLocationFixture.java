@@ -238,8 +238,45 @@ public final class AndroidBackgroundLocationFixture {
                 "start-background without always must settle denied");
         check(controller.starts == 0 && host.locationManager.activeListener == null, "must not start service or listener");
 
-        // Grant always permission; if service promotion fails, no listener is registered.
+        // A fresh install requests notification permission before starting tracking.
         host.grant(BackgroundLocation.BACKGROUND_PERMISSION);
+        JSONObject start = JSON.object("operation", "start-background", "intervalMillis", 10000);
+        out.set(null);
+        bg.perform(start, true, true, out::set);
+        bg.pause();
+        check(out.get() == null && controller.starts == 0 && host.locationManager.activeListener == null,
+                "tracking must wait for the notification permission result");
+        check(host.lastRequestCode == BackgroundLocation.NOTIFICATION_PERMISSION_REQUEST
+                        && Arrays.asList(host.permissionRequests.get(0)).equals(List.of(Manifest.permission.POST_NOTIFICATIONS)),
+                "start must request only notification permission after background location is granted");
+        bg.permissionsResult(BackgroundLocation.NOTIFICATION_PERMISSION_REQUEST, new int[]{PackageManager.PERMISSION_DENIED});
+        check("denied".equals(out.get().optString("status")) && "always".equals(out.get().optString("permission"))
+                        && controller.starts == 0 && !BackgroundLocation.isActive(),
+                "notification refusal must preserve the location grant and leave tracking inactive");
+
+        out.set(null);
+        bg.perform(start, true, true, out::set);
+        host.grant(Manifest.permission.POST_NOTIFICATIONS);
+        bg.permissionsResult(BackgroundLocation.NOTIFICATION_PERMISSION_REQUEST, new int[]{PackageManager.PERMISSION_GRANTED});
+        check("completed".equals(out.get().optString("status")) && BackgroundLocation.isActive(),
+                "granting notification permission must allow tracking");
+        host.notificationManager.enabled = false;
+        int priorStarts = controller.starts;
+        out.set(null);
+        bg.perform(start, true, true, out::set);
+        check("denied".equals(out.get().optString("status")) && !BackgroundLocation.isActive()
+                        && controller.starts == priorStarts && host.locationManager.activeListener == null,
+                "disabling notifications must stop tracking and reject a new start");
+        host.notificationManager.enabled = true;
+        host.notificationManager.channel = new android.app.NotificationChannel(
+                "gofastr-background-location", "Background location", NotificationManager.IMPORTANCE_NONE);
+        out.set(null);
+        bg.perform(start, true, true, out::set);
+        check("denied".equals(out.get().optString("status")) && controller.starts == priorStarts,
+                "a blocked notification channel must prevent foreground service launch");
+        host.notificationManager.channel = null;
+
+        // If service promotion fails, no listener is registered.
         controller.nextStartSucceeds = false;
         out.set(null);
         bg.perform(JSON.object("operation", "start-background", "intervalMillis", 10000, "reason", "Recording route."),
@@ -340,6 +377,7 @@ public final class AndroidBackgroundLocationFixture {
         // and null appManager must fail cleanly before starting the foreground service.
         Context distinctAppCtx = new Context();
         distinctAppCtx.grant(Manifest.permission.ACCESS_FINE_LOCATION);
+        distinctAppCtx.grant(Manifest.permission.POST_NOTIFICATIONS);
         distinctAppCtx.grant(BackgroundLocation.BACKGROUND_PERMISSION);
         distinctAppCtx.locationManager.locationEnabled = true;
         distinctAppCtx.locationManager.gpsEnabled = true;
@@ -347,6 +385,7 @@ public final class AndroidBackgroundLocationFixture {
         activityWithApp.bgEnabled = true;
         activityWithApp.applicationContext = distinctAppCtx;
         activityWithApp.grant(Manifest.permission.ACCESS_FINE_LOCATION);
+        activityWithApp.grant(Manifest.permission.POST_NOTIFICATIONS);
         activityWithApp.grant(BackgroundLocation.BACKGROUND_PERMISSION);
         activityWithApp.locationManager.locationEnabled = true;
         activityWithApp.locationManager.gpsEnabled = true;

@@ -262,6 +262,10 @@ prompting or opening providers.
   foreground location first, then requests `ACCESS_BACKGROUND_LOCATION` in a
   separate step. On API 24–28, foreground location grant reports `always` when
   the build opted in with `--android-background-location`.
+- On Android 13+ (API 33+), `start-background` can request notification
+  permission after location permission is granted. Tracking starts only when the
+  app and its background location notification channel can show the ongoing
+  notification. A refusal leaves the location permission grant intact.
 - `start-background` promotes `BackgroundLocationService` (declared with
   `android:exported="false"` and `android:foregroundServiceType="location"`,
   using `ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION` on API 29+/34+ and a

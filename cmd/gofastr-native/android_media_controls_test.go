@@ -339,13 +339,19 @@ public class NotificationChannel {
     public NotificationChannel(String id, CharSequence name, int importance) {
         this.id = id; this.name = name.toString(); this.importance = importance;
     }
+    public int getImportance() { return importance; }
     public void setShowBadge(boolean show) { this.showBadge = show; }
 }`,
 		"android/app/NotificationManager.java": `package android.app;
 import java.util.ArrayList;
 import java.util.List;
 public class NotificationManager {
+    public static final int IMPORTANCE_NONE = 0;
     public static final int IMPORTANCE_LOW = 2;
+    public boolean enabled = true;
+    public NotificationChannel channel;
+    public boolean areNotificationsEnabled() { return enabled; }
+    public NotificationChannel getNotificationChannel(String id) { return channel; }
     public final List<NotificationChannel> channels = new ArrayList<>();
     public final java.util.Map<Integer, Notification> notifications = new java.util.HashMap<>();
     public void createNotificationChannel(NotificationChannel ch) { channels.add(ch); }
