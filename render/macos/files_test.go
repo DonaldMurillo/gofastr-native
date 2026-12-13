@@ -12,7 +12,7 @@ func TestFileSettlementWiring(t *testing.T) {
 	}
 	text := string(source)
 	for _, check := range []struct{ name, body string }{
-		{"rejected import releases its admission", `if outcome.isImport, error.code == "validation" {
+		{"rejected import releases its admission", `if effectiveOutcome.isImport, error.code == "validation" {
                     // Go rejected the bytes or inputs before invoking the
                     // continuation. Release this admission with no payload.
                     return self.fileResult(.failed, id: id, session: session, column: column, values: values)

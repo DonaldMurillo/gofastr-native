@@ -151,10 +151,10 @@ extensions in the dialog.
 
 ## Persistent document bookmarks
 
-Native Android, Win32, and Windows GPU advertise the `bookmarks` operation
-alongside `stream` under `files/v1` when streamed file transfers and the
-platform's document picker are available. Check `nativeui.RendererContract(ctx)`
-and
+Native Android, macOS AppKit, Win32, and Windows GPU advertise the `bookmarks`
+operation alongside `stream` under `files/v1` when streamed file transfers and
+the platform's document picker are available. Check
+`nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileBookmarkOperation)`
 for `nativeui.SupportAvailable` before offering bookmark actions. Protocol
 negotiation requires `stream` whenever `bookmarks` is advertised.
@@ -169,44 +169,59 @@ a bookmark request from a continuation is refused.
   `FileResult.Bookmark` (`ID`, canonical leaf `Name`, `MediaType`, `Size`,
   `Status`) and `FileResult.GrantStatus` (`active`). On Android, the host
   requests a read-only persistable SAF grant and settles as `denied` or
-  `unsupported` without storing a broken entry if the OS refuses it. On
-  Windows, the host opens the selected regular file without following reparse
-  points (`FILE_FLAG_OPEN_REPARSE_POINT`), rejects symlinks, junctions,
-  directories, NTFS alternate data streams, and non-disk handles, and records
-  its canonical volume path and file identity (`VolumeSerialNumber`,
-  `FileIndexHigh`, `FileIndexLow`) via atomic hardened replacement
-  (`internal/privatefile`). The host publishes the bookmark only while the
-  originating window or screen still owns the picker, rolling back if the owner
-  closes before settlement. Updates that exceed the 256 KiB store limit or the
-  32-entry cap fail closed and preserve saved bookmarks.
+  `unsupported` without storing a broken entry if the OS refuses it. On macOS
+  AppKit, the host opens the selected regular file with component-wise
+  `openat(..., O_NOFOLLOW | O_DIRECTORY)` traversal and final
+  `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` plus `fstat` (`S_IFREG`),
+  rejecting symlinks, ancestor symlinks, directories, FIFOs, sockets, device
+  nodes, Finder aliases, and packages, and stores macOS bookmark data
+  (`URL.bookmarkData`, pairing security-scoped access when applicable),
+  canonical POSIX path (`F_GETPATH`), and `(st_dev, st_ino)` file identity in
+  an app-private `0700` directory via atomic `0600` temp file + `fsync` +
+  `renameat` excluded from backups. On Windows, the host opens the selected
+  regular file without following reparse points (`FILE_FLAG_OPEN_REPARSE_POINT`),
+  rejects symlinks, junctions, directories, NTFS alternate data streams, and
+  non-disk handles, and records its canonical volume path and file identity
+  (`VolumeSerialNumber`, `FileIndexHigh`, `FileIndexLow`) via atomic hardened
+  replacement (`internal/privatefile`). The host publishes the bookmark only
+  while the originating window or screen still owns the picker, rolling back
+  guaranteed-once if the owner (primary window, secondary window, or sheet)
+  closes, cancels, or fails validation before settlement. Updates that exceed
+  the 256 KiB store limit or the 32-entry cap fail closed and preserve saved
+  bookmarks.
 - **`files.ReopenBookmark`**: verifies the opaque identifier and backing grant
-  or Windows file identity, then streams a fresh bounded snapshot through the
-  stream bridge into `FileResult.Handle` behind a cancellable progress dialog.
+  or file identity, then streams a fresh bounded snapshot through the stream
+  bridge into `FileResult.Handle` behind a cancellable progress dialog or sheet.
   Reopening works after an app restart as long as access remains intact,
-  including when the backing file was updated in place. On Windows, the host
-  reopens without following reparse points, checks regular disk file type,
-  canonical path, and file identity before opening a snapshot, and excludes
-  concurrent writers and renames (`FILE_SHARE_READ`) while streaming. If access
-  was revoked (or denied by file ACLs on Windows), the host removes the stale
-  entry and invokes the continuation with `Status: EffectDenied`,
-  `GrantStatus: files.BookmarkRevoked`, and a `nil` handle. If the backing
-  document was deleted, replaced with a different file or non-regular entry, or
-  the bookmark is missing, it settles with `Status: EffectFailed`,
-  `GrantStatus: files.BookmarkExpired`, and a `nil` handle. Oversized files
-  fail closed without removing a valid bookmark. Neither case opens a partial
-  snapshot, and an unsuccessful reopen cannot commit editor state.
+  including when the backing file was updated in place. On macOS AppKit, the
+  host resolves the stored bookmark with `.withoutUI` and `.withoutMounting`
+  (pairing security-scoped access when applicable), reopens via component-wise
+  `O_NOFOLLOW`, verifies canonical path (`F_GETPATH`) and `(st_dev, st_ino)`
+  match the stored record, and streams directly from the validated file
+  descriptor in 32 KiB chunks into `macfilebind` without reopening by path. On
+  Windows, the host reopens without following reparse points, checks regular
+  disk file type, canonical path, and file identity before opening a snapshot,
+  and excludes concurrent writers and renames (`FILE_SHARE_READ`) while
+  streaming. If access was revoked (or denied by file permissions/ACLs on
+  macOS/Windows), the host removes the stale entry and invokes the continuation
+  with `Status: EffectDenied`, `GrantStatus: files.BookmarkRevoked`, and a
+  `nil` handle. If the backing document was deleted, replaced with a different
+  file or non-regular entry, or the bookmark is missing, it settles with
+  `Status: EffectFailed`, `GrantStatus: files.BookmarkExpired`, and a `nil`
+  handle. Oversized files or extension mismatches fail closed without removing
+  a valid bookmark. Neither case opens a partial snapshot, and an unsuccessful
+  reopen cannot commit editor state.
 - **`files.ListBookmarks`**: returns stored opaque bookmarks in
   `FileResult.Bookmarks` with live `Status` (`active`, `revoked`, or `expired`)
-  verified without reading file bytes. Corrupt or tampered Windows store files
-  fail closed without overwriting disk state.
+  verified without reading file bytes. Corrupt or tampered AppKit and Windows
+  store files fail closed without overwriting disk state.
 - **`files.ForgetBookmark`**: removes the stored entry atomically and reports
   `GrantStatus: files.BookmarkRevoked`. On Android, when a forget or reopen
   removes the last bookmark for a URI, the host releases its OS read grant.
 
 Raw `content://` URIs and filesystem paths never cross into Go replies, traces,
-or errors. Other renderers (including macOS/Linux GPU, AppKit, UIKit, GTK,
-WebView, and TUI) do not advertise `bookmarks` and refuse bookmark requests as
-unsupported.
+or errors. Other renderers (including macOS/Linux GPU, UIKit, GTK, WebView, and
+TUI) do not advertise `bookmarks` and refuse bookmark requests as unsupported.
 
 ## Import multiple files
 
@@ -363,8 +378,8 @@ sheet revokes pending snapshots and preserves unsaved form drafts and focus.
 An edit that supersedes the screen revision before the folder copy settles
 cancels the import and preserves the newer draft.
 
-Persistent document bookmarks are implemented on native Android, Win32, and
-Windows GPU.
+Persistent document bookmarks are implemented on native Android, macOS AppKit,
+Win32, and Windows GPU.
 [Resumable transfers](resumable-transfers.md) run in the app process on
 native Android and UIKit. After a restart, query `status` and explicitly
 `resume` paused work. No system background job continues the transfer.
@@ -739,7 +754,8 @@ add remote executable presentation or upload attachments to a server.
 - No cloud sync, arbitrary filesystem browsing from Go, background transfer, or
   cross-launch deduplication of import mutations. Persistent document bookmarks
   are implemented on native Android (via Storage Access Framework persistable
-  read grants) and on Windows (Win32 and Windows GPU via app-private identity-verified
+  read grants), macOS AppKit (via app-private identity-verified macOS bookmark
+  stores), and Windows (Win32 and Windows GPU via app-private identity-verified
   stores), and are unavailable on other renderers.
 - Extension/MIME labels are advisory. Notes performs UTF-8/content validation;
   future consumers must provide their own parsers and safety policy.
