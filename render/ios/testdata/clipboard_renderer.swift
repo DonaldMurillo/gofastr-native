@@ -128,6 +128,72 @@ private final class ClipboardBackend {
     }
 }
 
+private final class UniqueUIKitPasteboard: MobilePasteboard {
+    let pasteboard: UIPasteboard
+    private(set) var suggestedNameCalls = 0
+    private(set) var itemDataReadCalls = 0
+
+    init(pasteboard: UIPasteboard) {
+        self.pasteboard = pasteboard
+    }
+
+    func resetCounts() {
+        suggestedNameCalls = 0
+        itemDataReadCalls = 0
+    }
+
+    func hasType(_ type: String) -> Bool {
+        pasteboard.types.contains(type)
+    }
+
+    func data(forPasteboardType type: String) -> Data? {
+        pasteboard.data(forPasteboardType: type)
+    }
+
+    func setData(_ data: Data, forPasteboardType type: String) {
+        pasteboard.items = [[type: data]]
+    }
+
+    func setString(_ text: String) {
+        if text.isEmpty {
+            pasteboard.items = []
+        } else {
+            pasteboard.string = text
+        }
+    }
+
+    var itemCount: Int {
+        pasteboard.numberOfItems
+    }
+
+    func itemTypes(at index: Int) -> [String] {
+        guard index >= 0, index < pasteboard.numberOfItems,
+              let sets = pasteboard.types(forItemSet: IndexSet(integer: index)),
+              let types = sets.first else {
+            return []
+        }
+        return types
+    }
+
+    func itemSuggestedNames() -> [String?] {
+        suggestedNameCalls += 1
+        return pasteboard.itemProviders.map(\.suggestedName)
+    }
+
+    func data(forPasteboardType type: String, at index: Int) -> Data? {
+        itemDataReadCalls += 1
+        guard index >= 0, index < pasteboard.numberOfItems,
+              let values = pasteboard.data(forPasteboardType: type, inItemSet: IndexSet(integer: index)) else {
+            return nil
+        }
+        return values.first
+    }
+
+    func setItems(_ items: [[String: Data]]) {
+        pasteboard.setItems(items.map { $0 as [String: Any] }, options: [:])
+    }
+}
+
 @main
 private enum ClipboardRendererChecks {
     static func main() throws {
@@ -144,6 +210,60 @@ private enum ClipboardRendererChecks {
             for phase in Phase.allCases {
                 try check(request, png: png, fileItems: fileItems, expectedFile: seededFile, phase: phase)
             }
+        }
+        verifyRealUIKitPasteboard(readFiles: requests.readFiles.clipboard!)
+    }
+
+    private static func verifyRealUIKitPasteboard(readFiles: MobileClipboardRequest) {
+        let rawPasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: rawPasteboard.name) }
+        let pasteboard = UniqueUIKitPasteboard(pasteboard: rawPasteboard)
+        let adapter = MobileClipboardAdapter(pasteboard: pasteboard, isForeground: { true })
+
+        // 1. Safari/Mail/Notes rich-text selection (UIKit synthesizes com.apple.rtfd alongside public.rtf) -> unsupported with zero reads.
+        rawPasteboard.setItems([[
+            "com.apple.webarchive": Data("<plist/>".utf8),
+            "public.html": Data("<p>hello</p>".utf8),
+            "public.rtf": Data("{\\rtf1 hello}".utf8),
+            "public.utf8-plain-text": "hello",
+        ]], options: [:])
+        let richTypes = rawPasteboard.types(forItemSet: IndexSet(integer: 0))?.first ?? []
+        precondition(richTypes.contains("public.rtf"), "real UIPasteboard missing public.rtf: \(richTypes)")
+        pasteboard.resetCounts()
+        let richResult = adapter.perform(readFiles, admittedAction: true, allowImage: true, allowFiles: true)
+        precondition(richResult.status == "unsupported" && richResult.clipboard == nil, "rich text must return unsupported, got \(richResult.status)")
+        precondition(pasteboard.itemDataReadCalls == 0 && pasteboard.suggestedNameCalls == 0, "rich text must not read item data or itemProviders")
+
+        // 2. write-files -> read-files round-trip for text/rtf succeeds even when UIKit synthesizes com.apple.rtfd.
+        let rtfPayload = Data("{\\rtf1 doc}".utf8)
+        let rtfDoc = MobileFileExport(name: "doc.rtf", mediaType: "text/rtf", data: rtfPayload.base64EncodedString())
+        let rtfWrite = MobileClipboardRequest(operation: "write-files", files: [rtfDoc])
+        let rtfWriteResult = adapter.perform(rtfWrite, admittedAction: true, allowImage: true, allowFiles: true)
+        precondition(rtfWriteResult.status == "completed" && rtfWriteResult.clipboard == nil, "rtf write-files failed")
+        pasteboard.resetCounts()
+        let rtfReadResult = adapter.perform(readFiles, admittedAction: true, allowImage: true, allowFiles: true)
+        precondition(rtfReadResult.status == "completed", "rtf read-files failed: \(rtfReadResult.status)")
+        precondition(rtfReadResult.clipboard?.files == [rtfDoc], "rtf round-trip mismatch")
+        precondition(pasteboard.suggestedNameCalls == 0, "explicit filename metadata must not access itemProviders")
+
+        // 3. Safari web link -> unsupported with zero reads.
+        rawPasteboard.setItems([[
+            "public.url": URL(string: "https://example.com")!,
+            "public.url-name": "Example Domain",
+            "public.utf8-plain-text": "https://example.com",
+        ]], options: [:])
+        pasteboard.resetCounts()
+        let linkResult = adapter.perform(readFiles, admittedAction: true, allowImage: true, allowFiles: true)
+        precondition(linkResult.status == "unsupported" && linkResult.clipboard == nil, "web link must return unsupported")
+        precondition(pasteboard.itemDataReadCalls == 0 && pasteboard.suggestedNameCalls == 0, "web link must not read item data or itemProviders")
+
+        // 4. Standalone com.apple.rtfd package and com.apple.application-bundle -> failed with zero reads.
+        for forbiddenType in ["com.apple.rtfd", "com.apple.application-bundle"] {
+            rawPasteboard.setItems([[forbiddenType: Data("pkg".utf8)]], options: [:])
+            pasteboard.resetCounts()
+            let res = adapter.perform(readFiles, admittedAction: true, allowImage: true, allowFiles: true)
+            precondition(res.status == "failed" && res.clipboard == nil, "\(forbiddenType) must fail")
+            precondition(pasteboard.itemDataReadCalls == 0 && pasteboard.suggestedNameCalls == 0, "\(forbiddenType) must fail before data or itemProviders reads")
         }
     }
 

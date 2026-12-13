@@ -426,9 +426,11 @@ metadata-only `numberOfItems` and `types(forItemSet:)` before accessing
 `UIPasteboard.general.data(forPasteboardType:inItemSet:)`, returning
 `unsupported` with zero data or `itemProviders` reads for empty, bare
 plain-text, rich-text (`public.rtf`, `public.html`, `com.apple.webarchive`,
-`public.xhtml`), or web-URL (`public.url`, `public.url-name`) pasteboards,
-`failed` with zero data or `itemProviders` reads for `public.file-url`,
-directory, symlink, alias, package, bundle, mixed, or >4-item pasteboards,
+`public.xhtml`, ignoring UIKit-synthesized `com.apple.rtfd` when accompanied by
+a flat rich-text representation), or web-URL (`public.url`, `public.url-name`)
+pasteboards, `failed` with zero data or `itemProviders` reads for
+`public.file-url`, directory, symlink, alias, standalone `com.apple.rtfd`,
+package, bundle, mixed, or >4-item pasteboards,
 `failed` for 0-byte or >1 MiB pasteboards, and `denied` if `UIPasteboard`
 withholds data, reading `NSItemProvider.suggestedName` at most once per call
 only after pre-inspection succeeds for items lacking explicit filename metadata

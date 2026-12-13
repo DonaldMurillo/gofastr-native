@@ -228,11 +228,18 @@ enum MobileClipboardFiles {
         UTType.utf16ExternalPlainText.identifier,
         "com.apple.traditional-mac-plain-text",
         UTType.rtf.identifier,
-        UTType.rtfd.identifier,
         UTType.flatRTFD.identifier,
         UTType.html.identifier,
         UTType.webArchive.identifier,
         "public.xhtml",
+    ]
+
+    private static let flatRichTextCompanionTypeIdentifiers: Set<String> = [
+        UTType.rtf.identifier,
+        UTType.flatRTFD.identifier,
+        UTType.html.identifier,
+        UTType.webArchive.identifier,
+        UTType.utf8PlainText.identifier,
     ]
 
     private static let preferredFileTypeIdentifiers: [String] = [
@@ -469,12 +476,16 @@ enum MobileClipboardFiles {
 
     static func classifyItem(types: [String]) -> ItemClassification {
         guard !types.isEmpty else { return .nonFile }
+        let typeSet = Set(types)
+        let hasFlatRichTextCompanion = !typeSet.isDisjoint(with: flatRichTextCompanionTypeIdentifiers)
         for type in types {
+            if type == UTType.rtfd.identifier && hasFlatRichTextCompanion {
+                continue
+            }
             if isForbiddenTypeIdentifier(type) {
                 return .forbidden
             }
         }
-        let typeSet = Set(types)
         let hasFilenameType = typeSet.contains(filenameTypeIdentifier)
         let hasURLNameType = typeSet.contains(urlNameTypeIdentifier)
         let hasMediaType = typeSet.contains(mediaTypeIdentifier)
@@ -490,6 +501,7 @@ enum MobileClipboardFiles {
         }
         for type in types {
             guard !metadataTypeIdentifiers.contains(type),
+                  !isForbiddenTypeIdentifier(type),
                   type != UTType.data.identifier else { continue }
             if bareTextTypeIdentifiers.contains(type) && !hasMetadata {
                 continue
