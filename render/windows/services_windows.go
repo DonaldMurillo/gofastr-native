@@ -48,6 +48,19 @@ func (w *window) platformServices() nativeframe.DesktopServices {
 		w.cancelSpeech = cancel
 		services.SpeakText = winhost.SpeechSpeaker(ctx, &w.speechWorkers, w.post)
 	}
+	if winhost.MediaControlsAvailable() {
+		w.mediaControls = winhost.NewMediaControls(winhost.MediaControlsOptions{
+			WithOwner: func(use func(uintptr)) {
+				if w.closing {
+					use(0)
+					return
+				}
+				use(w.hwnd)
+			},
+			RunOnThread: func(fn func()) { fn() },
+		})
+		services.MediaControls = w.mediaControls
+	}
 	return services
 }
 

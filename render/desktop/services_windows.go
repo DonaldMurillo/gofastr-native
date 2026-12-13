@@ -34,6 +34,12 @@ func platformServicesFor(owner func() uintptr, keepAwake *winhost.KeepAwakeGroup
 			}()
 		}
 	}
+	if winhost.MediaControlsAvailable() {
+		services.MediaControls = winhost.NewMediaControls(winhost.MediaControlsOptions{
+			WithOwner:   withOwner,
+			RunOnThread: runMainOrFallback,
+		})
+	}
 	return services
 }
 

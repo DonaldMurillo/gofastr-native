@@ -401,7 +401,7 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 		return errors.New("nativeui: media controls cannot report permission")
 	}
 	if outcome.MediaControlsID != "" && (request.MediaControls == nil ||
-		request.MediaControls.Operation != mediacontrols.Publish || !request.MediaControls.BackgroundAudio ||
+		request.MediaControls.Operation != mediacontrols.Publish ||
 		request.MediaControls.State == mediacontrols.StateStopped || outcome.Status != EffectCompleted ||
 		!uitext.Plain(outcome.MediaControlsID, 64)) {
 		return errors.New("nativeui: unexpected media controls publication")
