@@ -42,10 +42,12 @@ go tool gofastr-native dev --platform android-emu --renderer native --pkg ./hell
 for whatever is missing. `init` creates a module with Go screens, a private
 item store, durable drafts, tests, and the CLI pinned as a `go tool`. It
 never writes into an existing directory. Run from this checkout, the new
-`go.mod` uses it through a `replace`; pass `--native v0.4.0` to require the
-release instead. `dev`
-rebuilds, reinstalls and restarts the app after each change; it is not hot
-reload. Use `--platform ios-sim` for the iOS simulator.
+`go.mod` uses it through a `replace`. Pass `--native v0.5.0` to require the
+release instead. `dev` rebuilds, reinstalls and restarts the app after each
+change. Use `--platform ios-sim` for the iOS simulator or
+[`--platform android-device`](docs/developer-workflow.md#develop-on-an-android-phone)
+to keep rebuilds on one USB or wireless phone. To offer an APK or IPA by
+QR code on a trusted local network, use [`share --out`](docs/running-on-devices.md#share-builds-on-your-local-network).
 
 See [getting started](docs/getting-started.md) and
 [running on a simulator, emulator or device](docs/running-on-devices.md).
@@ -70,7 +72,8 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 |---|---|
 | [`examples/starter`](examples/starter) | What `init` generates, kept in the repository. |
 | [`examples/notes`](examples/notes) | One Notes service with phone, web, terminal and desktop presentations. The desktop editor exercises text fields, validation and draft recovery. |
-| [`examples/gallery`](examples/gallery) | Every screen contract `nativeui` supports, one at a time. |
+| [`examples/gallery`](examples/gallery) | Screen contracts and a searchable matrix of negotiated capabilities and operations. |
+| [`examples/customcomponent`](examples/customcomponent) | A standalone Go module with an interactive bar chart for UIKit and native Android. |
 | [`examples/devicefeatures`](examples/devicefeatures) | Incoming shares, secure storage and widgets through their opt-in APIs, plus Android device and battery snapshots. |
 | [`examples/chordharp`](examples/chordharp) | A chord harp with sound, as a terminal app and as an Android and iOS app that share one Go synthesizer. |
 | [`examples/capture`](examples/capture) | UIKit foreground recording and Android video capture with GPS, camera direction, recordings and live WHIP streaming. |
@@ -93,7 +96,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | `render/webview2/`, `render/webkitgtk/` | Desktop WebView hosts for Windows and Linux. macOS uses WKWebView. |
 | `render/nativeframe/`, `render/tui/` | Shared screen controller and frames for Win32, GTK, GPU and terminal windows, and the terminal adapter. |
 | `mobilehost/` | Runs a GoFastr app inside the phone app's process, with the native bridge (`bridge.js`). |
-| `cmd/gofastr-native/` | The CLI: `doctor`, `init`, `dev`, `build`, `run`, `inspect`, `extension`. |
+| `cmd/gofastr-native/` | The CLI includes `doctor`, `init`, `dev`, `build`, `run`, `share`, `inspect` and `extension`. |
 | `cmd/gofastr-devices/` | The devices companion: a window over devices, installed apps and the build history, whose screens are a `nativeui` app (`devicesnative`). |
 | `tui/` | The terminal UI library, a separate module. |
 | `internal/` | Private file helpers, the Chromium phone simulator used by tests (`browsersim`), the integration tests that drive it (`simtest`), and the repository checks (`repocheck`, and the `release` command that checks and publishes versions). |
@@ -133,6 +136,7 @@ go test ./...
 node --test render/webview/*.test.cjs
 (cd tui && go vet ./... && go test ./...)
 (cd examples/chordharp && go vet ./... && go test ./...)
+(cd examples/customcomponent && go vet ./... && go test ./...)
 ```
 
 `go test ./...` includes `internal/simtest`, which drives the WebView
@@ -149,12 +153,18 @@ signature-exact Android stubs when a working `javac` (JDK 17+) is on
 
 ## Status
 
+See [renderer coverage](docs/design/status.md#v050-renderer-coverage) for
+[on-device speech policies](docs/speech.md#processing-policy), optional
+UIKit and Android adapters, and desktop support for files and windows.
+
 The phone side has run on the iOS 26.5 simulator, on Android emulators and
 in the Chromium phone simulator. Chord Harp built, installed, launched and
-played sound on a physical iPhone running iOS 27.2.1. Physical Android:
-**NOT RUN**. The terminal library is tested against an
-in-memory terminal emulator and real ptys on macOS; on Windows it builds
-and passes vet but has not been run. What has been checked, what has not,
+played sound on a physical iPhone running iOS 27.2.1. The [Gallery and Notes
+deployment checks](docs/ios-device-acceptance.md) used v0.4.0. Physical
+iPhone and Android acceptance for v0.5.0 changes is **NOT RUN**.
+The terminal library has tests against an in-memory terminal emulator
+and real ptys on macOS. Its Go tests passed on Windows. Interactive
+Windows console checks are **NOT RUN**. What has been checked, what has not,
 the known gaps and the next steps are in
 [docs/design/status.md](docs/design/status.md).
 

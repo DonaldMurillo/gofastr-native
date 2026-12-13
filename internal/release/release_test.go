@@ -21,6 +21,14 @@ Intro.
 - First.
 `
 
+func TestFailureBeforePassingPackages(t *testing.T) {
+	failure := "--- FAIL: TestExample\n    example_test.go:5: mismatch\nFAIL\texample\n"
+	output := failure + strings.Repeat("ok  \tother\t0.1s\n?   \tempty\t[no test files]\n", 50) + "FAIL\n"
+	if got := tail(testFailures(output), 40); got != failure+"FAIL" {
+		t.Errorf("test failure output = %q", got)
+	}
+}
+
 func TestChangelogSection(t *testing.T) {
 	got := changelogSection(changelog, "v0.2.0")
 	if want := "### Phone apps\n\n- Added a thing.\n"; got != want {

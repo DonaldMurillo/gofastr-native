@@ -162,9 +162,24 @@ func command(dir string, env []string, name string, args ...string) (string, err
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, tail(stdout.String()+stderr.String(), 40))
+		detail := stdout.String()
+		if name == "go" && len(args) > 0 && args[0] == "test" {
+			detail = testFailures(detail)
+		}
+		return stdout.String(), fmt.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, tail(detail+stderr.String(), 40))
 	}
 	return stdout.String(), nil
+}
+
+// Keep later package successes from pushing the failure out of the tail.
+func testFailures(output string) string {
+	var detail strings.Builder
+	for line := range strings.Lines(output) {
+		if !strings.HasPrefix(line, "ok  \t") && !strings.HasPrefix(line, "?   \t") {
+			detail.WriteString(line)
+		}
+	}
+	return detail.String()
 }
 
 func tail(s string, lines int) string {

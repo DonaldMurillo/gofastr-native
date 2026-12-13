@@ -1,6 +1,6 @@
 # Status
 
-## v0.4.0 renderer coverage
+## v0.5.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See
 [verification](#what-has-been-verified), [remaining checks](#not-verified-yet)
@@ -17,6 +17,23 @@ and the [implementation log](agent-notes.md).
   `live/v1`. AppKit does not. Check the negotiated operations for services
   such as [file import](../files-services.md#import-multiple-files); a
   renderer name alone does not guarantee a picker or provider.
+
+| Renderer | Added in v0.5.0 |
+|---|---|
+| UIKit and native Android | [Speech policies and provider status](../speech.md#processing-policy) and an [independent chart component](#independent-native-chart). |
+| UIKit | Opt-in [camera controls](../camera-controls.md), [read-only HealthKit](../health.md), [in-process transfers](../resumable-transfers.md), [Apple Pay](../wallet-payments.md) and [PhotoKit and system picker access](../media-library.md). |
+| iOS WKWebView | [Origin and navigation checks](../webview-hosting.md#ios-simulator-verification) for calls to Go. |
+| Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies and per-notification badge counts](#android-local-reminder-actions). |
+| Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
+| macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
+| Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total. |
+
+On Windows, private file writes retry sharing violations during atomic
+replacement. Tests hold a file open and check recovery after release,
+cancellation and preservation of the original file under a persistent lock.
+
+The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
+or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
 
 ## Independent native chart
 
@@ -5530,8 +5547,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   Physical USB and wireless runs, checkpoint recovery and
   measured iteration times are **NOT RUN**.
 - `share` download and install on a phone: NOT RUN, on Android and over the
-  air on an iPhone. Unit tests cover the server on loopback over HTTP and
-  HTTPS, selection from `--out`, APK metadata matched by SHA-256, iOS
+  air on an iPhone. Unit tests cover HTTP on loopback, HTTPS over an
+  in-process connection with a verified test certificate and a bound port,
+  selection from `--out`, APK metadata matched by SHA-256, iOS
   profile kinds, concurrent requests for a one-time link, path checks,
   a `--public-url` or `--base-url` path, letting a download
   in progress finish on stop, the iOS manifest's structure, and decoding the

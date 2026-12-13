@@ -12,7 +12,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -94,7 +93,7 @@ public final class TransferPolicyTest {
 
     private static final TransferPolicy.FileStorage STORAGE = new TransferPolicy.FileStorage() {
         @Override public void replace(File source, File target) throws IOException {
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            TestFileMoves.replace(source.toPath(), target.toPath());
         }
 
         @Override public File realPath(File file) throws IOException {
