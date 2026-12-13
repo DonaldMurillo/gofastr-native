@@ -164,7 +164,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityPrint):             {nativeui.PrintPDFOperation},
 			string(nativeui.CapabilityWindowBrightness):  {string(brightness.Set), string(brightness.Reset)},
 			string(nativeui.CapabilityKeepAwake):         {keepawake.Set},
-			string(nativeui.CapabilityPhotos):            {photos.Save},
+			string(nativeui.CapabilityPhotos):            {photos.Save, photos.PickMedia},
 			string(nativeui.CapabilityScreenOrientation): {string(orientation.Portrait), string(orientation.Landscape), string(orientation.Reset)},
 			string(nativeui.CapabilityStatusBar):         {string(statusbar.LightIcons), string(statusbar.DarkIcons), string(statusbar.Reset)},
 			string(nativeui.CapabilityVideo):             {video.PlayLocal, video.PlayStream, video.Seek},

@@ -193,7 +193,7 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 	for _, want := range []string{
 		`if (services.supportsMultiImport()) fileOps.add(MultiImport.OPERATION);`,
 		`operations.put("files/v1", fileOps);`,
-		`if (!foreground && files != null && (files.has("multiPick") || files.has("folderPick")))`,
+		`if (!foreground && files != null && (files.has("multiPick") || files.has("folderPick") || files.has("mediaPick")))`,
 		`services.resume();`,
 		`services.pause();`,
 		`services.activityResult(requestCode,resultCode,data);`,
@@ -212,7 +212,7 @@ func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
 	}
 	for _, want := range []string{
 		`boolean supportsMultiImport() { return fileBridge != null && MultiImport.available(host); }`,
-		`void fileSettled(String id) { multiImport.settled(id); }`,
+		`void fileSettled(String id) { multiImport.settled(id); mediaPicker.settled(id); }`,
 		`return host.ownsForegroundFileTask(owner);`,
 		`multiImport.start(id, request.optJSONObject("multiPick"), admittedAction && foreground, owner, taskCallback(this::finish));`,
 		`if(multiImport.cancelCopy())return true;`,
