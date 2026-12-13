@@ -219,6 +219,7 @@ final class MobileHost {
     let queue = DispatchQueue(label: "gofastr.native.commands", qos: .userInitiated)
     let backend: GofastrNativeBackend
     let foreground: MobileForegroundCoordinator
+    let bookmarkStore: MobileBookmarkStore
     var navigationChanged: (() -> Void)?
     var openServiceRoute: ((String) -> Bool)?
     var mutationRevision = 0
@@ -239,6 +240,7 @@ final class MobileHost {
     private var connection = ""
     private var connected = false
     private(set) var routeCapabilities: [String: String]?
+    private(set) var bookmarksEnabled = false
     private(set) var supportsDraftNumbers = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
@@ -249,9 +251,13 @@ final class MobileHost {
         return queue
     }()
 
-    init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator()) {
+    var supportsBookmarks: Bool { bookmarksEnabled && backend.fileStreams != nil }
+
+    init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator(),
+         bookmarkStore: MobileBookmarkStore = MobileBookmarkStore()) {
         self.backend = backend
         self.foreground = foreground
+        self.bookmarkStore = bookmarkStore
     }
 
     static func failure(_ error: NSError?) -> Error {
@@ -358,7 +364,7 @@ final class MobileHost {
         let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
         operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]
-        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks"] }
         operations["network/v1"] = ["status"]
         operations["notifications/v1"] = ["status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"]
         operations["deviceinfo/v1"] = ["info", "battery"]
@@ -383,6 +389,11 @@ final class MobileHost {
                 self.appEvents = reply.appEvents == true
                 let acceptedOps = reply.contract?.operations ?? [:]
                 self.acceptsNotificationReplies = self.appEvents && (acceptedOps["notifications/v1"]?.contains("inline-reply") ?? false)
+                self.bookmarksEnabled = MobileBookmarkStore.contractSupportsBookmarks(
+                    capabilities: reply.contract?.capabilities,
+                    operations: reply.contract?.operations,
+                    advertised: negotiation.operations["files/v1"]?.contains("bookmarks") == true
+                )
                 self.routeCapabilities = capabilities
                 self.supportsDraftNumbers = reply.draftNumbers == true
             }
@@ -514,7 +525,7 @@ public final class GofastrNativeRenderer {
                             if model.tabs?.isEmpty == false {
                                 let tabs = MobileTabController(screen: model, host: host, reply: reply)
                                 window.rootViewController = tabs
-                                tabs.ready = { [weak self] in self?.finishStartup() }
+                                tabs.ready = { [weak self = self] in self?.finishStartup() }
                                 tabs.restore()
                             } else {
                                 navigation.setViewControllers([NativeScreenController(model, host: host, reply: reply)], animated: false)
@@ -2970,6 +2981,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func send(_ kind: String, extra: [String: Any] = [:], numbers: NumberSubmission = [:],
                       exportInstance: String? = nil,
+                      onRawReply: ((Result<MobileReply, Error>) -> Void)? = nil,
                       completion: @escaping (Result<MobileReply, Error>) -> Void) {
         // A published export can settle by instance ID after its editor is revoked.
         let settlementInstance = (kind == "file-result" || kind == "complete") ? exportInstance : nil
@@ -2987,6 +2999,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             fields["draftNumbers"] = numbers.mapValues { $0.raw }
         }
         host.command(fields, afterPrivacyLock: privacyRevoked) { [weak self] result in
+            onRawReply?(result)
             guard settlementInstance != nil || self?.privacyRevoked == false else { return }
             completion(result)
         }
@@ -3051,7 +3064,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func fileResult(_ identifier: String, result: MobileFileResult, streamed: Bool,
-                            rejection: MobileFailure? = nil, exportInstance: String? = nil) {
+                            rejection: MobileFailure? = nil, exportInstance: String? = nil,
+                            bookmarkRollback: MobileBookmarkRollbackGuard? = nil) {
+        var result = result
+        var activeRollback: MobileBookmarkRollbackGuard?
+        if let bookmarkRollback {
+            if privacyRevoked || ownerClosed || instance == nil {
+                bookmarkRollback.cancelBeforeSend()
+                return
+            }
+            if bookmarkRollback.beginSend() {
+                activeRollback = bookmarkRollback
+            } else {
+                result = MobileFileResult(status: .cancelled)
+            }
+        }
         pendingCheckpoint?.cancel()
         let request = UUID().uuidString
         let clipboardGeneration = host.foreground.clipboardGeneration
@@ -3066,7 +3093,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             (submitted, numbers) = formSubmission()
         }
         send("file-result", extra: ["requestId": request, "fileId": identifier, "fileResult": result.wire, "values": submitted],
-             numbers: numbers, exportInstance: exportInstance) { reply in
+             numbers: numbers, exportInstance: exportInstance,
+             onRawReply: { rawReply in
+            guard let activeRollback else { return }
+            if case .success(let reply) = rawReply {
+                if reply.error == nil {
+                    activeRollback.commit()
+                } else if reply.response == nil && reply.error?.code != "pending" {
+                    activeRollback.rollbackAfterRejection()
+                }
+            }
+        }) { reply in
             // A definite rejection can leave the task pending. Settle it with a new
             // cancellation, without repeating the completion or its continuation.
             if !self.privacyRevoked, streamed, result.status == .completed, case .success(let response) = reply,
@@ -3294,14 +3331,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 report(MobileFailure(code: "protocol", message: "The file task instance identity is missing. No result was sent.", fields: nil))
                 return
             }
-            if files.isStream, !host.active || fileGeneration != host.filePresentationGeneration || viewIfLoaded?.window == nil {
+            if files.isBookmark && !host.supportsBookmarks {
+                fileResult(fileID, result: MobileFileResult(status: .unsupported), streamed: false)
+                return
+            }
+            if files.isStream || files.isBookmark, !host.active || fileGeneration != host.filePresentationGeneration || viewIfLoaded?.window == nil {
                 fileResult(fileID, result: MobileFileResult(status: .cancelled), streamed: true)
                 return
             }
             setBusy(true)
             let exportInstance = files.streamExport == nil ? nil : instance
-            if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams, respond: { [weak self] result in
-                self?.fileResult(fileID, result: result, streamed: files.isStream, exportInstance: exportInstance)
+            if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams,
+                                     bookmarkStore: host.bookmarkStore, bookmarksSupported: host.supportsBookmarks,
+                                     respond: { [weak self] result, rollback in
+                guard let self else {
+                    rollback?.cancelBeforeSend()
+                    return
+                }
+                self.fileResult(fileID, result: result, streamed: files.isStream || files.isBookmark,
+                                exportInstance: exportInstance, bookmarkRollback: rollback)
             }) {
                 fileResult(fileID, result: MobileFileResult(status: .failed), streamed: files.isStream)
             }

@@ -151,9 +151,9 @@ extensions in the dialog.
 
 ## Persistent document bookmarks
 
-Native Android, macOS AppKit, Win32, and Windows GPU advertise the `bookmarks`
-operation alongside `stream` under `files/v1` when streamed file transfers and
-the platform's document picker are available. Check
+Native Android, iOS UIKit, macOS AppKit, Win32, and Windows GPU advertise the
+`bookmarks` operation alongside `stream` under `files/v1` when streamed file
+transfers and the platform's document picker are available. Check
 `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileBookmarkOperation)`
 for `nativeui.SupportAvailable` before offering bookmark actions. Protocol
@@ -169,9 +169,20 @@ a bookmark request from a continuation is refused.
   `FileResult.Bookmark` (`ID`, canonical leaf `Name`, `MediaType`, `Size`,
   `Status`) and `FileResult.GrantStatus` (`active`). On Android, the host
   requests a read-only persistable SAF grant and settles as `denied` or
-  `unsupported` without storing a broken entry if the OS refuses it. On macOS
-  AppKit, the host opens the selected regular file with component-wise
-  `openat(..., O_NOFOLLOW | O_DIRECTORY)` traversal and final
+  `unsupported` without storing a broken entry if the OS refuses it. On iOS
+  UIKit, the host opens the selected regular file from
+  `UIDocumentPickerViewController(..., asCopy: false)` while holding
+  security-scoped access (`startAccessingSecurityScopedResource()` /
+  `stopAccessingSecurityScopedResource()` via `defer`), validates the file via
+  component-wise `openat(..., O_SEARCH | O_DIRECTORY | O_NOFOLLOW)` traversal
+  and final `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` plus `fstat`
+  (`S_IFREG`), creates iOS bookmark data
+  (`URL.bookmarkData(options: .minimalBookmark, ...)`), and persists the
+  opaque record, canonical POSIX path (`F_GETPATH`), and `(st_dev, st_ino)`
+  identity in an app-private `0700` directory via atomic `0600` temp file +
+  `fsync` + `renameat` excluded from backups. On macOS AppKit, the host opens
+  the selected regular file with component-wise
+  `openat(..., O_SEARCH | O_DIRECTORY | O_NOFOLLOW)` traversal and final
   `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` plus `fstat` (`S_IFREG`),
   rejecting symlinks, ancestor symlinks, directories, FIFOs, sockets, device
   nodes, Finder aliases, and packages, and stores macOS bookmark data
@@ -193,7 +204,14 @@ a bookmark request from a continuation is refused.
   or file identity, then streams a fresh bounded snapshot through the stream
   bridge into `FileResult.Handle` behind a cancellable progress dialog or sheet.
   Reopening works after an app restart as long as access remains intact,
-  including when the backing file was updated in place. On macOS AppKit, the
+  including when the backing file was updated in place. On iOS UIKit, the host
+  resolves the stored bookmark (`URL(resolvingBookmarkData:options:[], ...)`)
+  inside paired security-scoped access, coordinates the read with
+  `NSFileCoordinator`, reopens via component-wise `O_SEARCH | O_NOFOLLOW`,
+  verifies canonical path (`F_GETPATH`) and `(st_dev, st_ino)`, refreshes stale
+  bookmark data atomically when `isStale` is true, and streams directly from
+  the validated file descriptor in bounded chunks into `iosfilebind` without
+  reopening by path. On macOS AppKit, the
   host resolves the stored bookmark with `.withoutUI` and `.withoutMounting`
   (pairing security-scoped access when applicable), reopens via component-wise
   `O_NOFOLLOW`, verifies canonical path (`F_GETPATH`) and `(st_dev, st_ino)`
@@ -203,7 +221,7 @@ a bookmark request from a continuation is refused.
   disk file type, canonical path, and file identity before opening a snapshot,
   and excludes concurrent writers and renames (`FILE_SHARE_READ`) while
   streaming. If access was revoked (or denied by file permissions/ACLs on
-  macOS/Windows), the host removes the stale entry and invokes the continuation
+  iOS/macOS/Windows), the host removes the stale entry and invokes the continuation
   with `Status: EffectDenied`, `GrantStatus: files.BookmarkRevoked`, and a
   `nil` handle. If the backing document was deleted, replaced with a different
   file or non-regular entry, or the bookmark is missing, it settles with
@@ -213,15 +231,15 @@ a bookmark request from a continuation is refused.
   reopen cannot commit editor state.
 - **`files.ListBookmarks`**: returns stored opaque bookmarks in
   `FileResult.Bookmarks` with live `Status` (`active`, `revoked`, or `expired`)
-  verified without reading file bytes. Corrupt or tampered AppKit and Windows
-  store files fail closed without overwriting disk state.
+  verified without reading file bytes. Corrupt or tampered UIKit, AppKit, and
+  Windows store files fail closed without overwriting disk state.
 - **`files.ForgetBookmark`**: removes the stored entry atomically and reports
   `GrantStatus: files.BookmarkRevoked`. On Android, when a forget or reopen
   removes the last bookmark for a URI, the host releases its OS read grant.
 
 Raw `content://` URIs and filesystem paths never cross into Go replies, traces,
-or errors. Other renderers (including macOS/Linux GPU, UIKit, GTK, WebView, and
-TUI) do not advertise `bookmarks` and refuse bookmark requests as unsupported.
+or errors. Other renderers (including macOS/Linux GPU, GTK, WebView, and TUI)
+do not advertise `bookmarks` and refuse bookmark requests as unsupported.
 
 ## Import multiple files
 

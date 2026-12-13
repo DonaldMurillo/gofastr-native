@@ -3,10 +3,13 @@
 `GofastrFiles.swift` contains the optional `files/v1` wire model, bounded file
 access, filename sanitation, result encoding, and one-shot delivery state.
 `GofastrFileStreams.swift` contains the Foundation-only `GofastrIOSFileStreams`
-bridge adapter, selective `hello` negotiation downgrade for `multi-import`, and
-bounded chunked streaming (`MobileFileStream`) for `StreamPick`, `MultiPick`,
-and `StreamExport`. `GofastrFileController.swift` owns
-`UIDocumentPickerViewController` delegates. `GofastrForeground.swift`
+bridge adapter, selective `hello` negotiation downgrade for `bookmarks` and
+`multi-import`, and bounded chunked streaming (`MobileFileStream`) for
+`StreamPick`, `MultiPick`, `StreamExport`, and `ReopenBookmark`.
+`GofastrBookmarks.swift` implements persistent app-private document bookmarks
+(`MobileBookmarkStore` and `MobileBookmarkRollbackGuard`).
+`GofastrFileController.swift` owns `UIDocumentPickerViewController` delegates
+and bookmark task lifecycle. `GofastrForeground.swift`
 coordinates one file task or presentation across every controller sharing the
 host, preserving the originating editor and focus through presentation/file
 chains. Native iOS builds bind `render/ios/iosfilebind` alongside the app
@@ -32,20 +35,24 @@ Neither path saves the note or discards newer text as a side effect.
   replies still decode unchanged; a legacy backend gets an explicit unsupported
   error rather than attempting a local continuation.
 - Exactly one `pick`, `export`, `streamPick`, `multiPick`, `streamExport`,
+  `pickBookmark`, `reopenBookmark`, `forgetBookmark`, `listBookmarks`,
   `extension`, or optional `photo` is accepted. Photo acquisition shares the
   file result/lifecycle; see [photos.md](photos.md) for its bounded JPEG,
   camera permission, metadata, and device-acceptance contract. Legacy inline
-  `pick` uses `forOpeningContentTypes:asCopy:true`; streamed `streamPick` and
-  `multiPick` use `forOpeningContentTypes:asCopy:false` with
-  `allowsMultipleSelection = true` for `multiPick`. Inline `export` uses
+  `pick` uses `forOpeningContentTypes:asCopy:true`; streamed `streamPick`,
+  `multiPick`, and `pickBookmark` use `forOpeningContentTypes:asCopy:false`
+  (with `allowsMultipleSelection = true` for `multiPick`). Inline `export` uses
   `forExporting:asCopy:true`. Streamed export opens a folder picker in place
   and starts reading the source only after a folder is selected. Extension
   filters are normalized and checked again after selection.
 - When `GofastrIOSFileStreams` is supplied by the generated host, `hello`
-  advertises `files/v1` operations `["stream", "multi-import"]`. If an older
-  Go runtime rejects `multi-import`, `MobileHelloNegotiation` selectively
-  downgrades `files/v1` back to `["stream"]` without dropping unrelated
-  capabilities or operations.
+  advertises `files/v1` operations `["stream", "multi-import", "bookmarks"]`.
+  If an older Go runtime rejects `bookmarks`, `MobileHelloNegotiation`
+  selectively downgrades `bookmarks` while preserving `["stream",
+  "multi-import"]` (and strips `multi-import` next if an even older runtime
+  rejects it too), without dropping unrelated capabilities or operations.
+  `MobileHost` records whether `bookmarks` was negotiated on the active
+  contract and refuses bookmark requests as `unsupported` when not negotiated.
 - Streamed multi-file import preserves picker selection order, pairs
   `startAccessingSecurityScopedResource()` /
   `stopAccessingSecurityScopedResource()` via `defer` for every selected URL,
@@ -123,6 +130,32 @@ file URL/path is included in commands. Export validates bounded base64 before
 writing into a unique private temporary directory, sanitizes the leaf name, and
 removes the directory after picker settlement/dismissal or preparation failure.
 
+## Persistent document bookmarks
+
+`GofastrBookmarks.swift` persists opaque `bm-<32 hex>` identifiers (capped at
+32 entries and 256 KiB) in `document_bookmarks.json` inside an app-private
+`0700` directory via atomic `0600` temp file + `fsync` + `renameat`, excluded
+from backups. `PickBookmark` presents `UIDocumentPickerViewController(...,
+asCopy: false)` so iOS provides a live security-scoped URL, pairs
+`startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()` via `defer`, validates the selected
+regular file via component-wise `O_SEARCH | O_DIRECTORY | O_NOFOLLOW` traversal
+and `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` + `fstat` (`S_IFREG`) +
+`F_GETPATH` (rejecting symlinks, ancestor symlinks, directories, FIFOs, Finder
+aliases, and packages), and stores iOS bookmark data (`URL.bookmarkData(options:
+.minimalBookmark, ...)`) alongside canonical path and `(st_dev, st_ino)` file
+identity. `ReopenBookmark` resolves the stored bookmark (`URL(resolvingBookmarkData:options:[], ...)`),
+pairs security-scoped access, coordinates the read via `NSFileCoordinator`,
+revalidates file identity via `O_SEARCH | O_NOFOLLOW`, refreshes stale bookmark
+data atomically when `isStale` is true, and streams directly from the validated
+file descriptor into `iosfilebind` with `MaxBytes` enforcement. `ListBookmarks`
+probes live `active`/`revoked`/`expired` status without reading file bytes;
+`ForgetBookmark` removes entries atomically and is idempotent. Corrupt store
+files fail closed without clobbering disk state. Newly persisted bookmarks are
+rolled back synchronously if `PickBookmark` is cancelled (by user, backgrounding,
+owner/screen loss, privacy lock, or host teardown) or rejected by Go before
+settlement, and teardown drains in-flight bookmark persistence cleanly.
+
 ## Verification and next time
 
 Run `GOWORK=off go test ./cmd/gofastr-native ./render/ios/... ./nativeui`
@@ -153,11 +186,12 @@ Next time, exercise a fresh bind/link/launch on simulator or device before
 claiming picker acceptance: test local/iCloud/provider import, multi-file
 selection ordering and limits, export completion and cancellation, oversize
 input, permission failure, presentation/file chains, dirty-editor IME/caret
-retention, and navigation blocking. Interactive iOS Simulator runs, physical
-iOS device Files app multi-selection, iCloud/File Provider security-scoped
-bookmarks, and VoiceOver acceptance are **NOT RUN**. Automated typechecking,
-optimized simulator compilation, and Foundation checks do not establish those
-UIKit/provider behaviors. Never assign an adaptive
+retention, and navigation blocking. Interactive iOS Simulator runs, interactive iOS Simulator Files picker runs,
+physical iOS device Files app multi-selection and persistent bookmarks,
+iCloud/third-party File Provider security-scoped bookmarks, and VoiceOver
+acceptance are **NOT RUN**. Automated typechecking,
+optimized simulator compilation, Mac Catalyst UIKit checks, and Foundation
+checks do not establish those UIKit/provider behaviors. Never assign an adaptive
 `presentationController.delegate` to `UIAlertController`; that runtime
 assertion remains guarded in the presentation adapter.
 

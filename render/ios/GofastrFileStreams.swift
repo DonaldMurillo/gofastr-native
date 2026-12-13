@@ -130,6 +130,70 @@ final class MobileFileStream {
         return copied
     }
 
+    /// Coordinates a read of `url` against concurrent document writers using
+    /// this stream's cancellable `NSFileCoordinator`.
+    func coordinateRead<T>(at url: URL, _ body: (URL) throws -> T) throws -> T {
+        precondition(!Thread.isMainThread)
+        try check()
+        var coordinationError: NSError?
+        var result: Result<T, Error>?
+        coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { source in
+            result = Result {
+                try self.check()
+                return try body(source)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw MobileFileAccess.Failure.invalid }
+        return try result.get()
+    }
+
+    /// Streams directly from an already-opened, O_NOFOLLOW-validated regular-file
+    /// descriptor into `iosfilebind` in bounded chunks without reopening by path.
+    func importValidatedDescriptor(
+        _ fd: Int32,
+        name: String,
+        mediaType: String,
+        expectedSize: Int64,
+        maxBytes: Int64
+    ) throws -> Int64 {
+        precondition(!Thread.isMainThread)
+        guard (1...(32 << 10)).contains(bridge.chunkSize),
+              maxBytes > 0,
+              expectedSize >= 0,
+              expectedSize <= maxBytes else {
+            throw MobileFileAccess.Failure.tooLarge
+        }
+        try check()
+        try bridge.beginImport(id, directory, name, mediaType)
+        var buffer = [UInt8](repeating: 0, count: bridge.chunkSize)
+        var total: Int64 = 0
+        while true {
+            try check()
+            let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                Darwin.read(fd, raw.baseAddress!, bridge.chunkSize)
+            }
+            if count < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
+            if count == 0 { break }
+            if Int64(count) > maxBytes - total {
+                throw MobileFileAccess.Failure.tooLarge
+            }
+            if Int64(count) > expectedSize - total {
+                throw MobileFileAccess.Failure.invalid
+            }
+            try bridge.writeImport(id, Data(buffer[0..<count]))
+            total += Int64(count)
+        }
+        guard total == expectedSize else { throw MobileFileAccess.Failure.invalid }
+        try check()
+        try bridge.finishImport(id)
+        return total
+    }
+
     func readSingle(_ url: URL, pick: MobileStreamPick) throws -> MobileFileStatus {
         guard (1...(32 << 10)).contains(bridge.chunkSize), pick.isValid else { throw MobileFileAccess.Failure.invalid }
         let allowed = try MobileFileAccess.streamExtensions(pick.extensions)
