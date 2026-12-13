@@ -445,7 +445,10 @@ final class ClipboardAccess {
             String rawName = null;
             try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                 if (cursor != null && cursor.moveToFirst()) {
-                    rawName = cursor.getString(0);
+                    int nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (nameColumn >= 0 && !cursor.isNull(nameColumn)) {
+                        rawName = cursor.getString(nameColumn);
+                    }
                 }
             } catch (SecurityException e) {
                 return Services.outcome("denied", "Clipboard access was denied.");
@@ -671,7 +674,7 @@ final class ClipboardAccess {
     }
 
     private static boolean isValidClipboardFilename(String name) {
-        if (name == null || name.isEmpty() || name.trim().isEmpty()) return false;
+        if (TransferProvider.isBlankClipboardName(name)) return false;
         if (".".equals(name) || "..".equals(name)) return false;
         if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf(':') >= 0) return false;
         return isPlainText(name, MAX_FILENAME_BYTES);
@@ -780,7 +783,7 @@ final class ClipboardAccess {
             }
         }
         String trimmed = clean.toString().trim();
-        if (trimmed.isEmpty() || ".".equals(trimmed) || "..".equals(trimmed)) return fallback;
+        if (TransferProvider.isBlankClipboardName(trimmed) || ".".equals(trimmed) || "..".equals(trimmed)) return fallback;
         String bounded = boundFilenameUtf8(trimmed, MAX_FILENAME_BYTES).trim();
         if (!isValidClipboardFilename(bounded)) return fallback;
         return bounded;

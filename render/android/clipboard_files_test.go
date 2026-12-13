@@ -346,6 +346,8 @@ public class Uri {
 		"android/database/Cursor.java": `package android.database;
 public interface Cursor extends AutoCloseable {
     boolean moveToFirst();
+    int getColumnIndex(String column);
+    boolean isNull(int columnIndex);
     String getString(int columnIndex);
     long getLong(int columnIndex);
     @Override void close();
@@ -359,6 +361,8 @@ public class MatrixCursor implements Cursor {
     public MatrixCursor(String[] columns) { this.columns = columns; }
     public void addRow(Object[] values) { rows.add(values); }
     @Override public boolean moveToFirst() { index = rows.isEmpty() ? -1 : 0; return index == 0; }
+    @Override public int getColumnIndex(String column) { return Arrays.asList(columns).indexOf(column); }
+    @Override public boolean isNull(int c) { return rows.get(index)[c] == null; }
     @Override public String getString(int c) { Object v = rows.get(index)[c]; return v == null ? null : v.toString(); }
     @Override public long getLong(int c) { Object v = rows.get(index)[c]; return v instanceof Number ? ((Number) v).longValue() : 0L; }
     @Override public void close() {}
@@ -492,6 +496,7 @@ public class ContentResolver {
     public String localAuthority;
     public final Map<Uri, String> types = new HashMap<>();
     public final Map<Uri, String> names = new HashMap<>();
+    public final Set<Uri> ignoresProjection = new HashSet<>();
     public final Map<Uri, Long> reportedSizes = new HashMap<>();
     public final Map<Uri, Supplier<InputStream>> streams = new HashMap<>();
     public final Map<Uri, RuntimeException> typeErrors = new HashMap<>();
@@ -516,10 +521,13 @@ public class ContentResolver {
         metadataQueries++;
         if (queryErrors.containsKey(uri)) throw queryErrors.get(uri);
         if (names.containsKey(uri) || reportedSizes.containsKey(uri)) {
-            String[] cols = projection == null ? new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE} : projection;
+            String[] cols = ignoresProjection.contains(uri)
+                ? new String[]{"_id", OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}
+                : projection == null ? new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE} : projection;
             MatrixCursor cursor = new MatrixCursor(cols);
             Object[] row = new Object[cols.length];
             for (int i = 0; i < cols.length; i++) {
+                if ("_id".equals(cols[i])) row[i] = 42;
                 if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) row[i] = names.get(uri);
                 if (OpenableColumns.SIZE.equals(cols[i])) row[i] = reportedSizes.get(uri);
             }
@@ -1104,6 +1112,7 @@ public class ClipboardFilesCheck {
             writeReq(doc("bad.txt", "text/plain\n", new byte[]{1})),
             writeReq(doc("", "text/plain", new byte[]{1})),
             writeReq(doc("   ", "text/plain", new byte[]{1})),
+            writeReq(doc("\u00a0\u2003\u3000", "text/plain", new byte[]{1})),
             writeReq(doc(".", "text/plain", new byte[]{1})),
             writeReq(doc("..", "text/plain", new byte[]{1})),
             writeReq(doc("../secret.txt", "text/plain", new byte[]{1})),
@@ -1362,6 +1371,16 @@ public class ClipboardFilesCheck {
         check("file-3".equals(outFiles.optJSONObject(2).optString("name")) && "application/octet-stream".equals(outFiles.optJSONObject(2).optString("mediaType")), "file 2: " + outFiles.optJSONObject(2));
         String boundedName = outFiles.optJSONObject(3).optString("name");
         check(boundedName.getBytes(StandardCharsets.UTF_8).length <= 200 && boundedName.endsWith(".txt"), "file 3 name not bounded: " + boundedName);
+
+        ctx.resolver.names.put(u1, "invoice.txt");
+        ctx.resolver.ignoresProjection.add(u1);
+        ctx.resolver.names.put(u2, "\u00a0\u2003\u2028\u3000");
+        ctx.manager.clip = new ClipData(new String[]{"text/plain"}, new ClipData.Item(u1), new ClipData.Item(u2));
+        JSONObject named = performSync(clipboard, readReq, owner);
+        expectStatus(named, "completed", true);
+        JSONArray namedFiles = named.optJSONObject("clipboard").optJSONArray("files");
+        check("invoice.txt".equals(namedFiles.optJSONObject(0).optString("name")), "ignored provider projection changed display name");
+        check("file-2".equals(namedFiles.optJSONObject(1).optString("name")), "Unicode blank display name did not fall back");
 
         // SecurityException / IOException / null stream / RuntimeException handling without crashing or leaking text.
         Uri deniedOpen = Uri.content("dev.ext", "denied-open");
