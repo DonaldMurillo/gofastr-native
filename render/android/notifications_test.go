@@ -383,6 +383,7 @@ public class Icon {}
 `,
 		"android/graphics/Bitmap.java": `package android.graphics;
 public class Bitmap {
+    public enum Config { ARGB_8888 }
     private final int width, height;
     public boolean recycled;
     public Bitmap(int width, int height) { this.width = width; this.height = height; }
@@ -403,15 +404,19 @@ import javax.imageio.stream.ImageInputStream;
 
 public class BitmapFactory {
     public static int lastDecodeSampleSize;
+    public static Bitmap.Config lastDecodeConfig;
+    public static int decodeByteArrayCalls;
 
     public static class Options {
         public boolean inJustDecodeBounds;
         public int inSampleSize = 1;
+        public Bitmap.Config inPreferredConfig;
         public int outWidth, outHeight;
         public String outMimeType;
     }
 
     public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options opts) {
+        decodeByteArrayCalls++;
         if (data == null || offset < 0 || length <= 0 || offset + length > data.length) return null;
         byte[] slice = (offset == 0 && length == data.length) ? data : java.util.Arrays.copyOfRange(data, offset, offset + length);
         return decodeBytes(slice, opts);
@@ -456,6 +461,7 @@ public class BitmapFactory {
             if (img == null) return null;
             int sample = (opts == null || opts.inSampleSize < 1) ? 1 : opts.inSampleSize;
             lastDecodeSampleSize = sample;
+            lastDecodeConfig = opts == null ? null : opts.inPreferredConfig;
             int w = Math.max(1, img.getWidth() / sample);
             int h = Math.max(1, img.getHeight() / sample);
             if (opts != null) {

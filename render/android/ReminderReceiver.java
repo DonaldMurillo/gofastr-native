@@ -58,24 +58,38 @@ public final class ReminderReceiver extends BroadcastReceiver {
         }
     }
 
+    static final class PreparedSchedule {
+        final long when;
+        final AttachmentData attachment;
+
+        PreparedSchedule(long when, AttachmentData attachment) {
+            this.when = when;
+            this.attachment = attachment;
+        }
+    }
+
     private static final class Api31 {
         static void setContentDescription(Notification.BigPictureStyle style, CharSequence description) {
             style.setContentDescription(description);
         }
     }
 
-    static long firstTime(JSONObject request, long now) throws Exception {
+    static PreparedSchedule prepareSchedule(JSONObject request, long now) throws Exception {
         interval(request);
         validateActions(request);
         badgeCount(request);
-        parseAttachment(request);
+        AttachmentData attachment = parseAttachment(request);
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT);
         format.setLenient(false);
         String local = request.getString("date") + " " + request.getString("time");
         Date time = format.parse(local);
         if (time == null || !format.format(time).equals(local)) throw new IllegalArgumentException("This local time does not exist");
         if (time.getTime() <= now) throw new IllegalArgumentException("Choose a future reminder time");
-        return time.getTime();
+        return new PreparedSchedule(time.getTime(), attachment);
+    }
+
+    static long firstTime(JSONObject request, long now) throws Exception {
+        return prepareSchedule(request, now).when;
     }
 
     private static long interval(JSONObject request) {
@@ -222,6 +236,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
             throw new IllegalArgumentException("Reminder attachment mediaType mismatch");
         }
         BitmapFactory.Options decode = new BitmapFactory.Options();
+        decode.inPreferredConfig = Bitmap.Config.ARGB_8888;
         decode.inSampleSize = deliverySampleSize(bounds.outWidth, bounds.outHeight);
         Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decode);
         if (decoded == null) {
@@ -329,6 +344,34 @@ public final class ReminderReceiver extends BroadcastReceiver {
         }
     }
 
+    private static void pruneOrphanAttachments(Context context) {
+        try {
+            File filesDir = context.getFilesDir();
+            if (filesDir == null) return;
+            File dir = new File(filesDir, ATTACHMENTS_DIR);
+            if (!dir.isDirectory()) return;
+            File[] children = dir.listFiles();
+            if (children == null || children.length == 0) return;
+            File canonicalDir = dir.getCanonicalFile();
+            Set<String> referenced = new HashSet<>();
+            for (Object value : store(context).getAll().values()) {
+                if (!(value instanceof String)) return;
+                String fileName = new JSONObject((String) value).optString(ATTACHMENT_FILE);
+                if (validAttachmentFileName(fileName)) {
+                    referenced.add(fileName);
+                }
+            }
+            for (File child : children) {
+                if (referenced.contains(child.getName()) || !child.isFile()) continue;
+                File canonical = child.getCanonicalFile();
+                if (canonicalDir.equals(canonical.getParentFile())) {
+                    child.delete();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private static Bitmap loadAttachmentBitmap(Context context, String fileName) {
         if (fileName == null || fileName.isEmpty()) return null;
         try {
@@ -346,6 +389,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
                 return null;
             }
             BitmapFactory.Options decode = new BitmapFactory.Options();
+            decode.inPreferredConfig = Bitmap.Config.ARGB_8888;
             decode.inSampleSize = deliverySampleSize(bounds.outWidth, bounds.outHeight);
             Bitmap bitmap = BitmapFactory.decodeFile(file.getPath(), decode);
             if (bitmap == null || bitmap.getWidth() < 1 || bitmap.getHeight() < 1) {
@@ -501,8 +545,15 @@ public final class ReminderReceiver extends BroadcastReceiver {
     }
 
     static void schedule(Context context, JSONObject request, long when) throws Exception {
+        schedule(context, request, when, parseAttachment(request));
+    }
+
+    static void schedule(Context context, JSONObject request, PreparedSchedule prepared) throws Exception {
+        schedule(context, request, prepared.when, prepared.attachment);
+    }
+
+    private static void schedule(Context context, JSONObject request, long when, AttachmentData attachment) throws Exception {
         String id = request.getString("identifier");
-        AttachmentData attachment = parseAttachment(request);
         JSONObject next = JSON.copy(request);
         next.remove("attachment");
         next.remove(ATTACHMENT_FILE);
@@ -580,6 +631,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
             deleteAttachmentFile(context, fileName);
         }
         notifications(context).cancel(id, NOTIFICATION_ID);
+        pruneOrphanAttachments(context);
     }
 
     private static long nextTime(long scheduled, long now, long interval) {
@@ -609,6 +661,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
                 Log.e("gofastr-native", "reminder restore failed", e);
             }
         }
+        pruneOrphanAttachments(context);
     }
 
     @Override public void onReceive(Context context, Intent intent) {
@@ -644,6 +697,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
                     post(context, id, request);
                 } finally {
                     deleteAttachmentFile(context, request.optString(ATTACHMENT_FILE));
+                    pruneOrphanAttachments(context);
                 }
             } else {
                 replaceAlarm(context, id, request, nextTime(when, now, repeat), value, null);

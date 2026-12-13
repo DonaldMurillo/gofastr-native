@@ -469,10 +469,10 @@ public final class Services {
             finish(JSON.object("status","completed","permission",permission,"identifier",id,"message",message));return;
         }
         if(!operation.equals("schedule"))throw new IllegalArgumentException("Unsupported reminder operation");
-        long when=ReminderReceiver.firstTime(request,System.currentTimeMillis());
+        ReminderReceiver.PreparedSchedule prepared=ReminderReceiver.prepareSchedule(request,System.currentTimeMillis());
         if(Build.VERSION.SDK_INT>=33 && host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){permissionGranted=()->{try{notification(request);}catch(Exception e){failed(e);}};host.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION);return;}
         if(!manager.areNotificationsEnabled()){finish(JSON.object("status","denied","permission","denied","identifier",id,"message","Notifications are disabled for this app."));return;}
-        ReminderReceiver.schedule(host,request,when);
+        ReminderReceiver.schedule(host,request,prepared);
         finish(JSON.object("status","completed","identifier",id,"permission","authorized","message","Reminder scheduled. Android may delay delivery to save battery."));
     }
     private void push(JSONObject request) {

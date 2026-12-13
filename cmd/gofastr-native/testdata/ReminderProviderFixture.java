@@ -314,6 +314,7 @@ class ReminderProviderFixture {
         static byte[] decode(String input, int flags) { return java.util.Base64.getDecoder().decode(input); }
     }
     static class Bitmap {
+        enum Config { ARGB_8888 }
         final int width, height;
         Bitmap(int width, int height) { this.width = width; this.height = height; }
         int getWidth() { return width; }
@@ -324,6 +325,7 @@ class ReminderProviderFixture {
         static class Options {
             boolean inJustDecodeBounds;
             int inSampleSize = 1;
+            Bitmap.Config inPreferredConfig;
             int outWidth, outHeight;
             String outMimeType;
         }

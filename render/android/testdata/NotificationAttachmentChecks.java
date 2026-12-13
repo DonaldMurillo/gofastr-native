@@ -297,6 +297,69 @@ public final class NotificationAttachmentChecks {
         JSONObject webViewOutcome = Reminders.perform(ctx, pngOneShot);
         check("failed".equals(webViewOutcome.optString("status")) && stagedFiles(filesDir).isEmpty() && ctx.alarms.active.isEmpty(),
                 "WebView Reminders accepted attachment: " + webViewOutcome);
+
+        // 15. prepareSchedule + schedule(prepared) avoids double parseAttachment and forces ARGB_8888 decode.
+        BitmapFactory.decodeByteArrayCalls = 0;
+        BitmapFactory.lastDecodeConfig = null;
+        ReminderReceiver.PreparedSchedule prepared = ReminderReceiver.prepareSchedule(pngOneShot, 0);
+        check(BitmapFactory.decodeByteArrayCalls == 2,
+                "prepareSchedule expected 2 decodeByteArray calls (bounds+pixels), got " + BitmapFactory.decodeByteArrayCalls);
+        check(BitmapFactory.lastDecodeConfig == Bitmap.Config.ARGB_8888,
+                "prepareSchedule did not set ARGB_8888, got " + BitmapFactory.lastDecodeConfig);
+        ReminderReceiver.schedule(ctx, pngOneShot, prepared);
+        check(BitmapFactory.decodeByteArrayCalls == 2,
+                "schedule(prepared) re-decoded attachment bytes: " + BitmapFactory.decodeByteArrayCalls);
+        BitmapFactory.lastDecodeConfig = null;
+        ReminderReceiver.receive(ctx, onlyAlarm(ctx).intent, prepared.when);
+        check(BitmapFactory.lastDecodeConfig == Bitmap.Config.ARGB_8888,
+                "delivery did not set ARGB_8888, got " + BitmapFactory.lastDecodeConfig);
+        check(stagedFiles(filesDir).isEmpty(), "prepared one-shot did not clean up staged attachment");
+
+        // 16. Boot/update restore, cancel, and one-shot delivery sweep orphaned and .tmp-* files without deleting active attachments.
+        JSONObject activeOther = JSON.copy(jpegRepeat);
+        activeOther.put("identifier", "notes:keep-active");
+        long keepWhen = ReminderReceiver.firstTime(activeOther, 0);
+        ReminderReceiver.schedule(ctx, activeOther, keepWhen);
+        List<String> activeList = stagedFiles(filesDir);
+        check(activeList.size() == 1, "expected 1 active attachment file, got " + activeList);
+        String activeFileName = activeList.get(0);
+
+        File attachDir = new File(filesDir, "gofastr-reminders");
+        File orphanValid = new File(attachDir, "0123456789abcdef0123456789abcdef-11111111-2222-3333-4444-555555555555.png");
+        File tmpPng = new File(attachDir, ".tmp-11111111-2222-3333-4444-555555555555.png");
+        File tmpJpg = new File(attachDir, ".tmp-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jpg");
+        Files.write(orphanValid.toPath(), "orphan".getBytes(StandardCharsets.UTF_8));
+        Files.write(tmpPng.toPath(), "tmp-png".getBytes(StandardCharsets.UTF_8));
+        Files.write(tmpJpg.toPath(), "tmp-jpg".getBytes(StandardCharsets.UTF_8));
+        check(stagedFiles(filesDir).size() == 4, "expected 4 files before boot sweep, got " + stagedFiles(filesDir));
+
+        ctx.alarms.active.clear();
+        ReminderReceiver.receive(ctx, new Intent(Intent.ACTION_BOOT_COMPLETED), keepWhen - 1);
+        check(Collections.singletonList(activeFileName).equals(stagedFiles(filesDir)),
+                "boot restore did not sweep orphans or disturbed active attachment: " + stagedFiles(filesDir));
+
+        // Package-replace restore also sweeps newly planted orphans while preserving active attachment.
+        Files.write(orphanValid.toPath(), "orphan2".getBytes(StandardCharsets.UTF_8));
+        Files.write(tmpPng.toPath(), "tmp2".getBytes(StandardCharsets.UTF_8));
+        ctx.alarms.active.clear();
+        ReminderReceiver.receive(ctx, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED), keepWhen - 1);
+        check(Collections.singletonList(activeFileName).equals(stagedFiles(filesDir)),
+                "package-replace restore did not sweep orphans: " + stagedFiles(filesDir));
+
+        // Cancel sweeps leftover orphans/.tmp-* while leaving another active reminder's attachment untouched.
+        ReminderReceiver.schedule(ctx, pngOneShot, when);
+        Files.write(orphanValid.toPath(), "orphan3".getBytes(StandardCharsets.UTF_8));
+        Files.write(tmpJpg.toPath(), "tmp3".getBytes(StandardCharsets.UTF_8));
+        ReminderReceiver.cancel(ctx, id);
+        check(Collections.singletonList(activeFileName).equals(stagedFiles(filesDir)),
+                "cancel did not sweep orphans or disturbed active attachment: " + stagedFiles(filesDir));
+
+        // Active reminder still delivers with BigPictureStyle after sweeps.
+        ReminderReceiver.receive(ctx, onlyAlarm(ctx).intent, keepWhen);
+        check(ctx.notifications.last.style instanceof Notification.BigPictureStyle,
+                "active reminder lost BigPictureStyle after orphan sweeps");
+        ReminderReceiver.cancel(ctx, "notes:keep-active");
+        check(stagedFiles(filesDir).isEmpty(), "final cancel left staged files: " + stagedFiles(filesDir));
     }
 
     private static JSONObject withAttachment(JSONObject base, String mediaType, String data, String altText) {
