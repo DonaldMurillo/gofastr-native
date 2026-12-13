@@ -160,7 +160,7 @@ type Result struct {
 	Acknowledged  bool         `json:"acknowledged,omitempty"`
 }
 
-//go:embed gofastr-native.extension.json GofastrCar.java CarTemplatePolicy.java
+//go:embed gofastr-native.extension.json GofastrCar.swift CarTemplatePolicy.swift GofastrCar.java CarTemplatePolicy.java
 var assets embed.FS
 
 // ValidSessionID reports whether id matches ^car-[0-9a-f]{32}$.
@@ -558,8 +558,8 @@ func decodeRequest(operation extension.ServiceOperation) (Request, error) {
 	return req, req.Validate()
 }
 
-// Definition supplies the embedded manifest, Android adapter sources, and
-// authoritative Go request/result validators for nativeui.NewWithExtensions.
+// Definition supplies the embedded manifest, iOS and Android adapter sources,
+// and authoritative Go request/result validators for nativeui.NewWithExtensions.
 func Definition() extension.Definition {
 	content, err := assets.ReadFile(extension.ManifestName)
 	if err != nil {
