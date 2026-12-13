@@ -168,7 +168,7 @@ final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
 final class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
 final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
 final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
-final class NfcReader { static final String CAPABILITY = "nfc/v1"; }
+final class NfcReader { static final String CAPABILITY = "nfc/v1"; static final String WRITE_NDEF = "write-ndef"; }
 final class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
 final class Grids { static final String CAPABILITY = "grid/v1"; }
 final class VideoPlayer { static final String CAPABILITY = "video/v1"; static final String PICTURE_IN_PICTURE = "picture-in-picture"; }
