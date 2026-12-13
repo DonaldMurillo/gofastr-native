@@ -31,6 +31,7 @@ final class Reminders {
 
     static long futureTime(JSONObject request) throws Exception {
         if (request.has("badgeCount")) throw new IllegalArgumentException("WebView reminders do not support badge counts");
+        if (!request.isNull("attachment")) throw new IllegalArgumentException("WebView reminders do not support image attachments");
         if (!request.optString("repeat").isEmpty()) throw new IllegalArgumentException("WebView reminders are one-shot");
         if (request.has("actions") && request.opt("actions") != null && JSON.array(request, "actions").length() > 0) {
             throw new IllegalArgumentException("WebView reminders do not support actions");

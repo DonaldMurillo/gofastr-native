@@ -2,16 +2,24 @@ package dev.gofastr.nativeui;
 
 import android.app.*;
 import android.content.*;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.service.notification.StatusBarNotification;
+import android.util.Base64;
 import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -23,15 +31,44 @@ public final class ReminderReceiver extends BroadcastReceiver {
     private static final String TAP_TOKEN = "gofastr.reminder.tap-token";
     static final String REPLY = "gofastr.reminder.reply";
     private static final int MAX_REPLY_BYTES = 1024;
+    static final int MAX_ATTACHMENT_BYTES = 1 << 20;
+    static final int MAX_ATTACHMENT_DIMENSION = 2048;
+    static final int MAX_ATTACHMENT_PIXELS = 4 << 20;
+    static final int MAX_ATTACHMENT_ALT_BYTES = 200;
+    private static final int MAX_ATTACHMENT_ENCODED_CHARS = ((MAX_ATTACHMENT_BYTES + 2) / 3) * 4;
+    private static final int MAX_DELIVERY_DIMENSION = 512;
+    private static final int MAX_DELIVERY_PIXELS = 256 * 512;
+    private static final String ATTACHMENTS_DIR = "gofastr-reminders";
+    private static final String ATTACHMENT_FILE = "attachmentFile";
+    private static final String ATTACHMENT_ALT = "attachmentAlt";
     private static final int NOTIFICATION_ID = 1;
     private static final int MAX_ACTIONS = 3;
     private static final long DAY = 24 * 60 * 60 * 1000L;
     private static final int MAX_WEBVIEW_PENDING = 64;
 
+    private static final class AttachmentData {
+        final String extension;
+        final byte[] bytes;
+        final String altText;
+
+        AttachmentData(String extension, byte[] bytes, String altText) {
+            this.extension = extension;
+            this.bytes = bytes;
+            this.altText = altText;
+        }
+    }
+
+    private static final class Api31 {
+        static void setContentDescription(Notification.BigPictureStyle style, CharSequence description) {
+            style.setContentDescription(description);
+        }
+    }
+
     static long firstTime(JSONObject request, long now) throws Exception {
         interval(request);
         validateActions(request);
         badgeCount(request);
+        parseAttachment(request);
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT);
         format.setLenient(false);
         String local = request.getString("date") + " " + request.getString("time");
@@ -61,6 +98,265 @@ public final class ReminderReceiver extends BroadcastReceiver {
 
     private static int badgeCount(JSONObject request) {
         return boundedInt(request, "badgeCount", 9999, -1);
+    }
+
+    static int deliverySampleSize(int width, int height) {
+        int sample = 1;
+        while (width / sample > MAX_DELIVERY_DIMENSION
+                || height / sample > MAX_DELIVERY_DIMENSION
+                || (long) (width / sample) * (long) (height / sample) > MAX_DELIVERY_PIXELS) {
+            sample <<= 1;
+        }
+        return sample;
+    }
+
+    private static int base64Value(char c) {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    }
+
+    private static byte[] decodeStrictBase64(String encoded) {
+        if (encoded == null || encoded.isEmpty() || encoded.length() > MAX_ATTACHMENT_ENCODED_CHARS
+                || (encoded.length() & 3) != 0) {
+            throw new IllegalArgumentException("Invalid reminder attachment encoding");
+        }
+        int len = encoded.length();
+        int pad = 0;
+        if (encoded.charAt(len - 1) == '=') {
+            pad = 1;
+            if (encoded.charAt(len - 2) == '=') pad = 2;
+        } else if (encoded.charAt(len - 2) == '=') {
+            throw new IllegalArgumentException("Invalid reminder attachment encoding");
+        }
+        int dataEnd = len - pad;
+        for (int i = 0; i < dataEnd; i++) {
+            if (base64Value(encoded.charAt(i)) < 0) {
+                throw new IllegalArgumentException("Invalid reminder attachment encoding");
+            }
+        }
+        if (pad == 1 && (base64Value(encoded.charAt(dataEnd - 1)) & 0x03) != 0) {
+            throw new IllegalArgumentException("Invalid reminder attachment encoding");
+        }
+        if (pad == 2 && (base64Value(encoded.charAt(dataEnd - 1)) & 0x0F) != 0) {
+            throw new IllegalArgumentException("Invalid reminder attachment encoding");
+        }
+        byte[] decoded = Base64.decode(encoded, Base64.NO_WRAP);
+        if (decoded == null || decoded.length < 1 || decoded.length > MAX_ATTACHMENT_BYTES) {
+            throw new IllegalArgumentException("Invalid reminder attachment size");
+        }
+        return decoded;
+    }
+
+    private static boolean matchesImageHeader(byte[] bytes, String mediaType) {
+        if ("image/png".equals(mediaType)) {
+            return bytes.length >= 8
+                    && (bytes[0] & 0xFF) == 0x89
+                    && bytes[1] == 'P'
+                    && bytes[2] == 'N'
+                    && bytes[3] == 'G'
+                    && bytes[4] == 0x0D
+                    && bytes[5] == 0x0A
+                    && bytes[6] == 0x1A
+                    && bytes[7] == 0x0A;
+        }
+        if ("image/jpeg".equals(mediaType)) {
+            return bytes.length >= 3
+                    && (bytes[0] & 0xFF) == 0xFF
+                    && (bytes[1] & 0xFF) == 0xD8
+                    && (bytes[2] & 0xFF) == 0xFF;
+        }
+        return false;
+    }
+
+    private static AttachmentData parseAttachment(JSONObject request) {
+        if (request.isNull("attachment")) return null;
+        Object raw = request.opt("attachment");
+        if (!(raw instanceof JSONObject)) {
+            throw new IllegalArgumentException("Invalid reminder attachment");
+        }
+        JSONObject attachment = (JSONObject) raw;
+        Object rawType = attachment.opt("mediaType");
+        if (!(rawType instanceof String)) {
+            throw new IllegalArgumentException("Invalid reminder attachment mediaType");
+        }
+        String mediaType = (String) rawType;
+        String extension;
+        if ("image/png".equals(mediaType)) extension = "png";
+        else if ("image/jpeg".equals(mediaType)) extension = "jpg";
+        else throw new IllegalArgumentException("Unsupported reminder attachment mediaType");
+
+        String altText = "";
+        if (!attachment.isNull("altText")) {
+            Object rawAlt = attachment.opt("altText");
+            if (!(rawAlt instanceof String)) {
+                throw new IllegalArgumentException("Invalid reminder attachment altText");
+            }
+            altText = (String) rawAlt;
+            if (!altText.isEmpty() && !validPlainText(altText, MAX_ATTACHMENT_ALT_BYTES)) {
+                throw new IllegalArgumentException("Invalid reminder attachment altText");
+            }
+        }
+
+        Object rawData = attachment.opt("data");
+        if (!(rawData instanceof String)) {
+            throw new IllegalArgumentException("Invalid reminder attachment data");
+        }
+        byte[] bytes = decodeStrictBase64((String) rawData);
+        if (!matchesImageHeader(bytes, mediaType)) {
+            throw new IllegalArgumentException("Reminder attachment content does not match mediaType");
+        }
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth < 1 || bounds.outHeight < 1
+                || bounds.outWidth > MAX_ATTACHMENT_DIMENSION
+                || bounds.outHeight > MAX_ATTACHMENT_DIMENSION
+                || (long) bounds.outWidth * (long) bounds.outHeight > MAX_ATTACHMENT_PIXELS) {
+            throw new IllegalArgumentException("Invalid reminder attachment dimensions");
+        }
+        if (bounds.outMimeType != null && !mediaType.equals(bounds.outMimeType)) {
+            throw new IllegalArgumentException("Reminder attachment mediaType mismatch");
+        }
+        BitmapFactory.Options decode = new BitmapFactory.Options();
+        decode.inSampleSize = deliverySampleSize(bounds.outWidth, bounds.outHeight);
+        Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decode);
+        if (decoded == null) {
+            throw new IllegalArgumentException("Invalid reminder attachment image");
+        }
+        int decodedWidth = decoded.getWidth();
+        int decodedHeight = decoded.getHeight();
+        decoded.recycle();
+        if (decodedWidth < 1 || decodedHeight < 1) {
+            throw new IllegalArgumentException("Invalid reminder attachment image");
+        }
+        return new AttachmentData(extension, bytes, altText);
+    }
+
+    private static String attachmentHash(String id) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(32);
+            for (int i = 0; i < 16; i++) {
+                int v = digest[i] & 0xFF;
+                hex.append(Character.forDigit(v >>> 4, 16));
+                hex.append(Character.forDigit(v & 0x0F, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 unavailable", unavailable);
+        }
+    }
+
+    private static boolean validAttachmentFileName(String name) {
+        if (name == null) return false;
+        int dot = name.lastIndexOf('.');
+        if (dot != 69) return false;
+        String ext = name.substring(dot);
+        if (!".png".equals(ext) && !".jpg".equals(ext)) return false;
+        for (int i = 0; i < 69; i++) {
+            char c = name.charAt(i);
+            boolean hyphen = (i == 32 || i == 41 || i == 46 || i == 51 || i == 56);
+            if (hyphen) {
+                if (c != '-') return false;
+            } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static File attachmentsDir(Context context) throws IOException {
+        File filesDir = context.getFilesDir();
+        if (filesDir == null) throw new IOException("App storage unavailable");
+        return new File(filesDir, ATTACHMENTS_DIR);
+    }
+
+    private static File resolveAttachmentFile(Context context, String fileName) throws IOException {
+        if (fileName == null || !validAttachmentFileName(fileName)) return null;
+        File base = attachmentsDir(context).getCanonicalFile();
+        File resolved = new File(base, fileName).getCanonicalFile();
+        File parent = resolved.getParentFile();
+        if (parent == null || !parent.equals(base)) return null;
+        return resolved;
+    }
+
+    private static String stageAttachment(Context context, String id, AttachmentData attachment) throws IOException {
+        File dir = attachmentsDir(context);
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            throw new IOException("Cannot create reminder attachments directory");
+        }
+        File canonicalDir = dir.getCanonicalFile();
+        String fileName = attachmentHash(id) + "-" + UUID.randomUUID() + "." + attachment.extension;
+        if (!validAttachmentFileName(fileName)) {
+            throw new IOException("Invalid reminder attachment name");
+        }
+        File target = new File(canonicalDir, fileName).getCanonicalFile();
+        if (!canonicalDir.equals(target.getParentFile())) {
+            throw new IOException("Attachment escapes private directory");
+        }
+        File tmp = new File(canonicalDir, ".tmp-" + UUID.randomUUID() + "." + attachment.extension);
+        boolean moved = false;
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(attachment.bytes);
+                out.flush();
+                out.getFD().sync();
+            }
+            if (!tmp.renameTo(target)) {
+                throw new IOException("Cannot finalize reminder attachment");
+            }
+            moved = true;
+            return fileName;
+        } finally {
+            if (!moved) {
+                tmp.delete();
+            }
+        }
+    }
+
+    private static void deleteAttachmentFile(Context context, String fileName) {
+        if (fileName == null || fileName.isEmpty()) return;
+        try {
+            File file = resolveAttachmentFile(context, fileName);
+            if (file != null && file.isFile()) {
+                file.delete();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static Bitmap loadAttachmentBitmap(Context context, String fileName) {
+        if (fileName == null || fileName.isEmpty()) return null;
+        try {
+            File file = resolveAttachmentFile(context, fileName);
+            if (file == null || !file.isFile()) return null;
+            long len = file.length();
+            if (len < 1 || len > MAX_ATTACHMENT_BYTES) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getPath(), bounds);
+            if (bounds.outWidth < 1 || bounds.outHeight < 1
+                    || bounds.outWidth > MAX_ATTACHMENT_DIMENSION
+                    || bounds.outHeight > MAX_ATTACHMENT_DIMENSION
+                    || (long) bounds.outWidth * (long) bounds.outHeight > MAX_ATTACHMENT_PIXELS) {
+                return null;
+            }
+            BitmapFactory.Options decode = new BitmapFactory.Options();
+            decode.inSampleSize = deliverySampleSize(bounds.outWidth, bounds.outHeight);
+            Bitmap bitmap = BitmapFactory.decodeFile(file.getPath(), decode);
+            if (bitmap == null || bitmap.getWidth() < 1 || bitmap.getHeight() < 1) {
+                if (bitmap != null) bitmap.recycle();
+                return null;
+            }
+            return bitmap;
+        } catch (Exception | OutOfMemoryError e) {
+            Log.w("gofastr-native", "reminder attachment unavailable", e);
+            return null;
+        }
     }
 
     private static JSONObject replyInput(JSONObject action) {
@@ -206,23 +502,54 @@ public final class ReminderReceiver extends BroadcastReceiver {
 
     static void schedule(Context context, JSONObject request, long when) throws Exception {
         String id = request.getString("identifier");
-        replaceAlarm(context, id, JSON.copy(request), when, store(context).getString(id, null));
+        AttachmentData attachment = parseAttachment(request);
+        JSONObject next = JSON.copy(request);
+        next.remove("attachment");
+        next.remove(ATTACHMENT_FILE);
+        next.remove(ATTACHMENT_ALT);
+        String stagedFile = null;
+        if (attachment != null) {
+            stagedFile = stageAttachment(context, id, attachment);
+            next.put(ATTACHMENT_FILE, stagedFile);
+            if (!attachment.altText.isEmpty()) {
+                next.put(ATTACHMENT_ALT, attachment.altText);
+            }
+        }
+        try {
+            replaceAlarm(context, id, next, when, store(context).getString(id, null), stagedFile);
+        } catch (Exception e) {
+            if (stagedFile != null) deleteAttachmentFile(context, stagedFile);
+            throw e;
+        }
     }
 
     static boolean scheduleWebView(Context context, JSONObject request, long when) throws Exception {
+        if (!request.isNull("attachment")) {
+            throw new IllegalArgumentException("WebView reminders do not support image attachments");
+        }
         SharedPreferences reminders = store(context);
         String id = request.getString("identifier");
         String previous = reminders.getString(id, null);
         if (previous == null && reminders.getAll().size() >= MAX_WEBVIEW_PENDING) return false;
-        replaceAlarm(context, id, JSON.copy(request), when, previous);
+        JSONObject next = JSON.copy(request);
+        next.remove("attachment");
+        next.remove(ATTACHMENT_FILE);
+        next.remove(ATTACHMENT_ALT);
+        replaceAlarm(context, id, next, when, previous, null);
         return true;
     }
 
     // Calls from Services and onReceive run on the main thread. Arm first so a
     // scheduling failure keeps the old alarm, and give every occurrence a distinct
     // immutable PendingIntent so queued broadcasts cannot deliver the new record.
-    private static void replaceAlarm(Context context, String id, JSONObject next, long when, String previous) throws Exception {
-        String oldOccurrence = previous == null ? "" : new JSONObject(previous).optString("occurrence");
+    private static void replaceAlarm(Context context, String id, JSONObject next, long when, String previous, String stagedFile) throws Exception {
+        String oldOccurrence = "";
+        String oldFile = "";
+        if (previous != null) {
+            JSONObject prev = new JSONObject(previous);
+            oldOccurrence = prev.optString("occurrence");
+            oldFile = prev.optString(ATTACHMENT_FILE);
+        }
         String occurrence = UUID.randomUUID().toString();
         next.put("occurrence", occurrence);
         next.put("when", when);
@@ -231,18 +558,26 @@ public final class ReminderReceiver extends BroadcastReceiver {
             save(store(context), id, next.toString(), previous);
         } catch (RuntimeException e) {
             disarm(context, id, occurrence);
+            if (stagedFile != null) deleteAttachmentFile(context, stagedFile);
             throw e;
         }
         if (previous != null) disarm(context, id, oldOccurrence);
+        String nextFile = next.optString(ATTACHMENT_FILE);
+        if (!oldFile.isEmpty() && !oldFile.equals(nextFile)) {
+            deleteAttachmentFile(context, oldFile);
+        }
     }
 
     static void cancel(Context context, String id) throws Exception {
         SharedPreferences store = store(context);
         String previous = store.getString(id, null);
         if (previous != null) {
-            String occurrence = new JSONObject(previous).optString("occurrence");
+            JSONObject prev = new JSONObject(previous);
+            String occurrence = prev.optString("occurrence");
+            String fileName = prev.optString(ATTACHMENT_FILE);
             save(store, id, null, previous);
             disarm(context, id, occurrence);
+            deleteAttachmentFile(context, fileName);
         }
         notifications(context).cancel(id, NOTIFICATION_ID);
     }
@@ -265,8 +600,9 @@ public final class ReminderReceiver extends BroadcastReceiver {
                     if (repeat == 0) {
                         save(store(context), id, null, value);
                         disarm(context, id, saved.optString("occurrence"));
+                        deleteAttachmentFile(context, saved.optString(ATTACHMENT_FILE));
                     } else {
-                        replaceAlarm(context, id, saved, nextTime(when, now, repeat), value);
+                        replaceAlarm(context, id, saved, nextTime(when, now, repeat), value, null);
                     }
                 }
             } catch (Exception e) {
@@ -304,10 +640,15 @@ public final class ReminderReceiver extends BroadcastReceiver {
             if (repeat == 0) {
                 save(store(context), id, null, value);
                 disarm(context, id, occurrence);
+                try {
+                    post(context, id, request);
+                } finally {
+                    deleteAttachmentFile(context, request.optString(ATTACHMENT_FILE));
+                }
             } else {
-                replaceAlarm(context, id, request, nextTime(when, now, repeat), value);
+                replaceAlarm(context, id, request, nextTime(when, now, repeat), value, null);
+                post(context, id, request);
             }
-            post(context, id, request);
         } catch (Exception e) {
             Log.e("gofastr-native", "reminder delivery failed", e);
         }
@@ -437,9 +778,24 @@ public final class ReminderReceiver extends BroadcastReceiver {
         if (launch == null) return;
         PendingIntent tap = PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
+        String body = request.optString("body");
         builder.setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle(request.optString("title"))
-                .setContentText(request.optString("body")).setStyle(new Notification.BigTextStyle().bigText(request.optString("body")))
+                .setContentText(body)
                 .setAutoCancel(true).setContentIntent(tap);
+        Bitmap picture = loadAttachmentBitmap(context, request.optString(ATTACHMENT_FILE));
+        if (picture != null) {
+            Notification.BigPictureStyle style = new Notification.BigPictureStyle()
+                    .bigPicture(picture)
+                    .bigLargeIcon((Bitmap) null);
+            if (!body.isEmpty()) style.setSummaryText(body);
+            String altText = request.optString(ATTACHMENT_ALT);
+            if (Build.VERSION.SDK_INT >= 31 && !altText.isEmpty()) {
+                Api31.setContentDescription(style, altText);
+            }
+            builder.setStyle(style);
+        } else {
+            builder.setStyle(new Notification.BigTextStyle().bigText(body));
+        }
         if (badge >= 0) builder.setNumber(badge);
         builder.getExtras().putString(TAP_TOKEN, token);
         JSONArray actions = JSON.array(request, "actions");

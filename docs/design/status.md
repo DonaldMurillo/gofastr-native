@@ -23,7 +23,7 @@ and the [implementation log](agent-notes.md).
 | UIKit and native Android | [Speech policies and provider status](../speech.md#processing-policy) and an [independent chart component](#independent-native-chart). |
 | UIKit | Opt-in [camera controls](../camera-controls.md), [read-only HealthKit](../health.md), [in-process transfers](../resumable-transfers.md), [Apple Pay](../wallet-payments.md) and [PhotoKit and system picker access](../media-library.md). |
 | iOS WKWebView | [Origin and navigation checks](../webview-hosting.md#ios-simulator-verification) for calls to Go. |
-| Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies and per-notification badge counts](#android-local-reminder-actions). |
+| Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions). |
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
 | macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
 | Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total. |
@@ -1187,7 +1187,8 @@ renderers without `notification-actions/v1` reject reminders with actions as
 The Android WebView shell also rejects reminders with actions.
 See [local reminders](../android.md#local-reminders).
 
-Native Android adds `inline-reply` and `badge-count` under `notifications/v1`.
+Native Android adds `inline-reply`, `badge-count`, and `attachment` under
+`notifications/v1`.
 `AppEvents.SubscribeNotificationReplies` receives the reminder ID, action ID,
 registered route and bounded plain text on warm or cold entry. Android checks
 the reply against the active delivery and records its token before queuing
@@ -1196,22 +1197,44 @@ text is rejected. The custom count applies to one notification. Zero clears
 that count. Launcher and channel settings determine whether a number, a dot
 or no badge appears.
 
-Go checks cover `device/notifications` validation, `nativeui` capability
-gating, route registration, and settlement. Controlled JVM checks cover
-`ReminderReceiver` validation, persistence, cancellation, distinct
+`notifications.Attachment` carries one bounded inline PNG or JPEG image (at
+most 1 MiB, 2,048 pixels per edge, 4M pixels total) with optional plain
+`AltText` (at most 200 UTF-8 bytes) for `notifications.Schedule`. `nativeui`
+gates schedules with attachments on negotiated `notifications/v1` `attachment`
+support (returning `unsupported` on UIKit, WebView, and desktop hosts) and
+withholds image bytes until `complete` admission. Android stages validated
+attachments atomically under app-private storage (`filesDir/gofastr-reminders/`)
+with canonical path containment, stores only the filename reference alongside
+reminder metadata, deletes obsolete files on reschedule, cancel, one-shot
+delivery, and expired boot cleanup, retains staged files across repeating
+occurrences and boot/update restores, and attaches `Notification.BigPictureStyle`
+with bounded `inSampleSize` downsampling and API 31+ `setContentDescription`,
+degrading gracefully to `BigTextStyle` if a staged file is missing or corrupt
+at delivery time. Older Go runtimes downgrade `attachment` selectively during
+`hello`.
+
+Go checks cover `device/notifications` validation (including MIME/magic
+mismatch, decompression-bomb dimensions, truncated images, and alt-text bounds),
+`nativeui` capability and operation gating, route registration, settlement,
+trace redaction, and `inspect` profile parity. Controlled JVM checks cover
+`ReminderReceiver` validation, atomic staging and rollback, persistence,
+reschedule/cancel/one-shot cleanup, repeating-reminder retention across
+occurrences and boot/update restores, graceful missing/corrupt attachment
+fallback, bounded `inSampleSize` `BigPictureStyle` delivery, API 30 vs API 31+
+`setContentDescription` gating, Go-to-Java JSON wire round-trip, distinct
 `PendingIntent` request codes, cold-launch (`onCreate`) and warm (`onNewIntent`)
-action-route delivery, and `GofastrActivity.connect` legacy-hello fallback. They
-also verify that external body and action intents and taps from an older delivery
-cannot dismiss the current notification. Reply fixtures check explicit intent
-targets, API 24 and 31 flag behavior, warm and cold extraction, stale or altered
-actions, UTF-8 bounds, dismissal of rejected submissions, duplicate delivery
-during delayed cancellation, recreation before a route is saved, launches
-from history, badge counts and explicit zero.
+action-route delivery, WebView attachment refusal, and `GofastrActivity.connect`
+legacy-hello fallback. They also verify that external body and action intents
+and taps from an older delivery cannot dismiss the current notification. Reply
+fixtures check explicit intent targets, API 24 and 31 flag behavior, warm and
+cold extraction, stale or altered actions, UTF-8 bounds, dismissal of rejected
+submissions, duplicate delivery during delayed cancellation, recreation before
+a route is saved, launches from history, badge counts and explicit zero.
 The native Android renderer compiles against the Android SDK and generated Go
-bindings. Android emulator runtime/service smoke, physical Android device
-scheduling and action-button taps, live warm and cold-launch inline replies,
-launcher badge display, reboot restore on hardware and TalkBack checks are
-**NOT RUN**.
+bindings. Live Android notification drawer rendering, Android emulator
+runtime/service smoke, physical Android device scheduling, delivery, and
+action-button taps, live warm and cold-launch inline replies, launcher badge
+display, reboot restore on hardware, and TalkBack checks are **NOT RUN**.
 
 ## Android repeating reminders
 

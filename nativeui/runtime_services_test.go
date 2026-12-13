@@ -1,10 +1,16 @@
 package nativeui
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -936,4 +942,245 @@ func TestServiceCoordinatesWithFilesAndPresentations(t *testing.T) {
 
 func serviceWAV() files.Document {
 	return fixtures.WAV(8000, 2)
+}
+
+func makeNotificationTestImage(t *testing.T, mediaType string) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	img.Set(0, 0, color.RGBA{R: 0x33, G: 0x77, B: 0xbb, A: 0xff})
+	var buf bytes.Buffer
+	var err error
+	if mediaType == "image/png" {
+		err = png.Encode(&buf, img)
+	} else {
+		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestNotificationAttachmentRequiresAdvertisedOperation(t *testing.T) {
+	pngBytes := makeNotificationTestImage(t, "image/png")
+	jpegBytes := makeNotificationTestImage(t, "image/jpeg")
+	secretAlt := "Private receipt preview"
+	b64PNG := base64.StdEncoding.EncodeToString(pngBytes)
+
+	for _, tc := range []struct {
+		name           string
+		renderer       string
+		operations     []string
+		attachment     *notifications.Attachment
+		wantActionErr  bool
+		wantCode       string
+		wantNegotiated bool
+	}{
+		{
+			name:           "android with attachment operation PNG",
+			renderer:       "android",
+			operations:     []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment:     &notifications.Attachment{MediaType: "image/png", Data: pngBytes, AltText: secretAlt},
+			wantNegotiated: true,
+		},
+		{
+			name:           "android with attachment operation JPEG",
+			renderer:       "android",
+			operations:     []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment:     &notifications.Attachment{MediaType: "image/jpeg", Data: jpegBytes},
+			wantNegotiated: true,
+		},
+		{
+			name:       "android without attachment operation",
+			renderer:   "android",
+			operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.InlineReply, notifications.BadgeCount},
+			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
+			wantCode:   "unsupported",
+		},
+		{
+			name:       "android without operations map",
+			renderer:   "android",
+			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
+			wantCode:   "unsupported",
+		},
+		{
+			name:       "uikit strips attachment operation and refuses",
+			renderer:   "uikit",
+			operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
+			wantCode:   "unsupported",
+		},
+		{
+			name:       "webview strips attachment operation and refuses",
+			renderer:   "webview",
+			operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
+			wantCode:   "unsupported",
+		},
+		{
+			name:       "win32 refuses attachment",
+			renderer:   "win32",
+			operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
+			wantCode:   "unsupported",
+		},
+		{
+			name:       "appkit refuses attachment",
+			renderer:   "appkit",
+			operations: []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment: &notifications.Attachment{MediaType: "image/png", Data: pngBytes},
+			wantCode:   "unsupported",
+		},
+		{
+			name:          "invalid attachment fails validation in action",
+			renderer:      "android",
+			operations:    []string{notifications.Status, notifications.Schedule, notifications.Cancel, notifications.RichAttachment},
+			attachment:    &notifications.Attachment{MediaType: "image/png", Data: jpegBytes},
+			wantActionErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			definition := ServiceRequest{
+				ID: "device",
+				Notification: &notifications.Request{
+					Operation:  notifications.Schedule,
+					Identifier: "notes:img-1",
+					Title:      "Reminder with image",
+					Body:       "See preview",
+					Route:      "/device",
+					Date:       "2030-06-15",
+					Time:       "09:00",
+					Attachment: tc.attachment,
+				},
+			}
+			var settled ServiceResult
+			var settledCalls int
+			app, err := New("/device", Route{
+				Path: "/device",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Device", Text: "Reminders", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
+				},
+				Actions: map[string]Handle{
+					"start": func(context.Context, Request) (Result, error) {
+						return Result{Service: &definition}, nil
+					},
+				},
+				Services: map[string]ServiceRespond{
+					"device": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+						settled = outcome
+						settledCalls++
+						return Result{Announcement: outcome.Message}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var traces []TraceEvent
+			runtime, err := NewRuntime(app, RuntimeOptions{
+				Observer: func(ev TraceEvent) { traces = append(traces, ev) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			capabilities := map[Capability]Support{
+				CapabilityNavigation:    SupportAvailable,
+				CapabilityEditor:        SupportAvailable,
+				CapabilityNotifications: SupportAvailable,
+			}
+			var ops map[Capability][]string
+			if tc.operations != nil {
+				ops = map[Capability][]string{CapabilityNotifications: tc.operations}
+			}
+			connected := serviceCommand(t, ctx, runtime, Command{
+				Kind: "hello",
+				Hello: &Hello{
+					Minimum:      1,
+					Maximum:      1,
+					Renderer:     tc.renderer,
+					Capabilities: capabilities,
+					Operations:   ops,
+				},
+			})
+			if connected.Error != nil {
+				t.Fatal(connected.Error)
+			}
+			gotSupport := connected.Contract.OperationSupport(CapabilityNotifications, notifications.RichAttachment)
+			if tc.wantNegotiated && gotSupport != SupportAvailable {
+				t.Fatalf("expected attachment operation available, got %q", gotSupport)
+			}
+			if !tc.wantNegotiated && !tc.wantActionErr && gotSupport == SupportAvailable {
+				t.Fatalf("expected attachment operation unavailable for %s, got %q", tc.renderer, gotSupport)
+			}
+
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/device"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			cmd := Command{
+				Kind: "action", Action: "start", RequestID: "start",
+				Connection: connected.Connection, Instance: opened.Instance, Revision: opened.Revision,
+			}
+			acted := serviceCommand(t, ctx, runtime, cmd)
+			if tc.wantActionErr {
+				if acted.Error == nil || (acted.Response != nil && acted.Response.Service != nil) {
+					t.Fatalf("invalid attachment accepted in action: %+v", acted)
+				}
+				return
+			}
+			if acted.Error != nil {
+				t.Fatal(acted.Error)
+			}
+			if acted.Response != nil && acted.Response.Service != nil {
+				t.Fatalf("attachment payload leaked before complete admission: %+v", acted.Response.Service)
+			}
+
+			cmd.Kind = "complete"
+			reply := serviceCommand(t, ctx, runtime, cmd)
+			if tc.wantCode != "" {
+				if reply.Error == nil || reply.Error.Code != tc.wantCode || reply.ServiceID != "" ||
+					(reply.Response != nil && reply.Response.Service != nil) {
+					t.Fatalf("expected %s refusal, got: %+v", tc.wantCode, reply)
+				}
+				return
+			}
+			if reply.Error != nil || reply.ServiceID == "" || reply.Response == nil || reply.Response.Service == nil ||
+				reply.Response.Service.Notification == nil ||
+				!reflect.DeepEqual(reply.Response.Service.Notification.Attachment, tc.attachment) {
+				t.Fatalf("attachment schedule not admitted cleanly: %+v", reply)
+			}
+
+			// Replaying complete before settlement returns the same active ServiceID.
+			replay := serviceCommand(t, ctx, runtime, cmd)
+			if replay.Error != nil || replay.ServiceID != reply.ServiceID || replay.Response == nil || replay.Response.Service == nil {
+				t.Fatalf("pre-settlement replay failed: %+v", replay)
+			}
+
+			// Settle the scheduled reminder.
+			outcome := serviceCommand(t, ctx, runtime, Command{
+				Kind: "service-result", RequestID: "settle",
+				Connection: connected.Connection, Instance: opened.Instance, Revision: opened.Revision,
+				ServiceID: reply.ServiceID,
+				ServiceResult: &ServiceResult{
+					Status: EffectCompleted, Identifier: "notes:img-1", Permission: "authorized", Message: "Scheduled.",
+				},
+			})
+			if outcome.Error != nil || settledCalls != 1 || settled.Status != EffectCompleted {
+				t.Fatalf("settlement failed: %+v settled=%+v calls=%d", outcome, settled, settledCalls)
+			}
+
+			// Settled complete replay does not re-emit attachment bytes.
+			afterSettle := serviceCommand(t, ctx, runtime, cmd)
+			if afterSettle.ServiceID != "" || (afterSettle.Response != nil && afterSettle.Response.Service != nil) {
+				t.Fatalf("settled attachment service replayed bytes: %+v", afterSettle)
+			}
+
+			// Traces never leak alt text or base64 image payload.
+			traceJSON, _ := json.Marshal(traces)
+			if strings.Contains(string(traceJSON), secretAlt) || strings.Contains(string(traceJSON), b64PNG) {
+				t.Fatalf("trace leaked attachment content: %s", traceJSON)
+			}
+		})
+	}
 }

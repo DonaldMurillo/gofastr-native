@@ -2,7 +2,11 @@
 package notifications
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"net/url"
 	"strings"
 	"time"
@@ -15,13 +19,18 @@ const (
 	Cancel   = "cancel"
 	Status   = "status"
 
-	// InlineReply and BadgeCount are optional schedule features advertised
-	// as operations under notifications/v1.
-	InlineReply = "inline-reply"
-	BadgeCount  = "badge-count"
+	// InlineReply, BadgeCount, and RichAttachment are optional schedule
+	// features advertised as operations under notifications/v1.
+	InlineReply    = "inline-reply"
+	BadgeCount     = "badge-count"
+	RichAttachment = "attachment"
 
-	MaxBadgeCount = 9999
-	MaxReplyBytes = 1024
+	MaxBadgeCount          = 9999
+	MaxReplyBytes          = 1024
+	MaxAttachmentBytes     = 1 << 20
+	MaxAttachmentDimension = 2048
+	MaxAttachmentPixels    = 4 << 20
+	MaxAttachmentAltBytes  = 200
 )
 
 // Repeat sets a fixed interval between scheduled occurrences. The zero value
@@ -71,6 +80,67 @@ type Action struct {
 	Reply *ReplyInput `json:"reply,omitempty"`
 }
 
+// Attachment carries one bounded inline PNG or JPEG image attached to a
+// scheduled local notification.
+type Attachment struct {
+	MediaType string `json:"mediaType"`
+	Data      []byte `json:"data"`
+	AltText   string `json:"altText,omitempty"`
+}
+
+// Validate checks the media type, byte limit, magic header, bounded image
+// dimensions, complete decode, and optional plain alt text.
+func (attachment Attachment) Validate() error {
+	if !uitext.Plain(attachment.AltText, MaxAttachmentAltBytes) ||
+		(attachment.AltText != "" && strings.TrimSpace(attachment.AltText) == "") {
+		return errors.New("notifications: invalid attachment alt text")
+	}
+	if len(attachment.Data) == 0 || len(attachment.Data) > MaxAttachmentBytes {
+		return errors.New("notifications: attachment image must be non-empty and at most 1 MiB")
+	}
+	var (
+		config image.Config
+		format string
+		err    error
+	)
+	switch attachment.MediaType {
+	case "image/png":
+		if !bytes.HasPrefix(attachment.Data, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+			return errors.New("notifications: attachment content does not match image/png")
+		}
+		config, format, err = image.DecodeConfig(bytes.NewReader(attachment.Data))
+		if err != nil || format != "png" {
+			return errors.New("notifications: invalid PNG attachment")
+		}
+	case "image/jpeg":
+		if len(attachment.Data) < 3 || attachment.Data[0] != 0xff || attachment.Data[1] != 0xd8 || attachment.Data[2] != 0xff {
+			return errors.New("notifications: attachment content does not match image/jpeg")
+		}
+		config, format, err = image.DecodeConfig(bytes.NewReader(attachment.Data))
+		if err != nil || format != "jpeg" {
+			return errors.New("notifications: invalid JPEG attachment")
+		}
+	default:
+		return errors.New("notifications: attachment media type must be image/png or image/jpeg")
+	}
+	if config.Width < 1 || config.Height < 1 ||
+		config.Width > MaxAttachmentDimension || config.Height > MaxAttachmentDimension ||
+		int64(config.Width)*int64(config.Height) > MaxAttachmentPixels {
+		return errors.New("notifications: attachment image dimensions exceed limits")
+	}
+	var decoded image.Image
+	switch attachment.MediaType {
+	case "image/png":
+		decoded, err = png.Decode(bytes.NewReader(attachment.Data))
+	case "image/jpeg":
+		decoded, err = jpeg.Decode(bytes.NewReader(attachment.Data))
+	}
+	if err != nil || decoded.Bounds().Size() != image.Pt(config.Width, config.Height) {
+		return errors.New("notifications: attachment image could not be decoded")
+	}
+	return nil
+}
+
 // Request uses the device's local calendar; the host must reject past times and
 // nonexistent local times without requesting permission for cancel or status.
 type Request struct {
@@ -85,6 +155,8 @@ type Request struct {
 	Actions    []Action `json:"actions,omitempty"`
 	// BadgeCount sets the custom count on delivery. Zero clears the count.
 	BadgeCount *int `json:"badgeCount,omitempty"`
+	// Attachment embeds one bounded PNG or JPEG image for rich delivery.
+	Attachment *Attachment `json:"attachment,omitempty"`
 }
 
 // Validate checks shape only, never interprets a schedule in the Go timezone.
@@ -97,7 +169,7 @@ func (request Request) Validate() error {
 	}
 	switch request.Operation {
 	case Cancel, Status:
-		if request.Date != "" || request.Time != "" || request.Route != "" || request.Title != "" || request.Body != "" || request.Repeat != "" || len(request.Actions) != 0 || request.BadgeCount != nil {
+		if request.Date != "" || request.Time != "" || request.Route != "" || request.Title != "" || request.Body != "" || request.Repeat != "" || len(request.Actions) != 0 || request.BadgeCount != nil || request.Attachment != nil {
 			return errors.New("notifications: only scheduling accepts reminder content")
 		}
 		return nil
@@ -107,6 +179,11 @@ func (request Request) Validate() error {
 	}
 	if n := request.BadgeCount; n != nil && (*n < 0 || *n > MaxBadgeCount) {
 		return errors.New("notifications: invalid badge count")
+	}
+	if request.Attachment != nil {
+		if err := request.Attachment.Validate(); err != nil {
+			return err
+		}
 	}
 	switch request.Repeat {
 	case "", RepeatEvery24Hours, RepeatEvery7Days:
