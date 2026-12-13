@@ -91,7 +91,7 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		return
 	}
 	if definition.isBookmark() {
-		if session.contract.Renderer != "android" ||
+		if !rendererSupportsBookmarks(session.contract.Renderer) ||
 			session.contract.OperationSupport(CapabilityFiles, FileBookmarkOperation) != SupportAvailable {
 			reply.Response.Files = nil
 			reply.Error = commandFailure("unsupported", "Persistent document bookmarks are unavailable in this renderer.")
@@ -481,6 +481,14 @@ func fileOutcomeAnnouncement(status EffectStatus, streamedExport bool) string {
 		return "File access failed"
 	}
 	return ""
+}
+
+func rendererSupportsBookmarks(renderer string) bool {
+	switch renderer {
+	case "android", "win32", "gpu":
+		return true
+	}
+	return false
 }
 
 func validateCompletedBookmarkResult(definition FileRequest, outcome FileResult) *ActionError {

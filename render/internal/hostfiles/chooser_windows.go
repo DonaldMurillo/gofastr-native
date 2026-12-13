@@ -199,6 +199,8 @@ func configureFileDialog(dialog **fileDialogVTable, request nativeui.FileRequest
 		caption, extensions = pick.Title, pick.Extensions
 	} else if pick := request.MultiPick; pick != nil {
 		caption, extensions = pick.Title, pick.Extensions
+	} else if pick := request.PickBookmark; pick != nil {
+		caption, extensions = pick.Title, pick.Extensions
 	} else {
 		return false
 	}
