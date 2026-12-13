@@ -2,9 +2,9 @@
 
 Native Android advertises each available sensor as an independent operation
 under `motion/v1`. Check `contract.OperationSupport(nativeui.CapabilityMotion,
-...)` with `motion.Accelerometer`, `motion.Gyroscope`, `motion.Compass`, or
-`motion.Barometer` before offering observation. From a screen or action, get
-the contract with `nativeui.RendererContract(ctx)`.
+...)` with `motion.Accelerometer`, `motion.Gyroscope`, `motion.Compass`,
+`motion.Barometer`, or `motion.Steps` before offering observation. From a screen
+or action, get the contract with `nativeui.RendererContract(ctx)`.
 
 Discovery checks `SensorManager.getDefaultSensor(...) != null` for each
 operation:
@@ -13,11 +13,18 @@ operation:
 - `motion.Gyroscope`: `Sensor.TYPE_GYROSCOPE`
 - `motion.Compass`: both `Sensor.TYPE_ACCELEROMETER` and `Sensor.TYPE_MAGNETIC_FIELD`
 - `motion.Barometer`: `Sensor.TYPE_PRESSURE`
+- `motion.Steps`: `Sensor.TYPE_STEP_COUNTER` (opt-in via `--android-steps`)
 
-Discovery starts no listener and needs no build flag or runtime permission.
-When required hardware is absent, the operation is omitted from `motion/v1`
-(and `motion/v1` itself is omitted if no sensor is present) without prompting.
-An available sensor may still fail to register or produce samples.
+Discovery starts no listener and never prompts. Accelerometer, gyroscope,
+compass, and barometer need no build flag or runtime permission. Step counting
+(`motion.Steps`) is opt-in: build native Android with `--android-steps` to add
+`android.permission.ACTIVITY_RECOGNITION` and optional
+`android.hardware.sensor.stepcounter` feature metadata to the manifest. Default
+Android builds omit both entries and never advertise `steps`. When required
+hardware is absent (or `--android-steps` is not enabled for `steps`), the
+operation is omitted from `motion/v1` (and `motion/v1` itself is omitted if no
+sensor is present) without prompting. An available sensor may still fail to
+register or produce samples.
 
 | Operation | AppEvents method | Sample |
 | --- | --- | --- |
@@ -25,6 +32,7 @@ An available sensor may still fail to register or produce samples.
 | `motion.Gyroscope` | `SubscribeGyroscope()` | `motion.AngularVelocity` in rad/s, with the right-hand sign convention |
 | `motion.Compass` | `SubscribeCompass()` | `motion.Heading` magnetic azimuth in degrees in `[0, 360)` |
 | `motion.Barometer` | `SubscribeBarometer()` | `motion.Pressure` ambient atmospheric pressure in hectopascals (hPa, `> 0`) |
+| `motion.Steps` | `SubscribeSteps()` | `motion.StepCount` monotonic non-negative steps in `[0, motion.MaxSteps]` observed during the active foreground lease |
 
 `Acceleration` and `AngularVelocity` `X`, `Y` and `Z` axes are device-relative
 and follow Android's natural-orientation axes even when the display rotates.
@@ -36,7 +44,17 @@ declination or display-rotation adjustment. Samples whose gravity and
 geomagnetic vectors cannot form a rotation matrix (such as free fall or a
 collinear field) are dropped. `Pressure` reports ambient air pressure in hPa
 (equivalent to millibars) from `Sensor.TYPE_PRESSURE` and rejects non-positive
-or non-finite readings.
+or non-finite readings. `StepCount` normalizes Android's cumulative since-boot
+`Sensor.TYPE_STEP_COUNTER` float readings into monotonic non-negative integer
+steps in `[0, motion.MaxSteps]`, anchored at `0` on the first valid sensor event
+for each foreground subscription lease. Non-finite, negative, or oversized raw
+readings are dropped, and sensor-counter resets re-anchor without emitting a
+negative jump. On Android 10 (API 29) and later, step-counter observation checks
+`android.permission.ACTIVITY_RECOGNITION` and requests it only when a foreground
+subscription becomes active (leaving no listener registered if denied or
+revoked); on Android 7.0–9 (API 24–28), `ACTIVITY_RECOGNITION` is not required.
+Non-Android renderers (WebView, UIKit, and desktop) report `motion/v1` and
+`steps` as unavailable.
 
 `TimestampNanos` is the Android sample timestamp, in nanoseconds since boot on
 the `elapsedRealtimeNanos` clock, including sleep (for `Heading`, the newer of

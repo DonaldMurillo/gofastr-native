@@ -351,6 +351,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					contract.Operations[CapabilityMediaControls] = operations
 				}
 			}
+			delete(contract.Operations, CapabilityMotion)
+			if contract.Capabilities[CapabilityMotion] == SupportAvailable || contract.Capabilities[CapabilityMotion] == SupportFallback {
+				contract.Capabilities[CapabilityMotion] = SupportUnavailable
+			}
 		}
 		reply.ThermalEvents = reply.AppEvents && android &&
 			contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable

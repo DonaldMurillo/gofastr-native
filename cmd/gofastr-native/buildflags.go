@@ -17,6 +17,7 @@ type buildFlags struct {
 	networkStatus    *bool
 	bluetoothLE      *bool
 	androidNFC       *bool
+	androidSteps     *bool
 	location         *bool
 	locationUsage    *string
 	calendar         *bool
@@ -56,6 +57,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		networkStatus:          fs.Bool("network-status", false, "enable Android network status queries"),
 		bluetoothLE:            fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
 		androidNFC:             fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading on native Android"),
+		androidSteps:           fs.Bool("android-steps", false, "enable opt-in foreground step counter sensor on native Android"),
 		location:               fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
 		locationUsage:          fs.String("location-usage", "", "location purpose text; required on iOS and with --android-geofences, optional on Android"),
 		androidGeofences:       fs.Bool("android-geofences", false, "enable opt-in Android geofence monitoring (requires --location and --location-usage)"),
@@ -187,6 +189,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-geofences") {
 			fmt.Fprintln(stderr, "--android-geofences applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("android-steps") {
+			fmt.Fprintln(stderr, "--android-steps applies only to build, run, and dev")
 			return 2
 		}
 		if *f.debugTrace {
@@ -413,6 +419,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.PictureInPicture = *f.pictureInPicture
 	a.BluetoothLE = *f.bluetoothLE
 	a.AndroidNFC = *f.androidNFC
+	a.AndroidSteps = *f.androidSteps
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		fmt.Fprintln(stderr, err)
 		return app{}, 2
