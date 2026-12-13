@@ -3,6 +3,10 @@
   "api": 2,
   "kind": "service",
   "capabilities": ["gofastr.wallet/v1"],
+  "ios": {
+    "factory": "GofastrWallet",
+    "sources": ["GofastrWallet.swift"]
+  },
   "android": {
     "factory": "GofastrWallet",
     "sources": ["GofastrWallet.java", "WalletPolicy.java"]

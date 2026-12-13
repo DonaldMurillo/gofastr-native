@@ -719,9 +719,17 @@ hardware, and voice/rotary accessibility checks are **NOT RUN**.
 ## Wallet payments service extension (`gofastr.wallet/v1`)
 
 `extension/wallet` adds an opt-in compiled service extension
-(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows. There is
-**no iOS / Apple Pay adapter yet** (the manifest declares Android only; iOS and
-WebView settle as `unsupported`). On Android, `WalletPolicy.java` and
+(`gofastr.wallet/v1`, adapter API 2) for bounded wallet payment flows.
+WebView settles as `unsupported`. UIKit uses PassKit for no-UI network
+readiness and foreground Apple Pay checkout. The host must configure the
+merchant ID and name in its app bundle and sign with the matching
+`com.apple.developer.in-app-payments` entitlement. Swift builds exact
+decimal summary items from bounded minor units. UIKit checks the initiating
+action and foreground generation before presenting checkout. The host must
+install `GofastrWallet.installAuthorizer` for checkout. Only processor approval
+reports success to PassKit. Go receives the network and
+`ProcessorAuthorized == true` after dismissal, with no reusable token.
+Cancellation cannot erase an approval. On Android, `WalletPolicy.java` and
 `GofastrWallet.java` compile with zero external dependencies against Android SDK
 API 24+ and provide a **provider seam** (`GofastrWallet.installProvider(config, provider)`)
 where the host app supplies the Google Play Services Wallet (`PaymentsClient`)
@@ -745,7 +753,7 @@ items that Google Pay cannot represent exactly. Android gives the provider
 a total price string with zero or two fractional digits. An in-flight
 payment can complete after a host pause or stop. A finishing or destroyed
 host, loss of the initiating screen, disposal, or timeout ends the request.
-Completing a wallet sheet returns an opaque token for backend authorization
+Completing Google Pay returns an opaque token for backend authorization
 and capture. `Last4` is card data and apps should not persist it. See
 [wallet payments](../wallet-payments.md).
 
@@ -754,10 +762,13 @@ redaction. The JVM tests run the wallet policy and adapter against fake
 providers. The adapter test runs the `Services.java` dispatch block in a
 fixture with its own lifecycle methods. It checks the renderer's lifecycle
 wiring in source. A separate test compiles the wallet adapter against an
-installed Android SDK. Package-level CI logs do not report individual test
-outcomes.
+installed Android SDK. Swift tests use doubles to exercise stale actions,
+malformed tokens, processor approval and decline, errors, cancellation,
+timeout and late replies. The macOS job compiles the adapter with the UIKit host when the
+iOS simulator SDK is installed.
 Android emulator runs, live Google Pay test-environment payment sheet runs,
-Apple Pay and iOS runs, physical-device checks, and TalkBack checks are
+live Apple Pay sandbox and simulator checkout, physical-device checks,
+VoiceOver and TalkBack checks are
 **NOT RUN**.
 
 ## Resumable file transfers extension
