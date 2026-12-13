@@ -63,6 +63,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	a.Contacts = true
 	a.AndroidDocumentScan = true
 	a.AndroidBackgroundAudio = true
+	a.PictureInPicture = true
 	a.BluetoothLE = true
 	a.AndroidNFC = true
 	a.OAuthRedirect, err = parseAndroidOAuthRedirect(testAndroidOAuthRedirect, a.URLScheme)
@@ -116,7 +117,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	wellFormed(t, "native Android manifest", manifest)
-	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity", `|locale|layoutDirection"`, "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "dev.gofastr.nativeui.MediaPlaybackService"} {
+	for _, expected := range []string{"TransferProvider", "ReminderReceiver", "POST_NOTIFICATIONS", "OAuthCallbackActivity", `|locale|layoutDirection"`, "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "dev.gofastr.nativeui.MediaPlaybackService", `android:supportsPictureInPicture="true"`} {
 		if !bytes.Contains(manifest, []byte(expected)) {
 			t.Errorf("manifest omits %s", expected)
 		}

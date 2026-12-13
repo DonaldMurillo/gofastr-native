@@ -35,6 +35,7 @@ type buildFlags struct {
 	healthRationale                                                 *string
 	androidDocumentScan                                             *bool
 	androidBackgroundAudio                                          *bool
+	pictureInPicture                                                *bool
 	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
 	oauthRedirect                                                   *string
@@ -104,6 +105,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		devices:                fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
 		wait:                   fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
 		androidBackgroundAudio: fs.Bool("android-background-audio", false, "enable background audio playback and lock-screen media controls on native Android"),
+		pictureInPicture:       fs.Bool("picture-in-picture", false, "enable Picture-in-Picture video playback on native Android"),
 		contacts:               fs.Bool("contacts", false, "enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection on native Android"),
 	}
 }
@@ -149,6 +151,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 		if f.given("android-background-audio") {
 			fmt.Fprintln(stderr, "--android-background-audio applies only to build, run, and dev")
+			return 2
+		}
+		if f.given("picture-in-picture") {
+			fmt.Fprintln(stderr, "--picture-in-picture applies only to build, run, and dev")
 			return 2
 		}
 		if f.given("contacts") {
@@ -404,6 +410,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.AndroidDocumentScan = *f.androidDocumentScan
 	a.AndroidGeofences = *f.androidGeofences
 	a.AndroidBackgroundAudio = *f.androidBackgroundAudio
+	a.PictureInPicture = *f.pictureInPicture
 	a.BluetoothLE = *f.bluetoothLE
 	a.AndroidNFC = *f.androidNFC
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {

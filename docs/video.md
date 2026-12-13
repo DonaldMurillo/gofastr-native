@@ -8,6 +8,8 @@ playback on `nativeui.Screen`. Native renderers that implement it advertise
   data directory.
 - `video.PlayStream` (`play-stream`): play a remote HTTPS video stream.
 - `video.Seek` (`seek`): reposition playback within the media's bounds.
+- `video.PictureInPicture` (`picture-in-picture`): optional Picture-in-Picture
+  playback in an OS floating window.
 
 ## Authoring a video screen
 
@@ -39,7 +41,12 @@ A screen can present `Video` alone or alongside other screen content. Go adds a
 strict `video/v1` requirement automatically and enforces the required operation
 (`play-local` or `play-stream`, plus `seek` when `InitialPositionMillis > 0`)
 at `open` and `render-media`. Renderers without the capability or required
-operation refuse the screen with `unsupported`.
+operation refuse the screen with `unsupported`. `AllowPictureInPicture` is
+optional: when a renderer does not advertise `video.PictureInPicture`, Go still
+admits inline playback and omits `allowPictureInPicture` on the wire. Screens
+can check `contract.OperationSupport(nativeui.CapabilityVideo,
+video.PictureInPicture)` to decide whether to present Picture-in-Picture
+guidance or UI.
 
 ## Source and state bounds
 
@@ -60,7 +67,8 @@ Optional fields are bounded:
 - `PosterLabel`: plain single-line UTF-8 text for accessibility, at most 512 bytes.
 - `InitialPositionMillis`: between `0` and `video.MaxPositionMillis`
   (`math.MaxInt32`).
-- `Muted`, `Loop`, and `AutoPlay` (default `false`).
+- `Muted`, `Loop`, `AutoPlay`, and `AllowPictureInPicture` (all default
+  `false`).
 
 `device/video` also defines the bounded `video.PlaybackEvent` shape for
 playback state transitions (produced internally by `VideoPlayer.java` when an
@@ -73,6 +81,8 @@ event listener is attached):
 - `ErrorCode`: present only in `error` state, restricted to `unsupported`,
   `network`, `decode`, `unavailable`, or `failed`. Raw exception messages and
   stream URLs are never reported.
+- `PictureInPicture`: reports whether the player is currently in OS
+  Picture-in-Picture mode (`true` / `false`).
 
 `GofastrActivity` currently drives playback controls locally inside the Android
 view without attaching a listener, and no protocol message carries
@@ -86,8 +96,24 @@ controls with TalkBack descriptions) with no external dependencies and minimum
 API level 24.
 
 - `GofastrActivity` advertises `video/v1` as `available` with operations
-  `play-local`, `play-stream`, and `seek`, and downgrades cleanly when
-  connecting to older Go runtimes that do not know `video/v1`.
+  `play-local`, `play-stream`, and `seek`. When built with the opt-in
+  `--picture-in-picture` flag (which sets `android:supportsPictureInPicture="true"`
+  on the generated activity alongside `configChanges`), and running on Android
+  API 26+ with `PackageManager.FEATURE_PICTURE_IN_PICTURE`, it also advertises
+  `picture-in-picture`. It downgrades selectively if an older Go runtime rejects
+  `picture-in-picture` (preserving `play-local`, `play-stream`, and `seek`),
+  and omits `video/v1` altogether if an older runtime does not know the
+  capability.
+- When `AllowPictureInPicture` is enabled on `video.Player`, the host opted in,
+  and the player is in a playable state (`ready`, `playing`, or `paused`), the
+  player shows an accessible **Picture-in-picture** button. Entering PiP clamps
+  the video aspect ratio to Android's valid `[100/239, 239/100]` range (falling
+  back to `16:9` when dimensions are unknown), catches runtime PiP entry
+  exceptions safely, hides activity and player chrome while in PiP, keeps
+  playback running across `onPause` while in PiP, pauses and releases audio
+  focus on `onStop` or teardown, enforces a single active attached PiP owner,
+  and emits `PlaybackEvent` transitions with `pictureInPicture: true`/`false`
+  to its listener.
 - Android re-validates every source: streams must use `https://` without
   userinfo, and local paths are canonicalized inside the app's private data
   directory (`<filesDir>/app`) so `..` segments and symlinks cannot escape the
@@ -112,16 +138,22 @@ API level 24.
   pass with `GOWORK=off`.
 - Controlled JVM fixture tests compile unmodified
   `render/android/VideoPlayer.java` and the `GofastrActivity.java` video
-  mount/lifecycle wiring against stubbed Android media/view classes, round-trip
-  real Go-marshaled JSON, and verify local sandbox and symlink rejection, HTTPS
-  stream validation, foreground-only playback, same-source position and mute
-  preservation with `render-media` replies, cleanup on invalid updates,
-  bounded seek clamping, audio focus on API 24, 25, 26, and 34, late
-  completion after suspension, surface recreation, and legacy `hello` downgrade.
-- `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled
-  `VideoPlayer` and `VideoPlayer$Api26` against the Android SDK and generated
-  Go bindings on a local host with an Android SDK and JDK 17; CI has no Android
-  SDK job, so SDK compilation is **NOT RUN** in CI.
-- Android emulator playback, `scripts/android_smoke.py --services`,
-  physical-device codec/stream/audio-focus acceptance, and TalkBack runtime
-  checks: **NOT RUN**.
+  mount/lifecycle/PiP wiring against stubbed Android media/view classes,
+  round-trip real Go-marshaled JSON (including `allowPictureInPicture` and
+  `pictureInPicture: true`/`false` `PlaybackEvent` validation), and verify local
+  sandbox and symlink rejection, HTTPS stream validation, foreground-only
+  playback, same-source position and mute preservation with `render-media`
+  replies, cleanup on invalid updates, bounded seek clamping, audio focus on
+  API 24, 25, 26, and 34, late completion after suspension, surface recreation,
+  PiP availability gating, aspect-ratio clamping, `onPause` playback
+  preservation during PiP, `onStop`/dismiss/dispose teardown, detached/retired/
+  modal/protected-player rejection, exception safety, and selective legacy
+  `hello` downgrade.
+- `TestAndroidVideoPictureInPictureCompilesAgainstSDK` and
+  `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings` compiled
+  `VideoPlayer`, `VideoPlayer$Api26`, `VideoPlayer$PictureInPictureHost`, and
+  `GofastrActivity` against Android SDK `android-36` and generated Go bindings;
+  CI has no Android SDK job, so SDK compilation is **NOT RUN** in CI.
+- Android emulator playback, live Android PiP window interaction on emulator or
+  physical hardware, `scripts/android_smoke.py --services`, physical-device
+  codec/stream/audio-focus acceptance, and TalkBack runtime checks: **NOT RUN**.

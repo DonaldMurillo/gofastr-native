@@ -92,6 +92,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 		} else {
 			response := previous.response
 			response.Service = actionService(response.Service, session.contract.Renderer)
+			adaptResponseForContract(session.contract, &response)
 			reply.Response, reply.Error = &response, previous.failure
 		}
 		return reply
@@ -171,6 +172,7 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 	}
 	observed := record.response
 	observed.Service = actionService(observed.Service, session.contract.Renderer)
+	adaptResponseForContract(session.contract, &observed)
 	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
 	return reply
 }

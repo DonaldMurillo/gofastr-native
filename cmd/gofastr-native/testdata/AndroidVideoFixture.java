@@ -1,10 +1,13 @@
 package dev.gofastr.nativeui;
 
+import android.app.Activity;
+import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Handler;
+import android.view.View;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -34,6 +37,7 @@ public final class AndroidVideoFixture {
         testMuteAcrossRefresh(appDir, streamConfig, refreshedStreamConfig, mutedStreamConfig);
         testPlayPauseSeekFocusAndErrors(appDir, localConfig, streamConfig);
         testSourceSwapAndReleaseCallbackFencing(appDir, localConfig, streamConfig);
+        testPictureInPictureBehavior(appDir);
 
         Files.write(eventsOut.toPath(), String.join("\n", emittedEvents).getBytes(StandardCharsets.UTF_8));
     }
@@ -502,6 +506,151 @@ public final class AndroidVideoFixture {
         check(VideoPlayer.STATE_IDLE.equals(player.state()) && !player.hasAudioFocus()
                 && audio.activeFocusCount == 0 && emittedEvents.size() == eventsAfterRelease,
                 "post-release callbacks or calls mutated released player");
+    }
+
+    private static void testPictureInPictureBehavior(File appDir) {
+        // 1. Availability gating: requires opt-in + API 26+ + PackageManager.FEATURE_PICTURE_IN_PICTURE.
+        Context ctx = new Context(new AudioManager());
+        Build.VERSION.SDK_INT = 25;
+        ctx.packageManager.pictureInPictureSupported = true;
+        check(!VideoPlayer.supportsPictureInPicture(ctx, true), "API 25 must not support PiP");
+        check(!VideoPlayer.operations(ctx, true).contains(VideoPlayer.PICTURE_IN_PICTURE), "API 25 must omit picture-in-picture op");
+
+        Build.VERSION.SDK_INT = 26;
+        check(!VideoPlayer.supportsPictureInPicture(ctx, false), "opt-in=false must not support PiP");
+        check(!VideoPlayer.operations(ctx, false).contains(VideoPlayer.PICTURE_IN_PICTURE), "opt-in=false must omit picture-in-picture op");
+
+        ctx.packageManager.pictureInPictureSupported = false;
+        check(!VideoPlayer.supportsPictureInPicture(ctx, true), "missing system feature must not support PiP");
+        check(!VideoPlayer.operations(ctx, true).contains(VideoPlayer.PICTURE_IN_PICTURE), "missing feature must omit picture-in-picture op");
+
+        ctx.packageManager.pictureInPictureSupported = true;
+        check(VideoPlayer.supportsPictureInPicture(ctx, true), "API 26 + opt-in + feature should support PiP");
+        check(VideoPlayer.operations(ctx, true).equals(List.of("play-local", "play-stream", "seek", "picture-in-picture")),
+                "unexpected PiP operations: " + VideoPlayer.operations(ctx, true));
+        Build.VERSION.SDK_INT = 34;
+
+        // 2. Aspect-ratio clamping stays strictly within Android's [100/239, 239/100] bounds.
+        int[][] cases = new int[][]{
+                {0, 0, 16, 9},
+                {-640, 360, 16, 9},
+                {1920, 0, 16, 9},
+                {1920, 1080, 16, 9},
+                {1080, 1920, 9, 16},
+                {4000, 1000, 239, 100},
+                {100, 500, 100, 239},
+                {239, 100, 239, 100},
+                {100, 239, 100, 239},
+                {Integer.MAX_VALUE, 1, 239, 100},
+                {1, Integer.MAX_VALUE, 100, 239},
+        };
+        for (int[] tc : cases) {
+            int[] got = VideoPlayer.clampAspectRatio(tc[0], tc[1]);
+            check(got[0] == tc[2] && got[1] == tc[3],
+                    "clampAspectRatio(" + tc[0] + "," + tc[1] + ") = " + got[0] + "/" + got[1] + ", want " + tc[2] + "/" + tc[3]);
+            PictureInPictureParams params = VideoPlayer.Api26.buildPictureInPictureParams(tc[0], tc[1]);
+            check(params.aspectRatio.getNumerator() == tc[2] && params.aspectRatio.getDenominator() == tc[3],
+                    "PictureInPictureParams aspect ratio mismatch for " + tc[0] + "x" + tc[1]);
+        }
+
+        // 3. PiP button gating, chrome hide/restore, PlaybackEvent wire emission, exception safety & owner cleanup.
+        AudioManager audio = new AudioManager();
+        Activity activity = new Activity(audio);
+        final boolean[] hostSupported = new boolean[]{true};
+        final VideoPlayer[] owner = new VideoPlayer[1];
+        final int[] clearedCount = new int[1];
+        VideoPlayer.PictureInPictureHost host = new VideoPlayer.PictureInPictureHost() {
+            @Override public boolean isPictureInPictureSupported() { return hostSupported[0]; }
+            @Override public boolean enterPictureInPicture(VideoPlayer p, int w, int h) {
+                owner[0] = p;
+                return VideoPlayer.Api26.enterPictureInPicture(activity, w, h);
+            }
+            @Override public void clearPictureInPictureOwner(VideoPlayer p) {
+                if (owner[0] == p) {
+                    owner[0] = null;
+                    clearedCount[0]++;
+                }
+            }
+        };
+
+        JSONObject pipEnabledConfig = new JSONObject(
+                "{\"localPath\":\"clips/intro.mp4\",\"title\":\"PiP Clip\",\"allowPictureInPicture\":true}");
+        VideoPlayer player = new VideoPlayer(activity, appDir, new Handler(), pipEnabledConfig, AndroidVideoFixture::record, host);
+        check("Picture-in-picture".equals(player.pictureInPictureButton().text)
+                && "Enter picture-in-picture".equals(player.pictureInPictureButton().getContentDescription()),
+                "PiP button accessible label mismatch");
+        check(player.pictureInPictureButton().visibility == View.GONE && !player.pictureInPictureButton().enabled,
+                "PiP button must be hidden while loading");
+
+        player.resume();
+        player.videoSurface().dispatchSurfaceCreated();
+        MediaPlayer mp = MediaPlayer.latest;
+        mp.dispatchPrepared(10000);
+        check(player.pictureInPictureButton().visibility == View.VISIBLE && player.pictureInPictureButton().enabled,
+                "PiP button must be visible and enabled in ready state");
+
+        player.play();
+        check(player.pictureInPictureButton().visibility == View.VISIBLE && player.pictureInPictureButton().enabled,
+                "PiP button must be visible in playing state");
+
+        // Exception safety: IllegalStateException from Activity.enterPictureInPictureMode must not crash.
+        activity.enterPipException = new IllegalStateException("PiP rejected");
+        check(!player.enterPictureInPicture(), "IllegalStateException must return false cleanly");
+        activity.enterPipException = null;
+
+        // Click enters PiP and hides player chrome cleanly.
+        player.pictureInPictureButton().performClick();
+        check(activity.enterPipCalls == 2 && activity.pipMode && owner[0] == player, "PiP click did not invoke enterPictureInPictureMode");
+        player.setPictureInPictureMode(true);
+        check(player.isInPictureInPictureMode()
+                && player.titleView().visibility == View.GONE
+                && player.controlsBar().visibility == View.GONE
+                && player.seekBar().visibility == View.GONE
+                && player.statusView().visibility == View.GONE,
+                "entering PiP did not hide player chrome");
+        check(player.playbackEvent().optBoolean("pictureInPicture", false),
+                "playbackEvent missing pictureInPicture=true during PiP");
+
+        // Same-source refresh during PiP keeps chrome hidden.
+        player.update(new JSONObject(
+                "{\"localPath\":\"clips/intro.mp4\",\"title\":\"PiP Clip Updated\",\"allowPictureInPicture\":true}"));
+        check(player.titleView().visibility == View.GONE && player.controlsBar().visibility == View.GONE,
+                "refresh during PiP re-showed chrome");
+
+        // Exiting PiP restores chrome and emits pictureInPicture=false.
+        player.setPictureInPictureMode(false);
+        check(!player.isInPictureInPictureMode()
+                && player.titleView().visibility == View.VISIBLE
+                && player.controlsBar().visibility == View.VISIBLE
+                && player.seekBar().visibility == View.VISIBLE
+                && player.pictureInPictureButton().visibility == View.VISIBLE,
+                "exiting PiP did not restore chrome");
+        check(!player.playbackEvent().optBoolean("pictureInPicture", true),
+                "playbackEvent did not reset pictureInPicture=false after exit");
+
+        // Completion (ended state) hides PiP button; seeking back to paused restores it.
+        mp.dispatchCompletion();
+        check(VideoPlayer.STATE_ENDED.equals(player.state()) && player.pictureInPictureButton().visibility == View.GONE,
+                "PiP button must hide in ended state");
+        player.seekTo(2000);
+        check(VideoPlayer.STATE_PAUSED.equals(player.state()) && player.pictureInPictureButton().visibility == View.VISIBLE,
+                "PiP button must show in paused state");
+
+        // Disabling allowPictureInPicture hides PiP button and clears owner.
+        player.update(new JSONObject(
+                "{\"localPath\":\"clips/intro.mp4\",\"title\":\"Inline Clip\",\"allowPictureInPicture\":false}"));
+        check(player.pictureInPictureButton().visibility == View.GONE && owner[0] == null && clearedCount[0] == 1,
+                "disabling allowPictureInPicture did not hide button and clear PiP owner");
+
+        // Re-enable PiP, enter, then release -> emits pictureInPicture=false and clears owner.
+        player.update(pipEnabledConfig);
+        player.play();
+        player.pictureInPictureButton().performClick();
+        player.setPictureInPictureMode(true);
+        player.release();
+        check(owner[0] == null && clearedCount[0] == 2 && !player.canEnterPictureInPicture()
+                && !player.enterPictureInPicture() && player.pictureInPictureButton().visibility == View.GONE,
+                "release did not clear PiP owner or prevent PiP re-entry");
     }
 
     private static void record(JSONObject event) {
