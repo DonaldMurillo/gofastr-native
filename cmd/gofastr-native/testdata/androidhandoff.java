@@ -169,6 +169,11 @@ final class WindowBrightness { static final String CAPABILITY = "window-brightne
 final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
 final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
 final class NfcReader { static final String CAPABILITY = "nfc/v1"; static final String WRITE_NDEF = "write-ndef"; }
+final class AudioObserver {
+    static final String CAPABILITY = "audio/v1";
+    static final String SELECT_ROUTE = "select-route";
+    static JSONObject cancelled() { return Services.outcome("cancelled", "Audio route selection cancelled."); }
+}
 final class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
 final class Grids { static final String CAPABILITY = "grid/v1"; }
 final class VideoPlayer { static final String CAPABILITY = "video/v1"; static final String PICTURE_IN_PICTURE = "picture-in-picture"; }
@@ -180,14 +185,14 @@ final class ClipboardAccess { static final class Owner {} }
 
 class HandoffHostFixture {
     static class Frame {
-        String instance = "instance", lastHandoff = "";
+        String instance = "instance", lastHandoff = "", lastAudioRoute = "";
         long revision = 1;
         boolean retired;
     }
 
     Frame current = new Frame();
     final List<String> failed = new ArrayList<>();
-    boolean foreground = true, windowFocused = true, navigationPending;
+    boolean foreground = true, windowFocused = true, navigationPending, destroyed;
     int foregroundGeneration, applied, attempts;
 
     boolean hasWindowFocus() { return windowFocused; }
