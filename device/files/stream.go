@@ -18,6 +18,10 @@ type StreamInfo = filebridge.Info
 // ErrRevoked is returned when a closed handle or its reader is used.
 var ErrRevoked = filebridge.ErrRevoked
 
+// MaxStreamBytes is the default combined byte ceiling for bounded streamed file
+// transfers such as streamed outgoing shares.
+const MaxStreamBytes = 64 << 20
+
 // StreamPick describes a single import. MaxBytes is the application's positive
 // disk budget for the snapshot. Extensions include their leading dot.
 type StreamPick struct {

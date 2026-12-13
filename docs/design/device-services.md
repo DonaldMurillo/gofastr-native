@@ -16,10 +16,13 @@ behavior and device checks are documented in the
   shape; only the host can reject past/nonexistent **device-local** times.
   Cancel/status accept only an identifier, never request permission, and do not
   schedule. A schedule action is the only permission-requesting operation.
-- `device/sharing.Request{Title, Text string; Files []files.Document}` exposes
-  `Validate() error`: nonempty text or files, title at most 200 bytes, text at
-  most 64 KiB, at most four documents, each at most 1 MiB, and **combined decoded
-  bytes at most 1 MiB**. `sharing.Clipboard` describes an explicit clipboard
+- `device/sharing.Request{Title, Text string; Files []files.Document; StreamFiles []StreamFile}`
+  exposes `Validate() error`: nonempty text, inline files, or streamed files,
+  title at most 200 bytes, text at most 64 KiB, at most four documents, inline
+  files each at most 1 MiB with **combined decoded bytes at most 1 MiB**, or up
+  to four non-duplicate active streamed `*files.Handle` snapshots (cannot mix
+  inline `Files` and `StreamFiles`) with **combined bytes at most 64 MiB**
+  (`sharing.MaxStreamBytes` / `files.MaxStreamBytes`). `sharing.Clipboard` describes an explicit clipboard
   operation. An omitted operation or `sharing.ClipboardWrite` writes text.
   An empty text write clears the clipboard. `sharing.ClipboardRead` reads text
   and takes no input. Clipboard text must be valid UTF-8 without NUL bytes and
@@ -391,6 +394,48 @@ cancellation before settlement or if the provider fails. After handoff,
 the copies can stay for 15 minutes so the chooser or target can read them
 after the action settles. A later file share clears expired copies if the
 process exited before cleanup.
+
+### Streamed file sharing on Windows
+
+Win32 and Windows GPU advertise `sharing.ShareStreamFiles` (`stream-files`)
+alongside `text` and `files` under `sharing/v1` when Windows file sharing is
+available. Non-Windows GPU (Linux and macOS) and other renderers omit
+`stream-files`, and the runtime strips `stream-files` during `hello` for
+renderers other than `win32` and `gpu`.
+
+Check `contract.OperationSupport(nativeui.CapabilitySharing, sharing.ShareStreamFiles)`
+for `nativeui.SupportAvailable` before offering a streamed share action. From an
+explicit, non-committing screen action (`Commit: false`, preserving the screen
+and editor), return a `ServiceRequest` whose `Share.StreamFiles` slice holds
+one to four `sharing.StreamFile` values built from live `*files.Handle`
+snapshots via `sharing.StreamFileFromHandle(handle)` (optionally accompanied by
+`Title` and `Text`, and never mixed with inline `Files`).
+
+- **Admission and ownership**: Streamed shares are withheld from initial and
+  replayed `action` replies and admitted only on `complete`. Continuations and
+  file drops are refused. Before admission, `nativeui.Runtime` verifies every
+  handle is active, non-duplicate, within `sharing.MaxStreamBytes` (64 MiB
+  combined), and owned by the current screen session's active snapshot table
+  (rejecting forged, external, foreign-session, and revoked handles before
+  reaching the renderer).
+- **Wire boundary and chunked staging**: `StreamFile.Handle` is excluded from
+  JSON (`json:"-"`). Only wire metadata (`name`, `mediaType`, `size`) crosses
+  JSON; validated handles move once in process through `internal/sharebridge`
+  keyed by the opaque `ServiceID`. The Windows host streams each snapshot off
+  the UI thread in 32 KiB chunks into private, pinned, fixed-drive staging
+  subdirectories (`<temp>/gofastr-native-outgoing/share-<rand>/<index>/<name>`)
+  without buffering multi-MiB payloads in RAM, re-verifying safe Windows leaf
+  filenames, byte sizes, and `MaxStreamBytes` during copy, then hands the staged
+  paths to `IDataTransferManagerInterop` (`DataPackage.SetStorageItems`).
+- **Cancellation and cleanup**: User cancellation, provider failure, source
+  handle revocation, privacy lock, screen departure, or window teardown cancels
+  the share context, closes all pinned file handles, and removes the staging
+  directory immediately. On live Windows Share UI completion, staged copies
+  follow the same 15-minute post-handoff retention as `ShareFiles` so the
+  chooser or target can finish reading them after settlement (and a later file
+  share or clipboard write prunes expired copies if the process exits first).
+  Settlement is one-shot with replay rejection and preserves the live editor
+  draft.
 
 ### AppKit clipboard and external links
 

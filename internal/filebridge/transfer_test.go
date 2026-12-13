@@ -438,3 +438,61 @@ func TestAbortImportReleasesEarlierSnapshotsWithoutCancelling(t *testing.T) {
 		t.Fatalf("scratch files survived AbortImport: %v, %v", entries, err)
 	}
 }
+
+func TestHandleOnRevokeNotifiesAndCleansUpWatchers(t *testing.T) {
+	id, dir := t.Name(), t.TempDir()
+	task := ClaimImport(id, 16, func(string, string) error { return nil })
+	defer Release(id)
+	for _, step := range []func() error{
+		func() error { return BeginImport(id, dir, "watch.bin", "application/octet-stream") },
+		func() error { return WriteImport(id, []byte("payload")) },
+		func() error { return FinishImport(id) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handle := task.TakeImport()
+	if handle == nil {
+		t.Fatal("missing imported handle")
+	}
+	handleCopy := *handle
+
+	var firedA, firedB, firedStopped atomic.Int32
+	stopA := HandleOnRevoke(handle, func() { firedA.Add(1) })
+	stopB := HandleOnRevoke(&handleCopy, func() { firedB.Add(1) })
+	stopRemoved := HandleOnRevoke(handle, func() { firedStopped.Add(1) })
+	stopRemoved()
+	stopRemoved() // idempotent
+
+	if firedA.Load() != 0 || firedB.Load() != 0 || firedStopped.Load() != 0 {
+		t.Fatal("revocation callback fired before Close")
+	}
+
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := handleCopy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stopA()
+	stopB()
+
+	if firedA.Load() != 1 || firedB.Load() != 1 || firedStopped.Load() != 0 {
+		t.Fatalf("unexpected revoke counts: A=%d B=%d stopped=%d", firedA.Load(), firedB.Load(), firedStopped.Load())
+	}
+	handle.blob.mu.Lock()
+	remaining := len(handle.blob.watchers)
+	handle.blob.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("leaked %d revocation watchers after Close", remaining)
+	}
+
+	// Registering on an already-revoked or nil handle fires immediately without leaking.
+	var lateFired, nilFired atomic.Int32
+	HandleOnRevoke(handle, func() { lateFired.Add(1) })()
+	HandleOnRevoke(nil, func() { nilFired.Add(1) })()
+	if lateFired.Load() != 1 || nilFired.Load() != 1 {
+		t.Fatalf("late/nil revoke counts: late=%d nil=%d", lateFired.Load(), nilFired.Load())
+	}
+}

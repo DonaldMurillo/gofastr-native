@@ -26,11 +26,21 @@ func prepareShareFiles(documents []files.Document) (*fileSharePreparation, nativ
 	if factory == nil {
 		return nil, nativeui.EffectUnsupported
 	}
-	defer factory.release()
+	factory.release()
 	dir, paths, err := stageShareFiles(os.TempDir(), documents)
 	if err != nil {
 		return nil, nativeui.EffectFailed
 	}
+	return prepareStagedShareFiles(dir, paths)
+}
+
+func prepareStagedShareFiles(dir *stagedShare, paths []string) (*fileSharePreparation, nativeui.EffectStatus) {
+	factory := shareFactory(storageFileClass, &iidStorageFileStatics)
+	if factory == nil {
+		retireStagedShare(dir, false)
+		return nil, nativeui.EffectUnsupported
+	}
+	defer factory.release()
 	prep := &fileSharePreparation{dir: dir}
 	for _, path := range paths {
 		op := storageFileFromPathAsync(factory, path)

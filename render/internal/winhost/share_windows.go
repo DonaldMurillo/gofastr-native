@@ -1,6 +1,7 @@
 package winhost
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -35,6 +36,7 @@ const (
 // invoke package delegates on another thread.
 type windowShare struct {
 	shareSettlement
+	ctx       context.Context
 	timer     uintptr
 	answer    func(nativeui.EffectStatus)
 	requested shareSubscription
@@ -104,6 +106,67 @@ func (s *windowShare) start(request sharing.Request) nativeui.EffectStatus {
 	return status
 }
 
+// showStagedShare hands already-staged files to the Windows Share UI on the
+// owner HWND's thread. It always takes ownership of dir and cleans it up on
+// any synchronous refusal or cancellation.
+func showStagedShare(ctx context.Context, owner uintptr, title, text string, dir *stagedShare, paths []string, answer func(nativeui.EffectStatus)) nativeui.EffectStatus {
+	if ctx != nil && ctx.Err() != nil {
+		retireStagedShare(dir, false)
+		return nativeui.EffectCancelled
+	}
+	foreground, _, _ := shareForeground.Call()
+	thread, _, _ := shareWindowThread.Call(owner, 0)
+	if owner == 0 || owner != foreground || uint32(thread) != windows.GetCurrentThreadId() {
+		retireStagedShare(dir, false)
+		return nativeui.EffectFailed
+	}
+	hr, _, _ := roInitialize.Call(0) // RO_INIT_SINGLETHREADED
+	if int32(hr) < 0 {
+		retireStagedShare(dir, false)
+		return nativeui.EffectUnsupported
+	}
+	share := &windowShare{
+		shareSettlement: shareSettlement{owner: owner, started: time.Now()},
+		ctx:             ctx,
+		title:           title, text: text, answer: answer,
+	}
+	if _, busy := windowShares.LoadOrStore(owner, share); busy {
+		roUninitialize.Call()
+		retireStagedShare(dir, false)
+		return nativeui.EffectFailed
+	}
+	status := share.startStaged(dir, paths)
+	if status != "" {
+		if !share.ownerLost {
+			share.observe(status)
+		}
+		share.close()
+	}
+	return status
+}
+
+func (s *windowShare) startStaged(dir *stagedShare, paths []string) nativeui.EffectStatus {
+	if !s.watchOwner() {
+		retireStagedShare(dir, false)
+		return nativeui.EffectFailed
+	}
+	s.showing = true
+	defer func() { s.showing = false }()
+	if s.ctx != nil && s.ctx.Err() != nil {
+		retireStagedShare(dir, false)
+		return nativeui.EffectCancelled
+	}
+	var status nativeui.EffectStatus
+	s.preparing, status = prepareStagedShareFiles(dir, paths)
+	if s.ownerLost {
+		return nativeui.EffectFailed
+	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return nativeui.EffectCancelled
+	}
+	return status
+}
+
 func (s *windowShare) show() nativeui.EffectStatus {
 	interop := shareFactory(shareManagerClass, &iidShareInterop)
 	if interop == nil {
@@ -123,7 +186,7 @@ func (s *windowShare) show() nativeui.EffectStatus {
 		return nativeui.EffectFailed
 	}
 	foreground, _, _ := shareForeground.Call()
-	if s.ownerLost || foreground != s.owner {
+	if s.ownerLost || foreground != s.owner || (s.ctx != nil && s.ctx.Err() != nil) {
 		return nativeui.EffectCancelled
 	}
 	s.mu.Lock()
@@ -136,10 +199,18 @@ func (s *windowShare) show() nativeui.EffectStatus {
 	if int32(hr) < 0 {
 		return shareLaunchFailure(hr)
 	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return nativeui.EffectCancelled
+	}
 	return ""
 }
 
 func (s *windowShare) advanceFiles(now time.Time) {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		s.observe(nativeui.EffectCancelled)
+		s.finish(nativeui.EffectCancelled)
+		return
+	}
 	s.showing = true
 	offer, status := s.preparing.poll()
 	if offer == nil && status == "" && now.Sub(s.started) >= shareDataDeadline {
@@ -151,13 +222,20 @@ func (s *windowShare) advanceFiles(now time.Time) {
 		s.mu.Lock()
 		s.offer = offer
 		s.mu.Unlock()
-		if !s.ownerLost {
+		if s.ctx != nil && s.ctx.Err() != nil {
+			status = nativeui.EffectCancelled
+		} else if !s.ownerLost {
 			status = s.show()
 		}
 	}
 	s.showing = false
 	if s.ownerLost {
-		s.finish(nativeui.EffectFailed)
+		endStatus := nativeui.EffectFailed
+		if s.ctx != nil {
+			endStatus = nativeui.EffectCancelled
+		}
+		s.observe(endStatus)
+		s.finish(endStatus)
 	} else if status != "" {
 		s.observe(status)
 		s.finish(status)
@@ -202,10 +280,20 @@ func shareWindowMessage(hwnd, message, wparam, lparam, id, _ uintptr) uintptr {
 		case message == wmNCDestroy:
 			s.ownerLost = true
 			if !s.showing {
-				s.finish(nativeui.EffectFailed)
+				endStatus := nativeui.EffectFailed
+				if s.ctx != nil {
+					endStatus = nativeui.EffectCancelled
+				}
+				s.observe(endStatus)
+				s.finish(endStatus)
 			}
 		case message == wmTimer && wparam == id:
 			if !s.showing {
+				if s.ctx != nil && s.ctx.Err() != nil {
+					s.observe(nativeui.EffectCancelled)
+					s.finish(nativeui.EffectCancelled)
+					return 0
+				}
 				if s.preparing != nil {
 					s.advanceFiles(time.Now())
 					return 0
@@ -242,7 +330,7 @@ func (s *windowShare) close() bool {
 	s.title, s.text = "", ""
 	s.answer = nil
 	offer, offeredDir := s.offer, s.offeredDir
-	keepOfferedFiles := s.result == "" || s.result == nativeui.EffectCompleted
+	keepOfferedFiles := s.keepOfferedFilesLocked()
 	s.offer, s.offeredDir = nil, nil
 	canceled, completed := s.canceled, s.completed
 	s.canceled, s.completed = shareSubscription{}, shareSubscription{}
@@ -308,7 +396,10 @@ func (s *windowShare) provide(args *shareCOM) {
 	}
 	defer data.release()
 	thread, _, _ := shareWindowThread.Call(s.owner, 0)
-	if thread == 0 || !setSharePackage(data, title, text, offer) {
+	if thread == 0 || (s.ctx != nil && s.ctx.Err() != nil) || !setSharePackage(data, title, text, offer) {
+		if s.ctx != nil && s.ctx.Err() != nil {
+			s.observe(nativeui.EffectCancelled)
+		}
 		s.failRequest(request, offer != nil)
 		return
 	}
@@ -316,11 +407,12 @@ func (s *windowShare) provide(args *shareCOM) {
 	completed := s.watch(data, &iidPackageCompletion, packageAddShareCompleted, iidShareCompleted, nativeui.EffectCompleted)
 	s.mu.Lock()
 	if s.closed {
+		keep := s.keepOfferedFilesLocked()
 		s.mu.Unlock()
 		canceled.close()
 		completed.close()
 		if offer != nil {
-			retireStagedShare(offer.dir, true)
+			retireStagedShare(offer.dir, keep)
 			offer.dir = nil
 		}
 		return
@@ -373,6 +465,10 @@ func (s *windowShare) watch(data *shareCOM, iid *windows.GUID, slot int, handler
 		return events.subscribe(slot, handler, func(*shareCOM) { s.observe(status) })
 	}
 	return shareSubscription{}
+}
+
+func (s *windowShare) keepOfferedFilesLocked() bool {
+	return (s.result == "" || s.result == nativeui.EffectCompleted) && (s.ctx == nil || s.ctx.Err() == nil)
 }
 
 func (s *windowShare) observe(status nativeui.EffectStatus) {
