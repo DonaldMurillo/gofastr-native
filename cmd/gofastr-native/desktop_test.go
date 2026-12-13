@@ -282,7 +282,7 @@ func TestMacOSIcon(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	plan := stdout.String()
-	for _, want := range []string{"sips -z 1024 1024 " + square, "icon_16x16.png", "iconutil -c icns", "Resources/AppIcon.icns"} {
+	for _, want := range []string{"sips -z 1024 1024 " + shellQuote(square), "icon_16x16.png", "iconutil -c icns", filepath.Join("Resources", "AppIcon.icns")} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("plan lacks %q:\n%s", want, plan)
 		}

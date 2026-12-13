@@ -5543,8 +5543,9 @@ and recovers retired live reads without replaying writes or replacing inputs.
   Physical USB and wireless runs, checkpoint recovery and
   measured iteration times are **NOT RUN**.
 - `share` download and install on a phone: NOT RUN, on Android and over the
-  air on an iPhone. Unit tests cover the server on loopback over HTTP and
-  HTTPS, selection from `--out`, APK metadata matched by SHA-256, iOS
+  air on an iPhone. Unit tests cover HTTP on loopback, HTTPS over an
+  in-process connection with a verified test certificate and a bound port,
+  selection from `--out`, APK metadata matched by SHA-256, iOS
   profile kinds, concurrent requests for a one-time link, path checks,
   a `--public-url` or `--base-url` path, letting a download
   in progress finish on stop, the iOS manifest's structure, and decoding the
