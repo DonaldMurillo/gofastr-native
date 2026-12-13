@@ -127,8 +127,9 @@ Five extensions with Android adapters now also support UIKit.
 
 ### Terminal apps (`tui/v0.5.0`)
 
-The standalone `tui` module is unchanged. The root module updates its
-terminal renderer tests for Gallery's searchable capability matrix.
+The terminal library API and behavior are unchanged. Clipboard tests now
+construct local file URLs correctly on Windows. The root module's terminal
+renderer tests cover Gallery's searchable capability matrix.
 
 ### Devices and verification
 

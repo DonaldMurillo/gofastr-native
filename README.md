@@ -162,9 +162,9 @@ in the Chromium phone simulator. Chord Harp built, installed, launched and
 played sound on a physical iPhone running iOS 27.2.1. The [Gallery and Notes
 deployment checks](docs/ios-device-acceptance.md) used v0.4.0. Physical
 iPhone and Android acceptance for v0.5.0 changes is **NOT RUN**.
-The terminal library is tested against an
-in-memory terminal emulator and real ptys on macOS; on Windows it builds
-and passes vet but has not been run. What has been checked, what has not,
+The terminal library has tests against an in-memory terminal emulator
+and real ptys on macOS. Its Go tests passed on Windows. Interactive
+Windows console checks are **NOT RUN**. What has been checked, what has not,
 the known gaps and the next steps are in
 [docs/design/status.md](docs/design/status.md).
 
