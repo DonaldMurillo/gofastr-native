@@ -75,9 +75,14 @@ final class MobileTypedControl: UIStackView {
 
     func configure(_ field: MobileField, enabled: Bool) {
         self.field = field
-        self.enabled = enabled
+        setInteractionEnabled(enabled)
         if field.disabled == true { storedValue = field.value }
         update()
+    }
+
+    func setInteractionEnabled(_ enabled: Bool) {
+        self.enabled = enabled
+        isUserInteractionEnabled = enabled
     }
 
     private func update() {
