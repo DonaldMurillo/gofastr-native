@@ -96,10 +96,35 @@ final class MacFileStream {
         }
     }
 
+    struct DescriptorSnapshot: Equatable {
+        let device: Int64
+        let inode: UInt64
+        let size: Int64
+        let mtimeSec: Int64
+        let mtimeNsec: Int64
+        let ctimeSec: Int64
+        let ctimeNsec: Int64
+
+        init(stat st: stat) {
+            self.device = Int64(st.st_dev)
+            self.inode = UInt64(st.st_ino)
+            self.size = Int64(st.st_size)
+            self.mtimeSec = Int64(st.st_mtimespec.tv_sec)
+            self.mtimeNsec = Int64(st.st_mtimespec.tv_nsec)
+            self.ctimeSec = Int64(st.st_ctimespec.tv_sec)
+            self.ctimeNsec = Int64(st.st_ctimespec.tv_nsec)
+        }
+    }
+
     func finishMultiImport() throws {
         guard let finish = bridge.finishMultiImport else { throw MacFileAccess.Failure.unsupported }
         try checkTransferActive()
-        try finish(id)
+        do {
+            try finish(id)
+        } catch {
+            try checkTransferActive()
+            throw error
+        }
     }
 
     private func importFile(_ url: URL, suffixes: [String], limit: Int64) throws -> Int64 {
@@ -149,12 +174,16 @@ final class MacFileStream {
 
     /// Streams directly from an already-opened, O_NOFOLLOW-validated regular-file
     /// descriptor into `macfilebind` in bounded chunks without reopening by path.
+    /// Captures and re-verifies descriptor identity, size, mtime, and ctime across
+    /// the copy so concurrent in-place modifications (including same-size overwrites)
+    /// fail before committing the staged file.
     func importValidatedDescriptor(
         _ fd: Int32,
         name: String,
         mediaType: String,
         expectedSize: Int64,
-        maxBytes: Int64
+        maxBytes: Int64,
+        expectedSnapshot: DescriptorSnapshot? = nil
     ) throws -> Int64 {
         guard (1...(32 << 10)).contains(bridge.chunkSize),
               maxBytes > 0,
@@ -162,6 +191,21 @@ final class MacFileStream {
               expectedSize <= maxBytes else {
             throw MacFileAccess.Failure.tooLarge
         }
+        var beforeStat = stat()
+        guard fstat(fd, &beforeStat) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        guard (beforeStat.st_mode & S_IFMT) == S_IFREG else {
+            throw MacFileAccess.Failure.invalid
+        }
+        let baseline = DescriptorSnapshot(stat: beforeStat)
+        guard baseline.size == expectedSize else {
+            throw MacFileAccess.Failure.invalid
+        }
+        if let expectedSnapshot, baseline != expectedSnapshot {
+            throw MacFileAccess.Failure.invalid
+        }
+
         try check()
         try bridge.beginImport(id, directory, name, mediaType)
         var buffer = [UInt8](repeating: 0, count: bridge.chunkSize)
@@ -187,6 +231,16 @@ final class MacFileStream {
             total += Int64(count)
         }
         guard total == expectedSize else { throw MacFileAccess.Failure.invalid }
+
+        var afterStat = stat()
+        guard fstat(fd, &afterStat) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        guard (afterStat.st_mode & S_IFMT) == S_IFREG,
+              DescriptorSnapshot(stat: afterStat) == baseline else {
+            throw MacFileAccess.Failure.invalid
+        }
+
         try check()
         try bridge.finishImport(id)
         return total
