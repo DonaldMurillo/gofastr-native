@@ -233,10 +233,14 @@ public class DocumentScanHostChecks {
             void startFolder(String id, JSONObject pick, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
             void start(String id, JSONObject pick, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
         }
+        static class MediaPicker {
+            void start(String id, JSONObject pick, boolean admitted, Object owner, Consumer<JSONObject> cb) {}
+        }
         static final int EXPORT = 402;
         final DocumentBookmarks bookmarks = new DocumentBookmarks();
         final DocumentScan documentScan = new DocumentScan();
         final MultiImport multiImport = new MultiImport();
+        final MediaPicker mediaPicker = new MediaPicker();
         final Host host = new Host();
         boolean foreground = true;
         boolean fileTask;

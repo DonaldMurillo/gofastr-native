@@ -511,6 +511,42 @@ Windows host with an Android SDK and JDK installed (CI hosts do not install an
 Android SDK and skip that check). Android emulator runtime checks, physical
 Android gallery verification, and TalkBack checks are **NOT RUN**.
 
+## Shared and Android mixed photo and video picker (`photos/v1` `pick-media`)
+
+`device/photos` defines `photos.PickMedia` (`pick-media`), `MediaKind`
+(`photo`, `video`), `MediaPickRequest` (bounded title, deduplicated kind
+allowlist, `1..10` items, per-item up to 64 MiB, combined up to 256 MiB, and
+optional `MaxImageDimension` up to 2048), `MediaItem`, and `MediaPickResult`.
+`nativeui.FileRequest.MediaPick` wires `pick-media` over `filebridge` multi-file
+streaming so picked photos and videos arrive in selection order as private
+`files.Handle` snapshots with typed metadata (`Kind`, `Name`, `MediaType`,
+`Size`, and optional validated `Width`/`Height`/`DurationMillis`), never raw OS
+paths or `content://` URIs and never base64 over JSON. Negotiation requires
+`files/v1` `stream` alongside `photos/v1` `pick-media`. Admission requires an
+explicit, non-committing screen action (`Commit: false`), refuses continuations
+and file drops, gates native Android (`android`), refuses WebView and
+non-advertising renderers as `unsupported`, enforces container magic-byte and
+bound validation, revokes scratch snapshots on error/cancel/owner-loss, and
+enforces one-shot settlement with replay rejection.
+
+Native Android (`render/android/MediaPicker.java`, `PhotoLibrary.java`,
+`Services.java`, `GofastrActivity.java`) advertises `pick-media` under
+`photos/v1` when `streambind` is wired with zero runtime storage permissions,
+using `MediaStore.ACTION_PICK_IMAGES` with clamped `EXTRA_PICK_IMAGES_MAX` on
+API 33+ and `Intent.ACTION_GET_CONTENT` (`CATEGORY_OPENABLE`,
+`EXTRA_ALLOW_MULTIPLE = true`, `EXTRA_MIME_TYPES`) on API 24–32 (or as fallback).
+Legacy `hello` downgrade strips only `pick-media` while preserving `library` and
+`save`. See [Android mixed photo and video picking](../android.md#picking-multiple-photos-and-videos).
+
+Go tests (`device/photos`, `nativeui`), controlled JVM tests
+(`TestAndroidMediaPickerWiringAndManifest`,
+`TestAndroidMediaPickerLegacyHelloDowngrade`,
+`TestAndroidMediaPickerBehaviorJVM` including Go `Accept` cross-validation),
+`TestInspectProfilesMatchRendererDeclarations`, and local Android SDK 36
+compilation (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`) pass.
+Interactive Android Photo Picker / emulator UI runs, physical Android hardware,
+and TalkBack checks are **NOT RUN**.
+
 ## Android foreground video player
 
 `device/video` and `nativeui.Screen.Video` define a bounded foreground video

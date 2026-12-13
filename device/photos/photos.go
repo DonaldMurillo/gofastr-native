@@ -28,6 +28,8 @@ const (
 	PickLibrary = string(Library)
 	// Save is the photos/v1 operation that writes one bounded image to the OS photo library.
 	Save = "save"
+	// PickMedia is the photos/v1 operation that selects bounded photos and/or videos as streamed private snapshots.
+	PickMedia = "pick-media"
 )
 
 const MaxDimension = 2048

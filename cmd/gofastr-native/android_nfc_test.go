@@ -324,9 +324,10 @@ class NfcHelloAdvertisementChecks {
     }
     static class PhotoLibrary {
         static final String CAPABILITY = "photos/v1";
+        static final String PICK_MEDIA = "pick-media";
         static boolean saveAvailable() { return false; }
-        static List<String> mergeOperations(List<String> ops, boolean pick, boolean save) {
-            if (pick || save || ops != null) throw new AssertionError("photos disabled");
+        static List<String> mergeOperations(List<String> ops, boolean pick, boolean save, boolean pickMedia) {
+            if (pick || save || pickMedia || ops != null) throw new AssertionError("photos disabled");
             return Collections.emptyList();
         }
     }
@@ -363,6 +364,7 @@ class NfcHelloAdvertisementChecks {
         boolean supportsDocumentBookmarks() { return false; }
         boolean supportsFolderImport() { return false; }
         boolean supportsMultiImport() { return false; }
+        boolean supportsMediaPick() { return false; }
     }
 
     final ServicesStub services = new ServicesStub();

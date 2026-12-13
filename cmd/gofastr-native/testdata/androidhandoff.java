@@ -174,7 +174,7 @@ final class Grids { static final String CAPABILITY = "grid/v1"; }
 final class VideoPlayer { static final String CAPABILITY = "video/v1"; static final String PICTURE_IN_PICTURE = "picture-in-picture"; }
 final class RichText { static final String CAPABILITY = "rich-text/v1"; }
 final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
-final class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
+final class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; static final String PICK_MEDIA = "pick-media"; }
 final class KeepAwake { static final class Scope {} }
 final class ClipboardAccess { static final class Owner {} }
 

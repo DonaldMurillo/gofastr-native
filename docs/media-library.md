@@ -77,6 +77,12 @@ initialization.
 
 ### Android adapter API 2 notes
 
+- For apps that only need multi-select mixed photo and video picking without
+  album browsing or broad library permissions, core `nativeui` also supports
+  `photos/v1` `pick-media` (`FileRequest.MediaPick` with
+  `device/photos.MediaPickRequest`) on native Android, delivering ordered
+  streamed `files.Handle` snapshots through `streambind`; see
+  [Android mixed photo and video picking](android.md#picking-multiple-photos-and-videos).
 - `ExtensionHost.choose` delivers a single `Uri` per picker launch, so
   `pick-media` stages one user-selected item per invocation under adapter API 2
   (the pure-Java policy engine enforces multi-item batch bounds and rollback

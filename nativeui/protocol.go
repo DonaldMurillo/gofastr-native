@@ -8,6 +8,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/bluetoothle"
 	"github.com/DonaldMurillo/gofastr-native/device/nfc"
+	"github.com/DonaldMurillo/gofastr-native/device/photos"
 	"github.com/DonaldMurillo/gofastr-native/device/video"
 )
 
@@ -237,6 +238,19 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityNFC)
 			}
 		}
+	}
+	if ops := contract.Operations[CapabilityPhotos]; len(ops) > 0 {
+		for _, operation := range ops {
+			switch operation {
+			case photos.PickLibrary, photos.Save, photos.PickMedia:
+			default:
+				return Contract{}, fmt.Errorf("nativeui: invalid operation %q for capability %q", operation, CapabilityPhotos)
+			}
+		}
+	}
+	if contract.OperationSupport(CapabilityPhotos, photos.PickMedia) != SupportUnavailable &&
+		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+		return Contract{}, errors.New("nativeui: media pick requires streamed files")
 	}
 	if contract.OperationSupport(CapabilityFiles, FileFolderImportOperation) != SupportUnavailable &&
 		contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
