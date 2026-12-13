@@ -110,8 +110,8 @@ func inspectProfiles() []inspectProfile {
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
 	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
 		"table", "grid", "rich-text", "sectioned-list", "list-reorder", "photos",
-		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "text-to-speech", "ar", "print", "store-review")
-	setSupport(uikit, "unavailable", "audio", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
+		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review")
+	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
 	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "number-field", "secure-text-field", "slider", "progress", "rich-text", "grid", "table")
 	setSupport(android, "available", "screen-orientation", "sectioned-list", "list-reorder")
@@ -146,6 +146,7 @@ func inspectProfiles() []inspectProfile {
 	profiles := []inspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
+			string(nativeui.CapabilityAudio):         {audio.SelectRoute},
 			string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileBookmarkOperation},
 			string(nativeui.CapabilityPhotos):        {photos.PickMedia},
@@ -191,7 +192,7 @@ func inspectProfiles() []inspectProfile {
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "appkit" {
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation},
+				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},

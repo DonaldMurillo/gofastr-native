@@ -508,6 +508,28 @@ bindings. Live Android 14+ system output switcher UI on emulator or hardware,
 Android emulator service smoke, physical headset/Bluetooth route switching,
 call interruption, and TalkBack checks are **NOT RUN**.
 
+Native iOS UIKit also advertises `select-route` (`audio.SelectRoute`) under
+`audio/v1` independently of opt-in `record` (`NSMicrophoneUsageDescription`),
+with selective legacy `hello` downgrade that preserves `record` when configured
+or downgrades `audio/v1` to `unavailable` when `select-route` was the only
+operation; iOS WKWebView and desktop renderers continue to omit and refuse
+`select-route`. `GofastrAudio.swift` validates `mode: "system-picker"` strictly
+(rejecting unknown modes, extra fields, and `commit: true`), presents a native
+UIKit `"Audio output"` sheet (`MobileAudioRoutePickerController`, `.medium()`
+detent on iOS 15+) hosting a visible, VoiceOver-accessible
+`AVKit.AVRoutePickerView` and live coarse output status label on an active,
+admitted, non-privacy-shielded foreground window without a locked editor,
+settles `completed` on `"Done"` (with `HandedOff: true` and a fresh coarse,
+privacy-safe `AVAudioSession.sharedInstance().currentRoute` snapshot without
+activating the audio session or exposing `portName` or `uid`) or `cancelled` on
+`"Cancel"`, swipe-to-dismiss, backgrounding, owner departure, or privacy lock,
+and enforces single-slot one-shot settlement. Go,
+executable Swift Foundation, iOS Simulator SDK zero-warning compilation, and
+Mac Catalyst UIKit end-to-end checks against `nativeui.Runtime` pass.
+Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
+UI, physical Bluetooth/headset route switching, and VoiceOver checks are
+**NOT RUN**.
+
 ## Android geofences
 
 `device/location`, `nativeui`, and opt-in native Android builds
@@ -933,6 +955,54 @@ extension-mismatch/forged-ID/32-entry-cap/corrupt-store handling, zero wire path
 leakage, primary/sheet/secondary window teardown rollback, mid-stream reopen
 cancellation, and selective legacy `hello` downgrade. Interactive `NSOpenPanel`
 dialog runs and VoiceOver accessibility checks are **NOT RUN**.
+
+## macOS AppKit bounded folder import
+
+Native macOS AppKit (`render/macos`) advertises `folder-import` alongside
+`stream`, `drop`, `bookmarks`, and `multi-import` under `files/v1` when
+`GofastrMacFileStreams` provides `finishMultiImport`, with selective legacy
+`hello` downgrade stripping only `folder-import` against older Go runtimes while
+preserving `stream`, `drop`, `bookmarks`, `multi-import`, and all other
+operations. `nativeui` admits `appkit` for `FolderPick` when `files/v1`
+negotiates both `stream` and `folder-import`; downgraded or custom hosts without
+`finishMultiImport` refuse `FolderPick` as `unsupported` without opening a panel.
+
+`GofastrMacFolderImport.swift` presents `NSOpenPanel` with
+`canChooseDirectories = true`, `canChooseFiles = false`,
+`allowsMultipleSelection = false`, `resolvesAliases = false`, and
+`treatsFilePackagesAsDirectories = false` attached to the active window or sheet,
+then scans and streams off the AppKit main thread behind a cancellable progress
+sheet (`"Importing Folder…"`). Root resolution uses component-wise
+`openat(..., O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` (supporting
+`0111` execute-only ancestor directories while rejecting symlinked ancestors,
+symlinked roots, and package roots). Subdirectories up to `files.MaxFolderDepth`
+(4) are descended strictly via
+`openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` and `fdopendir`
+with deterministic UTF-8 sorting, skipping macOS package bundles
+(`.app`/`.rtfd`/`.pages`) and directories beyond depth 4. Regular files are
+verified by `fstatat`/`fstat` (`S_IFREG`, `(st_dev, st_ino)`, size) and streamed
+in 32 KiB chunks directly from
+`openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)` descriptors into
+`macfilebind`. Symlinks, Finder aliases, FIFOs, sockets, device nodes, directory
+cycles, empty match sets, `MaxFiles`/`MaxBytes`/`MaxTotalBytes`/8,192-entry scan
+overflows, mid-copy modifications, `EACCES`/`EPERM` (`denied`), cancellations,
+and window/sheet loss abort the whole batch and release all staged scratch files
+without calling `FinishMultiImport`. Raw OS paths never cross the wire. See
+[Import a folder](../files-services.md#import-a-folder).
+
+Automated Go and executable macOS Swift checks (`GOWORK=off`) cover
+`device/files` validation, `nativeui` `appkit` admission and refusal,
+`cmd/gofastr-native` inspect profile parity, zero-warning AppKit Swift
+compilation (`-warnings-as-errors`), `hello` advertisement and selective legacy
+downgrade, flat and recursive depth-bounded deterministic sorting, extension
+filtering, 0-byte and multi-chunk transfers, empty/over-cap rejection, symlinked
+root/ancestor/file/subdirectory refusal, macOS `.app` package bundle root refusal
+and non-traversal, `0111` execute-only ancestor traversal via `O_SEARCH`, FIFO
+refusal, `chmod 000` denial rollback, mid-copy growth rollback, user cancel,
+mid-stream cancellation, owner-loss teardown, zero leaked file descriptors, zero
+wire path leakage, and end-to-end `nativeui.Runtime` + `macfilebind` snapshot
+verification. Interactive macOS `NSOpenPanel` folder picker runs, iCloud
+Drive/TCC-protected folders, and VoiceOver accessibility checks are **NOT RUN**.
 
 ## Windows persistent document bookmarks
 

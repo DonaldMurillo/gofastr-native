@@ -98,6 +98,7 @@ struct UIApplication {
 struct GofastrServiceRunner {
     init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool,
          admittedAction: Bool, isForegroundActive: @escaping () -> Bool,
+         allowAudioRouteSelection: Bool?,
          passkeysConfiguration: MobilePasskeysConfiguration, queue: DispatchQueue?,
          clipboardAdapter: MobileClipboardAdapter?) { preconditionFailure("Unexpected service during picker check") }
 }
@@ -111,6 +112,8 @@ class MobileServiceTask: MobileForegroundTask {
     func cancelPrint(for source: UIViewController) {}
     func suspendPasskeys() {}
     func cancelPasskeys(for source: UIViewController) {}
+    func suspendAudioRoute() {}
+    func cancelAudioRoute(for source: UIViewController) {}
     func cancelClipboardImage(from source: UIViewController?) -> Bool { false }
     func finish(restoreFocus: Bool, completion: () -> Void) { completion() }
 }

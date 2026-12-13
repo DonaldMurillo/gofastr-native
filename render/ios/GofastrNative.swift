@@ -230,6 +230,7 @@ final class MobileHost {
         }
     }
     var foregroundGeneration = 0
+    var privacyShielded = false
     private let commandSequencer = MobileCommandSequencer()
     private let workers: OperationQueue = {
         let workers = OperationQueue()
@@ -245,6 +246,7 @@ final class MobileHost {
     private(set) var supportsDraftNumbers = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
+    private(set) var supportsAudioRouteSelection = false
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -384,6 +386,8 @@ final class MobileHost {
         if capabilities["passkeys/v1"] == "available" { operations["passkeys/v1"] = ["create", "sign-in"] }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
+        operations["audio/v1"] = ["select-route"]
+        if GofastrServiceRunner.microphoneRecordingAvailable { operations["audio/v1"]?.insert("record", at: 0) }
         operations["store-review/v1"] = ["request"]
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
         connect(negotiation, completion: completion)
@@ -402,6 +406,8 @@ final class MobileHost {
                     operations: reply.contract?.operations,
                     advertised: negotiation.operations["files/v1"]?.contains("bookmarks") == true
                 )
+                self.supportsAudioRouteSelection = capabilities["audio/v1"] == "available" &&
+                    (acceptedOps["audio/v1"]?.contains("select-route") ?? false)
                 self.mediaPickEnabled = MobileMediaPickerPolicy.contractSupportsMediaPick(
                     capabilities: reply.contract?.capabilities,
                     operations: reply.contract?.operations,
@@ -433,6 +439,7 @@ final class MobileHost {
         connected = false
         appEvents = false
         acceptsNotificationReplies = false
+        supportsAudioRouteSelection = false
     }
 
     private func sendAppEvent(_ event: [String: Any]) {
@@ -637,6 +644,7 @@ public final class GofastrNativeRenderer {
             cover.backgroundColor = .systemBackground
             window.addSubview(cover)
             privacyCover = cover
+            host.privacyShielded = true
         }
         host.active = false
         host.foregroundGeneration += 1
@@ -646,6 +654,7 @@ public final class GofastrNativeRenderer {
         if !preservePermissionPrompts { host.foreground.backgroundClipboard() }
         if !preservePermissionPrompts { host.foreground.suspendFileStreams() }
         if !preservePermissionPrompts { host.foreground.suspendPasskeys() }
+        if !preservePermissionPrompts { host.foreground.suspendAudioRoute() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -655,6 +664,7 @@ public final class GofastrNativeRenderer {
         guard !stopped, !privacyLockPending, UIApplication.shared.applicationState == .active else { return }
         privacyCover?.removeFromSuperview()
         privacyCover = nil
+        host.privacyShielded = false
         host.active = true
         retainedScreens.forEach { $0.resumeVisibleReads() }
         MobileNotificationRouter.shared.flush()
@@ -663,6 +673,7 @@ public final class GofastrNativeRenderer {
     private func lockProtectedScreens() {
         guard !privacyLockPending, retainedScreens.contains(where: { $0.protectionReturnRoute != nil }) else { return }
         privacyLockPending = true
+        host.privacyShielded = true
         if let tabs = window?.rootViewController as? MobileTabController {
             tabs.retireProtectedScreens()
         } else if let navigation = window?.rootViewController as? UINavigationController {
@@ -977,6 +988,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
             host.foreground.cancelPrint(for: self)
             host.foreground.cancelPasskeys(for: self)
+            host.foreground.cancelAudioRoute(for: self)
         }
         pendingSearch?.cancel()
         pendingCheckpoint?.cancel()
@@ -2097,6 +2109,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pdfPreview?.update(nil)
         host.foreground.cancelPrint(for: self)
         host.foreground.cancelPasskeys(for: self)
+        host.foreground.cancelAudioRoute(for: self)
         componentViews?.dispose()
         let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)
         guard !hasUncertainEditor, !busy || cancelledClipboard else { return }
@@ -3257,6 +3270,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && actionGeneration != nil
                     && actionGeneration == self.host.foregroundGeneration
                     && self.host.active
+                    && !self.host.privacyShielded
+                    && !self.hasUncertainEditor
                     && self.liveVisible
                     && !self.privacyRevoked
                     && self.viewIfLoaded?.window != nil
@@ -3391,13 +3406,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             if !host.foreground.show(service, identifier: serviceID, from: self, admittedAction: admittedAction || admittedClipboard, isForegroundActive: { [weak self] in
                 guard let self, let actionGeneration else { return false }
                 return self.host.active
+                    && !self.host.privacyShielded
+                    && !self.hasUncertainEditor
                     && self.host.foregroundGeneration == actionGeneration
                     && self.liveVisible
                     && !self.privacyRevoked
                     && self.viewIfLoaded?.window != nil
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
-            }, passkeysConfiguration: host.backend.passkeys, openRoute: { [weak host] route in
+            }, allowAudioRouteSelection: host.supportsAudioRouteSelection, passkeysConfiguration: host.backend.passkeys, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
             }, respond: { [weak self] result in self?.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration, commits: service.commit == true) }) {
                 serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."), clipboardGeneration: clipboardGeneration, commits: service.commit == true)
