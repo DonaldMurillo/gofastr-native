@@ -8,8 +8,14 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     private let focus: MobileForegroundFocus
     private let queue: DispatchQueue
     private let fileStreams: GofastrIOSFileStreams?
+    private let bookmarkStore: MobileBookmarkStore?
+    private let bookmarksSupported: Bool
     private let scratchDirectory: String
-    private let submission: (MobileFileResult) -> Void
+    private let bookmarkPersistGroup: DispatchGroup
+    private let bookmarkLock = NSLock()
+    private var bookmarkCancelled = false
+    private var pendingBookmarkRollback: MobileBookmarkRollbackGuard?
+    private let submission: (MobileFileResult, MobileBookmarkRollbackGuard?) -> Void
     private var controller: UIDocumentPickerViewController?
     private var exportDirectory: URL?
     private var stream: MobileFileStream?
@@ -18,31 +24,63 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     init(_ model: MobileFiles, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
          queue: DispatchQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated),
          fileStreams: GofastrIOSFileStreams? = nil,
+         bookmarkStore: MobileBookmarkStore? = nil,
+         bookmarksSupported: Bool = false,
          scratchDirectory: String = FileManager.default.temporaryDirectory.path,
-         respond: @escaping (MobileFileResult) -> Void) {
+         bookmarkPersistGroup: DispatchGroup = DispatchGroup(),
+         respondWithRollback: @escaping (MobileFileResult, MobileBookmarkRollbackGuard?) -> Void) {
         self.model = model
         self.identifier = identifier
         self.source = source
         self.focus = focus
         self.queue = queue
         self.fileStreams = fileStreams
+        self.bookmarkStore = bookmarkStore
+        self.bookmarksSupported = bookmarksSupported
         self.scratchDirectory = scratchDirectory
-        submission = respond
+        self.bookmarkPersistGroup = bookmarkPersistGroup
+        submission = respondWithRollback
         super.init()
     }
 
+    convenience init(_ model: MobileFiles, identifier: String, source: UIViewController, focus: MobileForegroundFocus,
+                     queue: DispatchQueue = DispatchQueue(label: "gofastr.native.files", qos: .userInitiated),
+                     fileStreams: GofastrIOSFileStreams? = nil,
+                     scratchDirectory: String = FileManager.default.temporaryDirectory.path,
+                     respond: @escaping (MobileFileResult) -> Void) {
+        self.init(model, identifier: identifier, source: source, focus: focus, queue: queue,
+                  fileStreams: fileStreams, bookmarkStore: nil, bookmarksSupported: false,
+                  scratchDirectory: scratchDirectory) { result, rollback in
+            rollback?.cancelBeforeSend()
+            respond(result)
+        }
+    }
+
     deinit {
+        let pending = bookmarkLock.withLock { () -> MobileBookmarkRollbackGuard? in
+            bookmarkCancelled = true
+            let rollback = pendingBookmarkRollback
+            pendingBookmarkRollback = nil
+            return rollback
+        }
+        pending?.cancelBeforeSend()
         stream?.cancel()
         stream?.discard()
     }
 
+    var isBookmarkCancelled: Bool { bookmarkLock.withLock { bookmarkCancelled } }
+
     func isStreamOwned(by controller: UIViewController) -> Bool {
-        model.isStream && source === controller
+        (model.isStream || model.isBookmark) && source === controller
     }
 
     func suspendForBackground() {
         // Once submitted, completion needs the live transfer until Go admits it.
         guard state.phase != .reported else { return }
+        if model.isBookmark {
+            cancelBookmark()
+            return
+        }
         cancelStream()
     }
 
@@ -56,13 +94,44 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
     }
 
     func cancelStream() {
+        if model.isBookmark {
+            cancelBookmark()
+            return
+        }
         guard let stream, state.phase != .finished, stream.cancel() else { return }
         stream.discard()
         report(MobileFileResult(status: .cancelled))
     }
 
+    func cancelBookmark() {
+        let pending = bookmarkLock.withLock { () -> MobileBookmarkRollbackGuard? in
+            bookmarkCancelled = true
+            let rollback = pendingBookmarkRollback
+            pendingBookmarkRollback = nil
+            return rollback
+        }
+        pending?.cancelBeforeSend()
+        stream?.cancel()
+        stream?.discard()
+        guard state.phase != .finished else { return }
+        report(MobileFileResult(status: .cancelled))
+    }
+
     func show() {
-        if model.isStream {
+        if model.isBookmark {
+            guard bookmarksSupported, let bookmarkStore else {
+                report(MobileFileResult(status: .unsupported))
+                return
+            }
+            if model.reopenBookmark != nil {
+                guard let fileStreams else {
+                    report(MobileFileResult(status: .unsupported))
+                    return
+                }
+                stream = MobileFileStream(fileStreams, id: identifier, directory: scratchDirectory,
+                                          scopeAccess: bookmarkStore.scopeAccess)
+            }
+        } else if model.isStream {
             guard let fileStreams else { report(MobileFileResult(status: .unsupported)); return }
             stream = MobileFileStream(fileStreams, id: identifier, directory: scratchDirectory)
         }
@@ -114,6 +183,67 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
         } else if model.streamExport != nil {
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             present(picker)
+        } else if let pickBookmark = model.pickBookmark, let bookmarkStore {
+            guard bookmarkStore.canAddBookmark() else {
+                report(MobileFileResult(status: .failed))
+                return
+            }
+            do {
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: try MobileFileAccess.contentTypes(forExtensions: pickBookmark.extensions), asCopy: false)
+                picker.title = pickBookmark.title
+                picker.allowsMultipleSelection = false
+                present(picker)
+            } catch {
+                report(MobileFileResult(status: MobileFileAccess.status(for: error)))
+            }
+        } else if let reopenBookmark = model.reopenBookmark, let bookmarkStore, let stream {
+            guard let source, source.viewIfLoaded?.window != nil, state.beginReading() else {
+                stream.discard()
+                report(MobileFileResult(status: .failed))
+                return
+            }
+            queue.async { [self] in
+                let result = bookmarkStore.reopenBookmark(reopenBookmark, stream: stream)
+                DispatchQueue.main.async {
+                    guard self.source?.viewIfLoaded?.window != nil, !self.isBookmarkCancelled else {
+                        stream.discard()
+                        self.report(MobileFileResult(status: .cancelled))
+                        return
+                    }
+                    if result.status != .completed { stream.discard() }
+                    self.report(result)
+                }
+            }
+        } else if model.listBookmarks != nil, let bookmarkStore {
+            guard let source, source.viewIfLoaded?.window != nil, state.beginReading() else {
+                report(MobileFileResult(status: .failed))
+                return
+            }
+            queue.async { [self] in
+                let result = bookmarkStore.listBookmarks { self.isBookmarkCancelled }
+                DispatchQueue.main.async {
+                    guard self.source?.viewIfLoaded?.window != nil, !self.isBookmarkCancelled else {
+                        self.report(MobileFileResult(status: .cancelled))
+                        return
+                    }
+                    self.report(result)
+                }
+            }
+        } else if let forgetBookmark = model.forgetBookmark, let bookmarkStore {
+            guard let source, source.viewIfLoaded?.window != nil, state.beginReading() else {
+                report(MobileFileResult(status: .failed))
+                return
+            }
+            queue.async { [self] in
+                let result = bookmarkStore.forgetBookmark(forgetBookmark) { self.isBookmarkCancelled }
+                DispatchQueue.main.async {
+                    guard self.source?.viewIfLoaded?.window != nil, !self.isBookmarkCancelled else {
+                        self.report(MobileFileResult(status: .cancelled))
+                        return
+                    }
+                    self.report(result)
+                }
+            }
         }
     }
 
@@ -204,11 +334,56 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
                     }
                 }
             }
+        } else if let pickBookmark = model.pickBookmark, let bookmarkStore {
+            guard !isBookmarkCancelled, source?.viewIfLoaded?.window != nil else {
+                report(MobileFileResult(status: .cancelled))
+                return
+            }
+            bookmarkPersistGroup.enter()
+            queue.async { [self] in
+                defer { self.bookmarkPersistGroup.leave() }
+                let created = bookmarkStore.createBookmark(for: url, pick: pickBookmark) {
+                    self.isBookmarkCancelled
+                }
+                let immediateRollback: MobileBookmarkRollbackGuard? = self.bookmarkLock.withLock {
+                    if self.bookmarkCancelled {
+                        return created.rollback
+                    }
+                    self.pendingBookmarkRollback = created.rollback
+                    return nil
+                }
+                if let immediateRollback {
+                    immediateRollback.cancelBeforeSend()
+                    DispatchQueue.main.async {
+                        self.report(MobileFileResult(status: .cancelled))
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    let claimed = self.bookmarkLock.withLock { () -> MobileBookmarkRollbackGuard? in
+                        let rollback = self.pendingBookmarkRollback
+                        self.pendingBookmarkRollback = nil
+                        return rollback
+                    }
+                    let rollback = claimed ?? created.rollback
+                    if self.isBookmarkCancelled || self.source?.viewIfLoaded?.window == nil ||
+                        self.state.phase == .reported || self.state.phase == .finished {
+                        rollback?.cancelBeforeSend()
+                        self.report(MobileFileResult(status: .cancelled))
+                        return
+                    }
+                    self.report(created.result, rollback: rollback)
+                }
+            }
         } else { report(MobileFileResult(status: .completed)) }
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         guard self.controller === controller, state.receive() else { return }
+        if model.isBookmark {
+            cancelBookmark()
+            return
+        }
         stream?.cancel()
         stream?.discard()
         report(MobileFileResult(status: .cancelled))
@@ -220,21 +395,36 @@ final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDele
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         guard state.receive() else { return }
+        if model.isBookmark {
+            cancelBookmark()
+            return
+        }
         stream?.cancel()
         stream?.discard()
         report(MobileFileResult(status: .cancelled))
     }
 
-    private func report(_ result: MobileFileResult) {
+    private func report(_ result: MobileFileResult, rollback: MobileBookmarkRollbackGuard? = nil) {
+        if state.phase == .reported || state.phase == .finished {
+            rollback?.cancelBeforeSend()
+        }
         guard state.report() else { return }
         controller?.isModalInPresentation = true
-        submission(result)
+        submission(result, rollback)
     }
 
     func finish(restoreFocus: Bool, completion: @escaping () -> Void) {
+        let pending = bookmarkLock.withLock { () -> MobileBookmarkRollbackGuard? in
+            bookmarkCancelled = true
+            let rollback = pendingBookmarkRollback
+            pendingBookmarkRollback = nil
+            return rollback
+        }
+        pending?.cancelBeforeSend()
         state.finish()
         stream?.cancel()
         stream?.discard()
+        bookmarkPersistGroup.wait()
         MobileForegroundDismissal.dismiss(controller) { [self] in
             cleanExport()
             if restoreFocus { focus.restore(source) }

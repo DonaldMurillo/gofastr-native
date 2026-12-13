@@ -716,9 +716,19 @@ struct MobileHelloNegotiation {
             }
             return removeOperations(["read-image", "write-image"], for: "clipboard/v1")
         }
+        if message == "nativeui: document bookmarks require streamed files" ||
+            (message.contains(#""files/v1""#) && message.contains(#""bookmarks""#)) {
+            return removeOperations(["bookmarks"], for: "files/v1")
+        }
+        if message == "nativeui: multi-file import requires streamed files" ||
+            (message.contains(#""files/v1""#) && message.contains(#""multi-import""#)) {
+            return removeOperations(["multi-import"], for: "files/v1")
+        }
         if message == #"nativeui: invalid operation for capability "files/v1""# ||
-            message == #"nativeui: invalid operations for capability "files/v1""# ||
-            message == "nativeui: multi-file import requires streamed files" {
+            message == #"nativeui: invalid operations for capability "files/v1""# {
+            if removeOperations(["bookmarks"], for: "files/v1") {
+                return true
+            }
             return removeOperations(["multi-import"], for: "files/v1")
         }
         let isNotificationOpError = message == #"nativeui: invalid operation for capability "notifications/v1""# ||
