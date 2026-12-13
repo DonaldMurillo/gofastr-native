@@ -3,9 +3,11 @@
 `GofastrFiles.swift` contains the optional `files/v1` wire model, bounded file
 access, filename sanitation, result encoding, and one-shot delivery state.
 `GofastrFileStreams.swift` contains the Foundation-only `GofastrIOSFileStreams`
-bridge adapter, selective `hello` negotiation downgrade for `bookmarks` and
-`multi-import`, and bounded chunked streaming (`MobileFileStream`) for
-`StreamPick`, `MultiPick`, `StreamExport`, and `ReopenBookmark`.
+bridge adapter, `DescriptorSnapshot` modification detection, and bounded chunked
+streaming (`MobileFileStream`) for `StreamPick`, `MultiPick`, `FolderPick`,
+`StreamExport`, `MediaPick`, and `ReopenBookmark`.
+`GofastrFolderImport.swift` implements bounded descriptor-pinned folder import
+(`MobileFolderImport`, `MobileFolderPickerPresenting`, and `MobileFolderImportTask`).
 `GofastrBookmarks.swift` implements persistent app-private document bookmarks
 (`MobileBookmarkStore` and `MobileBookmarkRollbackGuard`).
 `GofastrFileController.swift` owns `UIDocumentPickerViewController` delegates
@@ -34,25 +36,28 @@ Neither path saves the note or discards newer text as a side effect.
 - `MobileResponse.files` and `MobileReply.fileId` are optional. Old responses and
   replies still decode unchanged; a legacy backend gets an explicit unsupported
   error rather than attempting a local continuation.
-- Exactly one `pick`, `export`, `streamPick`, `multiPick`, `streamExport`,
+- Exactly one `pick`, `export`, `streamPick`, `multiPick`, `folderPick`, `streamExport`,
   `pickBookmark`, `reopenBookmark`, `forgetBookmark`, `listBookmarks`,
   `mediaPick`, `extension`, or optional `photo` is accepted. Photo acquisition shares the
   file result/lifecycle; see [photos.md](photos.md) for its bounded JPEG,
   camera permission, metadata, and device-acceptance contract. Legacy inline
   `pick` uses `forOpeningContentTypes:asCopy:true`; streamed `streamPick`,
   `multiPick`, and `pickBookmark` use `forOpeningContentTypes:asCopy:false`
-  (with `allowsMultipleSelection = true` for `multiPick`). Inline `export` uses
+  (with `allowsMultipleSelection = true` for `multiPick`). `folderPick` uses
+  `UIDocumentPickerViewController(forOpeningContentTypes: [.folder])` with
+  `allowsMultipleSelection = false`. Inline `export` uses
   `forExporting:asCopy:true`. Streamed export opens a folder picker in place
   and starts reading the source only after a folder is selected. Extension
   filters are normalized and checked again after selection.
 - When `GofastrIOSFileStreams` is supplied by the generated host, `hello`
-  advertises `files/v1` operations `["stream", "multi-import", "bookmarks"]`.
-  If an older Go runtime rejects `bookmarks`, `MobileHelloNegotiation`
-  selectively downgrades `bookmarks` while preserving `["stream",
-  "multi-import"]` (and strips `multi-import` next if an even older runtime
-  rejects it too), without dropping unrelated capabilities or operations.
-  `MobileHost` records whether `bookmarks` was negotiated on the active
-  contract and refuses bookmark requests as `unsupported` when not negotiated.
+  advertises `files/v1` operations `["stream", "multi-import", "bookmarks",
+  "folder-import"]`. If an older Go runtime rejects `folder-import`,
+  `MobileHelloNegotiation` selectively downgrades `folder-import` while
+  preserving `["stream", "multi-import", "bookmarks"]` (then strips `bookmarks`,
+  then `multi-import` if an even older runtime rejects them), without dropping
+  unrelated capabilities or operations. `MobileHost` records negotiated support
+  (`supportsBookmarks`, `supportsFolderImport`, `supportsMediaPick`) on the
+  active contract and refuses non-negotiated requests as `unsupported`.
 - Streamed multi-file import preserves picker selection order, pairs
   `startAccessingSecurityScopedResource()` /
   `stopAccessingSecurityScopedResource()` via `defer` for every selected URL,
@@ -194,6 +199,66 @@ optimized simulator compilation, Mac Catalyst UIKit checks, and Foundation
 checks do not establish those UIKit/provider behaviors. Never assign an adaptive
 `presentationController.delegate` to `UIAlertController`; that runtime
 assertion remains guarded in the presentation adapter.
+
+## Bounded folder import (`files/v1` `folder-import`)
+
+`GofastrFolderImport.swift` implements bounded folder import (`FileRequest.FolderPick`
+/ `files.FolderPick`) on native iOS UIKit:
+
+- **Capability advertisement and gating:** Advertised under `files/v1` alongside
+  `stream`, `multi-import`, and `bookmarks` only when `GofastrIOSFileStreams` is
+  wired. iOS WKWebView hosts never advertise `folder-import` and refuse requests
+  as `unsupported`. `MobileHelloNegotiation` selectively strips only
+  `folder-import` when an older Go runtime rejects it, and `NativeScreenController`
+  gates execution on `host.supportsFolderImport` and an explicit admitted
+  foreground screen action (never while locked, backgrounded, or over an
+  uncertain editor).
+- **Picker and lifecycle:** `MobileSystemFolderPickerPresenter` (behind the
+  injectable `MobileFolderPickerPresenting` seam) presents
+  `UIDocumentPickerViewController(forOpeningContentTypes: [.folder])` with
+  `allowsMultipleSelection = false`. Single active foreground slot, single
+  settlement, and clean cancellation on user cancel, swipe-to-dismiss, owner
+  departure, privacy lock, scene backgrounding (`didEnterBackground`), or host
+  teardown. Security-scoped resource access is paired on every exit path via
+  `defer`, and no OS paths ever appear on JSON wire messages.
+- **Two-phase descriptor-pinned streaming (off the main thread):**
+  - Resolves root ancestors component-by-component with
+    `O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` (handling `0111`
+    execute-only ancestors safely while rejecting symlinked ancestors,
+    symlinked roots, non-directories, and package roots) and verifies
+    `F_GETPATH` fails closed.
+  - Phase 1 walks directories with `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`
+    and `fdopendir`/`closedir` (keeping open FDs bounded at `<= MaxFolderDepth + 2`),
+    respects `recursive` and `MaxFolderDepth == 4` (skipping deeper subtrees and
+    package bundles such as `.rtfd`, `.pages`, `.bundle`), enforces the 8,192-entry
+    scan cap, filters extensions case-insensitively, rejects symlinks, FIFOs,
+    sockets, devices, and Finder aliases (`entryResourceFlags` fails closed on
+    errors or missing values), sorts deterministically by UTF-8 relative POSIX
+    path, allows zero-byte files at exact total budget, and captures
+    `DescriptorSnapshot` `(st_dev, st_ino, st_size, st_mtimespec, st_ctimespec)`.
+  - Phase 2 holds verified ancestor FDs, coordinates each file read off the main
+    thread via `NSFileCoordinator` (`.withoutChanges`, ignoring the callback URL),
+    opens via `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`,
+    verifies `S_IFREG`, checks `fgetxattr(fd, "com.apple.FinderInfo", ...)` for
+    `kIsAlias` (`0x8000`) plus fail-closed `F_GETPATH` resource inspection, and
+    streams in 32 KiB chunks through `iosfilebind`, verifying `DescriptorSnapshot`
+    pre-copy and post-EOF before `FinishImport`. Go-side cancellation
+    (`checkTransferActive()`) is checked before `discard()` in error paths so
+    Go-side cancellation maps to `cancelled` while permission errors map to
+    `denied` and policy/modification errors map to `failed`, rolling back all
+    staged scratch files whole on any error or cancel.
+- **Verification:** Go, executable Swift, and Mac Catalyst UIKit checks cover
+  `device/files` and `nativeui` `"uikit"` admission/refusal/forged outcomes,
+  `inspect` profile parity, zero-warning iOS Simulator SDK typecheck, flat and
+  recursive traversal (depth 4, UTF-8 sort, 0-byte exact budget, count/size/scan
+  caps), security hardening (symlinks, `0111` ancestor, `0000` denied file,
+  packages, Finder aliases + TOCTOU xattr check, fail-closed resource flags,
+  FIFO, mid-copy growth and same-size in-place overwrite, `NSFileCoordinator`/
+  `NSFilePresenter` coordination, Go-side cancellation before commit, balanced
+  security-scoped access), Mac Catalyst presenter lifecycle, and end-to-end
+  `iosfilebind` + `nativeui.Runtime` streaming. Interactive iOS Simulator and
+  physical iPhone `UIDocumentPickerViewController` folder selection, iCloud and
+  third-party File Provider folders, and VoiceOver checks are **NOT RUN**.
 
 ## Mixed photo and video picking (`photos/v1` `pick-media`)
 

@@ -1124,3 +1124,33 @@ func TestInspectBookmarkProfiles(t *testing.T) {
 		t.Fatal("missing webview profile")
 	}
 }
+
+func TestInspectFolderImportProfiles(t *testing.T) {
+	seenUIKit := false
+	seenWebView := false
+	for _, profile := range inspectProfiles() {
+		ops := profile.Operations["files/v1"]
+		hasFolderImport := slices.Contains(ops, "folder-import")
+		hasStream := slices.Contains(ops, "stream")
+		want := profile.Name == "uikit" || profile.Name == "android" || profile.Name == "win32" ||
+			profile.Name == "windows-gpu" || profile.Name == "linux-gpu-portal"
+		if profile.Name == "uikit" {
+			seenUIKit = true
+		}
+		if profile.Name == "webview" {
+			seenWebView = true
+		}
+		if hasFolderImport != want {
+			t.Errorf("%s: files/v1 folder-import operation = %v, want %v (ops=%v)", profile.Name, hasFolderImport, want, ops)
+		}
+		if hasFolderImport && !hasStream {
+			t.Errorf("%s: files/v1 advertises folder-import without stream (ops=%v)", profile.Name, ops)
+		}
+	}
+	if !seenUIKit {
+		t.Fatal("missing uikit profile")
+	}
+	if !seenWebView {
+		t.Fatal("missing webview profile")
+	}
+}

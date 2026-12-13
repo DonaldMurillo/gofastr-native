@@ -26,6 +26,8 @@ final class MobileForegroundCoordinator {
     #if canImport(UIKit)
     var mediaPickerPresenter: MobileMediaPickerPresenting?
     var mediaVideoMetadataProber: ((URL) -> MobileMediaVideoMetadata?)?
+    var folderPickerPresenter: MobileFolderPickerPresenting?
+    var folderScopeAccess: MobileFileAccess.SecurityScopeAccess?
     #endif
 
     init(serviceWireQueue: DispatchQueue? = nil, serviceRunnerQueue: DispatchQueue? = nil,
@@ -151,6 +153,7 @@ final class MobileForegroundCoordinator {
               bookmarkStore: MobileBookmarkStore?,
               bookmarksSupported: Bool,
               mediaPickSupported: Bool = false,
+              folderImportSupported: Bool = false,
               respond: @escaping (MobileFileResult, MobileBookmarkRollbackGuard?) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         if let mediaPick = model.mediaPick {
@@ -167,6 +170,24 @@ final class MobileForegroundCoordinator {
             #else
             _ = mediaPick
             _ = mediaPickSupported
+            respond(MobileFileResult(status: .unsupported), nil)
+            return true
+            #endif
+        }
+        if let folderPick = model.folderPick {
+            #if canImport(UIKit)
+            guard folderImportSupported, let fileStreams else {
+                respond(MobileFileResult(status: .unsupported), nil)
+                return true
+            }
+            return present(MobileFolderImportTask(folderPick, identifier: identifier, source: source, focus: focus,
+                                                  fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(),
+                                                  presenter: folderPickerPresenter,
+                                                  scopeAccess: folderScopeAccess ?? MobileFileAccess.defaultSecurityScopeAccess,
+                                                  respond: { result in respond(result, nil) }), from: source, focus: focus)
+            #else
+            _ = folderPick
+            _ = folderImportSupported
             respond(MobileFileResult(status: .unsupported), nil)
             return true
             #endif

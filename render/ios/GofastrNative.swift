@@ -242,6 +242,7 @@ final class MobileHost {
     private var connected = false
     private(set) var routeCapabilities: [String: String]?
     private(set) var bookmarksEnabled = false
+    private(set) var folderImportEnabled = false
     private(set) var mediaPickEnabled = false
     private(set) var supportsDraftNumbers = false
     private var appEvents = false
@@ -255,6 +256,7 @@ final class MobileHost {
     }()
 
     var supportsBookmarks: Bool { bookmarksEnabled && backend.fileStreams != nil }
+    var supportsFolderImport: Bool { folderImportEnabled && backend.fileStreams != nil }
     var supportsMediaPick: Bool { mediaPickEnabled && backend.fileStreams != nil }
 
     init(_ backend: GofastrNativeBackend, foreground: MobileForegroundCoordinator = MobileForegroundCoordinator(),
@@ -369,7 +371,7 @@ final class MobileHost {
         let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
         operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]
-        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks"] }
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks", "folder-import"] }
         if backend.fileStreams != nil { operations["photos/v1"] = ["pick-media"] }
         if backend.fileStreams != nil, let extensionPhotos = MobileFileExtensions.capabilities()["photos/v1"],
            extensionPhotos == "available" || extensionPhotos == "fallback" {
@@ -405,6 +407,11 @@ final class MobileHost {
                     capabilities: reply.contract?.capabilities,
                     operations: reply.contract?.operations,
                     advertised: negotiation.operations["files/v1"]?.contains("bookmarks") == true
+                )
+                self.folderImportEnabled = MobileFolderImport.contractSupportsFolderImport(
+                    capabilities: reply.contract?.capabilities,
+                    operations: reply.contract?.operations,
+                    advertised: negotiation.operations["files/v1"]?.contains("folder-import") == true
                 )
                 self.supportsAudioRouteSelection = capabilities["audio/v1"] == "available" &&
                     (acceptedOps["audio/v1"]?.contains("select-route") ?? false)
@@ -3364,8 +3371,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 fileResult(fileID, result: MobileFileResult(status: .unsupported), streamed: false)
                 return
             }
+            if files.isFolderPick && !host.supportsFolderImport {
+                fileResult(fileID, result: MobileFileResult(status: .unsupported), streamed: false)
+                return
+            }
             if files.isMediaPick && !host.supportsMediaPick {
                 fileResult(fileID, result: MobileFileResult(status: .unsupported), streamed: false)
+                return
+            }
+            if files.isFolderPick && !admittedAction {
+                fileResult(fileID, result: MobileFileResult(status: .cancelled), streamed: true)
                 return
             }
             if files.isStream || files.isBookmark, !host.active || fileGeneration != host.filePresentationGeneration || viewIfLoaded?.window == nil {
@@ -3377,6 +3392,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             if !host.foreground.show(files, identifier: fileID, from: self, fileStreams: host.backend.fileStreams,
                                      bookmarkStore: host.bookmarkStore, bookmarksSupported: host.supportsBookmarks,
                                      mediaPickSupported: host.supportsMediaPick,
+                                     folderImportSupported: host.supportsFolderImport,
                                      respond: { [weak self] result, rollback in
                 guard let self else {
                     rollback?.cancelBeforeSend()
