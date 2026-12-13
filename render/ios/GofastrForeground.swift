@@ -120,16 +120,34 @@ final class MobileForegroundCoordinator {
     func show(_ model: MobileFiles, identifier: String, from source: UIViewController,
               fileStreams: GofastrIOSFileStreams? = nil,
               respond: @escaping (MobileFileResult) -> Void) -> Bool {
+        show(model, identifier: identifier, from: source, fileStreams: fileStreams,
+             bookmarkStore: nil, bookmarksSupported: false) { result, rollback in
+            rollback?.cancelBeforeSend()
+            respond(result)
+        }
+    }
+
+    @discardableResult
+    func show(_ model: MobileFiles, identifier: String, from source: UIViewController,
+              fileStreams: GofastrIOSFileStreams? = nil,
+              bookmarkStore: MobileBookmarkStore?,
+              bookmarksSupported: Bool,
+              respond: @escaping (MobileFileResult, MobileBookmarkRollbackGuard?) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         if let operation = model.operation {
-            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileExtensionQueue, respond: respond) else {
-                respond(MobileFileResult(status: .unsupported))
+            guard model.isValid, let adapter = MobileFileExtensions.make(operation, identifier: identifier, source: source, focus: focus, queue: fileExtensionQueue, respond: { result in
+                respond(result, nil)
+            }) else {
+                respond(MobileFileResult(status: .unsupported), nil)
                 return true
             }
             return present(adapter, from: source, focus: focus)
         }
         return present(MobileFileTask(model, identifier: identifier, source: source, focus: focus,
-                                      fileStreams: fileStreams, scratchDirectory: fileScratchDirectory(), respond: respond), from: source, focus: focus)
+                                      fileStreams: fileStreams, bookmarkStore: bookmarkStore,
+                                      bookmarksSupported: bookmarksSupported,
+                                      scratchDirectory: fileScratchDirectory(),
+                                      respondWithRollback: respond), from: source, focus: focus)
     }
 
     func reject(_ identifier: String, message: String) {
@@ -198,7 +216,7 @@ final class MobileServiceTask: MobileForegroundTask {
                     self.respond(MobileServiceResult(status: "failed", message: error.localizedDescription))
                 case .success(let json):
                     self.started = true
-                    self.runner.perform(requestJSON: json) { [weak self, queue = self.queue] json in
+                    self.runner.perform(requestJSON: json) { [weak self = self, queue = self.queue] json in
                         guard self?.reported == false else { return }
                         queue.async {
                             let result = (try? JSONDecoder().decode(MobileServiceResult.self, from: Data(json.utf8))) ?? MobileServiceResult(status: "failed", message: "The device returned an invalid service result.")

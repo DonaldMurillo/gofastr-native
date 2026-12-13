@@ -68,7 +68,9 @@ func TestBookmarkAdmissionAndRendererGate(t *testing.T) {
 		{"appkit with bookmarks", "appkit", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
 		{"appkit stream only", "appkit", SupportAvailable, []string{FileStreamOperation}, false},
 		{"appkit no operations", "appkit", SupportAvailable, nil, false},
-		{"uikit with bookmarks", "uikit", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
+		{"uikit with bookmarks", "uikit", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
+		{"uikit stream only", "uikit", SupportAvailable, []string{FileStreamOperation}, false},
+		{"uikit no operations", "uikit", SupportAvailable, nil, false},
 		{"gtk with bookmarks", "gtk", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
 		{"webview with bookmarks", "webview", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
 		{"tui with bookmarks", "tui", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
@@ -129,7 +131,7 @@ func TestBookmarkAdmissionAndRendererGate(t *testing.T) {
 				return
 			}
 			if completed.Error != nil || completed.FileID == "" || completed.Response == nil || completed.Response.Files == nil || completed.Response.Files.ReopenBookmark == nil {
-				t.Fatalf("android bookmark request refused: %+v", completed)
+				t.Fatalf("%s bookmark request refused: %+v", tc.renderer, completed)
 			}
 		})
 	}
@@ -610,5 +612,227 @@ func TestBookmarkReopenHandleRevokedOnLockOrContinuationError(t *testing.T) {
 	}
 	if _, err := errHandle.Open(); !errors.Is(err, files.ErrRevoked) {
 		t.Fatalf("reopen handle survived continuation failure: %v", err)
+	}
+}
+
+func TestUIKitBookmarkAdmissionRefusalsAndInvalidOutcomes(t *testing.T) {
+	const bookmarkID = "bm-2468ace02468ace02468ace02468ace0"
+	const payload = "uikit persisted document snapshot"
+
+	var picked files.Bookmark
+	var reopened string
+	var forgotten bool
+	app, err := New("/docs", Route{
+		Path: "/docs",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Docs", Text: "UIKit Bookmarks", Actions: []Action{
+				{ID: "pick", Label: "Pick"},
+				{ID: "reopen", Label: "Reopen"},
+				{ID: "forget", Label: "Forget"},
+			}}, nil
+		},
+		Actions: map[string]Handle{
+			"pick": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{ID: "pick", PickBookmark: &files.PickBookmark{
+					Title: "Choose document", Extensions: []string{".txt"}, MaxBytes: 1024,
+				}}}, nil
+			},
+			"reopen": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{ID: "reopen", ReopenBookmark: &files.ReopenBookmark{
+					BookmarkID: bookmarkID, MaxBytes: 1024,
+				}}}, nil
+			},
+			"forget": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{ID: "forget", ForgetBookmark: &files.ForgetBookmark{
+					BookmarkID: bookmarkID,
+				}}}, nil
+			},
+		},
+		Files: map[string]FileRespond{
+			"pick": func(_ context.Context, _ Request, result FileResult) (Result, error) {
+				if result.Bookmark != nil {
+					picked = *result.Bookmark
+				}
+				return Result{Announcement: "Picked"}, nil
+			},
+			"reopen": func(_ context.Context, _ Request, result FileResult) (Result, error) {
+				if result.Handle == nil {
+					return Result{}, errors.New("missing handle")
+				}
+				defer result.Handle.Close()
+				r, err := result.Handle.Open()
+				if err != nil {
+					return Result{}, err
+				}
+				defer r.Close()
+				data, err := io.ReadAll(r)
+				if err != nil {
+					return Result{}, err
+				}
+				reopened = string(data)
+				return Result{Announcement: "Reopened"}, nil
+			},
+			"forget": func(_ context.Context, _ Request, result FileResult) (Result, error) {
+				if result.GrantStatus == files.BookmarkRevoked {
+					forgotten = true
+				}
+				return Result{Announcement: "Forgotten"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Present refuses continuation and file-drop bookmark admissions on uikit.
+	uikitSession := &runtimeSession{
+		connection: "conn-uikit",
+		contract: Contract{
+			Version:  ProtocolVersion,
+			Renderer: "uikit",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable,
+				CapabilityEditor:     SupportAvailable,
+				CapabilityFiles:      SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityFiles: {FileStreamOperation, FileMultiImportOperation, FileBookmarkOperation},
+			},
+		},
+	}
+	dropRev := uint64(1)
+	for _, tc := range []struct {
+		name   string
+		record *runtimeAction
+	}{
+		{"continuation", &runtimeAction{resolves: "prior-task"}},
+		{"file-drop", &runtimeAction{dropRevision: &dropRev}},
+	} {
+		req := &FileRequest{ID: "pick", PickBookmark: &files.PickBookmark{Title: "Choose", MaxBytes: 64}}
+		reply := Reply{Version: ProtocolVersion, Response: &Response{Version: ProtocolVersion, Result: Result{Files: req}}}
+		rt.presentFiles(uikitSession, tc.record, &reply)
+		if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.FileID != "" || reply.Response.Files != nil {
+			t.Fatalf("uikit presentFiles admitted %s bookmark: %+v", tc.name, reply)
+		}
+	}
+
+	hello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
+		Minimum:  1,
+		Maximum:  1,
+		Renderer: "uikit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {FileStreamOperation, FileMultiImportOperation, FileBookmarkOperation},
+		},
+	}})
+	if hello.Error != nil {
+		t.Fatal(hello.Error)
+	}
+	opened := presentationCommand(t, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/docs"})
+	if opened.Error != nil {
+		t.Fatal(opened.Error)
+	}
+	runAction := func(reqID, action string) Reply {
+		cmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: reqID, Action: action}
+		if r := presentationCommand(t, rt, cmd); r.Error != nil {
+			t.Fatalf("action %s: %+v", action, r.Error)
+		}
+		cmd.Kind = "complete"
+		r := presentationCommand(t, rt, cmd)
+		if r.Error != nil || r.FileID == "" {
+			t.Fatalf("complete %s: %+v", action, r)
+		}
+		t.Cleanup(func() { filebridge.Release(r.FileID) })
+		return r
+	}
+
+	pickIssued := runAction("uikit-pick-1", "pick")
+	// Reject forged OS path in bookmark ID and oversized bookmark before accepting valid result.
+	for _, bad := range []struct {
+		reqID  string
+		result FileResult
+		code   string
+	}{
+		{"forged-path", FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Bookmark: &files.Bookmark{ID: "/var/mobile/doc.txt", Name: "doc.txt", MediaType: "text/plain", Size: 5}}, "validation"},
+		{"forged-list", FileResult{Status: EffectCompleted, Bookmarks: []files.Bookmark{{ID: bookmarkID, Name: "doc.txt", MediaType: "text/plain", Size: 5}}}, "invalid_request"},
+		{"oversized", FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Bookmark: &files.Bookmark{ID: bookmarkID, Name: "doc.txt", MediaType: "text/plain", Size: 2048}}, "validation"},
+	} {
+		r := presentationCommand(t, rt, Command{
+			Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
+			RequestID: bad.reqID, FileID: pickIssued.FileID, FileResult: &bad.result,
+		})
+		if r.Error == nil || r.Error.Code != bad.code {
+			t.Fatalf("uikit %s accepted: %+v", bad.reqID, r)
+		}
+	}
+	pickOK := presentationCommand(t, rt, Command{
+		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
+		RequestID: "uikit-pick-ok", FileID: pickIssued.FileID,
+		FileResult: &FileResult{
+			Status: EffectCompleted, GrantStatus: files.BookmarkActive,
+			Bookmark: &files.Bookmark{ID: bookmarkID, Name: "note.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
+		},
+	})
+	if pickOK.Error != nil || picked.ID != bookmarkID {
+		t.Fatalf("uikit pick failed: %+v picked=%+v", pickOK, picked)
+	}
+	if s := presentationCommand(t, rt, Command{Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "uikit-pick-ok"}); s.Error != nil {
+		t.Fatal(s.Error)
+	}
+
+	reopenIssued := runAction("uikit-reopen-1", "reopen")
+	dir := t.TempDir()
+	if err := filebridge.BeginImport(reopenIssued.FileID, dir, "note.txt", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := filebridge.WriteImport(reopenIssued.FileID, []byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if err := filebridge.FinishImport(reopenIssued.FileID); err != nil {
+		t.Fatal(err)
+	}
+	// Reject mismatched bookmark ID on reopen completion.
+	badID := presentationCommand(t, rt, Command{
+		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
+		RequestID: "uikit-reopen-bad-id", FileID: reopenIssued.FileID,
+		FileResult: &FileResult{
+			Status: EffectCompleted, GrantStatus: files.BookmarkActive,
+			Bookmark: &files.Bookmark{ID: "bm-00000000000000000000000000000000", Name: "note.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
+		},
+	})
+	if badID.Error == nil || badID.Error.Code != "validation" {
+		t.Fatalf("mismatched reopen ID accepted: %+v", badID)
+	}
+	reopenOK := presentationCommand(t, rt, Command{
+		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
+		RequestID: "uikit-reopen-ok", FileID: reopenIssued.FileID,
+		FileResult: &FileResult{
+			Status: EffectCompleted, GrantStatus: files.BookmarkActive,
+			Bookmark: &files.Bookmark{ID: bookmarkID, Name: "note.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
+		},
+	})
+	if reopenOK.Error != nil || reopened != payload {
+		t.Fatalf("uikit reopen failed: %+v reopened=%q", reopenOK, reopened)
+	}
+	if s := presentationCommand(t, rt, Command{Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "uikit-reopen-ok"}); s.Error != nil {
+		t.Fatal(s.Error)
+	}
+
+	forgetIssued := runAction("uikit-forget-1", "forget")
+	forgetOK := presentationCommand(t, rt, Command{
+		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
+		RequestID: "uikit-forget-ok", FileID: forgetIssued.FileID,
+		FileResult: &FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkRevoked},
+	})
+	if forgetOK.Error != nil || !forgotten {
+		t.Fatalf("uikit forget failed: %+v", forgetOK)
 	}
 }

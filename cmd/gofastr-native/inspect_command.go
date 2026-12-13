@@ -146,7 +146,7 @@ func inspectProfiles() []inspectProfile {
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
 			string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
-			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
+			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileBookmarkOperation},
 			string(nativeui.CapabilityNetwork):       {network.Status},
 			string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"},
 			string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},

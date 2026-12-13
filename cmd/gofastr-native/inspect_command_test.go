@@ -1095,3 +1095,32 @@ func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 		t.Fatal("missing uikit profile")
 	}
 }
+
+func TestInspectBookmarkProfiles(t *testing.T) {
+	seenUIKit := false
+	seenWebView := false
+	for _, profile := range inspectProfiles() {
+		ops := profile.Operations["files/v1"]
+		hasBookmarks := slices.Contains(ops, "bookmarks")
+		hasStream := slices.Contains(ops, "stream")
+		want := profile.Name == "android" || profile.Name == "appkit" || profile.Name == "uikit" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		if profile.Name == "uikit" {
+			seenUIKit = true
+		}
+		if profile.Name == "webview" {
+			seenWebView = true
+		}
+		if hasBookmarks != want {
+			t.Errorf("%s: files/v1 bookmarks operation = %v, want %v (ops=%v)", profile.Name, hasBookmarks, want, ops)
+		}
+		if hasBookmarks && !hasStream {
+			t.Errorf("%s: files/v1 advertises bookmarks without stream (ops=%v)", profile.Name, ops)
+		}
+	}
+	if !seenUIKit {
+		t.Fatal("missing uikit profile")
+	}
+	if !seenWebView {
+		t.Fatal("missing webview profile")
+	}
+}
