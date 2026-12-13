@@ -29,10 +29,7 @@ func WriteFile(ctx context.Context, dir, pattern, target string, content []byte)
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := Replace(temporary.Name(), target); err != nil {
+	if err := replace(ctx, temporary.Name(), target); err != nil {
 		return err
 	}
 	return SyncDirectory(dir)

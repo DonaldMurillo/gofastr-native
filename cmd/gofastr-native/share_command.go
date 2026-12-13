@@ -107,6 +107,10 @@ type shareServer struct {
 }
 
 func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return shareWithListener(ctx, args, stdout, stderr, net.Listen)
+}
+
+func shareWithListener(ctx context.Context, args []string, stdout, stderr io.Writer, listenTCP func(string, string) (net.Listener, error)) int {
 	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
 		fmt.Fprint(stdout, shareUsage)
 		return 0
@@ -155,7 +159,7 @@ func shareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return 0
 	}
 	// Listen first: a busy port fails before a large file is copied.
-	ln, err := net.Listen("tcp", listen)
+	ln, err := listenTCP("tcp", listen)
 	if err != nil {
 		fmt.Fprintf(stderr, "listen on %s: %v (pick another --port or --host)\n", listen, err)
 		return 1

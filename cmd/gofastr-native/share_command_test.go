@@ -887,6 +887,22 @@ func shareCopies(t *testing.T, dir string) []string {
 	return m
 }
 
+// Pass the first connection directly to ServeTLS. This keeps the certificate
+// under test independent of local HTTPS proxies while retaining the bound port.
+type shareTLSListener struct {
+	net.Listener
+	first net.Conn
+}
+
+func (l *shareTLSListener) Accept() (net.Conn, error) {
+	if l.first != nil {
+		conn := l.first
+		l.first = nil
+		return conn, nil
+	}
+	return l.Listener.Accept()
+}
+
 // --tls-cert/--tls-key serve HTTPS, and the iOS manifest then points at
 // https URLs on the real port.
 func TestShareServesHTTPS(t *testing.T) {
@@ -901,10 +917,24 @@ func TestShareServesHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	ipa := writeIPA(t, notesPlist)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	defer serverConn.Close()
+	listen := func(network, address string) (net.Listener, error) {
+		if network != "tcp" || address != "127.0.0.1:0" {
+			return nil, errors.New("unexpected share listen address")
+		}
+		return &shareTLSListener{Listener: ln, first: serverConn}, nil
+	}
 	var out, errOut syncBuffer
 	done := make(chan int, 1)
 	go func() {
-		done <- run(context.Background(), []string{"share", "--file", ipa, "--host", "127.0.0.1", "--port", "0", "--for", "2s", "--tls-cert", cert, "--tls-key", key}, &out, &errOut)
+		done <- shareWithListener(t.Context(), []string{"--file", ipa, "--host", "127.0.0.1", "--port", "0", "--for", "2s", "--tls-cert", cert, "--tls-key", key}, &out, &errOut, listen)
 	}()
 	var page string
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && page == ""; time.Sleep(20 * time.Millisecond) {
@@ -912,10 +942,15 @@ func TestShareServesHTTPS(t *testing.T) {
 			page = strings.Fields(out.String()[i:])[0]
 		}
 	}
-	if page == "" {
-		t.Fatalf("no https URL printed:\n%s\n%s", out.String(), errOut.String())
+	if !strings.HasPrefix(page, "https://"+ln.Addr().String()+"/") {
+		t.Fatalf("expected https URL with the bound port:\n%s\n%s", out.String(), errOut.String())
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: pool},
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return clientConn, nil
+		},
+	}}
 	resp, err := client.Get(page + "manifest.plist")
 	if err != nil {
 		t.Fatal(err)

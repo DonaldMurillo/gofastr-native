@@ -8,6 +8,8 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Getting started](getting-started.md): from an empty directory to a running app.
 - [Developer workflow](developer-workflow.md): the CLI commands and what each one checks.
 - [Running on a simulator, emulator or device](running-on-devices.md): what `run` does on each platform.
+- [Develop on an Android phone](developer-workflow.md#develop-on-an-android-phone) with `dev --platform android-device` over USB or Wi-Fi.
+- [Share a build on the local network](running-on-devices.md#share-builds-on-your-local-network) by QR code or URL, with optional one-time access.
 - [Android](android.md): native Android builds, from macOS, Linux or Windows.
 - [Release builds](release.md): signing iOS and Android builds with your own credentials.
 - [Debugging](debugging.md): traces and inspection for the `nativeui` runtime.
@@ -25,7 +27,9 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Maps](maps.md): MapKit on iOS, Android raster maps and routes, and WebView tiles.
 - [iOS AR service](ios-ar.md): ARKit availability and single-anchor placement from Go.
 - [iOS AR scenes](arkit.md): compiled ARKit plane detection and placed objects.
-- [Component gallery](component-gallery.md): every screen contract, one at a time.
+- [Component gallery](component-gallery.md) includes a searchable capability matrix.
+- [Linux GTK 4](design/desktop-renderers.md#linux-gtk-4) covers attachment previews, single-file drops and secondary windows.
+- [Desktop shortcuts](design/desktop-renderers.md#keyboard-shortcuts-for-screen-actions) for native and GPU windows.
 
 ## Hosting a GoFastr web app
 
@@ -42,12 +46,14 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [NFC](nfc.md): foreground NDEF reads on Android.
 - [Motion sensors](motion.md)
 - [Push notifications](push.md)
-- [Speech](speech.md)
+- [Speech](speech.md) covers provider status and preferred or required on-device processing.
+- [Android reminder actions](android.md#inline-replies-and-badge-counts) include inline replies and badge counts.
 - [Video playback](video.md): foreground Android playback and seeking.
 - [Device features](device-features.md): share-in, secure storage, widgets, Android device snapshots.
 - [Device and battery snapshots](deviceinfo.md)
 - [Background refresh](background-refresh.md): periodic work and named Android jobs.
-- [Files](files-services.md)
+- [Folder import](files-services.md#import-a-folder) on Windows, native Android and Linux GPU with portal FileChooser 3 or later.
+- [Clipboard file transfers](design/device-services.md#reading-and-copying-clipboard-files) on Win32 and Windows GPU.
 - [Photos](photos-services.md)
 - [Barcode scanner](scanner.md): `scanner/v1` live camera and selected-image scanning on iOS, Android and compatible WebViews.
 - [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
@@ -70,20 +76,24 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Extension tooling](extension-tooling.md): `extension init`, `extension check` and test helpers.
 - [Rendering extensions](rendering-extensions.md): how component extensions render and update.
 - [Compiled extensions](compiled-extensions.md): how file extensions acquire documents, with the photo library as the example.
-- [Health data](health.md) covers HealthKit on iOS and Health Connect on Android.
+- [Trail rides](../examples/customcomponent) builds a native chart component in a standalone module.
+
+### Optional UIKit and Android adapters
+
+- [Camera controls](camera-controls.md) include preview, zoom, torch, focus and exposure, plus temporary still review on UIKit.
+- [Health data](health.md) covers read-only HealthKit on iOS and Health Connect reads and writes on Android.
+- [Wallet payments](wallet-payments.md) through Apple Pay with a host authorizer or Google Pay with an app provider.
+- [Resumable transfers](resumable-transfers.md) for in-process downloads and uploads.
+- [Media library](media-library.md) covers read-only albums, thumbnails and scoped picks on iOS and Android.
 
 ### Optional Android adapters
 
-- [Camera controls](camera-controls.md): preview, zoom, torch, focus and exposure.
 - [USB and serial accessories](usb-accessories.md)
 - [Nearby peer discovery](nearby-peers.md): DNS-SD discovery and advertising.
 - [Watch companion](watch-companion.md): state and messages through an app-supplied transport.
 - [Car templates](car-templates.md): template stacks and host integration.
-- [Wallet payments](wallet-payments.md): provider setup and payment tokens.
-- [Resumable transfers](resumable-transfers.md): in-process downloads and uploads.
 - [Geocoding](geocoding.md): forward and reverse lookups.
 - [Offline maps](offline-maps.md): tile-pack storage, not rendering.
-- [Media library](media-library.md): read-only albums, thumbnails and scoped picks.
 
 ## Design notes
 

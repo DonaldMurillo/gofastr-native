@@ -28,6 +28,7 @@ func TestAndroidTransferPolicyJVM(t *testing.T) {
 	compile := exec.Command(
 		javac, "--release", "11", "-encoding", "UTF-8", "-d", classes,
 		"TransferPolicy.java",
+		filepath.Join("testdata", "TestFileMoves.java"),
 		filepath.Join("testdata", "TransferPolicyTest.java"),
 	)
 	if output, err := compile.CombinedOutput(); err != nil {
@@ -91,6 +92,7 @@ func TestAndroidGofastrTransfersAdapterJVM(t *testing.T) {
 	sources = append(sources,
 		"TransferPolicy.java",
 		"GofastrTransfers.java",
+		filepath.Join("testdata", "TestFileMoves.java"),
 		filepath.Join("testdata", "GofastrTransfersAdapterTest.java"),
 	)
 
@@ -254,7 +256,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
+import dev.gofastr.nativeui.TestFileMoves;
 public class Os {
     public static StructStat lstat(String path) throws ErrnoException {
         Path file = Paths.get(path);
@@ -264,7 +266,7 @@ public class Os {
 
     public static void rename(String oldPath, String newPath) throws ErrnoException {
         try {
-            Files.move(Paths.get(oldPath), Paths.get(newPath), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            TestFileMoves.replace(Paths.get(oldPath), Paths.get(newPath));
         } catch (IOException e) {
             throw new ErrnoException("rename", 5);
         }
