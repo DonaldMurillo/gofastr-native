@@ -250,7 +250,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean pickPhotos = "available".equals(extensions.capabilities.get(PhotoLibrary.CAPABILITY))
                         || "fallback".equals(extensions.capabilities.get(PhotoLibrary.CAPABILITY));
                 boolean savePhotos = PhotoLibrary.saveAvailable();
-                if (savePhotos) caps.put(PhotoLibrary.CAPABILITY, "available");
+                boolean pickMedia = services.supportsMediaPick();
+                if (savePhotos || pickMedia) caps.put(PhotoLibrary.CAPABILITY, "available");
                 else if (!caps.containsKey(PhotoLibrary.CAPABILITY)) caps.put(PhotoLibrary.CAPABILITY, "unavailable");
                 caps.put("pdf-preview/v1", "available");
                 boolean printAvailable = PdfPrint.available(this);
@@ -261,7 +262,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put(NfcReader.CAPABILITY, nfc ? "available" : "unavailable");
                 Map<String,List<String>> operations = extensions.operations;
                 List<String> photoOperations = PhotoLibrary.mergeOperations(
-                        operations.get(PhotoLibrary.CAPABILITY), pickPhotos, savePhotos);
+                        operations.get(PhotoLibrary.CAPABILITY), pickPhotos, savePhotos, pickMedia);
                 if (!photoOperations.isEmpty()) operations.put(PhotoLibrary.CAPABILITY, photoOperations);
                 if (printAvailable) operations.put("print/v1", Collections.singletonList("pdf"));
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
@@ -839,6 +840,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         List<String> videoOps = operations.get(VideoPlayer.CAPABILITY);
         List<String> motionOps = operations.get(MotionSensors.CAPABILITY);
         List<String> nfcOps = operations.get(NfcReader.CAPABILITY);
+        List<String> photoOps = operations.get(PhotoLibrary.CAPABILITY);
         try {
             boolean downgradedContacts = false;
             for (;;) {
@@ -873,6 +875,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                             || ("nativeui: invalid operation for capability \"" + NfcReader.CAPABILITY + "\"").equals(message)
                             || ("nativeui: invalid operations for capability \"" + NfcReader.CAPABILITY + "\"").equals(message))) {
                     nfcOps = omitCapabilityOperation(hello, NfcReader.CAPABILITY, nfcOps, NfcReader.WRITE_NDEF);
+                    continue;
+                }
+                if (photoOps != null && photoOps.contains(PhotoLibrary.PICK_MEDIA)
+                        && (("nativeui: invalid operation \"" + PhotoLibrary.PICK_MEDIA + "\" for capability \"" + PhotoLibrary.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operation for capability \"" + PhotoLibrary.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operations for capability \"" + PhotoLibrary.CAPABILITY + "\"").equals(message)
+                            || "nativeui: media pick requires streamed files".equals(message))) {
+                    photoOps = omitCapabilityOperation(hello, PhotoLibrary.CAPABILITY, photoOps, PhotoLibrary.PICK_MEDIA);
+                    if (photoOps.isEmpty()) advertised.put(PhotoLibrary.CAPABILITY, "unavailable");
                     continue;
                 }
                 if (fileOps != null) {
@@ -1010,6 +1021,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "attachment");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "inline-reply");
                     notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "badge-count");
+                    if (photoOps != null && photoOps.contains(PhotoLibrary.PICK_MEDIA)) {
+                        photoOps = omitCapabilityOperation(hello, PhotoLibrary.CAPABILITY, photoOps, PhotoLibrary.PICK_MEDIA);
+                        if (photoOps.isEmpty()) advertised.put(PhotoLibrary.CAPABILITY, "unavailable");
+                    }
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -1046,8 +1061,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             omitPasskeys(hello);
             omitVideo(hello);
             omitStoreReview(hello);
-            List<String> photoOps = operations.get(PhotoLibrary.CAPABILITY);
-            if (photoOps != null && !photoOps.contains(PhotoLibrary.LIBRARY)) {
+            List<String> initialPhotoOps = operations.get(PhotoLibrary.CAPABILITY);
+            if (initialPhotoOps != null && !initialPhotoOps.contains(PhotoLibrary.LIBRARY)) {
                 advertised.put(PhotoLibrary.CAPABILITY, "unavailable");
             }
             hello.remove("operations");
@@ -1550,7 +1565,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return;
         }
         JSONObject files = response.optJSONObject("files");
-        if (!foreground && files != null && (files.has("multiPick") || files.has("folderPick"))) {
+        if (!foreground && files != null && (files.has("multiPick") || files.has("folderPick") || files.has("mediaPick"))) {
             String id = reply.optString("fileId");
             services.files(id, files, false, null, result -> mutate(f, "file-result", JSON.object("fileId", id, "fileResult", result), null, null, null));
             return;

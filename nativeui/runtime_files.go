@@ -108,7 +108,21 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		reply.Error = commandFailure("unsupported", "Document scanning is unavailable in this renderer or device.")
 		return
 	}
-	if capability == CapabilityPhotos && len(session.contract.Operations[CapabilityPhotos]) > 0 &&
+	if definition.MediaPick != nil {
+		if session.contract.Renderer != "android" ||
+			session.contract.OperationSupport(CapabilityPhotos, photos.PickMedia) != SupportAvailable ||
+			session.contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
+			reply.Response.Files = nil
+			reply.Error = commandFailure("unsupported", "Media selection is unavailable in this renderer.")
+			return
+		}
+		if record.resolves != "" || record.dropRevision != nil {
+			reply.Response.Files = nil
+			reply.Error = commandFailure("invalid_request", "Choose a screen action to pick media.")
+			return
+		}
+	}
+	if capability == CapabilityPhotos && definition.MediaPick == nil && len(session.contract.Operations[CapabilityPhotos]) > 0 &&
 		session.contract.OperationSupport(CapabilityPhotos, photos.PickLibrary) == SupportUnavailable {
 		reply.Response.Files = nil
 		reply.Error = commandFailure("unsupported", "Photo selection is unavailable in this renderer.")
@@ -155,6 +169,8 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
 	} else if pick := definition.FolderPick; pick != nil {
 		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
+	} else if pick := definition.MediaPick; pick != nil {
+		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxItems, pick.MaxItemBytes, pick.MaxTotalBytes, pick.AcceptFile)
 	} else if export := definition.StreamExport; export != nil {
 		session.files.transfer = filebridge.ClaimExport(identifier, export.Open)
 	} else if reopen := definition.ReopenBookmark; reopen != nil {
@@ -184,6 +200,14 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	if outcome.Handle != nil || outcome.Handles != nil {
 		reply.Error = commandFailure("invalid_request", "A renderer cannot supply a file handle.")
 		return reply
+	}
+	if outcome.Media != nil {
+		for _, item := range outcome.Media.Items {
+			if item.Handle != nil {
+				reply.Error = commandFailure("invalid_request", "A renderer cannot supply a file handle.")
+				return reply
+			}
+		}
 	}
 	if outcome.File != nil {
 		if err := outcome.File.Validate(); err != nil {
@@ -248,6 +272,10 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		reply.Error = commandFailure("invalid_request", "A bookmark task cannot return an inline document.")
 		return reply
 	}
+	if pending.definition.MediaPick == nil && outcome.Media != nil {
+		reply.Error = commandFailure("invalid_request", "Only media pick file tasks can return media metadata.")
+		return reply
+	}
 	switch outcome.Status {
 	case EffectCompleted:
 		if pending.dropRevision != nil && *pending.dropRevision != session.revision {
@@ -273,6 +301,15 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			} else if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
 				reply.Error = commandFailure("validation", "The export did not finish reading the file.")
 				return reply
+			} else if pending.definition.MediaPick != nil {
+				if outcome.Media == nil {
+					reply.Error = commandFailure("validation", "The media picker did not return media metadata.")
+					return reply
+				}
+				if err := pending.definition.MediaPick.AcceptMetadata(*outcome.Media); err != nil {
+					reply.Error = commandFailure("validation", err.Error())
+					return reply
+				}
 			}
 			break
 		}
@@ -298,7 +335,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			return reply
 		}
 	case EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed:
-		if outcome.File != nil || outcome.Bookmark != nil || len(outcome.Bookmarks) != 0 {
+		if outcome.File != nil || outcome.Bookmark != nil || len(outcome.Bookmarks) != 0 || outcome.Media != nil {
 			reply.Error = commandFailure("invalid_request", "An unsuccessful file task cannot return content.")
 			return reply
 		}
@@ -365,6 +402,23 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 					return reply
 				}
 				outcome.Status = EffectCancelled
+			} else if pending.definition.MediaPick != nil {
+				if outcome.Media == nil || len(outcome.Media.Items) != len(outcome.Handles) {
+					filebridge.Release(pending.id)
+					reply.Error = commandFailure("validation", "The selected media count did not match the streamed files.")
+					return reply
+				}
+				items := slices.Clone(outcome.Media.Items)
+				for i := range items {
+					items[i].Handle = outcome.Handles[i]
+				}
+				attached := &photos.MediaPickResult{Items: items}
+				if err := pending.definition.MediaPick.Accept(*attached); err != nil {
+					filebridge.Release(pending.id)
+					reply.Error = commandFailure("validation", err.Error())
+					return reply
+				}
+				outcome.Media = attached
 			}
 		}
 	}
@@ -403,7 +457,12 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			} else {
 				var effects Result
 				response := outcome
-				response.Handles = slices.Clone(outcome.Handles)
+				if definition.MediaPick != nil && outcome.Media != nil {
+					response.Handles = nil
+					response.Media = &photos.MediaPickResult{Items: slices.Clone(outcome.Media.Items)}
+				} else {
+					response.Handles = slices.Clone(outcome.Handles)
+				}
 				response.Bookmarks = slices.Clone(outcome.Bookmarks)
 				if outcome.Bookmark != nil {
 					bookmark := *outcome.Bookmark
@@ -432,6 +491,10 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		if definition.DocumentScan != nil {
 			result.Announcement = map[EffectStatus]string{
 				EffectCancelled: "Scan cancelled", EffectDenied: "Camera access was denied", EffectUnsupported: "No camera app is available for scanning", EffectFailed: "Could not create the scanned PDF",
+			}[outcome.Status]
+		} else if definition.MediaPick != nil {
+			result.Announcement = map[EffectStatus]string{
+				EffectCancelled: "Media selection cancelled", EffectDenied: "Media access was denied", EffectUnsupported: "Media selection is unavailable", EffectFailed: "Could not import the selected media",
 			}[outcome.Status]
 		}
 	}

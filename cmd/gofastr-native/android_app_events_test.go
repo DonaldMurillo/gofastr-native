@@ -112,7 +112,7 @@ const androidConnectPeers = `
     static class Grids { static final String CAPABILITY = "grid/v1"; }
     static class VideoPlayer { static final String CAPABILITY = "video/v1"; static final String PICTURE_IN_PICTURE = "picture-in-picture"; }
     static class RichText { static final String CAPABILITY = "rich-text/v1"; }
-    static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
+    static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; static final String PICK_MEDIA = "pick-media"; }
     static class NfcReader { static final String CAPABILITY = "nfc/v1"; static final String WRITE_NDEF = "write-ndef"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }

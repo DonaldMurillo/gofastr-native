@@ -29,6 +29,7 @@ final class PhotoLibrary {
     static final String CAPABILITY = "photos/v1";
     static final String LIBRARY = "library";
     static final String SAVE = "save";
+    static final String PICK_MEDIA = "pick-media";
     static final int MAX_BYTES = 1 << 20;
     static final int MAX_DIMENSION = 2048;
     private static final int MAX_ENCODED_CHARS = ((MAX_BYTES + 2) / 3) * 4 + 1024;
@@ -51,9 +52,15 @@ final class PhotoLibrary {
     }
 
     static List<String> mergeOperations(List<String> existing, boolean includeLibrary, boolean includeSave) {
+        return mergeOperations(existing, includeLibrary, includeSave, false);
+    }
+
+    static List<String> mergeOperations(List<String> existing, boolean includeLibrary, boolean includeSave,
+            boolean includePickMedia) {
         List<String> merged = existing == null ? new ArrayList<>() : new ArrayList<>(existing);
         if (includeLibrary && !merged.contains(LIBRARY)) merged.add(LIBRARY);
         if (includeSave && !merged.contains(SAVE)) merged.add(SAVE);
+        if (includePickMedia && !merged.contains(PICK_MEDIA)) merged.add(PICK_MEDIA);
         return merged;
     }
 

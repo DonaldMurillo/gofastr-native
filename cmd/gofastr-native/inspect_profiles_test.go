@@ -156,10 +156,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	photoLibrary := read("render/android/PhotoLibrary.java")
 	photoLibraryCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(photoLibrary)
 	photoLibrarySave := regexp.MustCompile(`static final String SAVE = "([a-z-]+)"`).FindStringSubmatch(photoLibrary)
-	if len(photoLibraryCapability) != 2 || len(photoLibrarySave) != 2 ||
-		!strings.Contains(androidHello, `caps.put(PhotoLibrary.CAPABILITY, "available")`) ||
+	photoLibraryPickMedia := regexp.MustCompile(`static final String PICK_MEDIA = "([a-z-]+)"`).FindStringSubmatch(photoLibrary)
+	if len(photoLibraryCapability) != 2 || len(photoLibrarySave) != 2 || len(photoLibraryPickMedia) != 2 ||
+		!strings.Contains(androidHello, `if (savePhotos || pickMedia) caps.put(PhotoLibrary.CAPABILITY, "available");`) ||
 		!strings.Contains(activity, `PhotoLibrary.mergeOperations(`) {
-		t.Fatal("could not find the Android photo-library save capability declaration")
+		t.Fatal("could not find the Android photo-library capability declaration")
 	}
 	android[photoLibraryCapability[1]] = "available"
 	clipboardSource := read("render/android/ClipboardAccess.java")
@@ -390,8 +391,8 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				if modes := profile.Operations["audio/v1"]; !slices.Equal(modes, audioOps) {
 					t.Errorf("audio operations are %v in the profile and %v in the renderer", modes, audioOps)
 				}
-				if modes := profile.Operations[photoLibraryCapability[1]]; !slices.Equal(modes, []string{photoLibrarySave[1]}) {
-					t.Errorf("photo-library operations are %v in the profile and %v in the renderer", modes, []string{photoLibrarySave[1]})
+				if modes := profile.Operations[photoLibraryCapability[1]]; !slices.Equal(modes, []string{photoLibrarySave[1], photoLibraryPickMedia[1]}) {
+					t.Errorf("photo-library operations are %v in the profile and %v in the renderer", modes, []string{photoLibrarySave[1], photoLibraryPickMedia[1]})
 				}
 				if modes := profile.Operations["clipboard/v1"]; !slices.Equal(modes, clipboardOps) {
 					t.Errorf("clipboard operations are %v in the profile and %v in the renderer", modes, clipboardOps)
