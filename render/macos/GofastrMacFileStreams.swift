@@ -112,6 +112,51 @@ final class MacFileStream {
         return .imported
     }
 
+    /// Streams directly from an already-opened, O_NOFOLLOW-validated regular-file
+    /// descriptor into `macfilebind` in bounded chunks without reopening by path.
+    func importValidatedDescriptor(
+        _ fd: Int32,
+        name: String,
+        mediaType: String,
+        expectedSize: Int64,
+        maxBytes: Int64
+    ) throws -> Int64 {
+        guard (1...(32 << 10)).contains(bridge.chunkSize),
+              maxBytes > 0,
+              expectedSize >= 0,
+              expectedSize <= maxBytes else {
+            throw MacFileAccess.Failure.tooLarge
+        }
+        try check()
+        try bridge.beginImport(id, directory, name, mediaType)
+        var buffer = [UInt8](repeating: 0, count: bridge.chunkSize)
+        var total: Int64 = 0
+        while true {
+            try check()
+            let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                Darwin.read(fd, raw.baseAddress!, bridge.chunkSize)
+            }
+            if count < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
+            if count == 0 { break }
+            if Int64(count) > maxBytes - total {
+                throw MacFileAccess.Failure.tooLarge
+            }
+            if Int64(count) > expectedSize - total {
+                throw MacFileAccess.Failure.invalid
+            }
+            try bridge.writeImport(id, Data(buffer[0..<count]))
+            total += Int64(count)
+        }
+        guard total == expectedSize else { throw MacFileAccess.Failure.invalid }
+        try check()
+        try bridge.finishImport(id)
+        return total
+    }
+
     func readMultiple(_ urls: [URL], suffixes: [String], maxFiles: Int,
                       maxBytes: Int64, maxTotalBytes: Int64) throws -> MacFileOutcome {
         guard let finishMultiImport = bridge.finishMultiImport else { throw CocoaError(.featureUnsupported) }
@@ -218,6 +263,12 @@ final class MacFileStreamTask {
         guard phase == .choosing else { return }
         phase = .selected
         copy([url])
+    }
+
+    func startWithoutPicker() {
+        guard phase == .choosing else { return }
+        phase = .selected
+        copy([])
     }
 
     func selected(_ answer: NSApplication.ModalResponse, _ url: URL?) {

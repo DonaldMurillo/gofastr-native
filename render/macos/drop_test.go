@@ -36,7 +36,7 @@ func TestFileDropWiringGuards(t *testing.T) {
 		{"inspects paths with lstat without following symlinks", string(dropSource), "guard lstat(url.path, &info) == 0"},
 		{"rejects Finder aliases and packages", string(dropSource), "values.isAliasFile != true"},
 		{"requires exactly one pasteboard item", string(dropSource), "guard let items = pasteboard.pasteboardItems, items.count == 1"},
-		{"advertises stream and drop with file streams", string(macSource), `if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop"] }`},
+		{"advertises stream, drop, and bookmarks with file streams", string(macSource), `if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop", "bookmarks"] }`},
 		{"downgrades drop on older runtimes", string(macSource), `fallbackOperations["files/v1"] = ["stream"]`},
 		{"marks drop action on wire", string(macSource), `"fileDrop": true`},
 		{"cancels active transfers on stop", string(macSource), "filePanel.cancelAll()"},
@@ -238,7 +238,7 @@ func checkFileDropWiring(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as? [String: Any]
             let ops = hello?["operations"] as? [String: [String]]
-            expect(ops?["files/v1"] == ["stream", "drop"], "AppKit advertises stream and drop")
+            expect(ops?["files/v1"] == ["stream", "drop", "bookmarks"], "AppKit advertises stream, drop, and bookmarks")
             return reply(#""connection":"drop-fixture","contract":{"version":1,"renderer":"appkit","capabilities":{"files/v1":"available"},"operations":{"files/v1":["stream","drop"]}}"#)
         case "open":
             switch input["route"] as? String {
@@ -558,7 +558,7 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
                     return #"{"version":1,"connection":"legacy-conn","contract":{"version":1,"renderer":"appkit","capabilities":{"files/v1":"available"},"operations":{"files/v1":["stream"]}}}"#
                 }
                 if mode == "contract-omitted" {
-                    expect(ops == ["stream", "drop"], "legacy peer accepted the original hello")
+                    expect(ops == ["stream", "drop", "bookmarks"], "legacy peer accepted the original hello")
                 } else {
                     expect(ops == ["stream"], "downgraded hello advertises stream only for " + mode)
                 }
@@ -578,7 +578,7 @@ func checkFileDropLegacyDowngrade(in dir: URL) throws {
         let contentPane = split.splitViewItems[1].viewController as! MacPaneController
         awaitUI("legacy root opened for " + mode) { contentPane.screen?.route == "/" }
         let both = mode == "windows-first" || mode == "drop-first"
-        let expectedHellos = both ? 3 : (["stream-only", "contract-omitted"].contains(mode) ? 1 : 2)
+        let expectedHellos = both ? 4 : (["stream-only", "contract-omitted"].contains(mode) ? 1 : 3)
         if both { expect(!renderer.secondaryWindowsEnabled, "secondary downgrade survives file fallback") }
         expect(log.matching("hello").count == expectedHellos, "hello count for " + mode)
         let pb = dropPasteboard(urls: [validFile])

@@ -487,7 +487,7 @@ func fileOutcomeAnnouncement(status EffectStatus, streamedExport bool) string {
 
 func rendererSupportsBookmarks(renderer string) bool {
 	switch renderer {
-	case "android", "win32", "gpu":
+	case "android", "win32", "gpu", "appkit":
 		return true
 	}
 	return false

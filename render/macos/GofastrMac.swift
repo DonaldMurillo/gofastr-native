@@ -1166,13 +1166,13 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         var operations = ["clipboard/v1": ["read", "write", "read-image", "write-image", "read-files", "write-files"],
                           "open-url/v1": ["open"], "sharing/v1": ["text", "files"],
                           "print/v1": ["pdf"]]
-        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop"] }
+        if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop", "bookmarks"] }
         if backend.fileStreams?.finishMultiImport != nil {
             operations["files/v1"]?.append("multi-import")
         }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
-        func negotiate(_ payload: [String: Any], secondary: Bool, drop: Bool) {
+        func negotiate(_ payload: [String: Any], secondary: Bool, drop: Bool, bookmarks: Bool) {
             command(["kind": "hello", "hello": payload], advertisesSecondaryWindows: secondary) { result in
                 var fallback = payload
                 if secondary, case .success(let reply) = result,
@@ -1180,19 +1180,25 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     var legacy = (fallback["capabilities"] as? [String: String]) ?? capabilities
                     legacy.removeValue(forKey: "secondary-windows/v1")
                     fallback["capabilities"] = legacy
-                    return negotiate(fallback, secondary: false, drop: drop)
+                    return negotiate(fallback, secondary: false, drop: drop, bookmarks: bookmarks)
                 }
                 if case .success(let reply) = result, let message = reply.error?.message,
                    let currentOperations = fallback["operations"] as? [String: [String]],
                    let downgraded = Self.downgradeClipboardHelloOperations(currentOperations, for: message) {
                     fallback["operations"] = downgraded
-                    return negotiate(fallback, secondary: secondary, drop: drop)
+                    return negotiate(fallback, secondary: secondary, drop: drop, bookmarks: bookmarks)
+                }
+                if bookmarks,
+                   let currentOperations = fallback["operations"] as? [String: [String]],
+                   let downgraded = Self.downgradeBookmarkHelloOperations(currentOperations, for: result) {
+                    fallback["operations"] = downgraded
+                    return negotiate(fallback, secondary: secondary, drop: drop, bookmarks: false)
                 }
                 if drop && macShouldDowngradeFileDrop(result) {
                     var fallbackOperations = (fallback["operations"] as? [String: [String]]) ?? operations
                     fallbackOperations["files/v1"] = ["stream"]
                     fallback["operations"] = fallbackOperations
-                    return negotiate(fallback, secondary: secondary, drop: false)
+                    return negotiate(fallback, secondary: secondary, drop: false, bookmarks: false)
                 }
                 if case .success(let reply) = result, reply.error == nil {
                     self.fileDropEnabled = macContractSupportsFileDrop(reply.contract, advertised: drop)
@@ -1200,7 +1206,36 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                 done(result, secondary)
             }
         }
-        negotiate(hello, secondary: true, drop: backend.fileStreams != nil)
+        negotiate(hello, secondary: true, drop: backend.fileStreams != nil, bookmarks: backend.fileStreams != nil)
+    }
+
+    private static func downgradeBookmarkHelloOperations(
+        _ operations: [String: [String]],
+        for result: Result<MacReply, Error>
+    ) -> [String: [String]]? {
+        guard let current = operations["files/v1"], current.contains("bookmarks") else { return nil }
+        let shouldDowngrade: Bool
+        switch result {
+        case .success(let reply):
+            guard let error = reply.error, error.code == "protocol" || error.code == "invalid_request" else {
+                return nil
+            }
+            let msg = error.message
+            if msg.contains(#""drop""#) && !msg.contains(#""bookmarks""#) {
+                return nil
+            }
+            shouldDowngrade = msg.contains(#""bookmarks""#) ||
+                msg.contains(#""files/v1""#) ||
+                msg == "nativeui: document bookmarks require streamed files" ||
+                macShouldDowngradeFileDrop(result)
+        case .failure(let error):
+            shouldDowngrade = error.localizedDescription == "nativeui: invalid command"
+        }
+        guard shouldDowngrade else { return nil }
+        let filtered = current.filter { $0 != "bookmarks" }
+        var next = operations
+        next["files/v1"] = filtered.isEmpty ? nil : filtered
+        return next
     }
 
     private static func downgradeClipboardHelloOperations(
@@ -1435,6 +1470,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     /// Sends one runtime command and hands the reply to done on the main thread.
     private func command(_ fields: [String: Any], retryTransport: Bool = false,
                          advertisesSecondaryWindows: Bool = false,
+                         preparePayload: ((inout [String: Any]) -> Void)? = nil,
+                         onQueueReply: ((Result<MacReply, Error>) -> Void)? = nil,
                          done: @escaping (Result<MacReply, Error>) -> Void) {
         let settling = lifetime.settling && fields["kind"] as? String == "service-result"
         guard !isStopped || settling else { return }
@@ -1444,8 +1481,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         let directory = dataDirectory
         queue.async(group: lifetime.commands) { [backend] in
             guard !self.isStopped || settling else { return }
+            var outgoing = payload
+            preparePayload?(&outgoing)
             let result = Result { () throws -> MacReply in
-                let data = try JSONSerialization.data(withJSONObject: payload)
+                let data = try JSONSerialization.data(withJSONObject: outgoing)
                 let wire = String(decoding: data, as: UTF8.self)
                 do {
                     return try decodeReply(backend.command(wire))
@@ -1455,11 +1494,12 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     return try decodeReply(backend.command(wire))
                 }
             }
+            onQueueReply?(result)
             if advertisesSecondaryWindows, case .success(let reply) = result, reply.error == nil,
                reply.acceptsSecondaryWindows, let connection = reply.connection, !connection.isEmpty {
                 self.lifetime.registerConnection(connection)
             }
-            if case .success(let reply) = result, reply.error == nil, reply.response?.files?.isStream == true,
+            if case .success(let reply) = result, reply.error == nil, reply.response?.files?.usesStreamBridge == true,
                let id = reply.fileId, !id.isEmpty, let bridge = backend.fileStreams {
                 let stream = MacFileStream(bridge, id: id, directory: directory)
                 let streamKey = self.streamKey(id)
@@ -1476,6 +1516,8 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
 
     /// Sends a command for an open screen with its current buffer.
     private func send(_ session: MacSession, _ kind: String, extra: [String: Any] = [:], retryTransport: Bool = false,
+                      preparePayload: ((inout [String: Any]) -> Void)? = nil,
+                      onQueueReply: ((Result<MacReply, Error>) -> Void)? = nil,
                       done: @escaping (Result<MacReply, Error>) -> Void) {
         switch kind {
         case "action", "respond", "file-result", "service-result": session.actionCommands += 1
@@ -1483,7 +1525,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         }
         var fields: [String: Any] = ["kind": kind, "instance": session.instance, "revision": session.revision, "values": session.values]
         fields.merge(extra) { _, new in new }
-        command(fields, retryTransport: retryTransport, done: done)
+        command(fields, retryTransport: retryTransport, preparePayload: preparePayload, onQueueReply: onQueueReply, done: done)
     }
 
     /// Opens a screen instance. A failure goes to failed as a message.
@@ -2383,12 +2425,10 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
             // An outcome alone leaves the mounted editor, list and focus in place.
             if serviceOutcome != nil, response.navigation == nil, response.screen == nil, response.saved == nil { return }
-            // Only an import can run a Go continuation and change its screen.
-            switch fileOutcome {
-            case .none, .some(.picked), .some(.imported):
+            // Only an import or bookmark continuation can change its screen.
+            if fileOutcome == nil || fileOutcome?.runsContinuation == true {
                 if column == .sheet { self.sheets.last?.refreshOrigin = true }
                 self.apply(response, from: column, session: session)
-            default: break
             }
         }
     }
@@ -2608,6 +2648,16 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         filePanel.streamDropped(drop.url, pick: pick, on: owner, stream: stream, done: settle)
     }
 
+    private func resolvedBookmarkStore() -> MacBookmarkStore {
+        if let dir = hooks.bookmarkDirectory {
+            return MacBookmarkStore(baseDirectory: dir)
+        }
+        if !dataDirectory.isEmpty {
+            return MacBookmarkStore(baseDirectory: URL(fileURLWithPath: dataDirectory, isDirectory: true))
+        }
+        return MacBookmarkStore()
+    }
+
     private func showFile(_ files: MacFiles, id: String, session: MacSession, column: MacColumn, values: [String: String]) {
         let stream = lifetime.lock.withLock { lifetime.streams[streamKey(id)] }
         let owner = column == .sheet ? sheetWindow : window
@@ -2619,31 +2669,71 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                   owner.firstResponder == nil || owner.firstResponder === owner else { return }
             focus?.restore(in: owner)
         }
-        let settle = { (outcome: MacFileOutcome) in
+        let settle = { (outcome: MacFileOutcome, rollback: MacBookmarkRollbackGuard?) in
             session.checkpoint?.cancel()
             session.checkpoint = nil
             restoreFocus()
             let submitted = session.isForm ? values.merging(session.values) { $1 } : values
-            self.fileResult(outcome, id: id, session: session, column: column, values: submitted)
+            self.fileResult(outcome, id: id, session: session, column: column, values: submitted, bookmarkRollback: rollback)
         }
-        guard !windowClosed, self.session(column) === session else { return settle(.cancelled) }
-        filePanel.show(files, on: owner, stream: stream, onEndSheet: restoreFocus, done: settle)
+        guard !windowClosed, self.session(column) === session else {
+            stream?.discard()
+            return settle(.cancelled, nil)
+        }
+        filePanel.show(
+            files,
+            on: owner,
+            stream: stream,
+            bookmarkStore: resolvedBookmarkStore(),
+            bookmarksSupported: backend.fileStreams != nil,
+            onEndSheet: restoreFocus,
+            done: settle
+        )
     }
 
     private func fileResult(_ outcome: MacFileOutcome, id: String, session: MacSession, column: MacColumn,
-                            values: [String: String]) {
-        guard !isStopped else { return }
+                            values: [String: String], bookmarkRollback: MacBookmarkRollbackGuard? = nil) {
+        guard !isStopped else {
+            bookmarkRollback?.cancelBeforeSend()
+            if let bookmarkRollback { filePanel.endBookmarkSettlement(for: bookmarkRollback) }
+            return
+        }
         let request = UUID().uuidString
-        send(session, "file-result", extra: ["requestId": request, "fileId": id,
-                                             "fileResult": outcome.wire, "values": values]) { result in
+        var sentOutcome = outcome
+        send(
+            session,
+            "file-result",
+            extra: ["requestId": request, "fileId": id, "fileResult": outcome.wire, "values": values],
+            preparePayload: { outgoing in
+                if let bookmarkRollback, !bookmarkRollback.beginSend() {
+                    outgoing["fileResult"] = MacFileOutcome.cancelled.wire
+                    sentOutcome = .cancelled
+                }
+            },
+            onQueueReply: { result in
+                guard let bookmarkRollback else { return }
+                if case .success(let reply) = result {
+                    if reply.error == nil {
+                        bookmarkRollback.commit()
+                    } else if reply.response == nil, reply.error?.code != "pending" {
+                        bookmarkRollback.rollbackAfterRejection()
+                    }
+                }
+            }
+        ) { result in
             let stream = self.lifetime.lock.withLock { self.lifetime.streams.removeValue(forKey: self.streamKey(id)) }
             defer {
                 if let stream {
                     stream.discard()
                     self.filePanel.endSettlement(for: stream)
                 }
+                if let bookmarkRollback {
+                    self.filePanel.endBookmarkSettlement(for: bookmarkRollback)
+                }
             }
+            let effectiveOutcome = sentOutcome
             if case .success(let reply) = result, let error = reply.error, reply.response == nil, error.code != "pending" {
+                bookmarkRollback?.rollbackAfterRejection()
                 if outcome.isImport, error.code == "validation" {
                     // Go rejected the bytes or inputs before invoking the
                     // continuation. Release this admission with no payload.
@@ -2656,7 +2746,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             }
             // A lost acknowledgement can still have run the continuation.
             // Only read completion after a potentially accepted result.
-            self.complete(request, session: session, column: column, values: values, retries: 1, fileOutcome: outcome)
+            self.complete(request, session: session, column: column, values: values, retries: 1, fileOutcome: effectiveOutcome)
         }
     }
 
@@ -3395,6 +3485,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         statusItem.uninstall()
         syncFileDropTargets()
         if let window { filePanel.ownerLost(window) }
+        for layer in sheets { filePanel.ownerLost(layer.window) }
         cancelWindowServices()
         clearMedia()
         if serviceRetry != nil {
