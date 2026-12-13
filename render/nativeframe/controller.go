@@ -319,6 +319,9 @@ func (c *Controller) hello(root string, failed func(string), ready func()) {
 		if c.renderer.FolderPick {
 			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileFolderImportOperation)
 		}
+		if c.renderer.Bookmarks {
+			hello.Operations[nativeui.CapabilityFiles] = append(hello.Operations[nativeui.CapabilityFiles], nativeui.FileBookmarkOperation)
+		}
 	}
 	if surface, ok := c.surface.(ServiceSurface); ok {
 		c.services = surface.DesktopServices()
@@ -360,6 +363,33 @@ func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
 	return false
 }
 
+func omitLegacyOperation(hello *nativeui.Hello, reply nativeui.Reply) bool {
+	if reply.Error == nil || reply.Error.Code != "protocol" {
+		return false
+	}
+	ops := hello.Operations[nativeui.CapabilityFiles]
+	if !slices.Contains(ops, nativeui.FileBookmarkOperation) {
+		return false
+	}
+	switch reply.Error.Message {
+	case fmt.Sprintf("nativeui: invalid operation for capability %q", nativeui.CapabilityFiles),
+		"nativeui: document bookmarks require streamed files":
+		filtered := make([]string, 0, len(ops)-1)
+		for _, op := range ops {
+			if op != nativeui.FileBookmarkOperation {
+				filtered = append(filtered, op)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(hello.Operations, nativeui.CapabilityFiles)
+		} else {
+			hello.Operations[nativeui.CapabilityFiles] = filtered
+		}
+		return true
+	}
+	return false
+}
+
 func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(string), ready func()) {
 	attempt := *hello
 	attempt.Capabilities = maps.Clone(hello.Capabilities)
@@ -374,11 +404,17 @@ func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(s
 		// follow a successful hello.
 		if len(hello.Operations) > 0 && err != nil && err.Error() == "nativeui: invalid command" {
 			hello.Operations = nil
+			c.renderer.Bookmarks = false
 			c.sendHello(hello, root, failed, ready)
 			return
 		}
 		if err == nil && omitLegacyCapability(hello, reply) {
 			c.renderer.Capabilities = maps.Clone(hello.Capabilities)
+			c.sendHello(hello, root, failed, ready)
+			return
+		}
+		if err == nil && omitLegacyOperation(hello, reply) {
+			c.renderer.Bookmarks = false
 			c.sendHello(hello, root, failed, ready)
 			return
 		}
@@ -1207,7 +1243,8 @@ func (c *Controller) complete(request, fileID string, s *session, retries int, v
 					drop(reply.FileID, *file, answer)
 				})
 				return
-			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil || file.FolderPick != nil:
+			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil || file.FolderPick != nil ||
+				file.PickBookmark != nil || file.ReopenBookmark != nil || file.ForgetBookmark != nil || file.ListBookmarks != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
 						surface.StreamFile(reply.FileID, *file, func(result nativeui.FileResult) {

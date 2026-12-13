@@ -62,6 +62,8 @@ type Renderer struct {
 	MultiFilePick bool
 	// FolderPick enables bounded folder import on the stream surface.
 	FolderPick bool
+	// Bookmarks enables persistent document bookmarks on the stream surface.
+	Bookmarks bool
 }
 
 // Frame is everything the window draws at one moment.

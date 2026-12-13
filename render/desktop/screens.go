@@ -97,9 +97,13 @@ func (w *screens) stopServices() error {
 	w.stopping = true
 	timers := w.timers
 	w.timers = nil
+	cancelFiles := w.cancelFiles
 	w.mu.Unlock()
 	for _, cancel := range timers {
 		cancel()
+	}
+	if cancelFiles != nil {
+		cancelFiles()
 	}
 	if w.cancelServices != nil {
 		w.cancelServices()
@@ -188,6 +192,8 @@ type screens struct {
 	fileDialogs    fileDialogs
 	fileDrops      bool
 	fileTransfer   string
+	fileCtx        context.Context
+	cancelFiles    context.CancelFunc
 	fileWorkers    sync.WaitGroup
 	printWorkers   sync.WaitGroup
 	serviceWorkers sync.WaitGroup
@@ -294,6 +300,7 @@ func newScreensWithHost(app nativeframe.App, dir string, run nativeframe.Runner,
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
 		renderer.MultiFilePick = dialogs.chooseMultiple != nil
+		renderer.Bookmarks = dialogs.bookmarks != nil
 	}
 	if runtime.GOOS == "windows" {
 		renderer.Capabilities[nativeui.CapabilityNumberField] = nativeui.SupportAvailable
@@ -371,6 +378,18 @@ func (w *screens) isClosed() bool {
 	closed := w.stopping || w.closed
 	w.mu.Unlock()
 	return closed
+}
+
+func (w *screens) fileContext() context.Context {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.fileCtx == nil {
+		w.fileCtx, w.cancelFiles = context.WithCancel(context.Background())
+		if w.stopping || w.closed {
+			w.cancelFiles()
+		}
+	}
+	return w.fileCtx
 }
 
 // OpenWindow implements nativeframe.WindowSurface.
