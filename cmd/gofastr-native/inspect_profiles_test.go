@@ -423,6 +423,9 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 				}
 			}
 			if profile.Name == "uikit" {
+				if profile.Caps["photos/v1"] != "available" || !slices.Equal(profile.Operations["photos/v1"], []string{"pick-media"}) {
+					t.Errorf("uikit photos/v1 = %q ops=%v, want available [pick-media]", profile.Caps["photos/v1"], profile.Operations["photos/v1"])
+				}
 				for capability, declared := range iosOperations {
 					expected := declared
 					if profile.Caps[capability] != "available" {
