@@ -575,6 +575,40 @@ rejected requests never create temporary files or open the chooser. Continuation
 settlement, live-draft retention, and byte-identical result retry follow the
 same contract as [AppKit text sharing](#appkit-text-sharing).
 
+### Windows OS media transport controls (`media-controls/v1`)
+
+Win32 (`render/windows`) and Windows GPU (`render/desktop`) advertise
+`publish`, `clear`, and `observe-controls` under `media-controls/v1` when
+Windows System Media Transport Controls WinRT interop
+(`ISystemMediaTransportControlsInterop`) can be activated. macOS and Linux GPU
+omit `media-controls/v1`, and `render/nativeframe` downgrades `media-controls/v1`
+selectively when connecting to older Go runtimes.
+
+Explicit non-committing screen actions return
+`ServiceRequest{ID: "media", MediaControls: &mediacontrols.Request{...}}`
+(refusing continuations, file drops, and committing or draft-clearing actions).
+When `RuntimeOptions.Events` is attached, `nativeui` negotiates
+`media-controls/v1` `observe-controls` and live publication updates for `win32`
+and `gpu` without requiring `lifecycle/v1`; `AppEvents.SubscribeMediaControls()`
+delivers validated remote transport commands (`play`, `pause`, `stop`, `next`,
+`previous`, `seek`) with strictly monotonic positive nanosecond timestamps, and
+a completed non-stopped `Publish` returns `ServiceResult.MediaControls`
+(`*nativeui.MediaControlsPublication`) so the player can issue asynchronous
+`Update(ctx, request)` state updates or clears. `BackgroundAudio` is an Android
+foreground-service lifecycle flag; on Windows desktop, SMTC sessions remain
+bound to the owning top-level window `HWND` until cleared, stopped, or closed
+whether `BackgroundAudio` is `false` or `true`.
+
+The Windows host (`render/internal/winhost`) binds lazily per top-level window
+`HWND` via `ISystemMediaTransportControlsInterop::GetForWindow`, updates
+`PlaybackStatus`, `DisplayUpdater` music properties (`Title`, `Artist`,
+`AlbumTitle`), timeline properties, `ISystemMediaTransportControls2` playback
+rate, and enables only `AllowedActions`. Remote callbacks are filtered against
+the active `AllowedActions`, negative seeks are dropped, seeks past positive
+durations are clamped to the published duration, secondary windows own
+independent `HWND` bindings without disturbing the primary window, and `Clear`
+or window teardown unregisters COM event tokens and releases all COM objects.
+
 ### Foreground ownership and recovery
 
 The per-connection foreground owner is shared with presentations and files.

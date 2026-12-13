@@ -126,12 +126,12 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 	}
 	if controls := definition.MediaControls; controls != nil {
-		if session.contract.Renderer != "android" ||
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu") ||
 			session.contract.OperationSupport(CapabilityMediaControls, string(controls.Operation)) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "Media controls are unavailable in this window.")
 			return
 		}
-		if record.resolves != "" {
+		if record.resolves != "" || record.dropRevision != nil {
 			reply.Error = commandFailure("invalid_request", "Choose a screen action to update media controls.")
 			return
 		}
@@ -616,6 +616,11 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	_ = json.Unmarshal(encoded, &outcome)
 	if err := pending.definition.accept(outcome); err != nil {
 		reply.Error = commandFailure("validation", err.Error())
+		return reply
+	}
+	if session.contract.Renderer == "android" && outcome.MediaControlsID != "" &&
+		(pending.definition.MediaControls == nil || !pending.definition.MediaControls.BackgroundAudio) {
+		reply.Error = commandFailure("validation", "nativeui: unexpected media controls publication")
 		return reply
 	}
 	if pending.definition.Extension != nil && outcome.Status == EffectCompleted {
