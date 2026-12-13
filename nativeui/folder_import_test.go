@@ -326,6 +326,168 @@ func TestFolderImportBridgeRejectsUnsafeNames(t *testing.T) {
 	}
 }
 
+func TestAppKitFolderImportAdmissionAndRefusal(t *testing.T) {
+	pick := files.FolderPick{
+		Title: "Import folder", Extensions: []string{".txt"},
+		MaxFiles: 4, MaxBytes: 64, MaxTotalBytes: 128, Recursive: true,
+	}
+	// Negotiation rejects appkit folder-import without stream.
+	if _, err := Negotiate(Hello{
+		Minimum: 1, Maximum: 1, Renderer: "appkit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {FileFolderImportOperation},
+		},
+	}); err == nil {
+		t.Fatal("appkit negotiated folder-import without stream")
+	}
+
+	// Negotiation succeeds when appkit advertises stream + folder-import alongside other files/v1 ops.
+	contract, err := Negotiate(Hello{
+		Minimum: 1, Maximum: 1, Renderer: "appkit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {
+				FileStreamOperation,
+				FileDropOperation,
+				FileBookmarkOperation,
+				FileMultiImportOperation,
+				FileFolderImportOperation,
+			},
+		},
+	})
+	if err != nil || contract.OperationSupport(CapabilityFiles, FileFolderImportOperation) != SupportAvailable {
+		t.Fatalf("appkit folder-import negotiation failed: %+v, %v", contract, err)
+	}
+
+	app, err := New("/files", Route{
+		Path: "/files",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title:   "Files",
+				Text:    "Import",
+				Actions: []Action{{ID: "import-folder", Label: "Import folder"}},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"import-folder": func(context.Context, Request) (Result, error) {
+				return Result{Files: &FileRequest{ID: "import-folder", FolderPick: &pick}}, nil
+			},
+		},
+		Files: map[string]FileRespond{
+			"import-folder": func(_ context.Context, _ Request, result FileResult) (Result, error) {
+				for _, h := range result.Handles {
+					h.Close()
+				}
+				return Result{Announcement: "Imported"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// AppKit without folder-import (e.g. legacy host or stream-only) refuses FolderPick as unsupported.
+	downgradedHello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "appkit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {FileStreamOperation, FileDropOperation, FileBookmarkOperation, FileMultiImportOperation},
+		},
+	}})
+	if downgradedHello.Error != nil {
+		t.Fatalf("downgraded appkit hello failed: %+v", downgradedHello)
+	}
+	downgradedOpen := presentationCommand(t, rt, Command{Kind: "open", Connection: downgradedHello.Connection, Route: "/files"})
+	if reply := presentationCommand(t, rt, Command{Kind: "action", Connection: downgradedHello.Connection, Instance: downgradedOpen.Instance, RequestID: "act-no-folder", Action: "import-folder"}); reply.Error != nil {
+		t.Fatalf("action failed: %+v", reply)
+	}
+	refused := presentationCommand(t, rt, Command{Kind: "complete", Connection: downgradedHello.Connection, Instance: downgradedOpen.Instance, RequestID: "act-no-folder"})
+	if refused.Error == nil || refused.Error.Code != "unsupported" || refused.FileID != "" {
+		t.Fatalf("appkit without folder-import admitted FolderPick: %+v", refused)
+	}
+
+	// AppKit negotiating stream + folder-import admits FolderPick and settles sorted handles.
+	admittedHello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
+		Minimum: 1, Maximum: 1, Renderer: "appkit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityFiles:      SupportAvailable,
+		},
+		Operations: map[Capability][]string{
+			CapabilityFiles: {
+				FileStreamOperation,
+				FileDropOperation,
+				FileBookmarkOperation,
+				FileMultiImportOperation,
+				FileFolderImportOperation,
+			},
+		},
+	}})
+	if admittedHello.Error != nil {
+		t.Fatalf("admitted appkit hello failed: %+v", admittedHello)
+	}
+	admittedOpen := presentationCommand(t, rt, Command{Kind: "open", Connection: admittedHello.Connection, Route: "/files"})
+	if reply := presentationCommand(t, rt, Command{Kind: "action", Connection: admittedHello.Connection, Instance: admittedOpen.Instance, RequestID: "act-folder", Action: "import-folder"}); reply.Error != nil {
+		t.Fatalf("action failed: %+v", reply)
+	}
+	issued := presentationCommand(t, rt, Command{Kind: "complete", Connection: admittedHello.Connection, Instance: admittedOpen.Instance, RequestID: "act-folder"})
+	if issued.Error != nil || issued.FileID == "" {
+		t.Fatalf("appkit folder-import was not admitted: %+v", issued)
+	}
+	defer filebridge.Release(issued.FileID)
+
+	scratch := t.TempDir()
+	for _, entry := range []struct{ name, body string }{
+		{"a.txt", "alpha"},
+		{"sub/b.txt", "beta"},
+	} {
+		if err := filebridge.BeginImport(issued.FileID, scratch, entry.name, "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+		if err := filebridge.WriteImport(issued.FileID, []byte(entry.body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := filebridge.FinishImport(issued.FileID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := filebridge.FinishMultiImport(issued.FileID); err != nil {
+		t.Fatal(err)
+	}
+	settled := presentationCommand(t, rt, Command{
+		Kind:       "file-result",
+		Connection: admittedHello.Connection,
+		Instance:   admittedOpen.Instance,
+		RequestID:  "res-folder",
+		FileID:     issued.FileID,
+		FileResult: &FileResult{Status: EffectCompleted},
+	})
+	if settled.Error != nil {
+		t.Fatalf("appkit folder-import settlement failed: %+v", settled)
+	}
+	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+		t.Fatalf("appkit folder-import left scratch files: %v, %v", entries, err)
+	}
+}
+
 func TestUIKitFolderImportAdmissionAndSettlement(t *testing.T) {
 	pick := &files.FolderPick{
 		Title:         "Import notes",

@@ -330,9 +330,12 @@ See [UIKit typed files adapter](../render/ios/docs/files.md).
 
 ## Import a folder
 
-Win32, Windows GPU, native Android, and native iOS UIKit support
-`FileFolderImportOperation` (`folder-import`) alongside `stream` under `files/v1`.
-Linux GPU advertises it when the XDG Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
+macOS AppKit, Win32, Windows GPU, native Android, and native iOS UIKit support
+`FileFolderImportOperation` (`folder-import`) alongside `stream` under
+`files/v1`. AppKit advertises it when `GofastrMacFileStreams` supplies
+`finishMultiImport` and selectively drops it during `hello` when an older Go
+runtime rejects the operation. Linux GPU advertises it
+when the XDG Desktop Portal reports [FileChooser version 3 or later](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html).
 Versions 1 and 2 still support Open, Save, streams and multi-file import.
 Check `nativeui.RendererContract(ctx)` and
 `contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileFolderImportOperation)`
@@ -385,12 +388,35 @@ import fails if it encounters a directory beyond level 4. Windows skips
 deeper directories. Both hosts scan at most 8,192 entries, including files
 excluded by the extension filter.
 
+macOS AppKit presents `NSOpenPanel` attached to the active window or sheet with
+`canChooseDirectories = true`, `canChooseFiles = false`,
+`allowsMultipleSelection = false`, `resolvesAliases = false`, and
+`treatsFilePackagesAsDirectories = false`. After selection, a background worker
+pairs security-scoped access (`startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()`), resolves the chosen root directory
+component-by-component with `openat(..., O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`
+(working through execute-only `0111` ancestor directories while refusing symlink
+ancestors, symlink roots, and macOS packages selected as root), descends into
+subdirectories up to `files.MaxFolderDepth` (4) via
+`openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` and `fdopendir`
+(skipping macOS package bundles such as `.app`/`.rtfd`/`.pages` and deeper
+subdirectories beyond level 4), sorts entries deterministically in UTF-8 order,
+and streams matched regular files directly from
+`openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)` descriptors in
+32 KiB chunks into `macfilebind` behind a cancellable progress sheet. Symlinks,
+Finder aliases, FIFOs, sockets, device nodes, directory cycles, empty match sets,
+limit overflows (`MaxFiles`, `MaxBytes`, `MaxTotalBytes`, or the 8,192-entry scan
+cap), unreadable entries (`denied`), mid-copy size/identity changes, and
+cancellations abort the entire batch and discard all staged scratch files without
+calling `FinishMultiImport`. Raw OS paths never cross the wire.
+
 Windows opens the native folder chooser via `IFileOpenDialog`
 (`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`)
 parented to the owning window or modal sheet.
 
-Linux GPU and Windows scan and copy matching files off the UI thread behind a
-cancellable progress dialog. OS folder paths stay in the host. Symlinks,
+macOS AppKit, Linux GPU and Windows scan and copy matching files off the UI
+thread behind a cancellable progress dialog or sheet. OS folder paths stay in the
+host. Symlinks,
 Windows reparse points, directory cycles, non-regular files, empty selections,
 over-count batches, oversized files, combined-byte overflow, changed file
 identity or size, and cancellations fail the whole batch and release earlier
