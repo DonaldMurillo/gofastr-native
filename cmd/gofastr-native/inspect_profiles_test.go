@@ -36,6 +36,32 @@ func TestInspectStreamShareProfiles(t *testing.T) {
 	}
 }
 
+func TestInspectWindowsMediaControlsProfiles(t *testing.T) {
+	profiles := inspectProfiles()
+	wantOps := []string{"publish", "clear", "observe-controls"}
+	for _, name := range []string{"win32", "windows-gpu"} {
+		index := slices.IndexFunc(profiles, func(profile inspectProfile) bool { return profile.Name == name })
+		if index == -1 {
+			t.Fatalf("missing %s inspect profile", name)
+		}
+		profile := profiles[index]
+		if profile.Caps["media-controls/v1"] != "available" || !slices.Equal(profile.Operations["media-controls/v1"], wantOps) {
+			t.Fatalf("%s media-controls profile = cap %q ops %v, want available %v",
+				name, profile.Caps["media-controls/v1"], profile.Operations["media-controls/v1"], wantOps)
+		}
+	}
+	for _, name := range []string{"gpu", "linux-gpu-portal"} {
+		index := slices.IndexFunc(profiles, func(profile inspectProfile) bool { return profile.Name == name })
+		if index == -1 {
+			t.Fatalf("missing %s inspect profile", name)
+		}
+		profile := profiles[index]
+		if _, present := profile.Caps["media-controls/v1"]; present || len(profile.Operations["media-controls/v1"]) != 0 {
+			t.Fatalf("%s unexpectedly advertised media-controls/v1: %+v", name, profile)
+		}
+	}
+}
+
 // Keep the synthetic profiles aligned with the actual Hello declarations.
 // Dynamic declarations contribute a name. Their values depend on the build
 // and environment described by the profile.
