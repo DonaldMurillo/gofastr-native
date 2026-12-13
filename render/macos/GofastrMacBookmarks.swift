@@ -2,6 +2,14 @@ import AppKit
 import Security
 import UniformTypeIdentifiers
 
+func macContractSupportsBookmarks(_ contract: MacContract?, advertised: Bool) -> Bool {
+    guard advertised, contract?.capabilities?["files/v1"] == "available",
+          let operations = contract?.operations?["files/v1"] else {
+        return false
+    }
+    return operations.contains("stream") && operations.contains("bookmarks")
+}
+
 /// Opaque document bookmark metadata transmitted over the wire (never OS paths).
 struct MacBookmarkInfo: Equatable {
     let id: String
@@ -350,41 +358,67 @@ final class MacBookmarkStore {
             return .bookmarkFailed(.expired)
         }
 
-        let opened: OpenedRegularFile
-        switch Self.openRegularFileNoFollow(path: entry.canonicalPath) {
-        case .success(let file):
-            opened = file
-        case .failure(.denied):
-            removeBookmarkQuietly(id: entry.id)
-            return .bookmarkDenied(.revoked)
-        case .failure(.notFound), .failure(.notRegular):
-            removeBookmarkQuietly(id: entry.id)
-            return .bookmarkFailed(.expired)
-        case .failure(.other):
-            return .failed
-        }
-        defer { Darwin.close(opened.fd) }
-
-        guard opened.canonicalPath == entry.canonicalPath,
-              opened.device == entry.device,
-              opened.inode == entry.inode else {
-            removeBookmarkQuietly(id: entry.id)
-            return .bookmarkFailed(.expired)
+        enum CoordinatedOutcome {
+            case reopened(Int64)
+            case pruneRevoked
+            case pruneExpired
+            case plainFailed
         }
 
-        // Oversized document fails cleanly without removing the valid bookmark.
-        guard opened.size >= 0, opened.size <= request.maxBytes else {
-            return .failed
-        }
-
+        let coordinated: CoordinatedOutcome
         do {
-            let copied = try stream.importValidatedDescriptor(
-                opened.fd,
-                name: entry.name,
-                mediaType: entry.mediaType,
-                expectedSize: opened.size,
-                maxBytes: request.maxBytes
-            )
+            coordinated = try stream.coordinateRead(at: resolvedURL) { source in
+                guard let normalizedSource = Self.normalizedPath(for: source),
+                      normalizedSource == entry.canonicalPath else {
+                    return .pruneExpired
+                }
+
+                let opened: OpenedRegularFile
+                switch Self.openRegularFileNoFollow(path: entry.canonicalPath) {
+                case .success(let file):
+                    opened = file
+                case .failure(.denied):
+                    return .pruneRevoked
+                case .failure(.notFound), .failure(.notRegular):
+                    return .pruneExpired
+                case .failure(.other):
+                    return .plainFailed
+                }
+                defer { Darwin.close(opened.fd) }
+
+                guard opened.canonicalPath == entry.canonicalPath,
+                      opened.device == entry.device,
+                      opened.inode == entry.inode else {
+                    return .pruneExpired
+                }
+
+                // Oversized document fails cleanly without removing the valid bookmark.
+                guard opened.size >= 0, opened.size <= request.maxBytes else {
+                    return .plainFailed
+                }
+
+                let copied = try stream.importValidatedDescriptor(
+                    opened.fd,
+                    name: entry.name,
+                    mediaType: entry.mediaType,
+                    expectedSize: opened.size,
+                    maxBytes: request.maxBytes
+                )
+                return .reopened(copied)
+            }
+        } catch {
+            if stream.isCancelled { return .cancelled }
+            let mapped = MacFileAccess.outcome(for: error)
+            if mapped == .cancelled { return .cancelled }
+            if mapped == .denied {
+                removeBookmarkQuietly(id: entry.id)
+                return .bookmarkDenied(.revoked)
+            }
+            return .failed
+        }
+
+        switch coordinated {
+        case .reopened(let copied):
             if copied != entry.size {
                 updateBookmarkSizeQuietly(id: entry.id, size: copied)
             }
@@ -396,14 +430,13 @@ final class MacBookmarkStore {
                 status: MacBookmarkGrantStatus.active.rawValue
             )
             return .bookmarkReopened(info)
-        } catch {
-            if stream.isCancelled { return .cancelled }
-            let mapped = MacFileAccess.outcome(for: error)
-            if mapped == .cancelled { return .cancelled }
-            if mapped == .denied {
-                removeBookmarkQuietly(id: entry.id)
-                return .bookmarkDenied(.revoked)
-            }
+        case .pruneRevoked:
+            removeBookmarkQuietly(id: entry.id)
+            return .bookmarkDenied(.revoked)
+        case .pruneExpired:
+            removeBookmarkQuietly(id: entry.id)
+            return .bookmarkFailed(.expired)
+        case .plainFailed:
             return .failed
         }
     }
@@ -857,12 +890,12 @@ final class MacBookmarkStore {
     }
 
     private static func openNoFollowDirectory(_ directories: ArraySlice<String>) -> Result<Int32, POSIXOpenError> {
-        var currentFD = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        var currentFD = Darwin.open("/", O_SEARCH | O_DIRECTORY | O_CLOEXEC)
         guard currentFD >= 0 else {
             return .failure(mapPOSIXError(errno))
         }
         for component in directories {
-            let nextFD = Darwin.openat(currentFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let nextFD = Darwin.openat(currentFD, component, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard nextFD >= 0 else {
                 let code = errno
                 Darwin.close(currentFD)
@@ -1004,10 +1037,12 @@ final class MacBookmarkPickTask {
     private enum Phase { case choosing, persisting, finished }
     private let lock = NSLock()
     private var cancelled = false
+    private var pendingRollback: MacBookmarkRollbackGuard?
     private var phase = Phase.choosing
     private let picker: NSSavePanel
     private weak var owner: NSWindow?
     private let worker: DispatchQueue
+    private let persistGroup: DispatchGroup?
     private let store: MacBookmarkStore
     private let pick: MacFiles.PickBookmark
     private let onEndSheet: (() -> Void)?
@@ -1019,6 +1054,7 @@ final class MacBookmarkPickTask {
         picker: NSSavePanel,
         owner: NSWindow,
         worker: DispatchQueue,
+        persistGroup: DispatchGroup? = nil,
         store: MacBookmarkStore,
         pick: MacFiles.PickBookmark,
         onEndSheet: (() -> Void)? = nil,
@@ -1027,6 +1063,7 @@ final class MacBookmarkPickTask {
         self.picker = picker
         self.owner = owner
         self.worker = worker
+        self.persistGroup = persistGroup
         self.store = store
         self.pick = pick
         self.onEndSheet = onEndSheet
@@ -1054,16 +1091,34 @@ final class MacBookmarkPickTask {
         guard urls.count == 1, let chosen = urls.first else { return finish(.failed, rollback: nil) }
         guard owner != nil else { return finish(.cancelled, rollback: nil) }
         phase = .persisting
-        worker.async { [weak self, store, pick] in
+        persistGroup?.enter()
+        worker.async { [weak self, store, pick, persistGroup] in
+            defer { persistGroup?.leave() }
             guard let self else { return }
             let result = store.createBookmark(for: chosen, pick: pick) { self.isCancelled }
+            let immediateRollback: MacBookmarkRollbackGuard? = self.lock.withLock {
+                if self.cancelled {
+                    return result.rollback
+                }
+                self.pendingRollback = result.rollback
+                return nil
+            }
+            if let immediateRollback {
+                immediateRollback.cancelBeforeSend()
+                return
+            }
             DispatchQueue.main.async {
+                let claimed = self.lock.withLock { () -> MacBookmarkRollbackGuard? in
+                    let rollback = self.pendingRollback
+                    self.pendingRollback = nil
+                    return rollback
+                }
                 if self.isCancelled || self.owner == nil || self.phase == .finished {
-                    result.rollback?.cancelBeforeSend()
+                    (claimed ?? result.rollback)?.cancelBeforeSend()
                     self.finish(.cancelled, rollback: nil)
                     return
                 }
-                self.finish(result.outcome, rollback: result.rollback)
+                self.finish(result.outcome, rollback: claimed ?? result.rollback)
             }
         }
     }
@@ -1080,14 +1135,26 @@ final class MacBookmarkPickTask {
     }
 
     private func cancel() {
-        lock.withLock { cancelled = true }
+        let pending = lock.withLock { () -> MacBookmarkRollbackGuard? in
+            cancelled = true
+            let rollback = pendingRollback
+            pendingRollback = nil
+            return rollback
+        }
+        pending?.cancelBeforeSend()
         if phase != .finished {
             finish(.cancelled, rollback: nil)
         }
     }
 
     private func finish(_ outcome: MacFileOutcome, rollback: MacBookmarkRollbackGuard?) {
+        let stray = lock.withLock { () -> MacBookmarkRollbackGuard? in
+            let pending = pendingRollback
+            pendingRollback = nil
+            return pending
+        }
         guard phase != .finished else {
+            if let stray, stray !== rollback { stray.cancelBeforeSend() }
             rollback?.cancelBeforeSend()
             return
         }
@@ -1096,9 +1163,11 @@ final class MacBookmarkPickTask {
         observers.removeAll()
         onEndSheet?()
         if isCancelled {
+            if let stray, stray !== rollback { stray.cancelBeforeSend() }
             rollback?.cancelBeforeSend()
             done(.cancelled, nil)
         } else {
+            if let stray, stray !== rollback { stray.cancelBeforeSend() }
             done(outcome, rollback)
         }
     }
