@@ -317,7 +317,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			}
 			if operations := contract.Operations[CapabilityAudio]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
-					return operation == audio.ObserveRoute || operation == audio.ObserveInterruptions
+					return operation == audio.ObserveRoute || operation == audio.ObserveInterruptions ||
+						(!android && operation == audio.SelectRoute)
 				})
 				if len(operations) == 0 {
 					delete(contract.Operations, CapabilityAudio)

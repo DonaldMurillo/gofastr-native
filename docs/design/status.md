@@ -365,19 +365,33 @@ detects switches between outputs that remain connected. The
 `observe-interruptions` operation requests permanent media audio focus while
 subscribed and resumed, which can stop other apps' playback. API 26+ delivers
 duck and unduck callbacks for the subscriber to handle. API 24-25 uses the
-legacy focus request. Apps discover both operations independently of opt-in
-voice-note recording under `audio/v1`. Pause stops the Android observers and
-revokes Go audio demand without changing app lifecycle. See
+legacy focus request. Android 14+ (API 34+) also advertises `select-route`
+(`audio.SelectRoute`) under `audio/v1` for explicit, non-committing foreground
+handoff to Android's system media output switcher via
+`MediaRouter2.showSystemOutputSwitcher()`, reporting `HandedOff: true` and an
+optional coarse `Route` snapshot without requesting audio focus or exposing
+hardware addresses or device names. Apps discover each operation independently
+of opt-in voice-note recording under `audio/v1`, and older Go runtimes
+selectively drop `select-route` during `hello` while preserving `record`,
+`observe-route`, and `observe-interruptions`. Pause stops the Android
+observers and revokes Go audio demand without changing app lifecycle. See
 [audio route and interruption observation](../android.md#audio-route-and-interruption-observation).
 
-Go checks cover payload validation, independent operation support, voice-note
-recording compatibility, and pause/resume without `onStop`. Subscribers added
-during the pause receive a fresh route after resume. JVM checks cover the
-selected-output switch, route deduplication, the explicit duck callback
-policy, the API 24 focus fallback, observer cleanup, and legacy Go bindings.
-The renderer compiled against Android SDK 36 and generated Go bindings.
-Android emulator service smoke, physical headset, Bluetooth, call interruption,
-and TalkBack checks are **NOT RUN**.
+Go checks cover payload validation, strict JSON unknown-field rejection,
+independent operation support, `Requires`, non-committing action enforcement,
+continuation and file-drop refusal, renderer gating, one-shot settlement,
+replay rejection, voice-note recording compatibility, and pause/resume without
+`onStop`. Subscribers added during the pause receive a fresh route after
+resume. JVM checks cover API 34+ vs API 33/32/24 discovery, selective legacy
+`hello` downgrade, foreground/admitted `MediaRouter2` handoff round-tripping
+through Go's `device/audio` validator, `showSystemOutputSwitcher() == false`
+settling `unsupported`, background/unadmitted/off-main cancellation with zero
+`MediaRouter2` calls, the selected-output switch, route deduplication, the
+explicit duck callback policy, the API 24 focus fallback, and observer
+cleanup. The renderer compiled against Android SDK 36 and generated Go
+bindings. Live Android 14+ system output switcher UI on emulator or hardware,
+Android emulator service smoke, physical headset/Bluetooth route switching,
+call interruption, and TalkBack checks are **NOT RUN**.
 
 ## Android geofences
 

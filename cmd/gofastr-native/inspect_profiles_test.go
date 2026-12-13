@@ -149,10 +149,11 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	audioObserver := read("render/android/AudioObserver.java")
 	audioRouteOp := regexp.MustCompile(`\bOBSERVE_ROUTE\s*=\s*"([a-z-]+)"`).FindStringSubmatch(audioObserver)
 	audioIntOp := regexp.MustCompile(`\bOBSERVE_INTERRUPTIONS\s*=\s*"([a-z-]+)"`).FindStringSubmatch(audioObserver)
-	if len(audioRouteOp) != 2 || len(audioIntOp) != 2 {
-		t.Fatal("could not find the Android audio observation operation declarations")
+	audioSelectOp := regexp.MustCompile(`\bSELECT_ROUTE\s*=\s*"([a-z-]+)"`).FindStringSubmatch(audioObserver)
+	if len(audioRouteOp) != 2 || len(audioIntOp) != 2 || len(audioSelectOp) != 2 {
+		t.Fatal("could not find the Android audio operation declarations")
 	}
-	audioOps := []string{audioRouteOp[1], audioIntOp[1]}
+	audioOps := []string{audioRouteOp[1], audioIntOp[1], audioSelectOp[1]}
 	photoLibrary := read("render/android/PhotoLibrary.java")
 	photoLibraryCapability := regexp.MustCompile(`static final String CAPABILITY = "([a-z-]+/v1)"`).FindStringSubmatch(photoLibrary)
 	photoLibrarySave := regexp.MustCompile(`static final String SAVE = "([a-z-]+)"`).FindStringSubmatch(photoLibrary)

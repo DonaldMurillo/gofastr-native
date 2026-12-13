@@ -114,6 +114,7 @@ const androidConnectPeers = `
     static class RichText { static final String CAPABILITY = "rich-text/v1"; }
     static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; static final String PICK_MEDIA = "pick-media"; }
     static class NfcReader { static final String CAPABILITY = "nfc/v1"; static final String WRITE_NDEF = "write-ndef"; }
+    static class AudioObserver { static final String CAPABILITY = "audio/v1"; static final String SELECT_ROUTE = "select-route"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static class BluetoothLE {
@@ -285,13 +286,17 @@ public class Log {
     public static void w(String tag, String message, Throwable error) { throw new AssertionError(message, error); }
 }`,
 		"JSONObject.java": `package org.json;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 public class JSONObject {
+    public static final Object NULL = new Object();
     private final Map<String,Object> fields = new LinkedHashMap<>();
     public void put(String key, Object value) { fields.put(key, value); }
     public int length() { return fields.size(); }
     public boolean has(String key) { return fields.containsKey(key); }
+    public Object opt(String key) { return fields.get(key); }
+    public Iterator<String> keys() { return fields.keySet().iterator(); }
     public JSONObject optJSONObject(String key) { return (JSONObject) fields.get(key); }
     public JSONObject getJSONObject(String key) { return optJSONObject(key); }
     public String optString(String key) { return (String) fields.get(key); }
