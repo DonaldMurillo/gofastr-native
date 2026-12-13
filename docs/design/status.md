@@ -21,7 +21,7 @@ and the [implementation log](agent-notes.md).
 | Renderer | Added in v0.5.0 |
 |---|---|
 | UIKit and native Android | [Speech policies and provider status](../speech.md#processing-policy) and an [independent chart component](#independent-native-chart). |
-| UIKit | Opt-in [camera controls](../camera-controls.md), [read-only HealthKit](../health.md), [in-process transfers](../resumable-transfers.md), [Apple Pay](../wallet-payments.md) and [PhotoKit and system picker access](../media-library.md). |
+| UIKit | Opt-in [camera controls](../camera-controls.md), [read-only HealthKit](../health.md), [in-process transfers](../resumable-transfers.md), [Apple Pay](../wallet-payments.md), [PhotoKit and system picker access](../media-library.md), and [notification actions, inline replies, badge counts, and rich image attachments](#ios-uikit-notification-actions-inline-replies-badge-counts-and-attachments). |
 | iOS WKWebView | [Origin and navigation checks](../webview-hosting.md#ios-simulator-verification) for calls to Go. |
 | Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions). |
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
@@ -46,14 +46,16 @@ Go protocol and JVM lifecycle tests. Swift compilation, simulator and
 emulator interaction, screen readers, physical devices and device performance
 were NOT RUN locally.
 
-## iOS UIKit notification actions, inline replies, and badge counts
+## iOS UIKit notification actions, inline replies, badge counts, and attachments
 
 Native iOS UIKit advertises `notification-actions/v1` and `notifications/v1`
-operations `status`, `schedule`, `cancel`, `inline-reply`, and `badge-count`
-(with selective legacy `hello` downgrade when an older Go runtime rejects
-`notification-actions/v1`, `inline-reply`, `badge-count`, or `notifications/v1`
-operations). iOS WKWebView hosts omit `notification-actions/v1` and refuse
-reminders with actions or badge counts as `unsupported`.
+operations `status`, `schedule`, `cancel`, `inline-reply`, `badge-count`, and
+`attachment` (with selective legacy `hello` downgrade when an older Go runtime
+rejects `notification-actions/v1`, `attachment`, `inline-reply`, `badge-count`,
+or `notifications/v1` operations). iOS WKWebView hosts omit
+`notification-actions/v1` and `attachment` and refuse reminders with actions,
+badge counts, or image attachments as `unsupported` before decoding, staging, or
+prompting.
 
 Scheduled reminders register up to three actions on a per-reminder
 `UNNotificationCategory` using `UNTextInputNotificationAction` for inline
@@ -63,7 +65,15 @@ unrelated host and sibling reminder categories. `BadgeCount` (`0..9999`) sets
 scheduling requests `.badge` alongside `.alert` and `.sound` even for plain
 reminders (leaving `badge` unset when `BadgeCount` is omitted) and checks
 `badgeSetting` when `BadgeCount` is set so later badged reminders do not
-silently lose badge permission. Warm and cold-launch inline replies are verified against
+silently lose badge permission. Scheduled reminders also accept one bounded
+inline PNG or JPEG image (`notifications.Attachment`, at most 1 MiB decoded,
+2048x2048 / 4M pixels, validated with container checks and ImageIO decode off
+the main thread before requesting permission), staged atomically in a private
+backup-excluded `0700` directory with `0600` unique `<hash>-<uuid>.(png|jpg)`
+files and attached via `UNNotificationAttachment` with an explicit `UTType`
+hint; failed or cancelled schedules and startup/maintenance sweeps clean up
+unmoved or orphaned staging files while preserving any prior active reminder.
+Warm and cold-launch inline replies are verified against
 notification metadata and a durable app-private claim store before queuing
 `notification-reply` events to `AppEvents.SubscribeNotificationReplies` and
 opening the action route, preventing double delivery across duplicate
@@ -72,17 +82,22 @@ malformed, or oversized replies whole without emitting invalid Go events. See
 [UIKit reminders and inline replies](../../render/ios/docs/services.md#reminders-actions-inline-replies-and-badge-counts).
 
 Go checks cover `device/notifications` validation, `nativeui` UIKit admission
-and `notification-reply` delivery with redaction, CLI scene hook wiring, and
+(including `attachment` admission and refusal when omitted) and
+`notification-reply` delivery with redaction, CLI scene hook wiring, and
 `inspect` profile parity. Executable macOS Swift checks cover
 `UNTextInputNotificationAction` and regular action category registration and
 preservation, `badgeCount` (`nil`, `0`, positive, disabled `badgeSetting`, and
-out-of-range rejection), warm and cold inline-reply delivery, durable
-deduplication, stale/oversized/malformed/corrupt-store rejection, serialized
-category updates and rollback, failed/pre-`add`-cancelled reschedule
-preservation, mid-flight cancellation rollback after runner/task deallocation,
-and legacy `hello` downgrade; full iOS Simulator SDK compilation passes. Live
-APNs/banner interaction, interactive iOS Simulator notification replies,
-physical iPhone testing, and VoiceOver checks are **NOT RUN**.
+out-of-range rejection), bounded PNG/JPEG attachment validation, atomic private
+staging, `UNNotificationAttachment` construction and cleanup, orphan sweeps,
+warm and cold inline-reply delivery, durable deduplication,
+stale/oversized/malformed/corrupt-store rejection, serialized category updates
+and rollback, failed/pre-`add`-cancelled reschedule preservation, WebView
+attachment refusal, mid-flight cancellation rollback after runner/task
+deallocation (via Mac Catalyst UIKit), and legacy `hello` downgrade; full iOS
+Simulator SDK compilation passes. Live APNs/banner interaction, live iOS
+Simulator notification banner thumbnail rendering, interactive iOS Simulator
+notification replies, physical iPhone testing, and VoiceOver checks are
+**NOT RUN**.
 
 ## iOS push inbox
 

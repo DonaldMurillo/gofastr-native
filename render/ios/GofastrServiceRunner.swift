@@ -116,9 +116,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             return
         }
         MobileNotificationRouter.shared.flush()
+        let allowNativeServices = nativeServices
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
+                if !allowNativeServices, let notification = request.notification,
+                   !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil {
+                    throw MobileServiceFailure.unsupported
+                }
                 try request.validate()
                 return request
             }
@@ -169,7 +174,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             return
         }
         if !nativeServices, let notification = request.notification,
-           !(notification.actions ?? []).isEmpty || notification.badgeCount != nil {
+           !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }

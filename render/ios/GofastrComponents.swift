@@ -707,17 +707,23 @@ struct MobileHelloNegotiation {
             message == "nativeui: multi-file import requires streamed files" {
             return removeOperations(["multi-import"], for: "files/v1")
         }
+        let isNotificationOpError = message == #"nativeui: invalid operation for capability "notifications/v1""# ||
+            message == #"nativeui: invalid operations for capability "notifications/v1""#
+        let mentionsNotifications = message.contains(#""notifications/v1""#)
         let rejectsInlineReply = message.contains("inline-reply")
         let rejectsBadgeCount = message.contains("badge-count")
-        if rejectsInlineReply && !rejectsBadgeCount {
-            return removeOperations(["inline-reply"], for: "notifications/v1")
+        let rejectsAttachment = mentionsNotifications && message.contains(#""attachment""#)
+        if rejectsInlineReply || rejectsBadgeCount || rejectsAttachment {
+            var rejected = Set<String>()
+            if rejectsInlineReply { rejected.insert("inline-reply") }
+            if rejectsBadgeCount { rejected.insert("badge-count") }
+            if rejectsAttachment { rejected.insert("attachment") }
+            return removeOperations(rejected, for: "notifications/v1")
         }
-        if rejectsBadgeCount && !rejectsInlineReply {
-            return removeOperations(["badge-count"], for: "notifications/v1")
-        }
-        if message == #"nativeui: invalid operation for capability "notifications/v1""# ||
-            message == #"nativeui: invalid operations for capability "notifications/v1""# ||
-            (rejectsInlineReply && rejectsBadgeCount) {
+        if isNotificationOpError {
+            if removeOperations(["attachment"], for: "notifications/v1") {
+                return true
+            }
             if removeOperations(["inline-reply", "badge-count"], for: "notifications/v1") {
                 return true
             }

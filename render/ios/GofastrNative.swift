@@ -356,7 +356,7 @@ final class MobileHost {
         operations["clipboard/v1"] = ["write", "read-image", "write-image"]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
         operations["network/v1"] = ["status"]
-        operations["notifications/v1"] = ["status", "schedule", "cancel", "inline-reply", "badge-count"]
+        operations["notifications/v1"] = ["status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"]
         operations["deviceinfo/v1"] = ["info", "battery"]
         operations["text-to-speech/v1"] = ["speak"]
         if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
