@@ -125,6 +125,7 @@ struct MobileFailure: Decodable, LocalizedError {
 
 struct MobileContract: Decodable {
     let capabilities: [String: String]
+    var operations: [String: [String]]? = nil
 }
 
 struct MobileReply: Decodable {
@@ -233,9 +234,11 @@ final class MobileHost {
         return workers
     }()
     private var connection = ""
+    private var connected = false
     private(set) var routeCapabilities: [String: String]?
     private(set) var supportsDraftNumbers = false
     private var appEvents = false
+    private var acceptsNotificationReplies = false
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -353,6 +356,7 @@ final class MobileHost {
         operations["clipboard/v1"] = ["write", "read-image", "write-image"]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import"] }
         operations["network/v1"] = ["status"]
+        operations["notifications/v1"] = ["status", "schedule", "cancel", "inline-reply", "badge-count"]
         operations["deviceinfo/v1"] = ["info", "battery"]
         operations["text-to-speech/v1"] = ["speak"]
         if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }
@@ -370,7 +374,10 @@ final class MobileHost {
         negotiation.connect(send: { self.command($0, completion: $1) }) { negotiation, result in
             if case .success(let reply) = result, let capabilities = reply.acceptedCapabilities(negotiation) {
                 self.connection = reply.connection ?? ""
+                self.connected = true
                 self.appEvents = reply.appEvents == true
+                let acceptedOps = reply.contract?.operations ?? [:]
+                self.acceptsNotificationReplies = self.appEvents && (acceptedOps["notifications/v1"]?.contains("inline-reply") ?? false)
                 self.routeCapabilities = capabilities
                 self.supportsDraftNumbers = reply.draftNumbers == true
             }
@@ -383,9 +390,19 @@ final class MobileHost {
         sendAppEvent(["kind": "lifecycle", "lifecycle": visible ? "foreground" : "background"])
     }
 
+    func sendNotificationReply(_ reply: MobileNotificationReply) -> Bool {
+        guard connected else { return false }
+        if acceptsNotificationReplies {
+            sendAppEvent(["kind": "notification-reply", "notificationReply": reply.wire])
+        }
+        return true
+    }
+
     func closeAppEvents() {
         sendAppEvent(["kind": "events-close"])
+        connected = false
         appEvents = false
+        acceptsNotificationReplies = false
     }
 
     private func sendAppEvent(_ event: [String: Any]) {
@@ -431,6 +448,7 @@ public final class GofastrNativeRenderer {
             return self.openURL(url)
         }
         MobileNotificationRouter.shared.install { [weak self] route in self?.host.openServiceRoute?(route) ?? false }
+        MobileNotificationRouter.shared.installReplyHandler { [weak self] reply in self?.host.sendNotificationReply(reply) ?? false }
     }
 
     /// Creates the app's window in `scene` and starts the Go backend. When
@@ -484,6 +502,7 @@ public final class GofastrNativeRenderer {
                     host.connect { result in
                         guard !self.stopped else { host.closeAppEvents(); return }
                         guard case .success(let hello) = result, hello.error == nil else { launch.showFailure(MobileHost.failure(nil)); return }
+                        MobileNotificationRouter.shared.flushReplies()
                         host.publishVisibility(UIApplication.shared.applicationState != .background)
                         host.open(host.backend.root()) { result in
                             guard case .success(let reply) = result, reply.error == nil, let model = reply.screen else { launch.showFailure(MobileHost.failure(nil)); return }
