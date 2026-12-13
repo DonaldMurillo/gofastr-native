@@ -24,7 +24,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var directory: URL?
     private var dismissing = false
     private var scheduling = false
-    private var cancellingSchedule = false
+    private var scheduleCancellation: MobileNotificationScheduleCancellation?
     private let calendar = GofastrCalendar()
     private var calendarActive = false
     private var imageScanner: MobileImageScanner?
@@ -148,7 +148,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let authentication { authentication.cancel(); return }
         if durableServiceActive { return }
         if let extensionActive { extensionActive.cancel(); return }
-        if scheduling { cancellingSchedule = true; return }
+        if let scheduleCancellation {
+            scheduleCancellation.cancel()
+            if scheduling { return }
+        }
         finish(token, MobileServiceResult(status: "cancelled", message: "Device service cancelled."))
     }
 
@@ -580,7 +583,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         networkSnapshot = nil
         printController = nil
         scheduling = false
-        cancellingSchedule = false
+        scheduleCancellation = nil
         let completion = self.completion
         self.completion = nil
         let presented = controller
@@ -622,11 +625,16 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             }
             return
         }
+        let cancellation = MobileNotificationScheduleCancellation()
+        scheduleCancellation = cancellation
         notifications.schedule(
             request,
-            isActive: { [weak self] in self?.settlement.active == token },
-            beginCommit: { [weak self] in self?.scheduling = true },
-            isCancelled: { [weak self] in self?.cancellingSchedule == true }
+            requestBadgeAuthorization: nativeServices,
+            beginCommit: { [weak self] in
+                guard let self, self.settlement.active == token else { return }
+                self.scheduling = true
+            },
+            cancellation: cancellation
         ) { [weak self] result in
             guard let self, self.settlement.active == token else { return }
             self.finish(token, result)
@@ -643,6 +651,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     deinit {
+        scheduleCancellation?.cancel()
         if let directory { queue.async { try? FileManager.default.removeItem(at: directory) } }
         let presented = controller
         let authentication = authentication

@@ -229,6 +229,305 @@ func TestUIKitNotificationsSwiftContracts(t *testing.T) {
 	}
 }
 
+func TestUIKitNotificationRunnerDeallocRollback(t *testing.T) {
+	runUIKitCatalystChecks(t, iosNotificationRunnerDeallocChecks)
+}
+
+const iosNotificationRunnerDeallocChecks = `
+import UIKit
+import UserNotifications
+
+final class DeallocFakeCenter: MobileNotificationCenter {
+    private let lock = NSLock()
+    var requestedIncludeBadge: [Bool] = []
+    var categories: Set<UNNotificationCategory> = []
+    var pendingRequests: [String: UNNotificationRequest] = [:]
+    var removedPending: [[String]] = []
+    var removedDelivered: [[String]] = []
+    var onAdd: ((UNNotificationRequest, @escaping (Error?) -> Void) -> Void)?
+
+    func requestAuthorization(includeBadge: Bool, completion: @escaping (Bool, Error?) -> Void) {
+        lock.lock()
+        requestedIncludeBadge.append(includeBadge)
+        lock.unlock()
+        completion(true, nil)
+    }
+
+    func getNotificationSettings(completion: @escaping (MobileNotificationSettings) -> Void) {
+        completion(MobileNotificationSettings(authorizationStatus: .authorized, badgeSetting: .enabled))
+    }
+
+    func getPendingNotificationRequestIdentifiers(completion: @escaping ([String]) -> Void) {
+        lock.lock()
+        let ids = Array(pendingRequests.keys)
+        lock.unlock()
+        completion(ids)
+    }
+
+    func getNotificationCategories(completion: @escaping (Set<UNNotificationCategory>) -> Void) {
+        lock.lock()
+        let snapshot = categories
+        lock.unlock()
+        completion(snapshot)
+    }
+
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+        lock.lock()
+        self.categories = categories
+        lock.unlock()
+    }
+
+    func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void) {
+        lock.lock()
+        let hook = onAdd
+        lock.unlock()
+        let finish: (Error?) -> Void = { err in
+            if err == nil {
+                self.lock.lock()
+                self.pendingRequests[request.identifier] = request
+                self.lock.unlock()
+            }
+            completion(err)
+        }
+        if let hook {
+            hook(request, finish)
+        } else {
+            finish(nil)
+        }
+    }
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        lock.lock()
+        removedPending.append(identifiers)
+        for id in identifiers { pendingRequests.removeValue(forKey: id) }
+        lock.unlock()
+    }
+
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        lock.lock()
+        removedDelivered.append(identifiers)
+        lock.unlock()
+    }
+
+    func hasRemovedPending(_ identifier: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return removedPending.contains { $0.contains(identifier) }
+    }
+
+    func hasRemovedDelivered(_ identifier: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return removedDelivered.contains { $0.contains(identifier) }
+    }
+
+    func hasPending(_ identifier: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingRequests[identifier] != nil
+    }
+
+    func hasCategory(_ identifier: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return categories.contains { $0.identifier == identifier }
+    }
+
+    func lastRequestedBadge() -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestedIncludeBadge.last
+    }
+}
+
+@main
+enum IOSNotificationRunnerDeallocChecks {
+    static func check(_ condition: Bool, _ message: String = "", line: Int = #line) {
+        precondition(condition, "UIKit runner notification check failed at line \(line): \(message)")
+    }
+
+    static func pumpUntil(_ condition: () -> Bool, timeout: TimeInterval = 5, line: Int = #line) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        precondition(condition(), "Timed out waiting for condition at line \(line)")
+    }
+
+    static func main() throws {
+        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("gofastr-dealloc-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let store = MobileNotificationReplyStore(directory: workDir)
+        let center = DeallocFakeCenter()
+        let hostCat = UNNotificationCategory(identifier: "host.keep", actions: [], intentIdentifiers: [], options: [])
+        center.categories = [hostCat]
+
+        var tokenCounter = 0
+        let tokenLock = NSLock()
+        let coordinator = MobileNotificationCoordinator(center: center, store: store, tokenFactory: {
+            tokenLock.lock()
+            defer { tokenLock.unlock() }
+            tokenCounter += 1
+            return "dealloc-tok-\(tokenCounter)"
+        })
+        let presenter = UIViewController()
+
+        // 1. Direct GofastrServiceRunner: cancel() + immediate deallocation before center.add completes.
+        let scheduleJSON1 = #"{"id":"s1","notification":{"operation":"schedule","identifier":"dealloc:1","title":"Reminder","body":"Body","route":"/messages/1","date":"2035-06-15","time":"10:30","actions":[{"id":"reply","label":"Reply","route":"/messages/1","reply":{"placeholder":"Write"}}]}}"#
+        var pausedAdd1: ((Error?) -> Void)?
+        var capturedReq1: UNNotificationRequest?
+        let hookLock = NSLock()
+        center.onAdd = { req, finish in
+            hookLock.lock()
+            capturedReq1 = req
+            pausedAdd1 = finish
+            hookLock.unlock()
+        }
+        weak var weakRunner1: GofastrServiceRunner?
+        do {
+            var runner: GofastrServiceRunner? = GofastrServiceRunner(
+                presenter: presenter,
+                openRoute: { _ in false },
+                nativeServices: true,
+                notificationCoordinator: coordinator
+            )
+            weakRunner1 = runner
+            runner!.perform(requestJSON: scheduleJSON1) { _ in }
+            pumpUntil {
+                hookLock.lock()
+                defer { hookLock.unlock() }
+                return pausedAdd1 != nil
+            }
+            runner!.cancel()
+            runner = nil
+        }
+        check(weakRunner1 == nil, "GofastrServiceRunner must be deallocated before center.add completes")
+
+        hookLock.lock()
+        let resumeAdd1 = pausedAdd1
+        let req1 = capturedReq1
+        pausedAdd1 = nil
+        hookLock.unlock()
+        resumeAdd1?(nil)
+
+        let claimsURL = workDir.appendingPathComponent("claims.json")
+        pumpUntil {
+            guard center.hasRemovedPending("gofastr.notification.dealloc:1"),
+                  center.hasRemovedDelivered("gofastr.notification.dealloc:1"),
+                  !center.hasCategory("gofastr.notification.category.dealloc:1") else { return false }
+            let raw = (try? String(contentsOf: claimsURL, encoding: .utf8)) ?? ""
+            return !raw.contains("dealloc:1") && !raw.contains("dealloc-tok-1")
+        }
+        check(!center.hasPending("gofastr.notification.dealloc:1"), "leaked pending notification after runner dealloc")
+        check(!center.hasCategory("gofastr.notification.category.dealloc:1"), "leaked category after runner dealloc")
+        check(center.hasCategory("host.keep"), "host category lost during runner dealloc rollback")
+        let claimsAfter1 = try String(contentsOf: claimsURL, encoding: .utf8)
+        check(!claimsAfter1.contains("dealloc:1") && !claimsAfter1.contains("dealloc-tok-1"), "leaked token in claims.json: \(claimsAfter1)")
+        var replayOutcome1: MobileNotificationActionOutcome?
+        coordinator.handleLocalResponse(
+            remote: false,
+            requestIdentifier: req1!.identifier,
+            deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_800),
+            actionIdentifier: "gofastr.notification.action.reply",
+            userText: "Should be stale",
+            userInfo: req1!.content.userInfo
+        ) { replayOutcome1 = $0 }
+        pumpUntil { replayOutcome1 != nil }
+        check(replayOutcome1 == .staleOrDuplicate, "token from deallocated runner must not be claimable")
+
+        // 2. MobileServiceTask.finish path (matching MobileForegroundCoordinator.finish dropping the only reference).
+        var pausedAdd2: ((Error?) -> Void)?
+        var capturedReq2: UNNotificationRequest?
+        center.onAdd = { req, finish in
+            hookLock.lock()
+            capturedReq2 = req
+            pausedAdd2 = finish
+            hookLock.unlock()
+        }
+        let serviceReq2 = try JSONDecoder().decode(
+            MobileServiceRequest.self,
+            from: Data(#"{"id":"s2","notification":{"operation":"schedule","identifier":"dealloc:2","title":"Task Reminder","body":"Body","route":"/messages/2","date":"2035-06-15","time":"11:30","actions":[{"id":"reply","label":"Reply","route":"/messages/2","reply":{"placeholder":"Write"}}]}}"#.utf8)
+        )
+        weak var weakTask2: MobileServiceTask?
+        weak var weakRunner2: GofastrServiceRunner?
+        do {
+            let runner2 = GofastrServiceRunner(
+                presenter: presenter,
+                openRoute: { _ in false },
+                nativeServices: true,
+                notificationCoordinator: coordinator
+            )
+            weakRunner2 = runner2
+            var task: MobileServiceTask? = MobileServiceTask(
+                serviceReq2,
+                identifier: "fg-2",
+                source: presenter,
+                focus: MobileForegroundFocus(presenter),
+                queue: DispatchQueue(label: "test.service-wire"),
+                runner: runner2,
+                respond: { _ in }
+            )
+            weakTask2 = task
+            task!.show()
+            pumpUntil {
+                hookLock.lock()
+                defer { hookLock.unlock() }
+                return pausedAdd2 != nil
+            }
+            task!.finish(restoreFocus: false) {
+                task = nil
+            }
+        }
+        check(weakTask2 == nil && weakRunner2 == nil, "MobileServiceTask and GofastrServiceRunner must be deallocated before center.add completes")
+
+        hookLock.lock()
+        let resumeAdd2 = pausedAdd2
+        let req2 = capturedReq2
+        pausedAdd2 = nil
+        hookLock.unlock()
+        resumeAdd2?(nil)
+
+        pumpUntil {
+            guard center.hasRemovedPending("gofastr.notification.dealloc:2"),
+                  center.hasRemovedDelivered("gofastr.notification.dealloc:2"),
+                  !center.hasCategory("gofastr.notification.category.dealloc:2") else { return false }
+            let raw = (try? String(contentsOf: claimsURL, encoding: .utf8)) ?? ""
+            return !raw.contains("dealloc:2") && !raw.contains("dealloc-tok-2")
+        }
+        check(!center.hasPending("gofastr.notification.dealloc:2"), "leaked pending notification after MobileServiceTask.finish dealloc")
+        check(!center.hasCategory("gofastr.notification.category.dealloc:2"), "leaked category after MobileServiceTask.finish dealloc")
+        let claimsAfter2 = try String(contentsOf: claimsURL, encoding: .utf8)
+        check(!claimsAfter2.contains("dealloc:2") && !claimsAfter2.contains("dealloc-tok-2"), "leaked token in claims.json after task finish: \(claimsAfter2)")
+        var replayOutcome2: MobileNotificationActionOutcome?
+        coordinator.handleLocalResponse(
+            remote: false,
+            requestIdentifier: req2!.identifier,
+            deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_801),
+            actionIdentifier: "gofastr.notification.action.reply",
+            userText: "Should be stale",
+            userInfo: req2!.content.userInfo
+        ) { replayOutcome2 = $0 }
+        pumpUntil { replayOutcome2 != nil }
+        check(replayOutcome2 == .staleOrDuplicate)
+
+        // 3. UIKit vs WebView badge authorization wiring in GofastrServiceRunner.
+        center.onAdd = nil
+        let plainJSON = #"{"id":"s3","notification":{"operation":"schedule","identifier":"plain:1","title":"Plain","route":"/messages/3","date":"2035-06-15","time":"12:30"}}"#
+        let uikitRunner = GofastrServiceRunner(presenter: presenter, openRoute: { _ in false }, nativeServices: true, notificationCoordinator: coordinator)
+        var uikitResult: String?
+        uikitRunner.perform(requestJSON: plainJSON) { uikitResult = $0 }
+        pumpUntil { uikitResult != nil }
+        check(center.lastRequestedBadge() == true, "UIKit runner must request .badge even on a plain reminder")
+
+        let webviewRunner = GofastrServiceRunner(presenter: presenter, openRoute: { _ in false }, nativeServices: false, notificationCoordinator: coordinator)
+        var webviewResult: String?
+        webviewRunner.perform(requestJSON: plainJSON) { webviewResult = $0 }
+        pumpUntil { webviewResult != nil }
+        check(center.lastRequestedBadge() == false, "WebView runner must not request .badge on a plain reminder")
+    }
+}
+`
+
 const iosNotificationSwiftChecks = `
 struct NotificationFixtureBundle: Decodable {
     let withActionsAndBadge: MobileServiceRequest
@@ -237,54 +536,115 @@ struct NotificationFixtureBundle: Decodable {
 }
 
 final class FakeNotificationCenter: MobileNotificationCenter {
+    private let lock = NSLock()
     var authorized = true
     var authError: Error? = nil
     var addError: Error? = nil
     var authStatus: UNAuthorizationStatus = .authorized
+    var badgeSetting: UNNotificationSetting = .enabled
     var requestedIncludeBadge: [Bool] = []
     var categories: Set<UNNotificationCategory> = []
     var addedRequests: [UNNotificationRequest] = []
+    private var nextAddSeq: UInt64 = 0
+    private var pendingEntries: [String: (seq: UInt64, request: UNNotificationRequest)] = [:]
+    var pendingRequests: [String: UNNotificationRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingEntries.mapValues(\.request)
+    }
     var removedPending: [[String]] = []
     var removedDelivered: [[String]] = []
+    var onRequestAuthorization: ((Bool, @escaping (Bool, Error?) -> Void) -> Void)? = nil
+    var onGetCategories: ((Set<UNNotificationCategory>, @escaping (Set<UNNotificationCategory>) -> Void) -> Void)? = nil
     var onAdd: ((UNNotificationRequest, @escaping (Error?) -> Void) -> Void)? = nil
 
     func requestAuthorization(includeBadge: Bool, completion: @escaping (Bool, Error?) -> Void) {
+        lock.lock()
         requestedIncludeBadge.append(includeBadge)
-        completion(authorized, authError)
+        let hook = onRequestAuthorization
+        let auth = authorized
+        let err = authError
+        lock.unlock()
+        if let hook {
+            hook(includeBadge, completion)
+        } else {
+            completion(auth, err)
+        }
     }
 
-    func getNotificationSettings(completion: @escaping (UNAuthorizationStatus) -> Void) {
-        completion(authStatus)
+    func getNotificationSettings(completion: @escaping (MobileNotificationSettings) -> Void) {
+        lock.lock()
+        let settings = MobileNotificationSettings(authorizationStatus: authStatus, badgeSetting: badgeSetting)
+        lock.unlock()
+        completion(settings)
     }
 
     func getPendingNotificationRequestIdentifiers(completion: @escaping ([String]) -> Void) {
-        completion(addedRequests.map(\.identifier))
+        lock.lock()
+        let ids = Array(pendingEntries.keys)
+        lock.unlock()
+        completion(ids)
     }
 
     func getNotificationCategories(completion: @escaping (Set<UNNotificationCategory>) -> Void) {
-        completion(categories)
+        lock.lock()
+        let snapshot = categories
+        let hook = onGetCategories
+        lock.unlock()
+        if let hook {
+            hook(snapshot, completion)
+        } else {
+            completion(snapshot)
+        }
     }
 
     func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+        lock.lock()
         self.categories = categories
+        lock.unlock()
     }
 
     func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void) {
+        lock.lock()
+        nextAddSeq += 1
+        let seq = nextAddSeq
         addedRequests.append(request)
-        if let onAdd {
-            onAdd(request, completion)
+        let hook = onAdd
+        let err = addError
+        lock.unlock()
+        let finish: (Error?) -> Void = { error in
+            if error == nil {
+                self.lock.lock()
+                if let existing = self.pendingEntries[request.identifier], existing.seq > seq {
+                    // A newer add submission already superseded this request in FIFO order.
+                } else {
+                    self.pendingEntries[request.identifier] = (seq, request)
+                }
+                self.lock.unlock()
+            }
+            completion(error)
+        }
+        if let hook {
+            hook(request, finish)
         } else {
-            completion(addError)
+            finish(err)
         }
     }
 
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        lock.lock()
         removedPending.append(identifiers)
         addedRequests.removeAll { identifiers.contains($0.identifier) }
+        for id in identifiers {
+            pendingEntries.removeValue(forKey: id)
+        }
+        lock.unlock()
     }
 
     func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        lock.lock()
         removedDelivered.append(identifiers)
+        lock.unlock()
     }
 }
 
@@ -346,7 +706,7 @@ enum IOSNotificationChecks {
         // 1. Schedule with actions (regular + UNTextInputNotificationAction) and positive badgeCount (7).
         let req1 = bundle.withActionsAndBadge.notification!
         let r1: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(req1, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(req1, now: { fixedNow }, timeZone: utc, completion: done)
         }
         check(r1.status == "completed" && r1.permission == "granted" && r1.identifier == "messages:42")
         check(center.requestedIncludeBadge == [true], "badgeCount=7 must request badge authorization")
@@ -441,7 +801,7 @@ enum IOSNotificationChecks {
 
         // 3. Cold-launch inline reply delivery: schedule -> new process -> reply before hello -> flush after hello.
         let r2: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(req1, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(req1, now: { fixedNow }, timeZone: utc, completion: done)
         }
         check(r2.status == "completed")
         let added2 = center.addedRequests.last!
@@ -486,7 +846,7 @@ enum IOSNotificationChecks {
 
         // 4. Regular action button delivery (no reply event) & duplicate tap refusal.
         let r3: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(req1, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(req1, now: { fixedNow }, timeZone: utc, completion: done)
         }
         check(r3.status == "completed")
         let added3 = center.addedRequests.last!
@@ -518,7 +878,7 @@ enum IOSNotificationChecks {
         // 5. Invalid / blank / control / oversized reply text rejection (claims & dismisses, zero event).
         for badText in ["", "   ", "\u{00a0}", "line1\nline2", "nul\0byte", String(repeating: "a", count: 25), String(repeating: "é", count: 13)] {
             let rBad: MobileServiceResult = awaitMain { done in
-                coordinator.schedule(req1, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+                coordinator.schedule(req1, now: { fixedNow }, timeZone: utc, completion: done)
             }
             check(rBad.status == "completed")
             let addedBad = center.addedRequests.last!
@@ -554,12 +914,12 @@ enum IOSNotificationChecks {
 
         // 6. Stale reply after reschedule leaves newer notification untouched; newer reply still works.
         let rOld: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(req1, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(req1, now: { fixedNow }, timeZone: utc, completion: done)
         }
         check(rOld.status == "completed")
         let oldAdded = center.addedRequests.last!
         let rNew: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(req1, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(req1, now: { fixedNow }, timeZone: utc, completion: done)
         }
         check(rNew.status == "completed")
         let newAdded = center.addedRequests.last!
@@ -596,7 +956,7 @@ enum IOSNotificationChecks {
         var reqNoActions = req1
         reqNoActions.actions = nil
         let rNoActions: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(reqNoActions, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(reqNoActions, now: { fixedNow }, timeZone: utc, completion: done)
         }
         check(rNoActions.status == "completed")
         check(center.addedRequests.last?.content.categoryIdentifier == "")
@@ -606,7 +966,7 @@ enum IOSNotificationChecks {
 
         // 7. Cancel removes category, pending/delivered, and active token (stale reply rejected).
         let rCancelTarget: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(req1, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(req1, now: { fixedNow }, timeZone: utc, completion: done)
         }
         check(rCancelTarget.status == "completed")
         let cancelTarget = center.addedRequests.last!
@@ -644,20 +1004,40 @@ enum IOSNotificationChecks {
         }
         check(defaultOutcome == .defaultTap)
 
-        // 9. badgeCount == 0 (clear) and badgeCount == nil (unset), plus out-of-range rejection.
+        // 9. badgeCount == 0 (clear), badgeCount == nil (UIKit vs WebView badge auth), badgeSetting disabled, and out-of-range rejection.
         let rZero: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(bundle.badgeZero.notification!, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(bundle.badgeZero.notification!, now: { fixedNow }, timeZone: utc, completion: done)
         }
-        check(rZero.status == "completed")
+        check(rZero.status == "completed" && rZero.message == nil)
         check(center.requestedIncludeBadge.last == true, "badgeCount=0 must request badge authorization")
         check(center.addedRequests.last?.content.badge == NSNumber(value: 0), "badgeCount=0 must set content.badge=0")
 
-        let rPlain: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(bundle.plain.notification!, isCancelled: { false }, now: { fixedNow }, timeZone: utc, completion: done)
+        // On UIKit (requestBadgeAuthorization: true), a plain reminder still requests .badge
+        // so a later reminder with badgeCount does not silently lose badge permission.
+        let rPlainUIKit: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(bundle.plain.notification!, requestBadgeAuthorization: true, now: { fixedNow }, timeZone: utc, completion: done)
         }
-        check(rPlain.status == "completed")
-        check(center.requestedIncludeBadge.last == false, "badgeCount=nil must not request badge authorization")
+        check(rPlainUIKit.status == "completed" && rPlainUIKit.message == nil)
+        check(center.requestedIncludeBadge.last == true, "UIKit plain reminder must request badge authorization")
         check(center.addedRequests.last?.content.badge == nil, "badgeCount=nil must leave content.badge unset")
+
+        // On WebView (requestBadgeAuthorization: false), a plain reminder omits .badge.
+        let rPlainWebView: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(bundle.plain.notification!, requestBadgeAuthorization: false, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(rPlainWebView.status == "completed" && rPlainWebView.message == nil)
+        check(center.requestedIncludeBadge.last == false, "WebView plain reminder must not request badge authorization")
+        check(center.addedRequests.last?.content.badge == nil)
+
+        // When badgeSetting is disabled/notSupported in system settings, badged reminders still schedule
+        // and surface an explicit diagnostic message rather than failing silently.
+        center.badgeSetting = .disabled
+        let rBadgeDisabled: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(bundle.badgeZero.notification!, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(rBadgeDisabled.status == "completed" && rBadgeDisabled.permission == "granted")
+        check(rBadgeDisabled.message == "Badge display is disabled in system notification settings.", "disabled badgeSetting must report diagnostic message")
+        center.badgeSetting = .enabled
 
         // Out-of-range badgeCount, invalid actions, and non-schedule content rejection.
         let baseSchedule = bundle.plain.notification!
@@ -691,17 +1071,255 @@ enum IOSNotificationChecks {
         rejects { try repeating.validate() }
 
         // 10. Cancel mid-flight during center.add rolls back pending/delivered, category, and active token.
-        var cancelledFlag = false
-        center.onAdd = { _, finishAdd in
-            cancelledFlag = true
+        let cancelMidAdd = MobileNotificationScheduleCancellation()
+        var midAddRequest: UNNotificationRequest?
+        center.onAdd = { req, finishAdd in
+            midAddRequest = req
+            cancelMidAdd.cancel()
             finishAdd(nil)
         }
         let rCancelled: MobileServiceResult = awaitMain { done in
-            coordinator.schedule(req1, isCancelled: { cancelledFlag }, now: { fixedNow }, timeZone: utc, completion: done)
+            coordinator.schedule(req1, cancellation: cancelMidAdd, now: { fixedNow }, timeZone: utc, completion: done)
         }
         center.onAdd = nil
         check(rCancelled.status == "cancelled")
+        check(center.pendingRequests["gofastr.notification.messages:42"] == nil, "mid-add cancel must remove pending notification")
         check(!center.categories.contains(where: { $0.identifier == "gofastr.notification.category.messages:42" }))
+        let midAddReplay: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(
+                remote: false,
+                requestIdentifier: midAddRequest!.identifier,
+                deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_550),
+                actionIdentifier: "gofastr.notification.action.reply",
+                userText: "Should not claim",
+                userInfo: midAddRequest!.content.userInfo,
+                completion: done
+            )
+        }
+        check(midAddReplay == .staleOrDuplicate, "mid-add cancel must remove active token")
+
+        // 10a. Regression: overlapping schedules with different action categories preserve BOTH categories.
+        var reqOverlapA = req1
+        reqOverlapA = MobileNotificationRequest(
+            operation: "schedule", identifier: "overlap:1", title: "Overlap A", body: "A",
+            route: "/messages/a", date: "2030-05-15", time: "09:30",
+            actions: [MobileNotificationAction(id: "reply_a", label: "Reply A", route: "/messages/a", reply: MobileNotificationReplyInput(placeholder: "Reply A"))]
+        )
+        let reqOverlapB = MobileNotificationRequest(
+            operation: "schedule", identifier: "overlap:2", title: "Overlap B", body: "B",
+            route: "/messages/b", date: "2030-05-15", time: "09:35",
+            actions: [MobileNotificationAction(id: "reply_b", label: "Reply B", route: "/messages/b", reply: MobileNotificationReplyInput(placeholder: "Reply B"))]
+        )
+        let overlapLock = NSLock()
+        var inFlightCategoryReads = 0
+        var maxConcurrentCategoryReads = 0
+        center.onGetCategories = { snapshot, finishGet in
+            overlapLock.lock()
+            inFlightCategoryReads += 1
+            if inFlightCategoryReads > maxConcurrentCategoryReads {
+                maxConcurrentCategoryReads = inFlightCategoryReads
+            }
+            overlapLock.unlock()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.03) {
+                overlapLock.lock()
+                inFlightCategoryReads -= 1
+                overlapLock.unlock()
+                finishGet(snapshot)
+            }
+        }
+        var overlapResultA: MobileServiceResult?
+        var overlapResultB: MobileServiceResult?
+        coordinator.schedule(reqOverlapA, now: { fixedNow }, timeZone: utc) { overlapResultA = $0 }
+        coordinator.schedule(reqOverlapB, now: { fixedNow }, timeZone: utc) { overlapResultB = $0 }
+        let overlapDeadline = Date().addingTimeInterval(5)
+        while (overlapResultA == nil || overlapResultB == nil) && Date() < overlapDeadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        center.onGetCategories = nil
+        check(overlapResultA?.status == "completed" && overlapResultB?.status == "completed", "overlapping schedules must both complete")
+        check(maxConcurrentCategoryReads == 1, "category read-modify-write must be serialized (saw \(maxConcurrentCategoryReads))")
+        check(center.categories.contains(where: { $0.identifier == "gofastr.notification.category.overlap:1" }), "overlap:1 category clobbered")
+        check(center.categories.contains(where: { $0.identifier == "gofastr.notification.category.overlap:2" }), "overlap:2 category clobbered")
+        check(center.categories.contains(where: { $0.identifier == "host.other.category" }), "host category clobbered")
+        check(center.pendingRequests["gofastr.notification.overlap:1"] != nil && center.pendingRequests["gofastr.notification.overlap:2"] != nil)
+
+        // 10b. Regression: older cancelled schedule's rollback completing AFTER a newer schedule
+        // for the same identifier must NOT disturb the newer notification, category, or active token.
+        let reqFencedOld = MobileNotificationRequest(
+            operation: "schedule", identifier: "fenced:1", title: "Old", body: "Old body",
+            route: "/messages/old", date: "2030-05-15", time: "09:30",
+            actions: [MobileNotificationAction(id: "old_reply", label: "Old Reply", route: "/messages/old", reply: MobileNotificationReplyInput(placeholder: "Old"))]
+        )
+        let reqFencedNew = MobileNotificationRequest(
+            operation: "schedule", identifier: "fenced:1", title: "New", body: "New body",
+            route: "/messages/new", date: "2030-05-15", time: "10:30",
+            actions: [MobileNotificationAction(id: "new_reply", label: "New Reply", route: "/messages/new", reply: MobileNotificationReplyInput(placeholder: "New"))]
+        )
+        let fencedCancel = MobileNotificationScheduleCancellation()
+        var pausedOldAdd: ((Error?) -> Void)?
+        var pausedOldRequest: UNNotificationRequest?
+        center.onAdd = { req, finishAdd in
+            pausedOldRequest = req
+            pausedOldAdd = finishAdd
+        }
+        var oldFencedResult: MobileServiceResult?
+        coordinator.schedule(reqFencedOld, cancellation: fencedCancel, now: { fixedNow }, timeZone: utc) { oldFencedResult = $0 }
+        let waitOldAdd = Date().addingTimeInterval(5)
+        while pausedOldAdd == nil && Date() < waitOldAdd {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        check(pausedOldAdd != nil, "old schedule must reach center.add")
+        fencedCancel.cancel()
+        // Allow the newer schedule to complete while the old schedule's center.add is still paused.
+        center.onAdd = nil
+        let newFencedResult: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(reqFencedNew, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(newFencedResult.status == "completed")
+        guard let newerFencedRequest = center.pendingRequests["gofastr.notification.fenced:1"] else {
+            preconditionFailure("newer fenced request missing before late rollback")
+        }
+        let removedPendingBeforeLateRollback = center.removedPending.count
+        let removedDeliveredBeforeLateRollback = center.removedDelivered.count
+        // Now complete the older paused center.add (cancelled) after the newer schedule committed.
+        pausedOldAdd?(nil)
+        let waitOldDone = Date().addingTimeInterval(5)
+        while oldFencedResult == nil && Date() < waitOldDone {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        check(oldFencedResult?.status == "cancelled")
+        check(center.removedPending.count == removedPendingBeforeLateRollback, "fenced late rollback must not remove pending notifications")
+        check(center.removedDelivered.count == removedDeliveredBeforeLateRollback, "fenced late rollback must not remove delivered notifications")
+        // Verify the newer notification, category, and active token survived untouched!
+        check(center.pendingRequests["gofastr.notification.fenced:1"]?.content.title == "New", "late rollback deleted newer pending notification")
+        guard let survivingCat = center.categories.first(where: { $0.identifier == "gofastr.notification.category.fenced:1" }) else {
+            preconditionFailure("late rollback deleted newer category")
+        }
+        check(survivingCat.actions.map(\.identifier) == ["gofastr.notification.action.new_reply"], "newer category actions corrupted")
+        let staleOldReply: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(
+                remote: false,
+                requestIdentifier: pausedOldRequest!.identifier,
+                deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_600),
+                actionIdentifier: "gofastr.notification.action.old_reply",
+                userText: "Stale old",
+                userInfo: pausedOldRequest!.content.userInfo,
+                completion: done
+            )
+        }
+        check(staleOldReply == .staleOrDuplicate, "older token must be rejected")
+        let freshNewReply: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(
+                remote: false,
+                requestIdentifier: newerFencedRequest.identifier,
+                deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_601),
+                actionIdentifier: "gofastr.notification.action.new_reply",
+                userText: "Fresh survives",
+                userInfo: newerFencedRequest.content.userInfo,
+                completion: done
+            )
+        }
+        guard case .handledReply(let fencedReply) = freshNewReply, fencedReply.text == "Fresh survives" else {
+            preconditionFailure("newer schedule token must survive older cancelled rollback, got \(freshNewReply)")
+        }
+
+        // 10c. Regression: failed reschedule (center.add fails) preserves existing reminder, category, and active reply token.
+        let reqExistingFail = MobileNotificationRequest(
+            operation: "schedule", identifier: "reschedule:fail", title: "Original", body: "Keep me",
+            route: "/messages/keep", date: "2030-05-15", time: "09:30",
+            actions: [MobileNotificationAction(id: "reply", label: "Reply", route: "/messages/keep", reply: MobileNotificationReplyInput(placeholder: "Keep"))]
+        )
+        let rExist1: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(reqExistingFail, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(rExist1.status == "completed")
+        guard let originalPending = center.pendingRequests["gofastr.notification.reschedule:fail"] else {
+            preconditionFailure("original reminder not pending")
+        }
+        let removedPendingBeforeFail = center.removedPending.count
+        let removedDeliveredBeforeFail = center.removedDelivered.count
+        // Attempt a reschedule without actions that fails in center.add.
+        let reqRescheduleNoActions = MobileNotificationRequest(
+            operation: "schedule", identifier: "reschedule:fail", title: "Replacement", body: "Fails",
+            route: "/messages/fail", date: "2030-05-15", time: "11:00", actions: nil
+        )
+        center.addError = NSError(domain: "test.notifications", code: 500, userInfo: [NSLocalizedDescriptionKey: "Simulated add failure"])
+        let rFailedReschedule: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(reqRescheduleNoActions, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        center.addError = nil
+        check(rFailedReschedule.status == "failed")
+        check(center.removedPending.count == removedPendingBeforeFail, "failed reschedule must not remove existing pending notification")
+        check(center.removedDelivered.count == removedDeliveredBeforeFail, "failed reschedule must not remove existing delivered notification")
+        check(center.pendingRequests["gofastr.notification.reschedule:fail"]?.content.title == "Original", "existing pending notification lost on failed reschedule")
+        guard let restoredCat = center.categories.first(where: { $0.identifier == "gofastr.notification.category.reschedule:fail" }) else {
+            preconditionFailure("original category must be restored after failed reschedule")
+        }
+        check(restoredCat.actions.map(\.identifier) == ["gofastr.notification.action.reply"])
+        let survivingAfterFail: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(
+                remote: false,
+                requestIdentifier: originalPending.identifier,
+                deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_700),
+                actionIdentifier: "gofastr.notification.action.reply",
+                userText: "Still active after failed reschedule",
+                userInfo: originalPending.content.userInfo,
+                completion: done
+            )
+        }
+        guard case .handledReply(let afterFailReply) = survivingAfterFail, afterFailReply.text == "Still active after failed reschedule" else {
+            preconditionFailure("original active reply token must survive failed reschedule, got \(survivingAfterFail)")
+        }
+
+        // 10d. Regression: pre-add-cancelled reschedule (during getNotificationCategories) preserves existing reminder, category, and active token.
+        let reqExistingPreCancel = MobileNotificationRequest(
+            operation: "schedule", identifier: "reschedule:precancel", title: "Original PreCancel", body: "Keep me",
+            route: "/messages/keep2", date: "2030-05-15", time: "09:30",
+            actions: [MobileNotificationAction(id: "reply", label: "Reply", route: "/messages/keep2", reply: MobileNotificationReplyInput(placeholder: "Keep"))]
+        )
+        let rPreExist: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(reqExistingPreCancel, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        check(rPreExist.status == "completed")
+        guard let originalPrePending = center.pendingRequests["gofastr.notification.reschedule:precancel"] else {
+            preconditionFailure("original precancel reminder not pending")
+        }
+        let preCancelHandle = MobileNotificationScheduleCancellation()
+        let addedCountBeforePreCancel = center.addedRequests.count
+        let removedPendingBeforePreCancel = center.removedPending.count
+        let removedDeliveredBeforePreCancel = center.removedDelivered.count
+        center.onGetCategories = { snapshot, finishGet in
+            preCancelHandle.cancel()
+            finishGet(snapshot)
+        }
+        let reqPreCancelReplacement = MobileNotificationRequest(
+            operation: "schedule", identifier: "reschedule:precancel", title: "Cancelled Replacement", body: "Should not commit",
+            route: "/messages/cancel", date: "2030-05-15", time: "12:00", actions: nil
+        )
+        let rPreCancelled: MobileServiceResult = awaitMain { done in
+            coordinator.schedule(reqPreCancelReplacement, cancellation: preCancelHandle, now: { fixedNow }, timeZone: utc, completion: done)
+        }
+        center.onGetCategories = nil
+        check(rPreCancelled.status == "cancelled")
+        check(center.addedRequests.count == addedCountBeforePreCancel, "pre-add-cancelled reschedule must never call center.add")
+        check(center.removedPending.count == removedPendingBeforePreCancel, "pre-add-cancelled reschedule must not remove pending notification")
+        check(center.removedDelivered.count == removedDeliveredBeforePreCancel, "pre-add-cancelled reschedule must not remove delivered notification")
+        check(center.pendingRequests["gofastr.notification.reschedule:precancel"]?.content.title == "Original PreCancel")
+        check(center.categories.contains(where: { $0.identifier == "gofastr.notification.category.reschedule:precancel" }), "pre-add cancel must preserve original category")
+        let survivingAfterPreCancel: MobileNotificationActionOutcome = awaitMain { done in
+            coordinator.handleLocalResponse(
+                remote: false,
+                requestIdentifier: originalPrePending.identifier,
+                deliveryDate: Date(timeIntervalSinceReferenceDate: 900_000_750),
+                actionIdentifier: "gofastr.notification.action.reply",
+                userText: "Still active after pre-add cancel",
+                userInfo: originalPrePending.content.userInfo,
+                completion: done
+            )
+        }
+        guard case .handledReply(let afterPreCancelReply) = survivingAfterPreCancel, afterPreCancelReply.text == "Still active after pre-add cancel" else {
+            preconditionFailure("original active reply token must survive pre-add cancel, got \(survivingAfterPreCancel)")
+        }
 
         // 11. Corrupt claim store fails closed without emitting reply.
         let corruptDir = workDir.appendingPathComponent("corrupt-claims", isDirectory: true)
