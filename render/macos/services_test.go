@@ -104,7 +104,7 @@ func checkServiceWiring(in dir: URL) throws {
             expect(caps["clipboard/v1"] == "available" && caps["open-url/v1"] == "available" &&
                    caps["sharing/v1"] == "available" && caps["print/v1"] == "available",
                    "AppKit advertises text clipboard, external links, sharing, and PDF printing")
-            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write", "read-image", "write-image"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"], "print/v1": ["pdf"]],
+            expect(hello["operations"] as? [String: [String]] == ["clipboard/v1": ["read", "write", "read-image", "write-image", "read-files", "write-files"], "open-url/v1": ["open"], "sharing/v1": ["text", "files"], "print/v1": ["pdf"]],
                    "only the supported operations are advertised")
             return try reply(["connection": "conn"])
         case "open":
@@ -690,5 +690,627 @@ func checkClipboardImageWiring(in dir: URL) throws {
     expect(cancelled["status"] as? String == "cancelled" && cancelled["clipboard"] == nil &&
            pasteboardAccesses == 2 && board.changeCount == countBeforeBackground,
            "dismissed sheet cancels late image clipboard write without touching pasteboard")
+}
+
+func checkClipboardFileServices(in dir: URL) throws {
+    let fm = FileManager.default
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let stagingRoot = dir.appendingPathComponent("clipboard-files-staging", isDirectory: true)
+    var pasteboardRequests = 0
+    var allowPasteboardWrite = true
+    var failStageAtIndex: Int? = nil
+
+    let services = MacDesktopServices(
+        pasteboard: { pasteboardRequests += 1; return board },
+        openURL: { _ in false },
+        stagingRoot: stagingRoot,
+        onStageFile: { index, _ in
+            if failStageAtIndex == index {
+                throw MacFailure(message: "simulated staging failure at \(index)")
+            }
+        },
+        writeFileURLs: { board, urls in
+            guard allowPasteboardWrite else { return false }
+            let before = board.changeCount
+            return board.clearContents() != before && board.writeObjects(urls as [NSURL])
+        }
+    )
+    defer { services.cleanup() }
+
+    func perform(_ object: [String: Any]) throws -> MacServiceOutcome {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        return services.perform(try JSONDecoder().decode(MacServiceRequest.self, from: data))
+    }
+    func writeFiles(_ files: [[String: Any]]) throws -> MacServiceOutcome {
+        try perform(["clipboard": ["operation": "write-files", "files": files]])
+    }
+    func readFiles() throws -> MacServiceOutcome {
+        try perform(["clipboard": ["operation": "read-files"]])
+    }
+    func posixMode(_ path: String) -> mode_t {
+        var st = stat()
+        expect(lstat(path, &st) == 0, "lstat succeeded for \(path)")
+        return st.st_mode & 0o777
+    }
+
+    // 1. Empty, text-only, image-only, web-URL-only, and custom-UTI clipboards return unsupported.
+    board.clearContents()
+    let emptyRead = try readFiles()
+    expect(emptyRead.status == .unsupported && emptyRead.wire["clipboard"] == nil, "empty clipboard returns unsupported for read-files")
+
+    expect(board.setString("only text", forType: .string), "seed text only")
+    let textOnlyRead = try readFiles()
+    expect(textOnlyRead.status == .unsupported && textOnlyRead.wire["clipboard"] == nil, "text-only clipboard returns unsupported for read-files")
+
+    board.clearContents()
+    let samplePNG = encodeTestImage(makeTestBitmap(width: 2, height: 2), type: .png)
+    expect(board.setData(samplePNG, forType: .png), "seed PNG only")
+    let pngOnlyRead = try readFiles()
+    expect(pngOnlyRead.status == .unsupported && pngOnlyRead.wire["clipboard"] == nil, "image-only clipboard returns unsupported for read-files")
+
+    board.clearContents()
+    expect(board.writeObjects([NSURL(string: "https://example.org/doc.txt")!]), "seed web URL only")
+    let webURLRead = try readFiles()
+    expect(webURLRead.status == .unsupported && webURLRead.wire["clipboard"] == nil, "non-file URL pasteboard returns unsupported for read-files")
+
+    board.clearContents()
+    expect(board.setData(Data([1, 2, 3]), forType: NSPasteboard.PasteboardType("dev.gofastr.custom")), "seed custom UTI only")
+    let customRead = try readFiles()
+    expect(customRead.status == .unsupported && customRead.wire["clipboard"] == nil, "custom-UTI clipboard returns unsupported for read-files")
+
+    // 2. Round-trip 1 file and 4 files including duplicate filenames and case-equivalent names + MIME/permission checks.
+    let firstBytes = Data("alpha payload".utf8)
+    let secondBytes = Data("beta duplicate payload".utf8)
+    let thirdBytes = Data("%PDF-1.7\nbody".utf8)
+    let fourthBytes = Data([0x01, 0x02, 0xFF, 0xFE])
+    let writeOne = try writeFiles([
+        ["name": "solo.txt", "mediaType": #"text/plain; note="a;b""#, "data": firstBytes.base64EncodedString()],
+    ])
+    expect(writeOne.status == .completed && writeOne.wire["clipboard"] == nil, "single write-files succeeds with quoted-semicolon MIME")
+    let batchOne = services.fileStaging.currentBatchDirectory!
+    expect(fm.fileExists(atPath: batchOne.path), "batch one staged on disk")
+    expect(posixMode(stagingRoot.path) == 0o700 && posixMode(batchOne.path) == 0o700, "staging root and batch dirs have 0700 mode")
+    expect(posixMode(batchOne.appendingPathComponent("0").path) == 0o700, "slot dir has 0700 mode")
+    expect(posixMode(batchOne.appendingPathComponent("0/solo.txt").path) == 0o600, "staged file has 0600 mode")
+
+    let readOne = try readFiles()
+    expect(readOne.status == .completed && readOne.clipboardFiles == [.init(name: "solo.txt", mediaType: "text/plain", data: firstBytes)],
+           "single file round-trips with exact bytes and MIME")
+
+    let fourFiles: [[String: Any]] = [
+        ["name": "notes.txt", "mediaType": "text/plain; charset=utf-8", "data": firstBytes.base64EncodedString()],
+        ["name": "notes.txt", "mediaType": #"text/plain; note="a\"b;c"; charset=utf-8"#, "data": secondBytes.base64EncodedString()],
+        ["name": "Report.pdf", "mediaType": "application/pdf", "data": thirdBytes.base64EncodedString()],
+        ["name": "blob.unknownext999", "mediaType": "application/octet-stream", "data": fourthBytes.base64EncodedString()],
+    ]
+    let writeFour = try writeFiles(fourFiles)
+    expect(writeFour.status == .completed && writeFour.wire["clipboard"] == nil, "four-file write-files with duplicate names succeeds")
+    let batchTwo = services.fileStaging.currentBatchDirectory!
+    expect(batchTwo != batchOne && !fm.fileExists(atPath: batchOne.path) && fm.fileExists(atPath: batchTwo.path),
+           "second write-files cleans up prior batch after writeObjects succeeds")
+
+    let readFour = try readFiles()
+    expect(readFour.status == .completed, "four-file read-files succeeds")
+    expect(readFour.clipboardFiles == [
+        .init(name: "notes.txt", mediaType: "text/plain", data: firstBytes),
+        .init(name: "notes.txt", mediaType: "text/plain", data: secondBytes),
+        .init(name: "Report.pdf", mediaType: "application/pdf", data: thirdBytes),
+        .init(name: "blob.unknownext999", mediaType: "application/octet-stream", data: fourthBytes),
+    ], "duplicate filenames, exact order, distinct bytes, and MIME fallback round-trip cleanly")
+    let wireClip = readFour.wire["clipboard"] as! [String: Any]
+    expect(wireClip["text"] == nil && wireClip["image"] == nil, "read-files wire contains only files key")
+    let wireList = wireClip["files"] as! [[String: String]]
+    expect(wireList.count == 4 && wireList[0] == ["name": "notes.txt", "mediaType": "text/plain", "data": firstBytes.base64EncodedString()] &&
+           wireList[1] == ["name": "notes.txt", "mediaType": "text/plain", "data": secondBytes.base64EncodedString()],
+           "wire JSON shape matches device/sharing.ClipboardResult")
+
+    // 3. Failed writeObjects discards new staged batch and keeps prior staged batch intact.
+    allowPasteboardWrite = false
+    let failedPub = try writeFiles([
+        ["name": "unpub.txt", "mediaType": "text/plain", "data": firstBytes.base64EncodedString()],
+    ])
+    allowPasteboardWrite = true
+    expect(failedPub.status == .failed && services.fileStaging.currentBatchDirectory == batchTwo && fm.fileExists(atPath: batchTwo.path),
+           "failed writeObjects preserves prior staged batch")
+    let rootEntriesAfterFailedPub = try fm.contentsOfDirectory(atPath: stagingRoot.path)
+    expect(rootEntriesAfterFailedPub == [batchTwo.lastPathComponent], "failed writeObjects leaves no orphaned staging batch")
+
+    // 4. Partial staging failure rolls back file 0 and batch dir, leaving prior batch and pasteboard untouched.
+    let changeBeforeRollback = board.changeCount
+    let pbReqsBeforeRollback = pasteboardRequests
+    failStageAtIndex = 1
+    let partialFail = try writeFiles([
+        ["name": "ok.txt", "mediaType": "text/plain", "data": firstBytes.base64EncodedString()],
+        ["name": "boom.txt", "mediaType": "text/plain", "data": secondBytes.base64EncodedString()],
+    ])
+    failStageAtIndex = nil
+    expect(partialFail.status == .failed && board.changeCount == changeBeforeRollback && pasteboardRequests == pbReqsBeforeRollback,
+           "partial staging failure fails without touching pasteboard")
+    expect(services.fileStaging.currentBatchDirectory == batchTwo && fm.fileExists(atPath: batchTwo.path),
+           "partial staging failure preserves prior batch")
+    let rootEntriesAfterPartial = try fm.contentsOfDirectory(atPath: stagingRoot.path)
+    expect(rootEntriesAfterPartial == [batchTwo.lastPathComponent], "partial staging failure rolls back partial batch cleanly")
+
+    // 5. Exact 1 MiB combined boundary passes; 1 MiB + 1 byte fails without touching pasteboard.
+    let halfMiB = Data(repeating: 0x41, count: 512 << 10)
+    let exactMax = try writeFiles([
+        ["name": "part1.bin", "mediaType": "application/octet-stream", "data": halfMiB.base64EncodedString()],
+        ["name": "part2.bin", "mediaType": "application/octet-stream", "data": halfMiB.base64EncodedString()],
+    ])
+    expect(exactMax.status == .completed, "exact 1 MiB combined write-files succeeds")
+    let readExactMax = try readFiles()
+    expect(readExactMax.status == .completed && readExactMax.clipboardFiles?.map(\.data.count) == [512 << 10, 512 << 10],
+           "exact 1 MiB combined read-files succeeds")
+
+    let changeBeforeInvalid = board.changeCount
+    let reqsBeforeInvalid = pasteboardRequests
+    let batchBeforeInvalid = services.fileStaging.currentBatchDirectory!
+    let oneByteB64 = Data([0x01]).base64EncodedString()
+
+    // Invalid write-files cases must fail without touching pasteboard or staging.
+    let invalidBatches: [[[String: Any]]] = [
+        [],
+        [
+            ["name": "a.txt", "mediaType": "text/plain", "data": oneByteB64],
+            ["name": "b.txt", "mediaType": "text/plain", "data": oneByteB64],
+            ["name": "c.txt", "mediaType": "text/plain", "data": oneByteB64],
+            ["name": "d.txt", "mediaType": "text/plain", "data": oneByteB64],
+            ["name": "e.txt", "mediaType": "text/plain", "data": oneByteB64],
+        ],
+        [
+            ["name": "part1.bin", "mediaType": "application/octet-stream", "data": halfMiB.base64EncodedString()],
+            ["name": "part2.bin", "mediaType": "application/octet-stream", "data": halfMiB.base64EncodedString()],
+            ["name": "overflow.bin", "mediaType": "application/octet-stream", "data": oneByteB64],
+        ],
+        [["name": "empty.txt", "mediaType": "text/plain", "data": ""]],
+        [["name": "badb64.txt", "mediaType": "text/plain", "data": "AA"]],
+        [["name": "noncanon.txt", "mediaType": "text/plain", "data": "AB=="]],
+        [["name": "spaceb64.txt", "mediaType": "text/plain", "data": oneByteB64 + "\n"]],
+        [["name": "", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": ".", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "..", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "a/b.txt", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": #"a\b.txt"#, "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "a:b.txt", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "bad\u{0007}.txt", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "bad\u{0000}.txt", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": String(repeating: "a", count: 201), "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "   ", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "\u{00A0}", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "\u{2003}", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "\u{3000}", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "\u{00A0}\u{2003}\u{3000}", "mediaType": "text/plain", "data": oneByteB64]],
+        [["name": "badmime.txt", "mediaType": "text", "data": oneByteB64]],
+        [["name": "badmime2.txt", "mediaType": "text/plain;", "data": oneByteB64]],
+        [["name": "badmime3.txt", "mediaType": "text/plain; a=1; a=2", "data": oneByteB64]],
+        [["name": "badmime4.txt", "mediaType": #"text/plain; note="unclosed"#, "data": oneByteB64]],
+        [["name": "badmime5.txt", "mediaType": "text/plain; bad=a;b", "data": oneByteB64]],
+        [["name": "badmime6.txt", "mediaType": "text/plain\n", "data": oneByteB64]],
+        [["name": "badmime7.txt", "mediaType": "text/" + String(repeating: "a", count: 124), "data": oneByteB64]],
+    ]
+    for batch in invalidBatches {
+        let outcome = try writeFiles(batch)
+        expect(outcome.status == .failed && outcome.wire["clipboard"] == nil, "invalid write-files batch fails cleanly")
+        expect(board.changeCount == changeBeforeInvalid && pasteboardRequests == reqsBeforeInvalid &&
+               services.fileStaging.currentBatchDirectory == batchBeforeInvalid,
+               "invalid write-files never touches pasteboard or active batch")
+    }
+    let validFileObj: [String: Any] = ["name": "ok.txt", "mediaType": "text/plain", "data": oneByteB64]
+    let malformedRequests: [[String: Any]] = [
+        ["clipboard": ["operation": "write-files"]],
+        ["clipboard": ["operation": "write-files", "text": "nope", "files": [validFileObj]]],
+        ["clipboard": ["operation": "write-files", "image": ["mediaType": "image/png", "data": samplePNG.base64EncodedString()], "files": [validFileObj]]],
+        ["clipboard": ["operation": "write-files", "files": ["not-an-object"]]],
+        ["clipboard": ["operation": "read-files", "text": "nope"]],
+        ["clipboard": ["operation": "read-files", "files": [validFileObj]]],
+        ["clipboard": ["operation": "read", "files": [validFileObj]]],
+        ["clipboard": ["operation": "write", "text": "hi", "files": [validFileObj]]],
+        ["clipboard": ["files": [validFileObj]]],
+    ]
+    for request in malformedRequests {
+        let outcome = try perform(request)
+        expect(outcome.status == .failed && outcome.wire["clipboard"] == nil, "malformed clipboard file request fails")
+        expect(board.changeCount == changeBeforeInvalid && pasteboardRequests == reqsBeforeInvalid,
+               "malformed clipboard file request never touches pasteboard")
+    }
+
+    // 6. Symlinked staging root is rejected without touching pasteboard.
+    let symlinkTarget = dir.appendingPathComponent("symlink-stage-target", isDirectory: true)
+    try fm.createDirectory(at: symlinkTarget, withIntermediateDirectories: true)
+    let symlinkRoot = dir.appendingPathComponent("symlink-stage-root", isDirectory: true)
+    try fm.createSymbolicLink(at: symlinkRoot, withDestinationURL: symlinkTarget)
+    let symlinkServices = MacDesktopServices(pasteboard: { pasteboardRequests += 1; return board },
+                                             openURL: { _ in false }, stagingRoot: symlinkRoot)
+    let symlinkData = try JSONSerialization.data(withJSONObject: ["clipboard": ["operation": "write-files", "files": [validFileObj]]])
+    let symlinkOutcome = symlinkServices.perform(try JSONDecoder().decode(MacServiceRequest.self, from: symlinkData))
+    expect(symlinkOutcome.status == .failed && board.changeCount == changeBeforeInvalid && pasteboardRequests == reqsBeforeInvalid,
+           "symlinked staging root fails without touching pasteboard")
+
+    // 7. Text write cleans up active staged clipboard files; cleanup() removes them on teardown.
+    let textWrite = try perform(["clipboard": ["operation": "write", "text": "replaced"]])
+    expect(textWrite.status == .completed && !fm.fileExists(atPath: batchBeforeInvalid.path),
+           "subsequent text write cleans up prior staged clipboard files")
+    expect(try writeFiles([validFileObj]).status == .completed, "stage file before explicit cleanup")
+    let beforeCleanup = services.fileStaging.currentBatchDirectory!
+    expect(fm.fileExists(atPath: beforeCleanup.path), "batch exists before cleanup")
+    services.cleanup()
+    expect(!fm.fileExists(atPath: beforeCleanup.path) && services.fileStaging.currentBatchDirectory == nil,
+           "cleanup removes active staged batch")
+
+    // 8. read-files security and validation rejections on real filesystem fixtures.
+    let fixtures = dir.appendingPathComponent("read-files-fixtures", isDirectory: true)
+    try fm.createDirectory(at: fixtures, withIntermediateDirectories: true)
+    func seedURLs(_ urls: [URL]) {
+        board.clearContents()
+        expect(board.writeObjects(urls as [NSURL]), "seed pasteboard with file URLs")
+    }
+
+    // >4 files rejected with failed.
+    var fiveURLs: [URL] = []
+    for i in 1...5 {
+        let u = fixtures.appendingPathComponent("f\(i).txt")
+        try Data("file \(i)".utf8).write(to: u)
+        fiveURLs.append(u)
+    }
+    seedURLs(fiveURLs)
+    let fiveRead = try readFiles()
+    expect(fiveRead.status == .failed && fiveRead.wire["clipboard"] == nil, ">4 files rejected with failed")
+
+    // Finder file-reference URL works cleanly.
+    let refURL = (fiveURLs[0] as NSURL).fileReferenceURL()!
+    seedURLs([refURL])
+    let refRead = try readFiles()
+    expect(refRead.status == .completed && refRead.clipboardFiles == [.init(name: "f1.txt", mediaType: "text/plain", data: Data("file 1".utf8))],
+           "Finder file-reference URL reads cleanly")
+
+    // >1 MiB combined (single file and multi-file) rejected with failed.
+    let overSingle = fixtures.appendingPathComponent("over.bin")
+    try Data(repeating: 0x42, count: (1 << 20) + 1).write(to: overSingle)
+    seedURLs([overSingle])
+    expect(try readFiles().status == .failed, "single file > 1 MiB rejected with failed")
+
+    let halfA = fixtures.appendingPathComponent("halfA.bin")
+    let halfB = fixtures.appendingPathComponent("halfB.bin")
+    try halfMiB.write(to: halfA)
+    try (halfMiB + Data([0x01])).write(to: halfB)
+    seedURLs([halfA, halfB])
+    expect(try readFiles().status == .failed, "combined > 1 MiB rejected with failed")
+
+    // Empty 0-byte file rejected with failed.
+    let emptyFile = fixtures.appendingPathComponent("zero.txt")
+    try Data().write(to: emptyFile)
+    seedURLs([emptyFile])
+    expect(try readFiles().status == .failed, "0-byte file rejected with failed")
+
+    // Directory rejected with failed.
+    let subDir = fixtures.appendingPathComponent("folder", isDirectory: true)
+    try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+    seedURLs([subDir])
+    expect(try readFiles().status == .failed, "directory rejected with failed")
+
+    // Symlink to valid regular file rejected with failed.
+    let symFile = fixtures.appendingPathComponent("link.txt")
+    try fm.createSymbolicLink(at: symFile, withDestinationURL: fiveURLs[0])
+    seedURLs([symFile])
+    expect(try readFiles().status == .failed, "symlink rejected with failed")
+
+    // FIFO rejected immediately without hanging (O_NONBLOCK + lstat/fstat).
+    let fifoURL = fixtures.appendingPathComponent("pipe.fifo")
+    expect(mkfifo(fifoURL.path, 0o600) == 0, "create FIFO fixture")
+    seedURLs([fifoURL])
+    expect(try readFiles().status == .failed, "FIFO rejected immediately without hanging")
+
+    // Non-file:// URL under .fileURL and remote host file:// URL rejected with failed.
+    for badURL in ["https://example.org/doc.txt", "file://remote.example/share/doc.txt", "not a url"] {
+        board.clearContents()
+        expect(board.setString(badURL, forType: .fileURL), "seed bad fileURL \(badURL)")
+        let badRead = try readFiles()
+        expect(badRead.status == .failed && badRead.wire["clipboard"] == nil, "non-local/non-file URL \(badURL) rejected with failed")
+    }
+
+    // Mixed pasteboard (file URL + text-only item) rejected with failed.
+    board.clearContents()
+    let fileItem = NSPasteboardItem()
+    fileItem.setString(fiveURLs[0].absoluteString, forType: .fileURL)
+    let textItem = NSPasteboardItem()
+    textItem.setString("stray text", forType: .string)
+    expect(board.writeObjects([fileItem, textItem]), "seed mixed pasteboard")
+    expect(try readFiles().status == .failed, "mixed file and text pasteboard rejected with failed")
+
+    // Unicode-whitespace-only filenames on disk fall back to "file-1", "file-2".
+    let nbspURL = fixtures.appendingPathComponent("\u{00A0}\u{2003}")
+    let ideoURL = fixtures.appendingPathComponent("\u{3000}")
+    try Data("nbsp".utf8).write(to: nbspURL)
+    try Data("ideo".utf8).write(to: ideoURL)
+    seedURLs([nbspURL, ideoURL])
+    let wsRead = try readFiles()
+    expect(wsRead.status == .completed && wsRead.clipboardFiles == [
+        .init(name: "file-1", mediaType: "application/octet-stream", data: Data("nbsp".utf8)),
+        .init(name: "file-2", mediaType: "application/octet-stream", data: Data("ideo".utf8)),
+    ], "Unicode-whitespace-only filenames fall back to file-1 and file-2")
+
+    // Unicode filename round-trips cleanly.
+    let unicodeWrite = try writeFiles([
+        ["name": "caf\u{00E9}.txt", "mediaType": "text/plain", "data": firstBytes.base64EncodedString()],
+    ])
+    expect(unicodeWrite.status == .completed, "Unicode filename write-files succeeds")
+    let unicodeRead = try readFiles()
+    expect(unicodeRead.status == .completed && unicodeRead.clipboardFiles == [
+        .init(name: "caf\u{00E9}.txt", mediaType: "text/plain", data: firstBytes),
+    ], "Unicode filename round-trips cleanly")
+
+    // Unreadable regular file reports denied (when running non-root).
+    if geteuid() != 0 {
+        let lockedURL = fixtures.appendingPathComponent("locked.txt")
+        try Data("secret".utf8).write(to: lockedURL)
+        expect(chmod(lockedURL.path, 0o000) == 0, "remove read permissions on locked.txt")
+        defer { _ = chmod(lockedURL.path, 0o600) }
+        seedURLs([lockedURL])
+        let lockedRead = try readFiles()
+        expect(lockedRead.status == .denied && lockedRead.wire["clipboard"] == nil,
+               "unreadable regular file returns denied without payload")
+    }
+}
+
+func checkClipboardFileWiring(in dir: URL, resultFile: URL) throws {
+    let fm = FileManager.default
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let stagingRoot = dir.appendingPathComponent("wiring-clipboard-staging", isDirectory: true)
+    let alphaBytes = Data("alpha doc".utf8)
+    let betaBytes = Data("beta doc".utf8)
+    let log = FileWireLog()
+    let releaseLate = DispatchSemaphore(value: 0)
+    let requests: [String: [String: Any]] = [
+        "write-files": ["id": "copy-files", "clipboard": [
+            "operation": "write-files",
+            "files": [
+                ["name": "note.txt", "mediaType": "text/plain", "data": alphaBytes.base64EncodedString()],
+                ["name": "note.txt", "mediaType": #"text/plain; note="a;b""#, "data": betaBytes.base64EncodedString()],
+            ],
+        ]],
+        "read-files": ["id": "read-files", "clipboard": ["operation": "read-files"]],
+        "late-files": ["id": "late-files", "clipboard": [
+            "operation": "write-files",
+            "files": [["name": "late.txt", "mediaType": "text/plain", "data": alphaBytes.base64EncodedString()]],
+        ]],
+    ]
+    var actions: [String: String] = [:]
+    var outcomes: [String: [String: Any]] = [:]
+    var droppedReadAck = false
+    var pasteboardAccesses = 0
+    var foreground = true
+    let services = MacDesktopServices(pasteboard: { pasteboardAccesses += 1; return board },
+                                      openURL: { _ in false }, stagingRoot: stagingRoot)
+    let rootScreen = #"{"route":"/","title":"File Clipboard","actions":[{"id":"write-files","label":"Copy Files","icon":"file"},{"id":"read-files","label":"Read Files","primary":true},{"id":"sheet","label":"Open Sheet","icon":"info"}],"form":{"fields":[{"key":"body","label":"Body","kind":"multiline","value":""}]}}"#
+    let sheetScreen = #"{"route":"/sheet","title":"Files Sheet","actions":[{"id":"late-files","label":"Late Copy Files"}]}"#
+    let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+        let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+        log.record(input)
+        let kind = input["kind"] as! String
+        let request = input["requestId"] as? String ?? ""
+        func reply(_ fields: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: fields.merging(["version": 1]) { $1 }), as: UTF8.self)
+        }
+        switch kind {
+        case "hello":
+            return try reply(["connection": "files-conn"])
+        case "open":
+            let root = input["route"] as? String == "/"
+            let screen = try JSONSerialization.jsonObject(with: Data((root ? rootScreen : sheetScreen).utf8))
+            return try reply(["screen": screen, "instance": root ? "root" : "sheet"])
+        case "action":
+            actions[request] = input["action"] as? String
+            return try reply(["response": ["version": 1]])
+        case "complete":
+            if let action = actions[request] {
+                if action == "sheet" {
+                    return try reply(["response": ["version": 1, "navigation": ["kind": "sheet", "route": "/sheet"]]])
+                }
+                if action == "late-files" {
+                    expect(releaseLate.wait(timeout: .now() + 5) == .success, "late files admission released")
+                }
+                return try reply(["serviceId": "opaque-\(action)-\(request)", "response": ["version": 1, "service": requests[action]!]])
+            }
+            let result = outcomes[request]!
+            let serviceResult = result["serviceResult"] as! [String: Any]
+            let status = serviceResult["status"] as! String
+            let label = (result["serviceId"] as? String ?? "").contains("read-files") ? "Read" : "Write"
+            return try reply(["response": ["version": 1, "announcement": "\(label) files settled: \(status)"]])
+        case "service-result":
+            outcomes[request] = input
+            if (input["serviceId"] as? String ?? "").contains("read-files"), !droppedReadAck {
+                droppedReadAck = true
+                throw MacFailure(message: "Simulated lost file read acknowledgement")
+            }
+            return try reply([:])
+        default:
+            return try reply([:])
+        }
+    })
+    let renderer = GofastrMacRenderer(backend: backend, filePanel: MacFilePanel(), services: services,
+                                      isForeground: { _ in foreground })
+    renderer.start(directory: dir.path, title: "File Clipboard Fixture")
+    let host = NSApp.windows.first { $0.delegate === renderer }!
+    var stopped = false
+    defer {
+        if let sheet = host.attachedSheet { host.endSheet(sheet) }
+        host.orderOut(nil)
+        if !stopped { renderer.stop() }
+    }
+    func toolbar(_ title: String) -> NSToolbarItem? { host.toolbar?.items.first { $0.label == title } }
+    func click(_ title: String) {
+        let item = toolbar(title)!
+        expect(NSApp.sendAction(item.action!, to: item.target, from: item), "dispatch \(title)")
+    }
+    func shows(_ title: String, in view: NSView) -> Bool {
+        mediaViews(NSTextField.self, in: view).contains { !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == title }
+    }
+
+    awaitUI("file clipboard controls drawn") { toolbar("Copy Files") != nil && toolbar("Read Files") != nil }
+    expect(pasteboardAccesses == 0, "launch never touches pasteboard")
+    let body = mediaViews(MacTextView.self, in: host.contentView!).first!
+    expect(host.makeFirstResponder(body), "focus editor")
+    body.string = "Unsaved files draft"
+    body.didChangeText()
+    let selection = NSRange(location: 3, length: 5)
+    body.setSelectedRange(selection)
+
+    // 1. Copy files while preserving draft, selection, and focus.
+    click("Copy Files")
+    awaitUI("write-files settles") { shows("Write files settled: completed", in: host.contentView!) }
+    let writeResult = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    let stagedBatch = services.fileStaging.currentBatchDirectory!
+    expect(writeResult["status"] as? String == "completed" && writeResult["clipboard"] == nil &&
+           fm.fileExists(atPath: stagedBatch.path) && pasteboardAccesses == 1,
+           "write-files staged batch and reported no payload")
+    expect(host.firstResponder === body && body.selectedRange() == selection && body.string == "Unsaved files draft",
+           "write-files preserves draft, selection and focus")
+
+    // 2. Read files with lost ack recovery without re-reading pasteboard; save command for Go verification.
+    click("Read Files")
+    awaitUI("read-files settles after lost ack") { shows("Read files settled: completed", in: host.contentView!) }
+    let readCommand = log.matching("service-result").last!
+    try JSONSerialization.data(withJSONObject: readCommand).write(to: resultFile)
+    let readResult = readCommand["serviceResult"] as! [String: Any]
+    let readDocs = (readResult["clipboard"] as? [String: Any])?["files"] as? [[String: String]]
+    expect(readResult["status"] as? String == "completed" &&
+           readDocs == [
+               ["name": "note.txt", "mediaType": "text/plain", "data": alphaBytes.base64EncodedString()],
+               ["name": "note.txt", "mediaType": "text/plain", "data": betaBytes.base64EncodedString()],
+           ] && pasteboardAccesses == 2,
+           "read-files returned exact duplicate-name batch once across ack recovery")
+    expect(host.firstResponder === body && body.selectedRange() == selection && body.string == "Unsaved files draft",
+           "read-files preserves draft, selection and focus")
+
+    // 3. Background window denies read-files and write-files without touching pasteboard.
+    foreground = false
+    let countBeforeBackground = board.changeCount
+    click("Read Files")
+    awaitUI("background read-files denied") { shows("Read files settled: denied", in: host.contentView!) }
+    let deniedRead = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    expect(deniedRead["status"] as? String == "denied" && deniedRead["clipboard"] == nil && pasteboardAccesses == 2,
+           "background read-files denied without touching pasteboard")
+
+    click("Copy Files")
+    awaitUI("background write-files denied") { shows("Write files settled: denied", in: host.contentView!) }
+    let deniedWrite = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    expect(deniedWrite["status"] as? String == "denied" && deniedWrite["clipboard"] == nil &&
+           pasteboardAccesses == 2 && board.changeCount == countBeforeBackground,
+           "background write-files denied without altering pasteboard")
+
+    // 4. Dismissed sheet owner cancels in-flight write-files without touching pasteboard.
+    foreground = true
+    click("Open Sheet")
+    awaitUI("sheet opens for owner-loss files test") { host.attachedSheet != nil }
+    let sheet = host.attachedSheet!
+    let controller = sheet.contentViewController as! MacSheetController
+    let completesBefore = log.matching("complete").count
+    controller.onAction?("late-files")
+    awaitUI("wait for late-files admission") { log.matching("complete").count > completesBefore }
+    host.endSheet(sheet)
+    awaitUI("sheet dismissed") { host.attachedSheet == nil }
+    let resultsBefore = log.matching("service-result").count
+    releaseLate.signal()
+    awaitUI("owner-loss files action cancels") { log.matching("service-result").count == resultsBefore + 1 }
+    let cancelled = log.matching("service-result").last!["serviceResult"] as! [String: Any]
+    expect(cancelled["status"] as? String == "cancelled" && cancelled["clipboard"] == nil &&
+           pasteboardAccesses == 2 && board.changeCount == countBeforeBackground,
+           "dismissed sheet cancels late write-files without touching pasteboard")
+
+    // 5. Renderer stop() cleans up staged clipboard files on teardown.
+    host.orderOut(nil)
+    renderer.stop()
+    stopped = true
+    expect(!fm.fileExists(atPath: stagedBatch.path) && services.fileStaging.currentBatchDirectory == nil,
+           "renderer stop() cleans up staged clipboard files")
+}
+
+func checkClipboardFilesLegacyHelloDowngrade(in dir: URL) throws {
+    let streams = GofastrMacFileStreams(
+        chunkSize: 32 << 10,
+        beginImport: { _, _, _, _ in }, writeImport: { _, _ in }, finishImport: { _ in },
+        readExport: { _ in Data() }, check: { _ in }, cancel: { _ in }, release: { _ in }
+    )
+    let rootScreen = #"{"route":"/","title":"Legacy Clipboard","text":"Ready."}"#
+
+    for mode in ["strip-file-ops", "strip-write-only", "strip-files-then-images", "combined-with-drop-and-secondary"] {
+        let log = FileWireLog()
+        let backend = GofastrMacBackend(start: { _ in }, stop: {}, root: { "/" }, command: { raw in
+            let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]
+            log.record(input)
+            switch input["kind"] as? String {
+            case "hello":
+                let hello = input["hello"] as! [String: Any]
+                let caps = hello["capabilities"] as! [String: String]
+                let ops = hello["operations"] as! [String: [String]]
+                let clipOps = ops["clipboard/v1"] ?? []
+                let fileOps = ops["files/v1"] ?? []
+                switch mode {
+                case "strip-file-ops":
+                    if clipOps.contains("read-files") || clipOps.contains("write-files") {
+                        return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid operation for capability \"clipboard/v1\""}}"#
+                    }
+                    expect(clipOps == ["read", "write", "read-image", "write-image"],
+                           "selective downgrade preserves text and image clipboard ops")
+                    expect(fileOps == ["stream", "drop"] && ops["sharing/v1"] == ["text", "files"] &&
+                           ops["open-url/v1"] == ["open"] && ops["print/v1"] == ["pdf"] &&
+                           caps["secondary-windows/v1"] == "available",
+                           "selective clipboard downgrade preserves all other operations and capabilities")
+                case "strip-write-only":
+                    if clipOps.contains("write-files") {
+                        return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid operation \"write-files\" for capability \"clipboard/v1\""}}"#
+                    }
+                    expect(clipOps == ["read", "write", "read-image", "write-image", "read-files"],
+                           "named write-files rejection strips only write-files")
+                case "strip-files-then-images":
+                    if clipOps.contains("read-files") || clipOps.contains("write-files") {
+                        return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid operation for capability \"clipboard/v1\""}}"#
+                    }
+                    if clipOps.contains("read-image") || clipOps.contains("write-image") {
+                        return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid operations for capability \"clipboard/v1\""}}"#
+                    }
+                    expect(clipOps == ["read", "write"], "stepwise downgrade preserves text clipboard ops")
+                case "combined-with-drop-and-secondary":
+                    if caps["secondary-windows/v1"] != nil {
+                        return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid capability \"secondary-windows/v1\""}}"#
+                    }
+                    if clipOps.contains("read-files") || clipOps.contains("write-files") {
+                        return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid operation for capability \"clipboard/v1\""}}"#
+                    }
+                    if fileOps.contains("drop") {
+                        return #"{"version":1,"error":{"code":"protocol","message":"nativeui: invalid operation for capability \"files/v1\""}}"#
+                    }
+                    expect(clipOps == ["read", "write", "read-image", "write-image"] && fileOps == ["stream"] &&
+                           caps["secondary-windows/v1"] == nil,
+                           "combined legacy downgrade keeps all prior downgrades intact")
+                default:
+                    expect(false, "unexpected downgrade mode")
+                }
+                return #"{"version":1,"connection":"legacy-clip-conn"}"#
+            case "open":
+                return #"{"version":1,"instance":"legacy-clip-1","screen":"# + rootScreen + "}"
+            default:
+                return #"{"version":1}"#
+            }
+        }, fileStreams: streams)
+
+        let renderer = GofastrMacRenderer(backend: backend)
+        renderer.start(directory: dir.path, title: "Legacy Clipboard " + mode)
+        let host = NSApp.windows.first { $0.delegate === renderer }!
+        defer { host.orderOut(nil); renderer.stop() }
+        let split = host.contentViewController as! NSSplitViewController
+        let contentPane = split.splitViewItems[1].viewController as! MacPaneController
+        awaitUI("legacy clipboard root opened for " + mode) { contentPane.screen?.route == "/" }
+        let expectedHellos: Int
+        switch mode {
+        case "strip-file-ops", "strip-write-only": expectedHellos = 2
+        case "strip-files-then-images": expectedHellos = 3
+        case "combined-with-drop-and-secondary": expectedHellos = 4
+        default: expectedHellos = 0
+        }
+        expect(log.matching("hello").count == expectedHellos, "hello retry count for " + mode)
+    }
 }
 `

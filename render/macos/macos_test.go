@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -265,8 +266,11 @@ try checkFileDropWiring(in: filesTemp)
 try checkFileDropLegacyDowngrade(in: filesTemp)
 try checkDesktopServices()
 try checkClipboardImageServices()
+try checkClipboardFileServices(in: filesTemp)
 try checkServiceWiring(in: filesTemp)
 try checkClipboardImageWiring(in: filesTemp)
+try checkClipboardFileWiring(in: filesTemp, resultFile: URL(fileURLWithPath: ProcessInfo.processInfo.environment["GOFASTR_CLIPBOARD_FILES_RESULT"]!))
+try checkClipboardFilesLegacyHelloDowngrade(in: filesTemp)
 try checkServiceHistoryRenewal(in: filesTemp)
 try checkShareAdapter(in: filesTemp)
 try checkShareWiring(in: filesTemp)
@@ -361,10 +365,12 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 	}
 	rt, conn, reorderInstance := prepareSectionedListFixtures(t, fixtureDir)
 	fixturesPath := writeFormControlFixtures(t, dir)
+	clipboardFilesResultFile := filepath.Join(dir, "clipboard-files-result.json")
 	run := func(t *testing.T, args ...string) []byte {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, exe, args...)
-		cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath, "GOFASTR_SECTIONED_FIXTURE_DIR="+fixtureDir)
+		cmd.Env = append(os.Environ(), "GOFASTR_FORM_FIXTURES="+fixturesPath, "GOFASTR_SECTIONED_FIXTURE_DIR="+fixtureDir,
+			"GOFASTR_CLIPBOARD_FILES_RESULT="+clipboardFilesResultFile)
 		out, err := cmd.Output()
 		if err != nil {
 			if failure, ok := err.(*exec.ExitError); ok {
@@ -416,6 +422,29 @@ func TestRendererCompilesAndDecides(t *testing.T) {
 			}
 		})
 	}
+	t.Run("clipboard files service-result in Go", func(t *testing.T) {
+		raw, err := os.ReadFile(clipboardFilesResultFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var command nativeui.Command
+		if err := json.Unmarshal(raw, &command); err != nil {
+			t.Fatalf("decode clipboard files service-result: %v\n%s", err, raw)
+		}
+		if command.Kind != "service-result" || command.ServiceResult == nil || command.ServiceResult.Status != nativeui.EffectCompleted || command.ServiceResult.Clipboard == nil {
+			t.Fatalf("unexpected clipboard files service-result: %+v", command)
+		}
+		req := sharing.Clipboard{Operation: sharing.ClipboardReadFiles}
+		if err := req.Accept(*command.ServiceResult.Clipboard); err != nil {
+			t.Fatalf("Go sharing contract rejected Swift clipboard files result: %v", err)
+		}
+		docs := command.ServiceResult.Clipboard.Files
+		if len(docs) != 2 ||
+			docs[0].Name != "note.txt" || docs[0].MediaType != "text/plain" || string(docs[0].Data) != "alpha doc" ||
+			docs[1].Name != "note.txt" || docs[1].MediaType != "text/plain" || string(docs[1].Data) != "beta doc" {
+			t.Fatalf("unexpected decoded clipboard files: %+v", docs)
+		}
+	})
 	t.Run("legacy stream hello in Go", func(t *testing.T) {
 		raw, err := os.ReadFile(helloFile)
 		if err != nil {
