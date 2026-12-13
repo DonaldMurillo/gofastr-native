@@ -331,20 +331,22 @@ func (stream *eventQueue[T]) close() {
 }
 
 type appEventSource struct {
-	phase              LifecycleState
-	audioResumed       bool
-	network            *appEventWatch
-	battery            *appEventWatch
-	locale             *appEventWatch
-	thermal            *appEventWatch
-	audioRoute         *appEventWatch
-	audioInterruption  *appEventWatch
-	motion             *motionSource
-	geofences          *appEventWatch
-	backgroundLocation *appEventWatch
-	mediaControls      *appEventWatch
-	publication        string
-	mediaUpdate        *mediaControlsPending
+	lifecycle              bool
+	requireBackgroundAudio bool
+	phase                  LifecycleState
+	audioResumed           bool
+	network                *appEventWatch
+	battery                *appEventWatch
+	locale                 *appEventWatch
+	thermal                *appEventWatch
+	audioRoute             *appEventWatch
+	audioInterruption      *appEventWatch
+	motion                 *motionSource
+	geofences              *appEventWatch
+	backgroundLocation     *appEventWatch
+	mediaControls          *appEventWatch
+	publication            string
+	mediaUpdate            *mediaControlsPending
 }
 
 type appEventWatch struct {
@@ -391,8 +393,14 @@ func (source *appEventSource) close() {
 }
 
 func (events *AppEvents) attach(id string, contract Contract) bool {
-	if events == nil || contract.Capabilities[CapabilityLifecycle] != SupportAvailable ||
-		(contract.Renderer != "android" && contract.Renderer != "uikit") {
+	if events == nil {
+		return false
+	}
+	mobileLifecycle := contract.Capabilities[CapabilityLifecycle] == SupportAvailable &&
+		(contract.Renderer == "android" || contract.Renderer == "uikit")
+	desktopMediaControls := (contract.Renderer == "win32" || contract.Renderer == "gpu") &&
+		contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
+	if !mobileLifecycle && !desktopMediaControls {
 		return false
 	}
 	events.mu.Lock()
@@ -403,7 +411,11 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 	if events.sources == nil {
 		events.sources = make(map[string]*appEventSource)
 	}
-	source := &appEventSource{motion: newMotionSource(contract)}
+	source := &appEventSource{
+		lifecycle:              mobileLifecycle,
+		requireBackgroundAudio: contract.Renderer == "android",
+		motion:                 newMotionSource(contract),
+	}
 	if contract.Renderer == "android" {
 		if contract.OperationSupport(CapabilityNetwork, network.Observe) == SupportAvailable {
 			source.network = newAppEventWatch()
@@ -432,11 +444,12 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 				source.backgroundLocation.watch = NetworkWatch{Generation: 2, Active: true}
 			}
 		}
-		if contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
-			source.mediaControls = newAppEventWatch()
-			if len(events.mediaControls.subscribers) > 0 {
-				source.mediaControls.watch = NetworkWatch{Generation: 2, Active: true}
-			}
+	}
+	if (contract.Renderer == "android" || desktopMediaControls) &&
+		contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
+		source.mediaControls = newAppEventWatch()
+		if len(events.mediaControls.subscribers) > 0 {
+			source.mediaControls.watch = NetworkWatch{Generation: 2, Active: true}
 		}
 	}
 	events.sources[id] = source
@@ -548,6 +561,10 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 	case "notification-reply":
 		events.notificationReplies.offer(*command.NotificationReply)
 	case "lifecycle":
+		if !source.lifecycle {
+			reply.Error = commandFailure("unsupported", "App lifecycle events are unavailable.")
+			return reply
+		}
 		if command.Lifecycle != Foreground && command.Lifecycle != Background {
 			reply.Error = commandFailure("invalid_request", "Invalid app lifecycle state.")
 			return reply

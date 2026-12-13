@@ -578,6 +578,49 @@ emulator runs, physical-device lock-screen media controls, Bluetooth headset
 media-button handling, hardware background audio persistence, and TalkBack
 checks are **NOT RUN**.
 
+## Windows OS media transport controls (`media-controls/v1`)
+
+Win32 (`render/windows`) and Windows GPU (`render/desktop`) advertise
+`publish`, `clear`, and `observe-controls` under `media-controls/v1` when
+Windows System Media Transport Controls WinRT interop is available, with
+selective legacy `hello` downgrade in `render/nativeframe`. macOS and Linux GPU
+omit `media-controls/v1` and refuse media-controls requests as unsupported.
+`nativeui` admits `win32` and `gpu` alongside `android`, attaches `AppEvents`
+media-control observation without requiring `lifecycle/v1`, preserves explicit
+non-committing action admission and continuation/file-drop refusal, and returns
+a `*nativeui.MediaControlsPublication` handle for live `Update` calls without
+requiring Android's `BackgroundAudio` foreground-service flag (accepting both
+`BackgroundAudio: false` and `true` on Windows desktop).
+
+`render/internal/winhost` implements a pure-Go, zero-CGo WinRT COM bridge over
+`ISystemMediaTransportControlsInterop::GetForWindow`,
+`ISystemMediaTransportControls`, `ISystemMediaTransportControls2`,
+`ISystemMediaTransportControlsDisplayUpdater`, `IMusicDisplayProperties` /
+`IMusicDisplayProperties2`, and
+`ISystemMediaTransportControlsTimelineProperties` (with `oleaut32.dll`
+`DispCallFunc` for `put_PlaybackRate`). Each top-level primary or secondary
+window binds lazily to its own `HWND`, enables only `AllowedActions`, filters
+remote `ButtonPressed` and `PlaybackPositionChangeRequested` callbacks against
+`AllowedActions`, rejects negative seeks and clamps seeks to published
+durations, assigns strictly monotonic positive nanosecond timestamps, and
+unregisters event tokens and releases COM references on `Clear` and window
+teardown. See [Windows OS media transport controls](device-services.md#windows-os-media-transport-controls-media-controlsv1).
+
+Automated Go checks (`GOWORK=off`) cover `device/mediacontrols`, `nativeui`
+`win32`/`gpu` discovery, admission, file-drop/continuation refusal,
+`AppEvents.SubscribeMediaControls()` delivery, live `MediaControlsPublication`
+updates, and disconnect cleanup; `render/internal/winhost` unit tests plus a
+real WinRT `ISystemMediaTransportControlsInterop::GetForWindow` activation,
+property/rate readback, and COM delegate release smoke test against a hidden
+Win32 `HWND`; `render/nativeframe` advertisement, selective legacy `hello`
+downgrade, event/update relay, and shutdown cleanup; end-to-end Win32
+(`render/windows`) and Windows GPU (`render/desktop`) tests including secondary
+window isolation; `cmd/gofastr-native` inspect profile alignment (`win32` and
+`windows-gpu` only); and `GOOS=linux` / `GOOS=darwin` cross-compilation. Live
+Windows hardware media keys, lock-screen/taskbar SMTC overlay rendering,
+Bluetooth headset AVRCP buttons, and Narrator/UI Automation checks are **NOT
+RUN**.
+
 ## Android expanded contact selection
 
 Native Android keeps the permission-free single-contact `ACTION_PICK` (and
