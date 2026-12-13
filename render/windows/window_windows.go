@@ -181,6 +181,7 @@ type window struct {
 	closeErr                     error
 	appWindows                   *appWindows
 	keepAwake                    *winhost.KeepAwakeGroup
+	mediaControls                *winhost.MediaControls
 	notificationIcon             *wintray.Icon
 	forceDark                    *bool // tests draw both modes without changing the setting
 	// sheet is the modal window showing a sheet over this one; owner is
@@ -1969,6 +1970,9 @@ func (w *window) destroy() {
 	if w.cancelShare != nil {
 		w.cancelShare()
 		w.shareWorkers.Wait()
+	}
+	if w.mediaControls != nil {
+		w.mediaControls.Close()
 	}
 	w.pdf.clear()
 	for _, p := range w.panes {

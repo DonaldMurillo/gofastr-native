@@ -221,6 +221,10 @@ type Controller struct {
 	keepAwakeOwner       *session
 	cancelKeepAwakeRetry func() // a screen left while the host request was still active
 
+	mediaControlEvents   bool
+	mediaControlsUpdates bool
+	mediaRelay           *mediaControlsRelay
+
 	// waiting is the latest row or tab chosen while busy. It runs when
 	// the controller is free.
 	waiting func()
@@ -346,6 +350,7 @@ var legacyDowngradableCapabilities = []nativeui.Capability{
 	nativeui.CapabilitySectionedList,
 	nativeui.CapabilityListReorder,
 	nativeui.CapabilitySecondaryWindows,
+	nativeui.CapabilityMediaControls,
 }
 
 func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
@@ -379,6 +384,21 @@ func omitLegacyOperation(hello *nativeui.Hello, reply nativeui.Reply) bool {
 			} else {
 				hello.Operations[nativeui.CapabilitySharing] = filtered
 			}
+			return true
+		}
+	}
+	if ops := hello.Operations[nativeui.CapabilityMediaControls]; len(ops) > 0 {
+		for _, op := range ops {
+			if reply.Error.Message == fmt.Sprintf("nativeui: invalid operation %q for capability %q", op, nativeui.CapabilityMediaControls) {
+				delete(hello.Capabilities, nativeui.CapabilityMediaControls)
+				delete(hello.Operations, nativeui.CapabilityMediaControls)
+				return true
+			}
+		}
+		if reply.Error.Message == fmt.Sprintf("nativeui: invalid operations for capability %q", nativeui.CapabilityMediaControls) ||
+			reply.Error.Message == fmt.Sprintf("nativeui: invalid operation for capability %q", nativeui.CapabilityMediaControls) {
+			delete(hello.Capabilities, nativeui.CapabilityMediaControls)
+			delete(hello.Operations, nativeui.CapabilityMediaControls)
 			return true
 		}
 	}
@@ -429,7 +449,10 @@ func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(s
 			return
 		}
 		if err == nil && omitLegacyOperation(hello, reply) {
-			c.renderer.Bookmarks = false
+			if _, ok := hello.Operations[nativeui.CapabilityFiles]; !ok || !slices.Contains(hello.Operations[nativeui.CapabilityFiles], nativeui.FileBookmarkOperation) {
+				c.renderer.Bookmarks = false
+			}
+			c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 			c.sendHello(hello, root, failed, ready)
 			return
 		}
@@ -441,6 +464,11 @@ func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(s
 		c.connection = reply.Connection
 		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
 			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
+		c.mediaControlEvents = reply.MediaControlEvents && c.services.MediaControls != nil
+		c.mediaControlsUpdates = reply.MediaControlsUpdates && c.services.MediaControls != nil
+		if c.mediaControlEvents {
+			c.startMediaControls()
+		}
 		c.open(root, nil, func(s *session) {
 			c.started = true
 			c.stack = []*session{s}
@@ -485,6 +513,7 @@ func (c *Controller) Shutdown() error {
 	}
 	// A watch can wait for seconds; stopping it ends it in the runtime.
 	c.stopLive()
+	c.stopMediaControls()
 	if c.cancelSearch != nil {
 		c.cancelSearch()
 		c.cancelSearch = nil

@@ -32,6 +32,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
@@ -223,6 +224,8 @@ func inspectProfiles() []inspectProfile {
 			profile.Operations[string(nativeui.CapabilityTextToSpeech)] = []string{string(speech.Speak)}
 			setSupport(caps, "available", "network")
 			profile.Operations[string(nativeui.CapabilityNetwork)] = []string{network.Status}
+			setSupport(caps, "available", "media-controls")
+			profile.Operations[string(nativeui.CapabilityMediaControls)] = []string{string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls}
 			// Assume a Windows OCR recognizer is installed for this profile.
 			setSupport(caps, "available", "ocr")
 			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}

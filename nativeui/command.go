@@ -137,7 +137,7 @@ type Reply struct {
 	// Older runtimes can echo operation names without implementing them.
 	MediaControlEvents   bool                 `json:"mediaControlEvents,omitempty"`
 	MediaControlsUpdates bool                 `json:"mediaControlsUpdates,omitempty"`
-	MediaControlsUpdate  *mediaControlsUpdate `json:"mediaControlsUpdate,omitempty"`
+	MediaControlsUpdate  *MediaControlsUpdate `json:"mediaControlsUpdate,omitempty"`
 	MediaControlsWatch   *MediaControlsWatch  `json:"mediaControlsWatch,omitempty"`
 	MotionWatch          *MotionWatch         `json:"motionWatch,omitempty"`
 
