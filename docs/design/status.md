@@ -5112,24 +5112,31 @@ renderers share the same Go [image preview definitions](../image-previews.md).
 Notes also exposes typed reminder scheduling/status/cancellation, rich note and
 attachment sharing, explicit clipboard writes, and private voice recordings.
 
-Native Android advertises clipboard text and PNG image operations (`read`,
-`write`, `read-image` and `write-image`) under `clipboard/v1`. Gallery's
-**Device → Clipboard** offers **Read clipboard** on supported renderers.
-The Android host accepts one bounded plain-text item or one bounded `content://`
-image item (PNG directly or static JPEG/WebP transcoded to PNG, up to 1 MiB and
-2048 pixels per side) after an explicit action on the current, resumed and
-focused screen. Image writes validate PNG bytes and stage a single read-only
-`TransferProvider` `content://` URI, deleting and revoking the prior file on
-overwrite, text write/clear or disposal. Controlled JVM tests verify that a queued
-read makes zero provider calls after focus loss, skips opening the stream if
-focus ends during type lookup, and cancels delivery if focus ends after reading.
-They also cover discovery, `TransferProvider` staging and cleanup,
-PNG/JPEG/WebP handling, animated/corrupt/oversized rejection,
-UTF-8 bounds and write/clear compatibility. Go tests cover `android` admission,
-unadvertised rejection, trace/replay stripping and settlement with an edited
-draft. The renderer compiled against the Android SDK and generated Go bindings.
-Android emulator runs, service smoke, cross-app paste on physical Android
-hardware, TalkBack and hardware IME are **NOT RUN**.
+Native Android advertises clipboard text, PNG image and bounded file operations
+(`read`, `write`, `read-image`, `write-image`, `read-files` and `write-files`)
+under `clipboard/v1`, with selective `hello` downgrade when an older Go runtime
+rejects the file operations. Gallery's **Device → Clipboard** offers **Read
+clipboard** on supported renderers. The Android host accepts one bounded
+plain-text item, one bounded `content://` image item (PNG directly or static
+JPEG/WebP transcoded to PNG, up to 1 MiB and 2048 pixels per side), or 1–4
+bounded `content://` file URIs (1 MiB combined streaming ceiling by actual
+bytes read, rejecting `file://` and intent items) after an explicit action on
+the current, resumed and focused screen. Image and file writes validate
+payloads before staging read-only `TransferProvider` `content://` URIs,
+rolling back partial batches on failure or focus loss and deleting and revoking
+prior staged files on replacement, text write/clear or disposal. Controlled JVM
+tests verify that a queued read makes zero provider calls after focus loss,
+skips opening streams if focus ends during metadata/type lookup or mid-batch,
+and cancels delivery if focus ends after reading. They also cover discovery,
+`TransferProvider` read-only staging and cleanup, partial-batch rollback,
+filename sanitization, deceptive `OpenableColumns.SIZE` streaming caps,
+PNG/JPEG/WebP handling, animated/corrupt/oversized rejection, UTF-8 bounds,
+write/clear compatibility, Go-to-Java JSON wire round-trips and selective
+legacy `hello` downgrade. Go tests cover `android` admission, inspect profile
+parity, unadvertised rejection, trace/replay stripping and settlement with an
+edited draft. The renderer compiled against the Android SDK and generated Go
+bindings. Live Android emulator runs, service smoke, cross-app clipboard paste
+on physical Android hardware, TalkBack and hardware IME are **NOT RUN**.
 See [Android clipboard access](../android.md#clipboard).
 
 Notes offers **Add to calendar** when the renderer advertises calendar

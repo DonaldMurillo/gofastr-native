@@ -686,6 +686,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject hello = JSON.object("minimum", 1, "maximum", 1, "renderer", "android", "capabilities", advertised);
         hello.put("operations", new JSONObject(operations));
         List<String> fileOps = operations.get("files/v1");
+        List<String> clipboardOps = operations.get("clipboard/v1");
         try {
             boolean downgradedContacts = false;
             for (;;) {
@@ -709,6 +710,23 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if ((invalid || "nativeui: multi-file import requires streamed files".equals(message))
                             && fileOps.contains("multi-import")) {
                         fileOps = omitFileOperation(hello, fileOps, "multi-import");
+                        continue;
+                    }
+                }
+                if (clipboardOps != null
+                        && ("nativeui: invalid operation for capability \"clipboard/v1\"".equals(message)
+                            || "nativeui: invalid operations for capability \"clipboard/v1\"".equals(message))) {
+                    if (clipboardOps.contains("read-files") || clipboardOps.contains("write-files")) {
+                        clipboardOps = omitClipboardOperations(hello, clipboardOps, "read-files", "write-files");
+                        continue;
+                    }
+                    if (clipboardOps.contains("read-image") || clipboardOps.contains("write-image")) {
+                        clipboardOps = omitClipboardOperations(hello, clipboardOps, "read-image", "write-image");
+                        continue;
+                    }
+                    if (hello.getJSONObject("operations").has("clipboard/v1")) {
+                        hello.getJSONObject("operations").remove("clipboard/v1");
+                        clipboardOps = Collections.emptyList();
                         continue;
                     }
                 }
@@ -794,6 +812,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     if (operations.containsKey("location/v1")) hello.getJSONObject("operations").put("location/v1", new JSONArray(Arrays.asList("status", "authorize", "current", "track")));
                     if (operations.containsKey("clipboard/v1")) hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(Arrays.asList("read", "write")));
+                    if (clipboardOps != null) clipboardOps = Arrays.asList("read", "write");
                     fileOps = omitFileOperation(hello, fileOps, "bookmarks");
                     fileOps = omitFileOperation(hello, fileOps, "multi-import");
                     fileOps = omitFileOperation(hello, fileOps, "folder-import");
@@ -860,6 +879,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         kept.remove(operation);
         if (kept.isEmpty()) hello.getJSONObject("operations").remove("files/v1");
         else hello.getJSONObject("operations").put("files/v1", new JSONArray(kept));
+        return kept;
+    }
+    private static List<String> omitClipboardOperations(JSONObject hello, List<String> clipboardOps, String... omitted) throws Exception {
+        if (clipboardOps == null) return null;
+        List<String> kept = new ArrayList<>(clipboardOps);
+        for (String op : omitted) kept.remove(op);
+        if (kept.isEmpty()) hello.getJSONObject("operations").remove("clipboard/v1");
+        else hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(kept));
         return kept;
     }
     private static void omitMotion(JSONObject hello) throws Exception {
