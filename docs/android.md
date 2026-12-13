@@ -186,9 +186,9 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   installed Android providers. Recognition uses the same microphone opt-in
   as recording and returns text, not audio.
 - [Local reminders](#local-reminders) use the app's notification channel and
-  inexact alarms. Android supports one-shot, opt-in repeating schedules, and
-  up to three notification action buttons, including inline replies. A reminder
-  can also supply a custom badge count.
+  inexact alarms. Android supports one-shot, opt-in repeating schedules, up to
+  three notification action buttons including inline replies, custom badge
+  counts, and bounded PNG or JPEG rich image attachments.
 - Foreground location uses the shared `device/location` contract and
   `location/v1` (see [location](location.md)). Enable it with `--location` on
   the native Android renderer; `--location-usage` is optional and unused on
@@ -898,8 +898,8 @@ Native Android advertises `repeating-notifications/v1` and
 reminder and `nativeui.CapabilityNotificationActions` before attaching action
 buttons. The runtime rejects a repeat or action-button request with
 `unsupported` if the renderer did not advertise available support for it. Plain
-reminders without `Repeat`, `Actions` or `BadgeCount` continue to require only
-`notifications/v1`. A Go action can return the following request after
+reminders without `Repeat`, `Actions`, `BadgeCount`, or `Attachment` continue to
+require only `notifications/v1`. A Go action can return the following request after
 registering its service ID and every destination route. Use a future date and
 time on the device.
 
@@ -1022,6 +1022,57 @@ number can be ignored. Cancelling the reminder removes its notification.
 Controlled JVM fixtures cover warm and cold reply handling. Live Android
 reply delivery, cold launches, launcher badge display, physical-device
 checks and TalkBack are **NOT RUN**.
+
+### Rich image attachments
+
+Native Android advertises `attachment` (`notifications.RichAttachment`) as an
+optional operation under `notifications/v1`, with selective legacy `hello`
+downgrade when connecting to an older Go runtime that rejects `attachment`.
+Check `contract.OperationSupport(nativeui.CapabilityNotifications, notifications.RichAttachment)`
+before attaching an image; hosts without `attachment` support (including UIKit,
+WebView, and desktop renderers) return `unsupported`.
+
+```go
+request.Attachment = &notifications.Attachment{
+    MediaType: "image/png", // or "image/jpeg"
+    Data:      imageBytes,  // <= 1 MiB, <= 2048x2048, <= 4M pixels
+    AltText:   "Receipt preview",
+}
+```
+
+`Attachment` is valid only on `notifications.Schedule` (`Cancel` and `Status`
+reject it). Go validates the MIME type (`image/png` or `image/jpeg`), byte cap
+(`notifications.MaxAttachmentBytes`, 1 MiB), magic header, decoded image
+dimensions (at most 2,048 pixels per edge and 4,194,304 pixels total), full
+image decode, and optional plain UTF-8 `AltText` (at most 200 bytes, no control
+characters). `nativeui` withholds attachment bytes until `complete` admission
+and clears them from retained action records afterward.
+
+On Android, `ReminderReceiver` revalidates strict RFC 4648 base64, byte limits,
+MIME/header match, `BitmapFactory.Options.inJustDecodeBounds` dimensions, and a
+bounded decode before mutating any existing reminder. Valid attachments are
+staged atomically via temp-file write and rename inside app-private storage
+(`filesDir/gofastr-reminders/`) with canonical directory containment, while
+persisted reminder metadata stores only the filename reference and optional alt
+text. Failed validation, staging, alarm arming, or preference writes roll back
+cleanly and preserve any existing reminder and attachment. Rescheduling with a
+new attachment or without one, cancelling, one-shot delivery, and expired
+one-shot boot cleanup delete obsolete staged files; repeating reminders retain
+their staged image across occurrences and boot or package-replace restores until
+cancelled or rescheduled.
+
+On delivery, Android decodes the staged file with bounded `inSampleSize`
+downsampling and attaches `Notification.BigPictureStyle` (with
+`bigLargeIcon((Bitmap) null)` and API 31+ `setContentDescription` when `AltText`
+is provided). If the staged file is missing or cannot be decoded at delivery
+time, `ReminderReceiver` falls back to `Notification.BigTextStyle` and delivers
+the reminder's title, body, badge count, and actions without crashing.
+
+Go tests, controlled JVM fixtures, and Android SDK compilation cover contract
+validation, operation gating, Go-to-Java JSON wire round-trip, atomic staging
+and rollback, cleanup and repeat retention, graceful missing/corrupt fallback,
+and legacy `hello` downgrade. Live Android notification drawer rendering,
+emulator/physical device delivery, and TalkBack checks are **NOT RUN**.
 
 ## Speech
 

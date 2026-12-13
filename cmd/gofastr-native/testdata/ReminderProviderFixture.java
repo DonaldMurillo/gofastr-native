@@ -1,5 +1,8 @@
+import java.io.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -302,7 +305,33 @@ class ReminderProviderFixture {
         static class permission { static final String POST_NOTIFICATIONS = "post-notifications"; }
     }
     static class Build { static class VERSION { static final int SDK_INT = 34; } }
-    static class Log { static void e(String tag, String text, Exception e) { throw new AssertionError(text, e); } }
+    static class Log {
+        static void w(String tag, String text, Throwable e) {}
+        static void e(String tag, String text, Exception e) { throw new AssertionError(text, e); }
+    }
+    static class Base64 {
+        static final int NO_WRAP = 2;
+        static byte[] decode(String input, int flags) { return java.util.Base64.getDecoder().decode(input); }
+    }
+    static class Bitmap {
+        enum Config { ARGB_8888 }
+        final int width, height;
+        Bitmap(int width, int height) { this.width = width; this.height = height; }
+        int getWidth() { return width; }
+        int getHeight() { return height; }
+        void recycle() {}
+    }
+    static class BitmapFactory {
+        static class Options {
+            boolean inJustDecodeBounds;
+            int inSampleSize = 1;
+            Bitmap.Config inPreferredConfig;
+            int outWidth, outHeight;
+            String outMimeType;
+        }
+        static Bitmap decodeByteArray(byte[] data, int offset, int length, Options opts) { return null; }
+        static Bitmap decodeFile(String path, Options opts) { return null; }
+    }
     static class android {
         static class R { static class drawable { static final int ic_popup_reminder = 1; } }
     }
@@ -317,6 +346,7 @@ class ReminderProviderFixture {
         final Map<List<String>, PendingIntent> broadcasts = new HashMap<>();
         boolean permission = true;
         int prompts;
+        File getFilesDir() { return null; }
         Object getSystemService(String service) { return ALARM_SERVICE.equals(service) ? alarms : notifications; }
         String getPackageName() { return "dev.gofastr.notes"; }
         PackageManager getPackageManager() { return new PackageManager(); }
@@ -504,7 +534,16 @@ class ReminderProviderFixture {
         String title;
         PendingIntent tap;
         final List<Action> actions = new ArrayList<>();
-        static class BigTextStyle { BigTextStyle bigText(String value) { return this; } }
+        static class Style {}
+        static class BigTextStyle extends Style { BigTextStyle bigText(String value) { return this; } }
+        static class BigPictureStyle extends Style {
+            Bitmap picture, largeIcon;
+            CharSequence summary, contentDescription;
+            BigPictureStyle bigPicture(Bitmap b) { picture = b; return this; }
+            BigPictureStyle bigLargeIcon(Bitmap b) { largeIcon = b; return this; }
+            BigPictureStyle setSummaryText(CharSequence s) { summary = s; return this; }
+            BigPictureStyle setContentDescription(CharSequence d) { contentDescription = d; return this; }
+        }
         static class Action {
             RemoteInput input;
             final CharSequence title;
@@ -527,7 +566,7 @@ class ReminderProviderFixture {
             Builder setSmallIcon(int icon) { return this; }
             Builder setContentTitle(String title) { value.title = title; return this; }
             Builder setContentText(String body) { return this; }
-            Builder setStyle(BigTextStyle style) { return this; }
+            Builder setStyle(Style style) { return this; }
             Builder setAutoCancel(boolean cancel) { return this; }
             Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
             Bundle getExtras() { return value.extras; }
@@ -571,7 +610,9 @@ class ReminderProviderFixture {
             return out;
         }
         JSONObject put(String key, Object value) { values.put(key, value); return this; }
+        Object remove(String key) { return values.remove(key); }
         boolean has(String key) { return values.containsKey(key); }
+        boolean isNull(String key) { return !values.containsKey(key) || values.get(key) == null; }
         Object opt(String key) { return values.get(key); }
         JSONArray optJSONArray(String key) {
             Object v = values.get(key);

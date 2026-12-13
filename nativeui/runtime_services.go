@@ -42,6 +42,12 @@ func withholdClipboard(request *ServiceRequest) bool {
 	return clip.Image != nil || clip.Files != nil || clip.Operation == sharing.ClipboardReadFiles
 }
 
+// Keep notification attachment bytes behind complete until contract admission
+// succeeds or refuses the request.
+func withholdNotificationAttachment(request *ServiceRequest) bool {
+	return request != nil && request.Notification != nil && request.Notification.Attachment != nil
+}
+
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
 	definition := record.response.Service
 	if definition == nil && record.serviceID == "" {
@@ -256,6 +262,11 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if notification := definition.Notification; notification != nil {
+		if notification.Attachment != nil &&
+			session.contract.OperationSupport(CapabilityNotifications, notifications.RichAttachment) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "This window cannot attach images to reminders.")
+			return
+		}
 		if notification.BadgeCount != nil && session.contract.OperationSupport(CapabilityNotifications, notifications.BadgeCount) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "This window cannot set reminder badge counts.")
 			return
@@ -400,6 +411,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
 	if definition.Print != nil || definition.SavePhoto != nil || definition.Passkey != nil ||
 		withholdClipboard(definition) ||
+		withholdNotificationAttachment(definition) ||
 		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
 		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil
