@@ -1,6 +1,7 @@
 package winhost
 
 import (
+	"context"
 	"os"
 	"syscall"
 
@@ -105,6 +106,7 @@ func Services(withOwner func(func(uintptr)), post func(func())) nativeframe.Desk
 				}
 				share(request, answer)
 			}
+			services.ShareStreamFiles = StreamFileSharer(context.Background(), withOwner, post, ShareStreamOptions{})
 		}
 	}
 	return services

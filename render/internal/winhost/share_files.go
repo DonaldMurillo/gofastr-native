@@ -1,6 +1,7 @@
 package winhost
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
 const shareFileLifetime = 15 * time.Minute
@@ -23,6 +26,15 @@ const shareFileLifetime = 15 * time.Minute
 func validShareFilenames(documents []files.Document) bool {
 	for _, document := range documents {
 		if !validShareFilename(document.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+func validStreamShareFilenames(streamFiles []sharing.StreamFile) bool {
+	for _, file := range streamFiles {
+		if !validShareFilename(file.Name) {
 			return false
 		}
 	}
@@ -162,8 +174,146 @@ func (s *stagedShare) write(batch *folderDir, index string, doc files.Document) 
 	if err := errors.Join(err, statErr, f.Close()); err != nil {
 		return "", err
 	}
+	return s.pinPublished(dir, doc.Name, info)
+}
+
+func stageStreamShareFiles(ctx context.Context, temp string, streamFiles []sharing.StreamFile) (*stagedShare, []string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(streamFiles) == 0 || !validStreamShareFilenames(streamFiles) {
+		return nil, nil, os.ErrInvalid
+	}
+	if err := (sharing.Request{StreamFiles: streamFiles}).Validate(); err != nil {
+		return nil, nil, err
+	}
+	s := &stagedShare{}
+	ready := false
+	defer func() {
+		if !ready {
+			retireStagedShare(s, false)
+		}
+	}()
+	parent, err := s.pinTemp(temp)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, err := parent.shareRoot(os.OpenRoot(temp))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer base.Close()
+	const outgoingName = "gofastr-native-outgoing"
+	outgoing, err := s.pin(parent.makeShareDir(outgoingName, true))
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err := outgoing.shareRoot(base.OpenRoot(outgoingName))
+	if err != nil {
+		return nil, nil, err
+	}
+	s.root = root
+	pruneStagedShares(root, time.Now())
+	s.name = "share-" + rand.Text()
+	batch, err := s.pin(outgoing.makeShareDir(s.name, false))
+	if err != nil {
+		return nil, nil, err
+	}
+	s.info, err = batch.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	buf := make([]byte, filebridge.ChunkSize)
+	var totalCopied int64
+	paths := make([]string, 0, len(streamFiles))
+	for i, sf := range streamFiles {
+		path, err := s.writeStream(ctx, batch, strconv.Itoa(i), sf, buf, &totalCopied)
+		if err != nil {
+			return nil, nil, err
+		}
+		paths = append(paths, path)
+	}
+	ready = true
+	return s, paths, nil
+}
+
+func (s *stagedShare) writeStream(ctx context.Context, batch *folderDir, index string, sf sharing.StreamFile, buf []byte, totalCopied *int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !validShareFilename(sf.Name) || sf.Size < 0 || sf.Size > sharing.MaxStreamBytes {
+		return "", os.ErrInvalid
+	}
+	reader, err := sf.Handle.Open()
+	if err != nil {
+		return "", err
+	}
+	dir, err := s.pin(batch.makeShareDir(index, false))
+	if err != nil {
+		_ = reader.Close()
+		return "", err
+	}
+	f, err := dir.createShareFile(sf.Name)
+	if err != nil {
+		_ = reader.Close()
+		return "", err
+	}
+	var fileCopied int64
+	var copyErr error
+	for {
+		if err := ctx.Err(); err != nil {
+			copyErr = err
+			break
+		}
+		n, readErr := reader.Read(buf)
+		if n > 0 {
+			if int64(n) > sf.Size-fileCopied || int64(n) > sharing.MaxStreamBytes-*totalCopied {
+				copyErr = errors.New("winhost: streamed share exceeded byte limit")
+				break
+			}
+			if _, writeErr := f.Write(buf[:n]); writeErr != nil {
+				copyErr = writeErr
+				break
+			}
+			fileCopied += int64(n)
+			*totalCopied += int64(n)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			copyErr = readErr
+			break
+		}
+	}
+	var info os.FileInfo
+	var statErr error
+	if copyErr == nil {
+		if fileCopied != sf.Size {
+			copyErr = errInputChanged
+		} else {
+			info, statErr = f.Stat()
+			if statErr == nil && info.Size() != sf.Size {
+				copyErr = errInputChanged
+			}
+		}
+	}
+	closeErr := errors.Join(reader.Close(), f.Close())
+	if err := errors.Join(copyErr, statErr, closeErr); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return s.pinPublished(dir, sf.Name, info)
+}
+
+func (s *stagedShare) pinPublished(dir *folderDir, name string, info os.FileInfo) (string, error) {
 	// Reopen without following links and hold the original file in place.
-	file, err := dir.openSource(doc.Name)
+	file, err := dir.openSource(name)
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +322,7 @@ func (s *stagedShare) write(batch *folderDir, index string, doc files.Document) 
 	if err != nil || !opened.Mode().IsRegular() || isReparsePoint(opened) || !os.SameFile(info, opened) {
 		return "", errInputChanged
 	}
-	path := filepath.Join(dir.Name(), doc.Name)
+	path := filepath.Join(dir.Name(), name)
 	published, err := os.Lstat(path)
 	if err != nil || isReparsePoint(published) || !os.SameFile(opened, published) {
 		return "", errInputChanged

@@ -7,17 +7,21 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"mime"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
 const (
-	MaxFiles     = 4
-	MaxTextBytes = 64 << 10
-	MaxBytes     = files.MaxBytes
+	MaxFiles       = 4
+	MaxTextBytes   = 64 << 10
+	MaxBytes       = files.MaxBytes
+	MaxStreamBytes = files.MaxStreamBytes
 
 	// ClipboardWrite is the operation advertised for an explicit clipboard write.
 	ClipboardWrite = "write"
@@ -35,13 +39,74 @@ const (
 	ShareText = "text"
 	// ShareFiles is the operation advertised for sharing bounded documents.
 	ShareFiles = "files"
+	// ShareStreamFiles is the operation advertised for sharing streamed snapshot handles.
+	ShareStreamFiles = "stream-files"
 )
+
+// StreamFile describes one private streamed snapshot to share without copying
+// file bytes or OS paths onto the wire. Handle stays in process.
+type StreamFile struct {
+	Name      string        `json:"name"`
+	MediaType string        `json:"mediaType"`
+	Size      int64         `json:"size"`
+	Handle    *files.Handle `json:"-"`
+}
+
+// StreamFileFromHandle builds a StreamFile from an imported snapshot handle.
+func StreamFileFromHandle(handle *files.Handle) StreamFile {
+	if handle == nil {
+		return StreamFile{}
+	}
+	info := handle.Info()
+	return StreamFile{
+		Name:      info.Name,
+		MediaType: info.MediaType,
+		Size:      info.Size,
+		Handle:    handle,
+	}
+}
+
+// ValidateMetadata checks wire-visible metadata without requiring an in-process handle.
+func (file StreamFile) ValidateMetadata() error {
+	if file.Name == "" || len(file.Name) > 200 || !utf8.ValidString(file.Name) ||
+		strings.TrimSpace(file.Name) == "" || file.Name == "." || file.Name == ".." ||
+		strings.ContainsAny(file.Name, `/\:`) || strings.ContainsFunc(file.Name, unicode.IsControl) {
+		return errors.New("sharing: streamed files require a plain leaf filename")
+	}
+	if !uitext.Plain(file.MediaType, 128) {
+		return errors.New("sharing: invalid streamed file media type")
+	}
+	if kind, _, err := mime.ParseMediaType(file.MediaType); err != nil || !strings.Contains(kind, "/") {
+		return errors.New("sharing: invalid streamed file media type")
+	}
+	if file.Size < 0 || file.Size > MaxStreamBytes {
+		return errors.New("sharing: streamed file size is out of range")
+	}
+	return nil
+}
+
+// Validate checks metadata and verifies that Handle refers to a live snapshot
+// whose metadata matches the request.
+func (file StreamFile) Validate() error {
+	if err := file.ValidateMetadata(); err != nil {
+		return err
+	}
+	if !filebridge.HandleActive(file.Handle) {
+		return errors.New("sharing: streamed file requires an active snapshot handle")
+	}
+	info := file.Handle.Info()
+	if file.Name != info.Name || file.MediaType != info.MediaType || file.Size != info.Size {
+		return errors.New("sharing: streamed file metadata must match its snapshot handle")
+	}
+	return nil
+}
 
 // Request contains transfer values, never arbitrary OS paths or remote URLs.
 type Request struct {
-	Title string           `json:"title,omitempty"`
-	Text  string           `json:"text,omitempty"`
-	Files []files.Document `json:"files,omitempty"`
+	Title       string           `json:"title,omitempty"`
+	Text        string           `json:"text,omitempty"`
+	Files       []files.Document `json:"files,omitempty"`
+	StreamFiles []StreamFile     `json:"streamFiles,omitempty"`
 }
 
 // Clipboard must be admitted by an explicit user action. An omitted operation
@@ -60,10 +125,16 @@ type ClipboardResult struct {
 	Files []files.Document `json:"files,omitempty"`
 }
 
-// Validate checks text and combined decoded document bytes.
-func (request Request) Validate() error {
-	if !uitext.Plain(request.Title, 200) || !uitext.NoNUL(request.Text, MaxTextBytes) || len(request.Files) > MaxFiles || request.Text == "" && len(request.Files) == 0 {
+// ValidateWire checks the wire-visible fields of a share request without
+// requiring in-process snapshot handles for StreamFiles.
+func (request Request) ValidateWire() error {
+	if !uitext.Plain(request.Title, 200) || !uitext.NoNUL(request.Text, MaxTextBytes) ||
+		len(request.Files) > MaxFiles || len(request.StreamFiles) > MaxFiles ||
+		request.Text == "" && len(request.Files) == 0 && len(request.StreamFiles) == 0 {
 		return errors.New("sharing: invalid title, text or file count")
+	}
+	if len(request.Files) > 0 && len(request.StreamFiles) > 0 {
+		return errors.New("sharing: cannot mix inline files and streamed files")
 	}
 	total := 0
 	for _, document := range request.Files {
@@ -74,6 +145,38 @@ func (request Request) Validate() error {
 	}
 	if total > MaxBytes {
 		return errors.New("sharing: combined documents must be 1 MiB or smaller")
+	}
+	var totalStream int64
+	for _, file := range request.StreamFiles {
+		if err := file.ValidateMetadata(); err != nil {
+			return err
+		}
+		if file.Size > MaxStreamBytes-totalStream {
+			return errors.New("sharing: combined streamed files exceed byte limit")
+		}
+		totalStream += file.Size
+	}
+	return nil
+}
+
+// Validate checks text, combined decoded document bytes, and streamed handles.
+func (request Request) Validate() error {
+	if err := request.ValidateWire(); err != nil {
+		return err
+	}
+	if len(request.StreamFiles) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(request.StreamFiles))
+	for _, file := range request.StreamFiles {
+		if err := file.Validate(); err != nil {
+			return err
+		}
+		id := filebridge.HandleID(file.Handle)
+		if seen[id] {
+			return errors.New("sharing: duplicate streamed file handle")
+		}
+		seen[id] = true
 	}
 	return nil
 }

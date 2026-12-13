@@ -516,6 +516,14 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		outcome.Handle.Close()
 		return reply
 	}
+	if err == nil && !ownerLost {
+		if outcome.Handle != nil {
+			session.recordHandles(outcome.Handle)
+		}
+		if len(outcome.Handles) != 0 {
+			session.recordHandles(outcome.Handles...)
+		}
+	}
 	if err != nil && !ownerLost {
 		record.failure = runtime.fail(ctx, err)
 		if definition.Commit && record.failure.Code == "internal" {

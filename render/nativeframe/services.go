@@ -49,6 +49,10 @@ type DesktopServices struct {
 	SpeakText func(context.Context, speech.Request, func(nativeui.ServiceResult))
 	// ShareFiles handles requests that include documents, with the same answer contract.
 	ShareFiles func(request sharing.Request, answer func(nativeui.EffectStatus))
+	// ShareStreamFiles stages private snapshot handles off the window thread and
+	// hands them to the OS share chooser. It observes ctx cancellation and answers
+	// once on the controller's thread.
+	ShareStreamFiles func(ctx context.Context, request sharing.Request, answer func(nativeui.EffectStatus))
 	// KeepAwake enables or clears the window thread's continuous keep-awake request.
 	KeepAwake func(enabled bool) bool
 	// ReadDeviceInfo, ReadDeviceBattery and ReadDeviceLocale read on-demand snapshots.
@@ -97,6 +101,9 @@ func (services DesktopServices) advertise(hello *nativeui.Hello) {
 	}
 	if services.ShareFiles != nil {
 		add(nativeui.CapabilitySharing, sharing.ShareFiles)
+	}
+	if services.ShareStreamFiles != nil && (hello.Renderer == "win32" || hello.Renderer == "gpu") {
+		add(nativeui.CapabilitySharing, sharing.ShareStreamFiles)
 	}
 	if services.RecognizeText != nil && (hello.Renderer == "gpu" || hello.Renderer == "win32") {
 		add(nativeui.CapabilityOCR, ocr.Recognize)
@@ -395,6 +402,10 @@ func (c *Controller) service(s *session, values map[string]string, id string, se
 	}
 	if service.OCR != nil {
 		c.recognizeText(s, id, answer)
+		return
+	}
+	if service.Share != nil && len(service.Share.StreamFiles) != 0 {
+		c.shareStreamFiles(s, id, *service.Share, answer)
 		return
 	}
 	if service.KeepAwake != nil {

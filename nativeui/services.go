@@ -192,6 +192,9 @@ func (request ServiceRequest) Validate() error {
 	case request.Notification != nil:
 		return request.Notification.Validate()
 	case request.Share != nil:
+		if len(request.Share.StreamFiles) != 0 && request.Commit {
+			return errors.New("nativeui: streamed file sharing cannot commit editor state")
+		}
 		return request.Share.Validate()
 	case request.Print != nil:
 		if request.Commit {

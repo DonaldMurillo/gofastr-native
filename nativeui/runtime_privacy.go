@@ -140,6 +140,7 @@ func (runtime *Runtime) scrubProtected(session *runtimeSession) {
 		runtime.retainRevokedExport(session, pending)
 	}
 	runtime.releaseService(session)
+	session.handles = nil
 	runtime.releaseDraft(session)
 	route := session.screen.Route
 	if session.screen.Protection != nil {

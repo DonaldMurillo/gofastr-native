@@ -213,7 +213,7 @@ func inspectProfiles() []inspectProfile {
 				string(nativeui.CapabilityFiles):      {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
 				string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 				string(nativeui.CapabilityOpenURL):    {links.OpenOperation},
-				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles},
+				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles, sharing.ShareStreamFiles},
 				string(nativeui.CapabilityKeepAwake):  {keepawake.Set},
 				string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale)},
 			}
