@@ -61,7 +61,7 @@ func testMP4Bytes(brand string) []byte {
 }
 
 func testWebMBytes() []byte {
-	return []byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}
+	return []byte{0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}
 }
 
 func stageTestMediaHandles(t *testing.T, req MediaPickRequest, entries []struct {
@@ -320,6 +320,14 @@ func TestMediaPickResultAndHandleAcceptance(t *testing.T) {
 		t.Fatal("accepted 256x128 WebP exceeding MaxImageDimension=100")
 	}
 
+	noDimensionCap := req
+	noDimensionCap.MaxImageDimension = 0
+	if noDimensionCap.Accept(MediaPickResult{Items: []MediaItem{wrongDims}}) == nil {
+		t.Fatal("accepted a photo with false dimensions and no application dimension cap")
+	}
+	oversizedWebP := testVP8XWebP(MaxMediaDimension+1, 128)
+	matroska := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x82, 0x88, 'm', 'a', 't', 'r', 'o', 's', 'k', 'a'}
+
 	// Spoofed container magic bytes rejected by Accept.
 	for _, spoof := range []struct {
 		name      string
@@ -331,9 +339,17 @@ func TestMediaPickResultAndHandleAcceptance(t *testing.T) {
 		{"text as jpeg", MediaPhoto, "fake.jpg", "image/jpeg", []byte("not a real jpeg file at all")},
 		{"png as mp4", MediaVideo, "fake.mp4", "video/mp4", pngBytes},
 		{"mov as mp4", MediaVideo, "fake.mp4", "video/mp4", movBytes},
+		{"heic as mp4", MediaVideo, "fake.mp4", "video/mp4", testMP4Bytes("heic")},
+		{"avif as mp4", MediaVideo, "fake.mp4", "video/mp4", testMP4Bytes("avif")},
+		{"m4a as mp4", MediaVideo, "fake.mp4", "video/mp4", testMP4Bytes("M4A ")},
 		{"mp4 as mov", MediaVideo, "fake.mov", "video/quicktime", mp4Bytes},
 		{"jpeg as webm", MediaVideo, "fake.webm", "video/webm", jpgBytes},
 		{"mp4 as webp", MediaPhoto, "fake.webp", "image/webp", mp4Bytes},
+		{"matroska as webm", MediaVideo, "fake.webm", "video/webm", matroska},
+		{"truncated webm", MediaVideo, "fake.webm", "video/webm", webmBytes[:4]},
+		{"truncated jpeg", MediaPhoto, "fake.jpg", "image/jpeg", jpgBytes[:3]},
+		{"chunkless webp", MediaPhoto, "fake.webp", "image/webp", webpBytes[:12]},
+		{"huge webp", MediaPhoto, "fake.webp", "image/webp", oversizedWebP},
 	} {
 		t.Run("spoof/"+spoof.name, func(t *testing.T) {
 			_, spoofHandles := stageTestMediaHandles(t, req, []struct {
@@ -348,7 +364,7 @@ func TestMediaPickResultAndHandleAcceptance(t *testing.T) {
 				MediaType: spoof.mediaType,
 				Size:      int64(len(spoof.data)),
 			}
-			if req.Accept(MediaPickResult{Items: []MediaItem{item}}) == nil {
+			if noDimensionCap.Accept(MediaPickResult{Items: []MediaItem{item}}) == nil {
 				t.Fatalf("accepted spoofed media %s", spoof.name)
 			}
 		})

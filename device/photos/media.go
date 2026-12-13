@@ -230,7 +230,7 @@ func verifyStreamedMedia(item MediaItem, maxImageDimension int) error {
 		return errors.New("photos: could not read streamed media item")
 	}
 	defer reader.Close()
-	var header [32]byte
+	var header [64]byte
 	n, err := io.ReadFull(reader, header[:])
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return errors.New("photos: could not read streamed media header")
@@ -238,10 +238,13 @@ func verifyStreamedMedia(item MediaItem, maxImageDimension int) error {
 	if !matchesMediaSignature(header[:n], item.MediaType) {
 		return errors.New("photos: streamed media content does not match its declared media type")
 	}
-	if item.Kind == MediaPhoto && maxImageDimension > 0 {
+	if item.Kind == MediaPhoto {
 		w, h, err := decodePhotoDimensions(item.Handle, item.MediaType)
-		if err != nil || w < 1 || h < 1 || w > maxImageDimension || h > maxImageDimension {
-			return errors.New("photos: streamed photo dimensions are invalid or exceed maxImageDimension")
+		if err != nil || w < 1 || h < 1 || w > MaxMediaDimension || h > MaxMediaDimension {
+			return errors.New("photos: streamed photo dimensions are invalid")
+		}
+		if maxImageDimension > 0 && (w > maxImageDimension || h > maxImageDimension) {
+			return errors.New("photos: streamed photo dimensions exceed maxImageDimension")
 		}
 		if item.Width > 0 && (item.Width != w || item.Height != h) {
 			return errors.New("photos: reported photo dimensions do not match streamed image")
@@ -362,11 +365,19 @@ func matchesMediaSignature(header []byte, mediaType string) bool {
 		if !isISOFTYP(header) {
 			return false
 		}
-		return string(header[8:12]) != "qt  "
+		// Use the major brand. HEIF and AVIF can list generic compatible brands.
+		// Keep this list in sync with Android MediaPicker.sniffMediaType.
+		switch string(header[8:12]) {
+		case "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9",
+			"mp41", "mp42", "avc1", "M4V ", "MSNV":
+			return true
+		default:
+			return false
+		}
 	case "video/quicktime":
 		return isISOFTYP(header) && string(header[8:12]) == "qt  "
 	case "video/webm":
-		return len(header) >= 4 && header[0] == 0x1A && header[1] == 0x45 && header[2] == 0xDF && header[3] == 0xA3
+		return hasWebMDocType(header)
 	default:
 		return false
 	}
@@ -386,4 +397,59 @@ func isISOFTYP(header []byte) bool {
 		}
 	}
 	return true
+}
+
+// hasWebMDocType checks the bounded EBML header for its DocType element.
+func hasWebMDocType(header []byte) bool {
+	if len(header) < 5 || binary.BigEndian.Uint32(header[:4]) != 0x1a45dfa3 {
+		return false
+	}
+	header = header[4:]
+	size, width := readEBMLVInt(header)
+	if width == 0 || size > uint64(len(header)-width) {
+		return false
+	}
+	header = header[width : width+int(size)]
+	found := false
+	for len(header) > 0 {
+		id, idWidth := readEBMLVInt(header)
+		if idWidth == 0 || idWidth > 4 {
+			return false
+		}
+		header = header[idWidth:]
+		size, sizeWidth := readEBMLVInt(header)
+		if sizeWidth == 0 || size > uint64(len(header)-sizeWidth) {
+			return false
+		}
+		value := header[sizeWidth : sizeWidth+int(size)]
+		// VINT decoding strips the width marker bit from the two-byte 0x4282 ID.
+		if idWidth == 2 && id == 0x282 {
+			if found || string(value) != "webm" {
+				return false
+			}
+			found = true
+		}
+		header = header[sizeWidth+int(size):]
+	}
+	return found
+}
+
+func readEBMLVInt(data []byte) (uint64, int) {
+	if len(data) == 0 || data[0] == 0 {
+		return 0, 0
+	}
+	mask := byte(0x80)
+	width := 1
+	for data[0]&mask == 0 {
+		mask >>= 1
+		width++
+	}
+	if width > len(data) {
+		return 0, 0
+	}
+	value := uint64(data[0] & (mask - 1))
+	for _, b := range data[1:width] {
+		value = value<<8 | uint64(b)
+	}
+	return value, width
 }
