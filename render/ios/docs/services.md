@@ -306,12 +306,13 @@ is already deallocated), the newly added request, category, and token are rolled
 back before reporting cancellation.
 
 Native UIKit advertises `notification-actions/v1` and `notifications/v1`
-operations `status`, `schedule`, `cancel`, `inline-reply`, and `badge-count`,
-with selective legacy `hello` downgrade when an older Go runtime rejects
-`notification-actions/v1`, `inline-reply`, `badge-count`, or `notifications/v1`
-operations. iOS WKWebView hosts (`nativeServices: false`) omit
-`notification-actions/v1` and refuse reminders containing actions or badge
-counts as `unsupported`.
+operations `status`, `schedule`, `cancel`, `inline-reply`, `badge-count`, and
+`attachment`, with selective legacy `hello` downgrade when an older Go runtime
+rejects `notification-actions/v1`, `attachment`, `inline-reply`, `badge-count`,
+or `notifications/v1` operations. iOS WKWebView hosts (`nativeServices: false`)
+omit `notification-actions/v1` and `attachment`, refusing reminders containing
+actions, badge counts, or image attachments as `unsupported` before decoding,
+staging, or prompting for permission.
 
 Scheduled local reminders on UIKit accept up to three actions
 (`notifications.MaxActions`), registered on a per-reminder
@@ -327,6 +328,26 @@ that reminder's category. `badgeCount` (`0..9999`) sets
 presentation for reminders that carry a count.
 Scheduling, cancellation, and reply claims wait for the pending add and its
 cleanup, so a failed reschedule preserves the last successful reminder.
+
+Scheduled local reminders on UIKit also accept one bounded inline PNG or JPEG
+image (`notifications.Attachment`: `mediaType` strictly `image/png` or
+`image/jpeg`, strict RFC 4648 base64, at most 1 MiB decoded, matching container
+magic and structure, ImageIO `CGImageSource` bounds of at most 2048x2048 pixels
+and 4M total pixels plus a bounded full decode sanity check, and optional plain
+`altText` of at most 200 UTF-8 bytes; `UNNotificationAttachment` has no separate
+alt-text API, so `altText` is validated without mutating `body` or logging).
+Validation runs off the main thread before requesting notification
+authorization. Validated bytes are staged atomically inside a private,
+backup-excluded `0700` directory
+(`Application Support/gofastr-notifications/attachments/`) with `0600` files
+(protected until first unlock on iOS) and unique `<hash>-<uuid>.(png|jpg)`
+filenames, then passed to `UNNotificationAttachment` with an explicit
+`UNNotificationAttachmentOptionsTypeHintKey` (`public.png` or `public.jpeg`).
+`UNNotificationAttachment` init failures, `UNUserNotificationCenter.add` errors,
+and pre-`add` cancellations remove any unmoved staged file while preserving any
+previously scheduled reminder, category, and active delivery token; mid-`add`
+cancellation and coordinator startup/maintenance sweep leftover `.tmp-*` and
+unmoved staged files so crashes do not leak disk space.
 
 The process-wide `MobileNotificationRouter` owns the UN delegate and shares
 both `didReceive` and scene connection `options.notificationResponse`
@@ -354,17 +375,21 @@ failures fail closed.
 Executable macOS Swift tests cover `UNTextInputNotificationAction` and regular
 `UNNotificationAction` category registration and preservation, `badgeCount`
 (`nil`, `0`, positive, disabled `badgeSetting` diagnostics, UIKit vs WebView
-badge authorization, and out-of-range rejection), warm and cold inline-reply
-delivery, durable single-delivery deduplication across relaunches and duplicate
-callbacks, stale/cancelled/rescheduled/corrupt-store/malformed/oversized reply
-rejection, serialized scheduling and rollback, failed and
-pre-`add`-cancelled reschedule preservation, mid-flight cancellation rollback
-after `GofastrServiceRunner`/`MobileServiceTask` deallocation (via Mac Catalyst
-UIKit), and legacy `hello` downgrade. Go tests cover `nativeui` UIKit admission
-and `notification-reply` delivery, `inspect` profile parity, and full iOS
-Simulator SDK compilation. Live APNs/banner interaction, interactive iOS
-Simulator notification replies, physical iPhone testing, and VoiceOver checks
-are **NOT RUN**.
+badge authorization, and out-of-range rejection), bounded PNG/JPEG attachment
+validation, atomic private staging, `UNNotificationAttachment` type-hint
+construction and move/unmoved cleanup, orphan staging file sweeps, invalid/bomb/
+corrupt attachment rejection, warm and cold inline-reply delivery, durable
+single-delivery deduplication across relaunches and duplicate callbacks,
+stale/cancelled/rescheduled/corrupt-store/malformed/oversized reply rejection,
+serialized scheduling and rollback, failed and pre-`add`-cancelled reschedule
+preservation, WebView attachment refusal before staging or prompting, mid-flight
+cancellation rollback after `GofastrServiceRunner`/`MobileServiceTask`
+deallocation (via Mac Catalyst UIKit), and legacy `hello` downgrade. Go tests
+cover `nativeui` UIKit admission and `notification-reply` delivery, `inspect`
+profile parity, and full iOS Simulator SDK compilation. Live APNs/banner
+interaction, live iOS Simulator notification banner thumbnail rendering,
+interactive iOS Simulator notification replies, physical iPhone testing, and
+VoiceOver checks are **NOT RUN**.
 
 ## Sharing and clipboard
 

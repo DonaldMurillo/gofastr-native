@@ -1061,11 +1061,15 @@ func TestInspectSectionedListAndReorderProfiles(t *testing.T) {
 
 func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 	seenAndroid := false
+	seenUIKit := false
 	for _, profile := range inspectProfiles() {
 		hasAttachment := slices.Contains(profile.Operations["notifications/v1"], "attachment")
-		want := profile.Name == "android"
+		want := profile.Name == "android" || profile.Name == "uikit"
 		if profile.Name == "android" {
 			seenAndroid = true
+		}
+		if profile.Name == "uikit" {
+			seenUIKit = true
 		}
 		if hasAttachment != want {
 			t.Errorf("%s: notifications/v1 attachment operation = %v, want %v (ops=%v)", profile.Name, hasAttachment, want, profile.Operations["notifications/v1"])
@@ -1073,5 +1077,8 @@ func TestInspectNotificationAttachmentProfiles(t *testing.T) {
 	}
 	if !seenAndroid {
 		t.Fatal("missing android profile")
+	}
+	if !seenUIKit {
+		t.Fatal("missing uikit profile")
 	}
 }

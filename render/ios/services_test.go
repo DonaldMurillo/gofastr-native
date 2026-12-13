@@ -106,6 +106,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			"request.scheduledDate(", "includeBadge ? [.alert, .sound, .badge] : [.alert, .sound]",
 			"getPendingNotificationRequests", "removePendingNotificationRequests", "removeDeliveredNotifications",
 			"UNTextInputNotificationAction", "UNNotificationAction", "UNNotificationCategory",
+			"UNNotificationAttachment", "UNNotificationAttachmentOptionsTypeHintKey",
 			"content.badge = NSNumber(value: badgeCount)",
 		},
 		"GofastrAudio.swift": {
