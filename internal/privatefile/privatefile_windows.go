@@ -1,7 +1,9 @@
 package privatefile
 
 import (
+	"context"
 	"errors"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -64,7 +66,7 @@ func Check(path string) error {
 	return nil
 }
 
-func Replace(from, to string) error {
+func replace(ctx context.Context, from, to string) error {
 	f, err := windows.UTF16PtrFromString(from)
 	if err != nil {
 		return err
@@ -73,7 +75,22 @@ func Replace(from, to string) error {
 	if err != nil {
 		return err
 	}
-	return windows.MoveFileEx(f, t, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	// A reader can briefly hold either file without FILE_SHARE_DELETE.
+	// Keep the old file in place and retry only that sharing conflict.
+	for delay := time.Millisecond; ; delay *= 2 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := windows.MoveFileEx(f, t, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+		if err != windows.ERROR_SHARING_VIOLATION || delay > 64*time.Millisecond {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 }
 
 // Windows cannot FlushFileBuffers on a directory. Replace uses WRITE_THROUGH;

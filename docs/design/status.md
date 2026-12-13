@@ -28,6 +28,10 @@ and the [implementation log](agent-notes.md).
 | macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
 | Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total. |
 
+On Windows, private file writes retry sharing violations during atomic
+replacement. Tests hold a file open and check recovery after release,
+cancellation and preservation of the original file under a persistent lock.
+
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
 

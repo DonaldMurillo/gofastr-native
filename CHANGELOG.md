@@ -98,6 +98,9 @@ This repository holds two Go modules, tagged separately:
   Check `read-files` and `write-files` separately. Each explicit action
   transfers one to four documents totaling at most 1 MiB. Reads require
   regular files on fixed local drives. Writes stage temporary copies.
+- On Windows, saving a draft now retries a brief sharing conflict during
+  file replacement. Cancellation or a persistent lock leaves the previous
+  file intact.
 
 ### Compiled extensions
 
