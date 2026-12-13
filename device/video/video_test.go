@@ -113,6 +113,8 @@ func TestPlaybackEventValidation(t *testing.T) {
 		{State: StateLoading},
 		{State: StateReady, DurationMillis: 12000},
 		{State: StatePlaying, PositionMillis: 5000, DurationMillis: 12000},
+		{State: StatePlaying, PositionMillis: 5000, DurationMillis: 12000, PictureInPicture: true},
+		{State: StatePaused, PositionMillis: 5000, DurationMillis: 12000, PictureInPicture: true},
 		{State: StatePaused, PositionMillis: 5000, DurationMillis: 12000},
 		{State: StatePlaying, PositionMillis: 5000, DurationMillis: 0}, // unknown live/stream duration
 		{State: StateEnded, PositionMillis: 12000, DurationMillis: 12000},
@@ -182,11 +184,85 @@ func TestPlayerJSONRoundTripDefaults(t *testing.T) {
 	if strings.Contains(string(encoded), "autoPlay") {
 		t.Fatalf("default autoPlay=false should be omitted from JSON: %s", encoded)
 	}
+	if strings.Contains(string(encoded), "allowPictureInPicture") {
+		t.Fatalf("default allowPictureInPicture=false should be omitted from JSON: %s", encoded)
+	}
 	var decoded Player
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded != original || decoded.AutoPlay {
+	if decoded != original || decoded.AutoPlay || decoded.AllowPictureInPicture {
 		t.Fatalf("round-trip mismatch: got %+v, want %+v", decoded, original)
+	}
+}
+
+func TestPictureInPictureJSONRoundTrip(t *testing.T) {
+	if PictureInPicture != "picture-in-picture" {
+		t.Fatalf("PictureInPicture = %q, want picture-in-picture", PictureInPicture)
+	}
+	player := Player{
+		LocalPath:             "clips/sample.mp4",
+		Title:                 "PiP Clip",
+		AllowPictureInPicture: true,
+	}
+	if err := player.Validate(); err != nil {
+		t.Fatalf("valid PiP player rejected: %v", err)
+	}
+	encodedPlayer, err := json.Marshal(player)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encodedPlayer), `"allowPictureInPicture":true`) {
+		t.Fatalf("expected allowPictureInPicture in JSON: %s", encodedPlayer)
+	}
+	var decodedPlayer Player
+	decPlayer := json.NewDecoder(strings.NewReader(string(encodedPlayer)))
+	decPlayer.DisallowUnknownFields()
+	if err := decPlayer.Decode(&decodedPlayer); err != nil {
+		t.Fatal(err)
+	}
+	if decodedPlayer != player {
+		t.Fatalf("player round-trip = %+v, want %+v", decodedPlayer, player)
+	}
+
+	defaultEvent := PlaybackEvent{State: StatePlaying, PositionMillis: 1000, DurationMillis: 5000}
+	encodedDefault, err := json.Marshal(defaultEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encodedDefault), "pictureInPicture") {
+		t.Fatalf("default pictureInPicture=false should be omitted from JSON: %s", encodedDefault)
+	}
+
+	pipEvent := PlaybackEvent{State: StatePlaying, PositionMillis: 1000, DurationMillis: 5000, PictureInPicture: true}
+	if err := pipEvent.Validate(); err != nil {
+		t.Fatalf("valid PiP event rejected: %v", err)
+	}
+	encodedPip, err := json.Marshal(pipEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encodedPip), `"pictureInPicture":true`) {
+		t.Fatalf("expected pictureInPicture in JSON: %s", encodedPip)
+	}
+	var decodedPip PlaybackEvent
+	decPip := json.NewDecoder(strings.NewReader(string(encodedPip)))
+	decPip.DisallowUnknownFields()
+	if err := decPip.Decode(&decodedPip); err != nil {
+		t.Fatal(err)
+	}
+	if decodedPip != pipEvent {
+		t.Fatalf("event round-trip = %+v, want %+v", decodedPip, pipEvent)
+	}
+
+	// Explicit pictureInPicture:false from a renderer decodes cleanly without unknown-field errors.
+	var decodedFalse PlaybackEvent
+	decFalse := json.NewDecoder(strings.NewReader(`{"state":"playing","positionMillis":1000,"durationMillis":5000,"pictureInPicture":false}`))
+	decFalse.DisallowUnknownFields()
+	if err := decFalse.Decode(&decodedFalse); err != nil {
+		t.Fatal(err)
+	}
+	if decodedFalse.PictureInPicture || decodedFalse.Validate() != nil {
+		t.Fatalf("explicit false decode = %+v", decodedFalse)
 	}
 }

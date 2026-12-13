@@ -98,7 +98,7 @@ public class ClipboardHelloDowngradeCheck {
     static final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static final class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
     static final class Grids { static final String CAPABILITY = "grid/v1"; }
-    static final class VideoPlayer { static final String CAPABILITY = "video/v1"; }
+    static final class VideoPlayer { static final String CAPABILITY = "video/v1", PICTURE_IN_PICTURE = "picture-in-picture"; }
     static final class RichText { static final String CAPABILITY = "rich-text/v1"; }
     static final class PhotoLibrary { static final String CAPABILITY = "photos/v1", LIBRARY = "library"; }
 

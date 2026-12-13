@@ -29,6 +29,9 @@ func validateDeviceFeatures(a app, platform string) error {
 	if a.AndroidBackgroundAudio && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--android-background-audio requires Android and --renderer native")
 	}
+	if a.PictureInPicture && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
+		return errors.New("--picture-in-picture requires Android and --renderer native")
+	}
 	if a.ARCoreAAR != "" && (a.Renderer != "native" || !strings.HasPrefix(platform, "android")) {
 		return errors.New("--arcore-aar requires Android and --renderer native")
 	}

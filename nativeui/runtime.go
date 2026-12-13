@@ -491,6 +491,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		} else if err := checkScreenOperations(connection.contract, screen); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
 		} else if command.Kind == "render-screen" {
+			adaptScreenForContract(connection.contract, &screen)
 			// A refresh can discover a new editor without opening it or
 			// exposing its fields before the renderer navigates.
 			if screen.Form != nil {
@@ -499,6 +500,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				reply.Screen = &screen
 			}
 		} else {
+			adaptScreenForContract(connection.contract, &screen)
 			reply.Screen = &Screen{Route: screen.Route, Progress: screen.Progress, Video: screen.Video, Images: screen.Images, Attachments: screen.Attachments,
 				FilePreview: screen.FilePreview, Components: screen.Components}
 		}
@@ -667,6 +669,7 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 		reply.Error = commandFailure("unsupported", err.Error())
 		return reply
 	}
+	adaptScreenForContract(contract, &screen)
 	if collectionOnly && (screen.List == nil || screen.Form != nil) {
 		// The renderer can navigate to the route after accepting the read.
 		// A collection read never creates an editor or claims its draft.
@@ -1039,6 +1042,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 	if record.response.Navigation != nil && (record.response.Navigation.Kind == "push" || record.response.Navigation.Kind == "sheet") {
 		response.Screen = nil
 	}
+	adaptScreenForContract(session.contract, response.Screen)
 	for name, present := range map[string]bool{"share": response.Share != "", "haptic": response.Haptic != "", "navigation": response.Navigation != nil, "announcement": response.Announcement != ""} {
 		if present && record.effectIDs[name] == "" {
 			record.effectIDs[name] = runtimeID()

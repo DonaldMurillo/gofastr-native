@@ -1,6 +1,9 @@
 package dev.gofastr.nativeui;
 
+import android.app.Activity;
+import android.app.PictureInPictureParams;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -8,6 +11,7 @@ import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
+import android.util.Rational;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -34,6 +38,20 @@ import org.json.JSONObject;
 final class VideoPlayer implements SurfaceHolder.Callback {
     static final String CAPABILITY = "video/v1";
     static final String PLAY_LOCAL = "play-local", PLAY_STREAM = "play-stream", SEEK = "seek";
+    static final String PICTURE_IN_PICTURE = "picture-in-picture";
+
+    static final int PIP_MIN_ASPECT_NUM = 100;
+    static final int PIP_MIN_ASPECT_DEN = 239;
+    static final int PIP_MAX_ASPECT_NUM = 239;
+    static final int PIP_MAX_ASPECT_DEN = 100;
+    static final int PIP_DEFAULT_ASPECT_NUM = 16;
+    static final int PIP_DEFAULT_ASPECT_DEN = 9;
+
+    interface PictureInPictureHost {
+        boolean isPictureInPictureSupported();
+        boolean enterPictureInPicture(VideoPlayer player, int videoWidth, int videoHeight);
+        void clearPictureInPictureOwner(VideoPlayer player);
+    }
 
     static final String STATE_IDLE = "idle", STATE_LOADING = "loading", STATE_READY = "ready",
             STATE_PLAYING = "playing", STATE_PAUSED = "paused", STATE_ENDED = "ended", STATE_ERROR = "error";
@@ -54,11 +72,14 @@ final class VideoPlayer implements SurfaceHolder.Callback {
     private final LinearLayout root;
     private final TextView titleView;
     private final VideoSurface videoSurface;
+    private final LinearLayout controlsBar;
     private final Button playPauseButton;
     private final Button muteButton;
+    private final Button pipButton;
     private final SeekBar seekBar;
     private final TextView timeView;
     private final TextView statusView;
+    private final PictureInPictureHost pipHost;
 
     private Consumer<JSONObject> eventListener;
     private SurfaceHolder surface;
@@ -72,6 +93,8 @@ final class VideoPlayer implements SurfaceHolder.Callback {
     private boolean playRequested;
     private boolean autoPlay;
     private boolean autoPlayStarted;
+    private boolean allowPictureInPicture;
+    private boolean inPictureInPicture;
     private boolean modelMuted;
     private boolean muted;
     private boolean loop;
@@ -79,8 +102,11 @@ final class VideoPlayer implements SurfaceHolder.Callback {
     private String sourceKey = "";
     private String title = "";
     private String posterLabel = "";
+    private String statusMessage = "";
     private String state = STATE_IDLE;
     private String errorCode = "";
+    private int videoWidth;
+    private int videoHeight;
     private int positionMillis;
     private int durationMillis;
     private int pendingPositionMillis;
@@ -97,14 +123,20 @@ final class VideoPlayer implements SurfaceHolder.Callback {
     };
 
     VideoPlayer(Context context, File appDataDir, Handler mainHandler, JSONObject config) {
-        this(context, appDataDir, mainHandler, config, null);
+        this(context, appDataDir, mainHandler, config, null, null);
     }
 
     VideoPlayer(Context context, File appDataDir, Handler mainHandler, JSONObject config, Consumer<JSONObject> eventListener) {
+        this(context, appDataDir, mainHandler, config, eventListener, null);
+    }
+
+    VideoPlayer(Context context, File appDataDir, Handler mainHandler, JSONObject config,
+                Consumer<JSONObject> eventListener, PictureInPictureHost pipHost) {
         this.context = context;
         this.appDataDir = appDataDir;
         this.mainHandler = mainHandler;
         this.eventListener = eventListener;
+        this.pipHost = pipHost;
         this.audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
 
         this.root = new LinearLayout(context);
@@ -127,31 +159,41 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         this.root.addView(this.videoSurface, videoLayout);
         this.videoSurface.getHolder().addCallback(this);
 
-        LinearLayout controls = new LinearLayout(context);
-        controls.setOrientation(LinearLayout.HORIZONTAL);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
+        this.controlsBar = new LinearLayout(context);
+        this.controlsBar.setOrientation(LinearLayout.HORIZONTAL);
+        this.controlsBar.setGravity(Gravity.CENTER_VERTICAL);
+        this.controlsBar.setTag("native.video.controls");
 
         this.playPauseButton = new Button(context);
         this.playPauseButton.setText("Play");
         this.playPauseButton.setContentDescription("Play video");
         this.playPauseButton.setTag("native.video.play");
         this.playPauseButton.setOnClickListener(v -> togglePlay());
-        controls.addView(this.playPauseButton);
+        this.controlsBar.addView(this.playPauseButton);
 
         this.muteButton = new Button(context);
         this.muteButton.setText("Mute");
         this.muteButton.setContentDescription("Mute video");
         this.muteButton.setTag("native.video.mute");
         this.muteButton.setOnClickListener(v -> setMuted(!this.muted));
-        controls.addView(this.muteButton);
+        this.controlsBar.addView(this.muteButton);
+
+        this.pipButton = new Button(context);
+        this.pipButton.setText("Picture-in-picture");
+        this.pipButton.setContentDescription("Enter picture-in-picture");
+        this.pipButton.setTag("native.video.pip");
+        this.pipButton.setVisibility(View.GONE);
+        this.pipButton.setEnabled(false);
+        this.pipButton.setOnClickListener(v -> enterPictureInPicture());
+        this.controlsBar.addView(this.pipButton);
 
         this.timeView = new TextView(context);
         this.timeView.setTextSize(13);
         this.timeView.setTag("native.video.time");
         this.timeView.setText("0:00 / 0:00");
-        controls.addView(this.timeView);
+        this.controlsBar.addView(this.timeView);
 
-        this.root.addView(controls, new LinearLayout.LayoutParams(
+        this.root.addView(this.controlsBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         this.seekBar = new SeekBar(context);
@@ -184,8 +226,31 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         return Arrays.asList(PLAY_LOCAL, PLAY_STREAM, SEEK);
     }
 
+    static List<String> operations(Context context, boolean pictureInPictureOptIn) {
+        if (supportsPictureInPicture(context, pictureInPictureOptIn)) {
+            return Arrays.asList(PLAY_LOCAL, PLAY_STREAM, SEEK, PICTURE_IN_PICTURE);
+        }
+        return operations();
+    }
+
+    static boolean supportsPictureInPicture(Context context, boolean optedIn) {
+        if (!optedIn || context == null || Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        PackageManager pm = context.getPackageManager();
+        return pm != null && pm.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
     View view() {
         return root;
+    }
+
+    TextView titleView() {
+        return titleView;
+    }
+
+    LinearLayout controlsBar() {
+        return controlsBar;
     }
 
     SurfaceView videoSurface() {
@@ -200,8 +265,16 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         return muteButton;
     }
 
+    Button pictureInPictureButton() {
+        return pipButton;
+    }
+
     SeekBar seekBar() {
         return seekBar;
+    }
+
+    TextView statusView() {
+        return statusView;
     }
 
     void setEventListener(Consumer<JSONObject> listener) {
@@ -240,6 +313,38 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         return released;
     }
 
+    boolean isPictureInPictureAllowed() {
+        return allowPictureInPicture;
+    }
+
+    boolean isInPictureInPictureMode() {
+        return inPictureInPicture;
+    }
+
+    boolean canEnterPictureInPicture() {
+        if (released || !visible || inPictureInPicture || !prepared) return false;
+        if (!allowPictureInPicture || pipHost == null || !pipHost.isPictureInPictureSupported()) return false;
+        return STATE_READY.equals(state) || STATE_PLAYING.equals(state) || STATE_PAUSED.equals(state);
+    }
+
+    boolean enterPictureInPicture() {
+        if (!canEnterPictureInPicture()) {
+            return false;
+        }
+        try {
+            return pipHost.enterPictureInPicture(this, videoWidth, videoHeight);
+        } catch (IllegalStateException | SecurityException | UnsupportedOperationException | IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    void setPictureInPictureMode(boolean active) {
+        if (released || this.inPictureInPicture == active) return;
+        this.inPictureInPicture = active;
+        updateChromeVisibility();
+        emitEvent();
+    }
+
     JSONObject playbackEvent() {
         JSONObject event = new JSONObject();
         put(event, "state", state);
@@ -248,6 +353,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         if (STATE_ERROR.equals(state) && !errorCode.isEmpty()) {
             put(event, "errorCode", errorCode);
         }
+        put(event, "pictureInPicture", inPictureInPicture);
         return event;
     }
 
@@ -285,6 +391,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         boolean nextMuted = config.optBoolean("muted", false);
         boolean nextLoop = config.optBoolean("loop", false);
         boolean nextAutoPlay = config.optBoolean("autoPlay", false);
+        boolean nextAllowPip = config.optBoolean("allowPictureInPicture", false);
 
         String nextKey;
         File resolvedLocal = null;
@@ -321,6 +428,10 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         this.title = nextTitle;
         this.posterLabel = nextPoster;
         this.autoPlay = nextAutoPlay;
+        this.allowPictureInPicture = nextAllowPip;
+        if (!nextAllowPip && pipHost != null) {
+            pipHost.clearPictureInPictureOwner(this);
+        }
         applyMetadataViews();
 
         if (nextKey.equals(this.sourceKey) && !STATE_ERROR.equals(this.state) && !STATE_IDLE.equals(this.state)) {
@@ -332,6 +443,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
             if (prepared) {
                 mediaPlayer.setLooping(nextLoop);
             }
+            updateChromeVisibility();
             return;
         }
 
@@ -346,7 +458,10 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         this.pendingPositionMillis = (int) rawInitial;
         this.positionMillis = 0;
         this.durationMillis = 0;
+        this.videoWidth = 0;
+        this.videoHeight = 0;
         this.errorCode = "";
+        this.statusMessage = "";
         this.state = STATE_LOADING;
         this.autoPlayStarted = false;
         this.playRequested = false;
@@ -357,7 +472,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         this.seekBar.setProgress(0);
         this.seekBar.setEnabled(false);
         this.statusView.setText("");
-        this.statusView.setVisibility(View.GONE);
+        updateChromeVisibility();
         updateTimeView();
         videoSurface.setVideoSize(0, 0);
         emitEvent();
@@ -395,7 +510,11 @@ final class VideoPlayer implements SurfaceHolder.Callback {
             player.setOnCompletionListener(mp -> onCompleted(token));
             player.setOnErrorListener((mp, what, extra) -> onError(token, what, extra));
             player.setOnVideoSizeChangedListener((mp, width, height) -> {
-                if (token == generation) videoSurface.setVideoSize(width, height);
+                if (token == generation) {
+                    videoWidth = width;
+                    videoHeight = height;
+                    videoSurface.setVideoSize(width, height);
+                }
             });
             player.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -413,6 +532,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
     void resume() {
         if (released) return;
         visible = true;
+        updatePictureInPictureButton();
         if (prepared && autoPlay && !autoPlayStarted && STATE_READY.equals(state)) {
             autoPlayStarted = true;
             play();
@@ -423,10 +543,25 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         if (released) return;
         visible = false;
         pause();
+        if (inPictureInPicture) {
+            setPictureInPictureMode(false);
+        }
+        if (pipHost != null) {
+            pipHost.clearPictureInPictureOwner(this);
+        }
+        updatePictureInPictureButton();
     }
 
     void release() {
         if (released) return;
+        if (inPictureInPicture) {
+            inPictureInPicture = false;
+            updateChromeVisibility();
+            emitEvent();
+        }
+        if (pipHost != null) {
+            pipHost.clearPictureInPictureOwner(this);
+        }
         released = true;
         visible = false;
         playRequested = false;
@@ -438,6 +573,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         clearMediaPlayer();
         state = STATE_IDLE;
         errorCode = "";
+        updatePictureInPictureButton();
     }
 
     void togglePlay() {
@@ -475,6 +611,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         state = STATE_PLAYING;
         errorCode = "";
         updatePlayPauseButton();
+        updatePictureInPictureButton();
         updateTimeView();
         scheduleTick(generation);
         emitEvent();
@@ -495,10 +632,12 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         if (STATE_PLAYING.equals(state)) {
             state = STATE_PAUSED;
             updatePlayPauseButton();
+            updatePictureInPictureButton();
             updateTimeView();
             emitEvent();
         } else {
             updatePlayPauseButton();
+            updatePictureInPictureButton();
         }
     }
 
@@ -528,6 +667,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         if (STATE_ENDED.equals(state) && (durationMillis == 0 || clamped < durationMillis)) {
             state = STATE_PAUSED;
             updatePlayPauseButton();
+            updatePictureInPictureButton();
         }
         emitEvent();
         return clamped;
@@ -543,7 +683,9 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         float volume = muted ? 0f : 1f;
         mp.setVolume(volume, volume);
         mp.setLooping(loop);
-        videoSurface.setVideoSize(mp.getVideoWidth(), mp.getVideoHeight());
+        this.videoWidth = mp.getVideoWidth();
+        this.videoHeight = mp.getVideoHeight();
+        videoSurface.setVideoSize(this.videoWidth, this.videoHeight);
         int initial = clampPosition(pendingPositionMillis, durationMillis);
         pendingPositionMillis = 0;
         positionMillis = initial;
@@ -556,6 +698,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         }
         errorCode = "";
         updatePlayPauseButton();
+        updatePictureInPictureButton();
         updateTimeView();
         emitEvent();
 
@@ -579,6 +722,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
             seekBar.setProgress(durationMillis);
         }
         updatePlayPauseButton();
+        updatePictureInPictureButton();
         updateTimeView();
         emitEvent();
     }
@@ -592,18 +736,25 @@ final class VideoPlayer implements SurfaceHolder.Callback {
 
     private void failConfig(String code, String message) {
         resetPlayback();
+        if (pipHost != null) {
+            pipHost.clearPictureInPictureOwner(this);
+        }
+        inPictureInPicture = false;
         sourceKey = "";
         sourceUri = null;
         durationMillis = 0;
         positionMillis = 0;
+        videoWidth = 0;
+        videoHeight = 0;
         state = STATE_ERROR;
         errorCode = code;
+        statusMessage = message;
         seekBar.setMax(0);
         seekBar.setProgress(0);
         seekBar.setEnabled(false);
         playPauseButton.setEnabled(false);
         statusView.setText(message);
-        statusView.setVisibility(View.VISIBLE);
+        updateChromeVisibility();
         updatePlayPauseButton();
         updateTimeView();
         emitEvent();
@@ -614,13 +765,18 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         cancelTick();
         abandonAudioFocus();
         clearMediaPlayer();
+        if (pipHost != null) {
+            pipHost.clearPictureInPictureOwner(this);
+        }
+        inPictureInPicture = false;
         playRequested = false;
         state = STATE_ERROR;
         errorCode = code;
+        statusMessage = message;
         seekBar.setEnabled(false);
         playPauseButton.setEnabled(false);
         statusView.setText(message);
-        statusView.setVisibility(View.VISIBLE);
+        updateChromeVisibility();
         updatePlayPauseButton();
         updateTimeView();
         emitEvent();
@@ -710,10 +866,34 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         } else {
             titleView.setText(title);
             titleView.setContentDescription(title);
-            titleView.setVisibility(View.VISIBLE);
+            titleView.setVisibility(inPictureInPicture ? View.GONE : View.VISIBLE);
         }
         String description = !posterLabel.isEmpty() ? posterLabel : (!title.isEmpty() ? title : "Video player");
         videoSurface.setContentDescription(description);
+    }
+
+    private void updateChromeVisibility() {
+        if (inPictureInPicture) {
+            titleView.setVisibility(View.GONE);
+            controlsBar.setVisibility(View.GONE);
+            seekBar.setVisibility(View.GONE);
+            statusView.setVisibility(View.GONE);
+        } else {
+            titleView.setVisibility(title.isEmpty() ? View.GONE : View.VISIBLE);
+            controlsBar.setVisibility(View.VISIBLE);
+            seekBar.setVisibility(View.VISIBLE);
+            statusView.setVisibility(statusMessage.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        updatePictureInPictureButton();
+    }
+
+    private void updatePictureInPictureButton() {
+        boolean playable = !released && prepared
+                && (STATE_READY.equals(state) || STATE_PLAYING.equals(state) || STATE_PAUSED.equals(state));
+        boolean supported = allowPictureInPicture && pipHost != null && pipHost.isPictureInPictureSupported();
+        boolean show = !inPictureInPicture && playable && supported;
+        pipButton.setVisibility(show ? View.VISIBLE : View.GONE);
+        pipButton.setEnabled(show && visible);
     }
 
     private void updatePlayPauseButton() {
@@ -754,6 +934,31 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         }
         if (targetMillis > limit) return (int) limit;
         return (int) targetMillis;
+    }
+
+    static int[] clampAspectRatio(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            return new int[]{PIP_DEFAULT_ASPECT_NUM, PIP_DEFAULT_ASPECT_DEN};
+        }
+        if ((long) width * PIP_MIN_ASPECT_DEN < (long) height * PIP_MIN_ASPECT_NUM) {
+            return new int[]{PIP_MIN_ASPECT_NUM, PIP_MIN_ASPECT_DEN};
+        }
+        if ((long) width * PIP_MAX_ASPECT_DEN > (long) height * PIP_MAX_ASPECT_NUM) {
+            return new int[]{PIP_MAX_ASPECT_NUM, PIP_MAX_ASPECT_DEN};
+        }
+        int divisor = gcd(width, height);
+        return new int[]{width / divisor, height / divisor};
+    }
+
+    private static int gcd(int a, int b) {
+        int x = Math.abs(a);
+        int y = Math.abs(b);
+        while (y != 0) {
+            int t = x % y;
+            x = y;
+            y = t;
+        }
+        return x == 0 ? 1 : x;
     }
 
     static String mapErrorCode(int what, int extra, boolean isStream) {
@@ -918,7 +1123,7 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         }
     }
 
-    private static final class Api26 {
+    static final class Api26 {
         static Object request(AudioManager manager, AudioManager.OnAudioFocusChangeListener listener) {
             AudioAttributes attributes = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -933,6 +1138,18 @@ final class VideoPlayer implements SurfaceHolder.Callback {
 
         static void abandon(AudioManager manager, Object request) {
             manager.abandonAudioFocusRequest((AudioFocusRequest) request);
+        }
+
+        static PictureInPictureParams buildPictureInPictureParams(int width, int height) {
+            int[] ratio = clampAspectRatio(width, height);
+            return new PictureInPictureParams.Builder()
+                    .setAspectRatio(new Rational(ratio[0], ratio[1]))
+                    .build();
+        }
+
+        static boolean enterPictureInPicture(Activity activity, int width, int height) {
+            if (activity == null) return false;
+            return activity.enterPictureInPictureMode(buildPictureInPictureParams(width, height));
         }
 
         static File realOrCanonical(File file) throws IOException {

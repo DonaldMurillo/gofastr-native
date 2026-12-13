@@ -114,9 +114,13 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   releases playback on backgrounding, navigation, or component removal.
 - [Foreground video playback](video.md) (`video/v1`) advertises `play-local`,
   `play-stream`, and `seek` with Android `MediaPlayer`, `SurfaceView`, and
-  `SeekBar` controls. The player validates app-private local paths and HTTPS
-  streams, supplies TalkBack descriptions, and releases audio focus when
-  playback pauses or the screen goes into the background.
+  `SeekBar` controls, plus opt-in `picture-in-picture` when built with
+  `--picture-in-picture` on Android API 26+ devices with
+  `PackageManager.FEATURE_PICTURE_IN_PICTURE`. The player validates app-private
+  local paths and HTTPS streams, supplies TalkBack descriptions, clamps PiP
+  aspect ratios cleanly, preserves playback across `onPause` only while in PiP,
+  and releases audio focus when playback pauses or the screen stops or goes
+  into the background.
 - [PDF previews and printing](#pdf-previews-and-printing) advertise
   `pdf-preview/v1` for explicitly activated, bounded single-page PDF previews
   backed by `PdfRenderer`, and `print/v1` (`pdf`) when `PrintManager` is
