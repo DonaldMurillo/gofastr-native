@@ -8,6 +8,7 @@ public struct GofastrNativeBackend {
     let dispatch: (String, String, String) throws -> String
     let command: ((String) throws -> String)?
     let fileStreams: GofastrIOSFileStreams?
+    let passkeys: MobilePasskeysConfiguration
 
     public init(
         start: @escaping (String) throws -> Void,
@@ -16,7 +17,8 @@ public struct GofastrNativeBackend {
         render: @escaping (String, String) throws -> String,
         dispatch: @escaping (String, String, String) throws -> String,
         command: ((String) throws -> String)? = nil,
-        fileStreams: GofastrIOSFileStreams? = nil
+        fileStreams: GofastrIOSFileStreams? = nil,
+        passkeys: MobilePasskeysConfiguration = .disabled
     ) {
         self.start = start
         self.stop = stop
@@ -25,6 +27,7 @@ public struct GofastrNativeBackend {
         self.dispatch = dispatch
         self.command = command
         self.fileStreams = fileStreams
+        self.passkeys = passkeys
     }
 }
 
@@ -326,6 +329,7 @@ final class MobileHost {
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
             "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
+            .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
             .merging(MobileFileExtensions.capabilities()) { _, service in service }
             .merging(MobileComponentExtensions.capabilities()) { _, service in service }
             .merging(MobileServiceExtensions.capabilities()) { _, service in service }
@@ -363,6 +367,7 @@ final class MobileHost {
         if capabilities["scanner/v1"] == "available" { operations["scanner/v1"] = MobileScannerController.operations.map(\.rawValue) }
         if capabilities["calendar/v1"] == "available" { operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true) }
         if capabilities["print/v1"] == "available" { operations["print/v1"] = ["pdf"] }
+        if capabilities["passkeys/v1"] == "available" { operations["passkeys/v1"] = ["create", "sign-in"] }
         operations["ar/v1"] = ["check"]
         if MobileARWorld.capabilities.placementUnavailable == nil { operations["ar/v1"]?.append("place") }
         operations["store-review/v1"] = ["request"]
@@ -615,6 +620,7 @@ public final class GofastrNativeRenderer {
         if !preservePermissionPrompts { host.foreground.suspendPrint() }
         if !preservePermissionPrompts { host.foreground.backgroundClipboard() }
         if !preservePermissionPrompts { host.foreground.suspendFileStreams() }
+        if !preservePermissionPrompts { host.foreground.suspendPasskeys() }
         retainedScreens.forEach { $0.suspendReads(preservePermissionPrompts: preservePermissionPrompts) }
         checkpoint()
     }
@@ -945,6 +951,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.dispose()
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
             host.foreground.cancelPrint(for: self)
+            host.foreground.cancelPasskeys(for: self)
         }
         pendingSearch?.cancel()
         pendingCheckpoint?.cancel()
@@ -2064,6 +2071,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         mediaRefreshGeneration.cancel()
         pdfPreview?.update(nil)
         host.foreground.cancelPrint(for: self)
+        host.foreground.cancelPasskeys(for: self)
         componentViews?.dispose()
         let cancelledClipboard = host.foreground.cancelClipboardImage(from: self)
         guard !hasUncertainEditor, !busy || cancelledClipboard else { return }
@@ -3322,7 +3330,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     && self.viewIfLoaded?.window != nil
                     && (self.navigationController == nil || self.navigationController?.topViewController === self)
                     && UIApplication.shared.applicationState == .active
-            }, openRoute: { [weak host] route in
+            }, passkeysConfiguration: host.backend.passkeys, openRoute: { [weak host] route in
                 host?.openServiceRoute?(route) ?? false
             }, respond: { [weak self] result in self?.serviceResult(serviceID, result: result, clipboardGeneration: clipboardGeneration, commits: service.commit == true) }) {
                 serviceResult(serviceID, result: MobileServiceResult(status: "failed", message: "Another foreground task is active."), clipboardGeneration: clipboardGeneration, commits: service.commit == true)

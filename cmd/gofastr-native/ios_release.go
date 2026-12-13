@@ -129,7 +129,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		if err != nil {
 			return "", fmt.Errorf("%s provisioning profile: %w", b.label, err)
 		}
-		associatedDomains := id == a.ID && len(a.AppLinkHosts) != 0
+		associatedDomains := id == a.ID && len(a.IOSAssociatedDomains()) != 0
 		req := profileRequirement{bundleID: id, teamID: s.teamID, appGroup: a.AppGroup, wantKind: wantKind, exact: exact || associatedDomains, keychain: b.keychain}
 		if sha1HexRe.MatchString(identity) {
 			req.identitySHA1 = identity
@@ -143,11 +143,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 			b.entitlements[entSignInWithApple] = []string{"Default"}
 		}
 		if associatedDomains {
-			domains := make([]string, 0, len(a.AppLinkHosts))
-			for _, host := range a.AppLinkHosts {
-				domains = append(domains, "applinks:"+host)
-			}
-			b.entitlements[entAssociatedDomains] = domains
+			b.entitlements[entAssociatedDomains] = a.IOSAssociatedDomains()
 		}
 		if id == a.ID && a.Push {
 			environment := profile.APSEnvironment

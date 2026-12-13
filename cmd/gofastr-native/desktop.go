@@ -26,7 +26,7 @@ var phoneOnlyFlags = []string{
 	"location", "location-usage", "android-geofences", "calendar", "calendar-usage", "contacts", "camera-usage", "microphone-usage",
 	"photo-library-usage", "speech-usage",
 	"url-scheme", "app-link-hosts", "receive-shares", "secure-storage", "biometric-usage", "widgets",
-	"android-oauth-redirect-uri", "android-passkeys-rp-id", "android-document-scan", "android-background-audio", "picture-in-picture", "android-health-rationale",
+	"android-oauth-redirect-uri", "android-passkeys-rp-id", "ios-passkeys-rp-id", "android-document-scan", "android-background-audio", "picture-in-picture", "android-health-rationale",
 	"sign-in-with-apple", "background-refresh", "push", "app-group", "push-config", "push-libraries",
 	"arcore-aar", "android-map-config", "android-background-jobs", "play-billing-config", "play-billing-libraries", "network-status", "host-template", "device",
 }
