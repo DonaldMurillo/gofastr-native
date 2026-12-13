@@ -40,6 +40,7 @@ type buildFlags struct {
 	appLinkHosts                                                    *string
 	oauthRedirect                                                   *string
 	passkeysRPID                                                    *string
+	iosPasskeysRPID                                                 *iosPasskeysRPIDFlag
 	receiveShares, secureStorage, widgets, dry, devices, debugTrace *bool
 	signInWithApple, backgroundRefresh, push                        *bool
 	notifyIcon                                                      *bool
@@ -51,8 +52,11 @@ type buildFlags struct {
 }
 
 func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
+	iosPasskeys := &iosPasskeysRPIDFlag{}
+	fs.Var(iosPasskeys, "ios-passkeys-rp-id", "comma-separated or repeated WebAuthn relying party domain(s) (native iOS)")
 	return &buildFlags{
 		fs:                     fs,
+		iosPasskeysRPID:        iosPasskeys,
 		networkStatus:          fs.Bool("network-status", false, "enable Android network status queries"),
 		bluetoothLE:            fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
 		androidNFC:             fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading on native Android"),
@@ -181,6 +185,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--android-passkeys-rp-id applies only to build, run, and dev")
 			return 2
 		}
+		if f.given("ios-passkeys-rp-id") {
+			fmt.Fprintln(stderr, "--ios-passkeys-rp-id applies only to build, run, and dev")
+			return 2
+		}
 		if f.given("android-background-jobs") {
 			fmt.Fprintln(stderr, "--android-background-jobs applies only to build, run, and dev")
 			return 2
@@ -286,6 +294,16 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			return 2
 		}
 	}
+	if f.given("ios-passkeys-rp-id") || len(f.iosPasskeysRPID.values) > 0 {
+		if (*f.platform != "ios-sim" && *f.platform != "ios-device") || *f.renderer != "native" {
+			fmt.Fprintln(stderr, "--ios-passkeys-rp-id requires the native iOS renderer")
+			return 2
+		}
+		if _, err := parseIOSPasskeysRPIDValues(f.iosPasskeysRPID.values); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
 	if *f.wait < 0 {
 		fmt.Fprintln(stderr, "--wait must not be negative")
 		return 2
@@ -380,6 +398,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.AppLinkHosts, _ = parseAppLinkHosts(*f.appLinkHosts)
 	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
 	a.AndroidPasskeysRPIDs, _ = parseAndroidPasskeysRPIDs(*f.passkeysRPID)
+	a.IOSPasskeysRPIDs, _ = parseIOSPasskeysRPIDValues(f.iosPasskeysRPID.values)
 	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets
 	a.NetworkStatus = *f.networkStatus
 	a.SignInWithApple = *f.signInWithApple

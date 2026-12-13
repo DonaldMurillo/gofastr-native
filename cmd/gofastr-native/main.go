@@ -83,6 +83,7 @@ Flags (build, run):
   --app-link-hosts  comma-separated Universal Link or App Link hosts (native iOS and Android)
   --android-oauth-redirect-uri  exact custom-scheme OAuth callback URI (native Android)
   --android-passkeys-rp-id  comma-separated WebAuthn relying party domain(s) (native Android)
+  --ios-passkeys-rp-id  comma-separated or repeated WebAuthn relying party domain(s) (native iOS)
   --receive-shares  accept shared text and files into the app's private inbox
   --calendar        enable iOS calendar events and Android calendar provider access
   --contacts        enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection (native Android)

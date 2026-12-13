@@ -174,7 +174,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return appDir, signer.sign(r, "app", a.ID, appDir)
 	}
 	signArgs := []string{"--force", "--sign", "-", "--timestamp=none"}
-	if a.AppGroup != "" || a.SecureStorage || len(a.AppLinkHosts) != 0 {
+	if a.AppGroup != "" || a.SecureStorage || len(a.IOSAssociatedDomains()) != 0 {
 		entitlements := filepath.Join(work, "ios", "Host.entitlements")
 		if err := r.do("generate simulator host entitlements", func() error {
 			signing := a
