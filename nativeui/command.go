@@ -41,6 +41,7 @@ type Command struct {
 	AudioInterruptionChange *audio.Interruption         `json:"audioInterruptionChange,omitempty"`
 	EventGeneration         uint64                      `json:"eventGeneration,omitempty"`
 	GeofenceEvent           *location.GeofenceEvent     `json:"geofenceEvent,omitempty"`
+	BackgroundLocationFix   *location.Fix               `json:"backgroundLocationFix,omitempty"`
 	NotificationReply       *notifications.Reply        `json:"notificationReply,omitempty"`
 	MediaControl            *mediacontrols.ControlEvent `json:"mediaControl,omitempty"`
 	MediaUpdateID           string                      `json:"mediaUpdateId,omitempty"`
@@ -127,6 +128,11 @@ type Reply struct {
 	// Older runtimes can echo operation names without implementing them.
 	GeofenceEvents bool           `json:"geofenceEvents,omitempty"`
 	GeofenceWatch  *GeofenceWatch `json:"geofenceWatch,omitempty"`
+	// BackgroundLocationEvents confirms the app runtime implements background
+	// location event commands. Older runtimes can echo operation names without
+	// implementing them.
+	BackgroundLocationEvents bool                     `json:"backgroundLocationEvents,omitempty"`
+	BackgroundLocationWatch  *BackgroundLocationWatch `json:"backgroundLocationWatch,omitempty"`
 	// MediaControlEvents confirms the app runtime implements media-control event commands.
 	// Older runtimes can echo operation names without implementing them.
 	MediaControlEvents   bool                 `json:"mediaControlEvents,omitempty"`
@@ -172,6 +178,11 @@ type AudioInterruptionWatch NetworkWatch
 // GeofenceWatch tells the renderer whether Go wants geofence transition
 // deliveries. The generation fences deliveries from a stopped observer.
 type GeofenceWatch NetworkWatch
+
+// BackgroundLocationWatch tells the renderer whether Go wants background
+// location fix deliveries. The generation fences deliveries from a stopped
+// observer.
+type BackgroundLocationWatch NetworkWatch
 
 // MediaControlsWatch tells the renderer whether Go wants remote media control
 // commands. The generation fences callbacks from a stopped observer.

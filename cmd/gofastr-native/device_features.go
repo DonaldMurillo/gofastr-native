@@ -58,6 +58,14 @@ func validateDeviceFeatures(a app, platform string) error {
 			return errors.New("--android-geofences requires --location and nonempty --location-usage")
 		}
 	}
+	if a.AndroidBackgroundLocation {
+		if a.Renderer != "native" || !strings.HasPrefix(platform, "android") {
+			return errors.New("--android-background-location requires Android and --renderer native")
+		}
+		if !a.Location || strings.TrimSpace(a.LocationUsage) == "" {
+			return errors.New("--android-background-location requires --location and nonempty --location-usage")
+		}
+	}
 	if a.Location || a.LocationUsage != "" {
 		iosPlatform := platform == "ios-sim" || platform == "ios-device"
 		if !iosPlatform && !strings.HasPrefix(platform, "android") {

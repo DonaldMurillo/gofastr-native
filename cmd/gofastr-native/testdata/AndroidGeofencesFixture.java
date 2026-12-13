@@ -145,6 +145,25 @@ public class AndroidGeofencesFixture {
         check("completed".equals(removed.optString("status")) && lm.removals == 2, "remove must disarm alert");
         JSONObject emptyList = Geofences.perform(ctx, JSON.object("operation", "list-geofences"), true, true, 123_000L);
         check(!emptyList.optJSONObject("location").has("geofences"), "list after remove must have no geofences");
+
+        // Permission reporting matches DeviceLocation/BackgroundLocation when background location is opted in.
+        Build.VERSION.SDK_INT = 34;
+        ctx.fineGranted = true;
+        ctx.backgroundGranted = true;
+        JSONObject noBgOptIn = Geofences.perform(ctx, JSON.object("operation", "list-geofences"), true, false, true, 124_000L);
+        check("when_in_use".equals(noBgOptIn.optJSONObject("location").optString("permission")),
+                "geofences without background opt-in must report when_in_use");
+        JSONObject withBgOptIn = Geofences.perform(ctx, JSON.object("operation", "list-geofences"), true, true, true, 124_000L);
+        check("always".equals(withBgOptIn.optJSONObject("location").optString("permission")),
+                "geofences with background opt-in + ACCESS_BACKGROUND_LOCATION must report always");
+        ctx.backgroundGranted = false;
+        JSONObject withBgOptInNoPerm = Geofences.perform(ctx, JSON.object("operation", "list-geofences"), true, true, true, 124_000L);
+        check("when_in_use".equals(withBgOptInNoPerm.optJSONObject("location").optString("permission")),
+                "geofences on API 34 without ACCESS_BACKGROUND_LOCATION must report when_in_use");
+        Build.VERSION.SDK_INT = 28;
+        JSONObject withBgOptInApi28 = Geofences.perform(ctx, JSON.object("operation", "list-geofences"), true, true, true, 124_000L);
+        check("always".equals(withBgOptInApi28.optJSONObject("location").optString("permission")),
+                "geofences on API 28 with background opt-in + fine location must report always");
         Build.VERSION.SDK_INT = 34;
     }
 
@@ -736,6 +755,9 @@ public class AndroidGeofencesFixture {
                 JSON.object("operation", "register-geofence", "geofence", fence("r3", 37.3, -122.0, Double.NaN, 0L, true, false)),
                 JSON.object("operation", "register-geofence", "accuracy", "best", "geofence", fence("r4", 37.3, -122.0, 100.0, 0L, true, false)),
                 JSON.object("operation", "register-geofence", "geofenceId", "r5", "geofence", fence("r5", 37.3, -122.0, 100.0, 0L, true, false)),
+                JSON.object("operation", "register-geofence", "intervalMillis", 5000, "geofence", fence("r6", 37.3, -122.0, 100.0, 0L, true, false)),
+                JSON.object("operation", "remove-geofence", "geofenceId", "r6", "intervalMillis", 5000),
+                JSON.object("operation", "list-geofences", "intervalMillis", 5000),
         }) {
             boolean threw = false;
             try {

@@ -59,7 +59,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Android augmented reality](android-ar.md): opt-in ARCore availability and anchor placement.
 - [Secure storage](secure-storage.md)
 - [Passkeys](passkeys.md): WebAuthn passkey creation and sign-in (`passkeys/v1`) on Android 14+.
-- [Location](location.md): foreground position and tracking, plus Android geofences.
+- [Location](location.md): foreground position and tracking, plus opt-in Android geofences and background location.
 - [Share-in](share-in.md)
 - [Store review](store-review.md): explicit foreground OS/store review handoff (`store-review/v1`).
 - [Widgets](widgets.md)

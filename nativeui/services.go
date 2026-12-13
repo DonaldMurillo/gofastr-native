@@ -231,6 +231,9 @@ func (request ServiceRequest) Validate() error {
 		if request.Location.IsGeofence() && request.Commit {
 			return errors.New("nativeui: geofence operations cannot commit editor state")
 		}
+		if request.Location.IsBackground() && request.Commit {
+			return errors.New("nativeui: background location operations cannot commit editor state")
+		}
 		return request.Location.Validate()
 	case request.Authentication != nil:
 		return request.Authentication.Validate()

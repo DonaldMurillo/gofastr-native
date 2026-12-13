@@ -223,23 +223,31 @@ class GeofencesDispatchAndConnectChecks {
     }
 
     static class Host {
-        boolean locEnabled, geoEnabled;
+        boolean locEnabled, geoEnabled, bgLocEnabled;
         boolean locationEnabled() { return locEnabled; }
         boolean geofencesEnabled() { return geoEnabled; }
+        boolean backgroundLocationEnabled() { return bgLocEnabled; }
     }
     static class DeviceLocation {
         int calls;
         void perform(JSONObject req, Consumer<JSONObject> cb) { calls++; cb.accept(JSON.object("status", "completed", "route", "location")); }
     }
+    static class BackgroundLocationHarness {
+        void perform(JSONObject req, boolean enabled, boolean admitted, Consumer<JSONObject> cb) {
+            if (!admitted) { cb.accept(JSON.object("status", "cancelled")); return; }
+            if (!enabled) { cb.accept(JSON.object("status", "unsupported")); return; }
+            cb.accept(JSON.object("status", "completed", "route", "background-location"));
+        }
+    }
     static class Geofences {
         static int calls;
-        static boolean lastEnabled, lastAdmitted;
+        static boolean lastEnabled, lastBackgroundOptIn, lastAdmitted;
         static boolean isGeofenceOperation(JSONObject req) {
             String op = req.optString("operation");
             return "register-geofence".equals(op) || "remove-geofence".equals(op) || "list-geofences".equals(op);
         }
-        static JSONObject perform(Host host, JSONObject req, boolean enabled, boolean admitted) {
-            calls++; lastEnabled = enabled; lastAdmitted = admitted;
+        static JSONObject perform(Host host, JSONObject req, boolean enabled, boolean backgroundOptIn, boolean admitted) {
+            calls++; lastEnabled = enabled; lastBackgroundOptIn = backgroundOptIn; lastAdmitted = admitted;
             if (!admitted) return JSON.object("status", "cancelled");
             if (!enabled) return JSON.object("status", "unsupported");
             return JSON.object("status", "completed", "route", "geofences");
@@ -247,11 +255,19 @@ class GeofencesDispatchAndConnectChecks {
     }
 
     static class ServicesHarness {
+        static class BackgroundLocation {
+            static boolean isBackgroundOperation(JSONObject req) {
+                String op = req.optString("operation");
+                return "authorize-background".equals(op) || "start-background".equals(op) || "stop-background".equals(op);
+            }
+        }
         final Host host = new Host();
         final DeviceLocation location = new DeviceLocation();
+        final BackgroundLocationHarness backgroundLocation = new BackgroundLocationHarness();
         boolean foreground;
         JSONObject finished;
         JSONObject outcome(String status, String msg) { return JSON.object("status", status, "message", msg); }
+        Consumer<JSONObject> taskCallback(Consumer<JSONObject> cb) { return cb; }
         void finish(JSONObject out) { finished = out; }
         void run(JSONObject request, boolean admittedAction) {
             finished = null;
@@ -305,8 +321,12 @@ class GeofencesDispatchAndConnectChecks {
         check("cancelled".equals(svc.finished.optString("status")) && !Geofences.lastAdmitted, "background must cancel");
         svc.foreground = true;
         svc.run(listReq, true);
-        check("completed".equals(svc.finished.optString("status")) && "geofences".equals(svc.finished.optString("route")) && Geofences.lastAdmitted,
+        check("completed".equals(svc.finished.optString("status")) && "geofences".equals(svc.finished.optString("route")) && Geofences.lastAdmitted && !Geofences.lastBackgroundOptIn,
                 "admitted foreground action must dispatch to Geofences");
+        svc.host.bgLocEnabled = true;
+        svc.run(listReq, true);
+        check("completed".equals(svc.finished.optString("status")) && Geofences.lastBackgroundOptIn,
+                "backgroundLocationEnabled must propagate to Geofences.perform");
 
         // Legacy hello downgrade strips geofence operations cleanly.
         Map<String,String> caps = new LinkedHashMap<>();
@@ -401,13 +421,19 @@ class GeofencesEligibilityAndLifecycleChecks {
         }
     }
 
+    static class BackgroundLocation {
+        static boolean available(Object ctx) { return false; }
+        static List<String> operations() { return Collections.emptyList(); }
+    }
+
     static class HelloEligibilityHarness {
-        boolean locEnabled, geoEnabled, foreground;
+        boolean locEnabled, geoEnabled, bgLocEnabled, foreground;
         final Executor snapshots = Runnable::run;
         final FakeHandler main = new FakeHandler();
         final Runnable geofenceMaintenance = this::maintainGeofences;
         boolean locationEnabled() { return locEnabled; }
         boolean geofencesEnabled() { return geoEnabled; }
+        boolean backgroundLocationEnabled() { return bgLocEnabled; }
         void resume() {
 `+resumeMaintenance+`
         }
@@ -478,6 +504,7 @@ class GeofencesEligibilityAndLifecycleChecks {
         final NoOpComponent speech = new NoOpComponent();
         final NoOpComponent secureStorage = new NoOpComponent();
         final NoOpComponent location = new NoOpComponent();
+        final NoOpComponent backgroundLocation = new NoOpComponent();
         final NoOpComponent brightness = new NoOpComponent();
         final NoOpComponent calendar = new NoOpComponent();
         final NoOpComponent contacts = new NoOpComponent();
@@ -779,7 +806,7 @@ public class Context {
     public static final String LOCATION_SERVICE = "location";
     public static final int MODE_PRIVATE = 0;
     public LocationManager locationManager;
-    public boolean fineGranted, coarseGranted;
+    public boolean fineGranted, coarseGranted, backgroundGranted;
     public boolean failPrefsCommit;
     public int failedCommitsRemaining, successfulCommits;
     public int permissionChecks, serviceLookups;
@@ -797,6 +824,9 @@ public class Context {
         }
         if (Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)) {
             return coarseGranted ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED;
+        }
+        if ("android.permission.ACCESS_BACKGROUND_LOCATION".equals(permission)) {
+            return backgroundGranted ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED;
         }
         return PackageManager.PERMISSION_DENIED;
     }
