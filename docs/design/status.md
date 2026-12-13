@@ -78,7 +78,7 @@ and `notification-reply` delivery with redaction, CLI scene hook wiring, and
 preservation, `badgeCount` (`nil`, `0`, positive, disabled `badgeSetting`, and
 out-of-range rejection), warm and cold inline-reply delivery, durable
 deduplication, stale/oversized/malformed/corrupt-store rejection, serialized
-overlapping categories, fenced rollback, failed/pre-`add`-cancelled reschedule
+category updates and rollback, failed/pre-`add`-cancelled reschedule
 preservation, mid-flight cancellation rollback after runner/task deallocation,
 and legacy `hello` downgrade; full iOS Simulator SDK compilation passes. Live
 APNs/banner interaction, interactive iOS Simulator notification replies,

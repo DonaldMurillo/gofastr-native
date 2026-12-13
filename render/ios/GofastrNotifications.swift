@@ -360,44 +360,21 @@ struct MobileNotificationReplyStore {
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
-    func registerActive(identifier: String, token: String) throws {
-        _ = try replaceActive(identifier: identifier, token: token)
-    }
-
-    /// Replaces the active token for `identifier` with `token` and returns the
-    /// previously active token, if any.
-    func replaceActive(identifier: String, token: String) throws -> String? {
+    /// The coordinator holds its mutation slot until the caller commits or
+    /// invokes the undo, which also restores any token evicted at capacity.
+    func stageActive(identifier: String, token: String) throws -> () throws -> Void {
         guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
               MobileNotificationBounds.validToken(token, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else {
             throw MobileServiceFailure.invalid
         }
-        var snapshot = try read()
-        let previous = snapshot.activeTokens[identifier]
+        let previous = try read()
+        var snapshot = previous
         snapshot.setActive(identifier: identifier, token: token)
         try write(snapshot)
-        return previous
-    }
-
-    /// Restores `previousToken` (or removes `identifier` when `previousToken` is nil)
-    /// only if `expectedToken` is still the active token for `identifier`.
-    func restoreActive(identifier: String, expectedToken: String, previousToken: String?) throws {
-        guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
-              MobileNotificationBounds.validToken(expectedToken, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else {
-            throw MobileServiceFailure.invalid
+        return {
+            guard try self.read().activeTokens[identifier] == token else { return }
+            try self.write(previous)
         }
-        if let previousToken {
-            guard MobileNotificationBounds.validToken(previousToken, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else {
-                throw MobileServiceFailure.invalid
-            }
-        }
-        var snapshot = try read()
-        guard snapshot.activeTokens[identifier] == expectedToken else { return }
-        if let previousToken {
-            snapshot.setActive(identifier: identifier, token: previousToken)
-        } else {
-            _ = snapshot.removeActive(identifier: identifier, matchingToken: expectedToken)
-        }
-        try write(snapshot)
     }
 
     func removeActive(identifier: String, matchingToken: String? = nil) throws {
@@ -512,18 +489,11 @@ final class MobileNotificationCoordinator {
         )
     )
 
-    private enum IdentifierOwner: Equatable {
-        case schedule(UInt64)
-        case cancelled(UInt64)
-    }
-
     let center: MobileNotificationCenter
     let store: MobileNotificationReplyStore
     let claimQueue: DispatchQueue
     private let tokenFactory: () -> String
     private let mutationQueue = MobileNotificationSerialQueue()
-    private var nextGeneration: UInt64 = 0
-    private var owners: [String: IdentifierOwner] = [:]
 
     init(center: MobileNotificationCenter,
          store: MobileNotificationReplyStore,
@@ -536,22 +506,26 @@ final class MobileNotificationCoordinator {
     }
 
     func cancel(_ reminderID: String, completion: @escaping () -> Void) {
-        let identifier = MobileNotificationBounds.prefix + reminderID
         mutationQueue.enqueue { done in
-            self.nextGeneration += 1
-            self.owners[reminderID] = .cancelled(self.nextGeneration)
-            self.center.removePendingNotificationRequests(withIdentifiers: [identifier])
-            self.center.removeDeliveredNotifications(withIdentifiers: [identifier])
-            self.center.getNotificationCategories { existing in
-                let updated = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: reminderID, category: nil)
-                if updated.count != existing.count {
-                    self.center.setNotificationCategories(updated)
-                }
-                self.claimQueue.async {
-                    try? self.store.removeActive(identifier: reminderID)
-                    done()
-                    DispatchQueue.main.async { completion() }
-                }
+            self.removeSchedule(reminderID: reminderID) {
+                DispatchQueue.main.async { completion() }
+                done()
+            }
+        }
+    }
+
+    private func removeSchedule(reminderID: String, matchingToken: String? = nil, completion: @escaping () -> Void) {
+        let identifier = MobileNotificationBounds.prefix + reminderID
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        center.getNotificationCategories { existing in
+            let updated = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: reminderID, category: nil)
+            if updated.count != existing.count {
+                self.center.setNotificationCategories(updated)
+            }
+            self.claimQueue.async {
+                try? self.store.removeActive(identifier: reminderID, matchingToken: matchingToken)
+                completion()
             }
         }
     }
@@ -620,7 +594,6 @@ final class MobileNotificationCoordinator {
                     beginCommit()
                     self.commitSchedule(
                         request: request,
-                        identifier: identifier,
                         deliveryToken: deliveryToken,
                         category: category,
                         notification: notification,
@@ -644,7 +617,6 @@ final class MobileNotificationCoordinator {
     }
 
     private func commitSchedule(request: MobileNotificationRequest,
-                                identifier: String,
                                 deliveryToken: String,
                                 category: UNNotificationCategory?,
                                 notification: UNNotificationRequest,
@@ -653,21 +625,16 @@ final class MobileNotificationCoordinator {
                                 completion: @escaping (MobileServiceResult) -> Void) {
         let reminderID = request.identifier
         mutationQueue.enqueue { done in
-            if cancellation.isCancelled {
+            let cancelled = MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID)
+            let settle: (MobileServiceResult) -> Void = { result in
+                DispatchQueue.main.async { completion(result) }
                 done()
-                DispatchQueue.main.async {
-                    completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID))
-                }
+            }
+            if cancellation.isCancelled {
+                settle(cancelled)
                 return
             }
             self.center.getNotificationCategories { existing in
-                if cancellation.isCancelled {
-                    done()
-                    DispatchQueue.main.async {
-                        completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID))
-                    }
-                    return
-                }
                 let targetCategoryID = MobileNotificationBuilder.categoryIdentifier(for: reminderID)
                 let previousCategory = existing.first(where: { $0.identifier == targetCategoryID })
                 let updated = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: reminderID, category: category)
@@ -675,147 +642,53 @@ final class MobileNotificationCoordinator {
 
                 self.claimQueue.async {
                     if cancellation.isCancelled {
-                        done()
-                        DispatchQueue.main.async {
-                            completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID))
-                        }
+                        settle(cancelled)
                         return
                     }
-                    let previousToken: String?
+                    let undo: () throws -> Void
                     do {
-                        previousToken = try self.store.replaceActive(identifier: reminderID, token: deliveryToken)
+                        undo = try self.store.stageActive(identifier: reminderID, token: deliveryToken)
                     } catch {
-                        done()
-                        DispatchQueue.main.async {
-                            completion(MobileServiceResult(status: "failed", message: "The reminder state could not be saved.", identifier: reminderID))
-                        }
+                        settle(MobileServiceResult(status: "failed", message: "The reminder state could not be saved.", identifier: reminderID))
                         return
                     }
-                    self.nextGeneration += 1
-                    let attemptID = self.nextGeneration
-                    self.owners[reminderID] = .schedule(attemptID)
+                    if cancellation.isCancelled {
+                        try? undo()
+                        settle(cancelled)
+                        return
+                    }
                     if categoryChanged {
                         self.center.setNotificationCategories(updated)
                     }
+                    // Keep the mutation slot until add and any cleanup finish.
+                    // A later schedule must see the last committed reminder.
                     self.center.add(notification) { addError in
-                        self.handleAddCompletion(
-                            reminderID: reminderID,
-                            identifier: identifier,
-                            attemptID: attemptID,
-                            token: deliveryToken,
-                            previousToken: previousToken,
-                            previousCategory: previousCategory,
-                            categoryChanged: categoryChanged,
-                            badgeDisabledMessage: badgeDisabledMessage,
-                            addError: addError,
-                            cancellation: cancellation,
-                            completion: completion
-                        )
-                    }
-                    done()
-                }
-            }
-        }
-    }
-
-    private func handleAddCompletion(reminderID: String,
-                                     identifier: String,
-                                     attemptID: UInt64,
-                                     token: String,
-                                     previousToken: String?,
-                                     previousCategory: UNNotificationCategory?,
-                                     categoryChanged: Bool,
-                                     badgeDisabledMessage: String?,
-                                     addError: Error?,
-                                     cancellation: MobileNotificationScheduleCancellation,
-                                     completion: @escaping (MobileServiceResult) -> Void) {
-        if let addError {
-            restoreAfterFailedAdd(
-                reminderID: reminderID,
-                attemptID: attemptID,
-                token: token,
-                previousToken: previousToken,
-                previousCategory: previousCategory,
-                categoryChanged: categoryChanged
-            ) {
-                if cancellation.isCancelled {
-                    completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID))
-                } else {
-                    completion(MobileServiceResult(status: "failed", message: addError.localizedDescription,
-                                                   permission: "granted", identifier: reminderID))
-                }
-            }
-            return
-        }
-        mutationQueue.enqueue { done in
-            let cancelled = cancellation.isCancelled
-            let shouldRollback: Bool
-            switch self.owners[reminderID] {
-            case .schedule(let currentID) where currentID == attemptID:
-                shouldRollback = cancelled
-            case .cancelled:
-                shouldRollback = true
-            default:
-                // A newer schedule attempt now owns this identifier; never disturb its state.
-                shouldRollback = false
-            }
-            guard shouldRollback else {
-                done()
-                DispatchQueue.main.async {
-                    if cancelled {
-                        completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID))
-                    } else {
-                        completion(MobileServiceResult(status: "completed", message: badgeDisabledMessage, permission: "granted", identifier: reminderID))
+                        if let addError {
+                            func restoreStore() {
+                                self.claimQueue.async {
+                                    try? undo()
+                                    let result = cancellation.isCancelled ? cancelled : MobileServiceResult(
+                                        status: "failed", message: addError.localizedDescription, permission: "granted", identifier: reminderID)
+                                    settle(result)
+                                }
+                            }
+                            if categoryChanged {
+                                self.center.getNotificationCategories { latest in
+                                    self.center.setNotificationCategories(MobileNotificationBuilder.mergedCategories(
+                                        existing: latest, reminderID: reminderID, category: previousCategory))
+                                    restoreStore()
+                                }
+                            } else {
+                                restoreStore()
+                            }
+                        } else if cancellation.isCancelled {
+                            self.removeSchedule(reminderID: reminderID, matchingToken: deliveryToken) { settle(cancelled) }
+                        } else {
+                            settle(MobileServiceResult(status: "completed", message: badgeDisabledMessage,
+                                                       permission: "granted", identifier: reminderID))
+                        }
                     }
                 }
-                return
-            }
-            self.center.removePendingNotificationRequests(withIdentifiers: [identifier])
-            self.center.removeDeliveredNotifications(withIdentifiers: [identifier])
-            self.center.getNotificationCategories { existing in
-                let updated = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: reminderID, category: nil)
-                if updated.count != existing.count {
-                    self.center.setNotificationCategories(updated)
-                }
-                self.claimQueue.async {
-                    try? self.store.removeActive(identifier: reminderID, matchingToken: token)
-                    done()
-                    DispatchQueue.main.async {
-                        completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: reminderID))
-                    }
-                }
-            }
-        }
-    }
-
-    private func restoreAfterFailedAdd(reminderID: String,
-                                       attemptID: UInt64,
-                                       token: String,
-                                       previousToken: String?,
-                                       previousCategory: UNNotificationCategory?,
-                                       categoryChanged: Bool,
-                                       completion: @escaping () -> Void) {
-        mutationQueue.enqueue { done in
-            guard self.owners[reminderID] == .schedule(attemptID) else {
-                done()
-                DispatchQueue.main.async { completion() }
-                return
-            }
-            let finishStore: () -> Void = {
-                self.claimQueue.async {
-                    try? self.store.restoreActive(identifier: reminderID, expectedToken: token, previousToken: previousToken)
-                    done()
-                    DispatchQueue.main.async { completion() }
-                }
-            }
-            if categoryChanged {
-                self.center.getNotificationCategories { existing in
-                    let restored = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: reminderID, category: previousCategory)
-                    self.center.setNotificationCategories(restored)
-                    finishStore()
-                }
-            } else {
-                finishStore()
             }
         }
     }
@@ -876,28 +749,31 @@ final class MobileNotificationCoordinator {
             token: token,
             actionID: actionID
         )
-        claimQueue.async {
-            let claimed = self.store.claimDelivery(identifier: reminderID, token: token, claimKey: claimKey)
-            switch claimed {
-            case .staleOrDuplicate:
-                DispatchQueue.main.async { completion(.staleOrDuplicate) }
-            case .storageFailed(let matchedActive):
-                if matchedActive {
-                    self.center.removeDeliveredNotifications(withIdentifiers: [requestIdentifier])
-                }
-                DispatchQueue.main.async { completion(.rejectedAfterClaim) }
-            case .claimed:
-                self.center.removeDeliveredNotifications(withIdentifiers: [requestIdentifier])
-                if !isReply {
-                    DispatchQueue.main.async { completion(.handledAction(route: route)) }
-                    return
-                }
-                let reply = MobileNotificationReply(identifier: reminderID, actionId: actionID, route: route, text: userText ?? "")
-                do {
-                    try reply.validate(maxBytes: maxBytes)
-                    DispatchQueue.main.async { completion(.handledReply(reply)) }
-                } catch {
+        mutationQueue.enqueue { done in
+            self.claimQueue.async {
+                defer { done() }
+                let claimed = self.store.claimDelivery(identifier: reminderID, token: token, claimKey: claimKey)
+                switch claimed {
+                case .staleOrDuplicate:
+                    DispatchQueue.main.async { completion(.staleOrDuplicate) }
+                case .storageFailed(let matchedActive):
+                    if matchedActive {
+                        self.center.removeDeliveredNotifications(withIdentifiers: [requestIdentifier])
+                    }
                     DispatchQueue.main.async { completion(.rejectedAfterClaim) }
+                case .claimed:
+                    self.center.removeDeliveredNotifications(withIdentifiers: [requestIdentifier])
+                    if !isReply {
+                        DispatchQueue.main.async { completion(.handledAction(route: route)) }
+                        return
+                    }
+                    let reply = MobileNotificationReply(identifier: reminderID, actionId: actionID, route: route, text: userText ?? "")
+                    do {
+                        try reply.validate(maxBytes: maxBytes)
+                        DispatchQueue.main.async { completion(.handledReply(reply)) }
+                    } catch {
+                        DispatchQueue.main.async { completion(.rejectedAfterClaim) }
+                    }
                 }
             }
         }

@@ -325,6 +325,8 @@ that reminder's category. `badgeCount` (`0..9999`) sets
 `UNMutableNotificationContent.badge` (including `0` to clear); omitting
 `badgeCount` leaves `badge` unset. Foreground delivery also requests badge
 presentation for reminders that carry a count.
+Scheduling, cancellation, and reply claims wait for the pending add and its
+cleanup, so a failed reschedule preserves the last successful reminder.
 
 The process-wide `MobileNotificationRouter` owns the UN delegate and shares
 both `didReceive` and scene connection `options.notificationResponse`
@@ -355,7 +357,7 @@ Executable macOS Swift tests cover `UNTextInputNotificationAction` and regular
 badge authorization, and out-of-range rejection), warm and cold inline-reply
 delivery, durable single-delivery deduplication across relaunches and duplicate
 callbacks, stale/cancelled/rescheduled/corrupt-store/malformed/oversized reply
-rejection, overlapping category serialization, fenced late rollback, failed and
+rejection, serialized scheduling and rollback, failed and
 pre-`add`-cancelled reschedule preservation, mid-flight cancellation rollback
 after `GofastrServiceRunner`/`MobileServiceTask` deallocation (via Mac Catalyst
 UIKit), and legacy `hello` downgrade. Go tests cover `nativeui` UIKit admission
