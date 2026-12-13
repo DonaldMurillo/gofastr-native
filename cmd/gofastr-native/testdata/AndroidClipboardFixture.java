@@ -58,13 +58,17 @@ public class AndroidClipboardFixture {
         JSONObject read = JSON.object("operation", "read");
         check(ClipboardAccess.isRead(JSON.object("clipboard", read)), "read dispatch");
         check(ClipboardAccess.isRead(JSON.object("clipboard", JSON.object("operation", "read-image"))), "read-image dispatch");
+        check(ClipboardAccess.isRead(JSON.object("clipboard", JSON.object("operation", "read-files"))), "read-files dispatch");
         check(!ClipboardAccess.isRead(JSON.object("clipboard", JSON.object("operation", "write-image"))), "write-image is not a read");
+        check(!ClipboardAccess.isRead(JSON.object("clipboard", JSON.object("operation", "write-files"))), "write-files is not a read");
         check(ClipboardAccess.requiresOwner(JSON.object("clipboard", read)), "read requires owner");
         check(ClipboardAccess.requiresOwner(JSON.object("clipboard", JSON.object("operation", "read-image"))), "read-image requires owner");
         check(ClipboardAccess.requiresOwner(JSON.object("clipboard", JSON.object("operation", "write-image"))), "write-image requires owner");
+        check(ClipboardAccess.requiresOwner(JSON.object("clipboard", JSON.object("operation", "read-files"))), "read-files requires owner");
+        check(ClipboardAccess.requiresOwner(JSON.object("clipboard", JSON.object("operation", "write-files"))), "write-files requires owner");
         check(!ClipboardAccess.requiresOwner(JSON.object("clipboard", JSON.object("text", ""))), "legacy write does not require owner");
         check(!ClipboardAccess.isRead(JSON.object("clipboard", JSON.object("text", ""))), "legacy write dispatch");
-        check(clipboard.operations().equals(List.of("read", "write", "read-image", "write-image")), "discovery");
+        check(clipboard.operations().equals(List.of("read", "write", "read-image", "write-image", "read-files", "write-files")), "discovery");
         check(manager.reads == 0 && manager.writes == 0, "discovery touched contents");
         ClipboardAccess unavailable = new ClipboardAccess(new Context(null, resolver, cacheRoot), Runnable::run, Runnable::run);
         check(unavailable.operations().isEmpty(), "missing manager advertised support");
@@ -113,7 +117,7 @@ public class AndroidClipboardFixture {
         verifyClip(clipboard, manager, owner, new ClipData(true, new ClipData.Item("first"), new ClipData.Item("second")), "failed", null);
         verifyClip(clipboard, manager, owner, new ClipData(true, new ClipData.Item("external", Uri.content("dev.test.transfers", "a/b.txt"), null)), "failed", null);
         verifyClip(clipboard, manager, owner, new ClipData(true, new ClipData.Item("intent", null, new Object())), "failed", null);
-        verifyClip(clipboard, manager, owner, new ClipData(true, new ClipData.Item(null)), "failed", null);
+        verifyClip(clipboard, manager, owner, new ClipData(true, new ClipData.Item((CharSequence) null)), "failed", null);
         verifyClip(clipboard, manager, owner, ClipData.newPlainText("", ""), "completed", "");
         verifyClip(clipboard, manager, owner, ClipData.newPlainText("", "contains\0NUL"), "failed", null);
         verifyClip(clipboard, manager, owner, ClipData.newPlainText("", "\ud800broken"), "failed", null);
@@ -608,14 +612,38 @@ public class AndroidClipboardFixture {
         static Uri content(String authority, String path) { return new Uri("content", authority, path); }
         static Uri file(String path) { return new Uri("file", "", path); }
         String getScheme() { return scheme; }
+        String getLastPathSegment() {
+            int slash = path.lastIndexOf('/');
+            return slash >= 0 ? path.substring(slash + 1) : path;
+        }
         @Override public String toString() { return scheme + "://" + authority + "/" + path; }
         @Override public boolean equals(Object o) { return o instanceof Uri && toString().equals(o.toString()); }
         @Override public int hashCode() { return toString().hashCode(); }
     }
 
+    private static final class OpenableColumns {
+        static final String DISPLAY_NAME = "_display_name";
+    }
+
+    private static final class Cursor implements AutoCloseable {
+        final String displayName;
+        Cursor(String displayName) { this.displayName = displayName; }
+        boolean moveToFirst() { return displayName != null; }
+        String getString(int column) { return displayName; }
+        int getColumnIndex(String column) { return OpenableColumns.DISPLAY_NAME.equals(column) ? 0 : -1; }
+        boolean isNull(int column) { return displayName == null; }
+        @Override public void close() {}
+    }
+
     private static final class TransferProvider {
+        static boolean available(Context context) { return context != null && context.getCacheDir() != null; }
         static File create(Context context, String name) throws IOException {
             File dir = new File(new File(context.getCacheDir(), "mobile-transfers"), UUID.randomUUID().toString());
+            if (!dir.mkdirs()) throw new IOException("Cannot create private transfer");
+            return new File(dir, name);
+        }
+        static File createClipboard(Context context, String name, String mediaType) throws IOException {
+            File dir = new File(new File(context.getCacheDir(), "mobile-transfers"), "cb-" + UUID.randomUUID().toString());
             if (!dir.mkdirs()) throw new IOException("Cannot create private transfer");
             return new File(dir, name);
         }
@@ -631,6 +659,7 @@ public class AndroidClipboardFixture {
         static final String SCHEME_CONTENT = "content";
         final File cacheRoot;
         final Map<Uri, String> types = new HashMap<>();
+        final Map<Uri, String> names = new HashMap<>();
         final Map<Uri, byte[]> blobs = new HashMap<>();
         final Map<Uri, RuntimeException> errors = new HashMap<>();
         int typeQueries, streamOpens;
@@ -656,6 +685,14 @@ public class AndroidClipboardFixture {
             if (errors.containsKey(uri)) throw errors.get(uri);
             if (types.containsKey(uri)) return types.get(uri);
             if (uri != null && uri.path.endsWith(".png")) return "image/png";
+            return null;
+        }
+
+        Cursor query(Uri uri, String[] projection, String selection, String[] args, String sortOrder) {
+            if (errors.containsKey(uri)) throw errors.get(uri);
+            if (names.containsKey(uri)) return new Cursor(names.get(uri));
+            File staged = fileFor(uri);
+            if (staged != null) return new Cursor(staged.getName());
             return null;
         }
 
@@ -702,6 +739,8 @@ public class AndroidClipboardFixture {
         final String[] mimeTypes;
         ClipDescription(boolean plain) { this.mimeTypes = plain ? new String[]{MIMETYPE_TEXT_PLAIN} : new String[0]; }
         ClipDescription(String[] mimeTypes) { this.mimeTypes = mimeTypes; }
+        int getMimeTypeCount() { return mimeTypes.length; }
+        String getMimeType(int index) { return mimeTypes[index]; }
         boolean hasMimeType(String type) {
             for (String candidate : mimeTypes) {
                 if (candidate.equals(type)) return true;
@@ -713,24 +752,27 @@ public class AndroidClipboardFixture {
 
     private static final class ClipData {
         final ClipDescription description;
-        final Item[] items;
-        ClipData(boolean plain, Item... items) { description = new ClipDescription(plain); this.items = items; }
-        ClipData(String[] mimeTypes, Item... items) { description = new ClipDescription(mimeTypes); this.items = items; }
+        final List<Item> items = new ArrayList<>();
+        ClipData(boolean plain, Item... items) { description = new ClipDescription(plain); this.items.addAll(Arrays.asList(items)); }
+        ClipData(String[] mimeTypes, Item... items) { description = new ClipDescription(mimeTypes); this.items.addAll(Arrays.asList(items)); }
+        ClipData(CharSequence label, String[] mimeTypes, Item item) { description = new ClipDescription(mimeTypes); this.items.add(item); }
         static ClipData newPlainText(String label, CharSequence text) { return new ClipData(true, new Item(text)); }
         static ClipData newUri(ContentResolver resolver, CharSequence label, Uri uri) {
             String type = resolver.getType(uri);
             String[] types = type == null ? new String[]{"text/uri-list"} : new String[]{type};
             return new ClipData(types, new Item(null, uri, null));
         }
+        void addItem(Item item) { items.add(item); }
         ClipDescription getDescription() { return description; }
-        int getItemCount() { return items.length; }
-        Item getItemAt(int index) { check(index == 0, "unexpected clip index"); return items[index]; }
+        int getItemCount() { return items.size(); }
+        Item getItemAt(int index) { return items.get(index); }
 
         static final class Item {
             final CharSequence text;
             final Uri uri;
             final Object intent;
             Item(CharSequence text) { this(text, null, null); }
+            Item(Uri uri) { this(null, uri, null); }
             Item(CharSequence text, Uri uri, Object intent) { this.text = text; this.uri = uri; this.intent = intent; }
             CharSequence getText() { return text; }
             Uri getUri() { return uri; }
@@ -801,10 +843,21 @@ public class AndroidClipboardFixture {
         static final class VERSION { static int SDK_INT; }
     }
 
+    private static final class JSONArray {
+        final List<Object> values = new ArrayList<>();
+        JSONArray put(Object value) { values.add(value); return this; }
+        int length() { return values.size(); }
+        JSONObject optJSONObject(int index) {
+            Object v = index >= 0 && index < values.size() ? values.get(index) : null;
+            return v instanceof JSONObject ? (JSONObject) v : null;
+        }
+    }
+
     private static final class JSONObject {
         final Map<String, Object> values = new HashMap<>();
-        String optString(String key) { return (String) values.getOrDefault(key, ""); }
-        JSONObject optJSONObject(String key) { return (JSONObject) values.get(key); }
+        String optString(String key) { Object v = values.get(key); return v instanceof String ? (String) v : ""; }
+        JSONObject optJSONObject(String key) { Object v = values.get(key); return v instanceof JSONObject ? (JSONObject) v : null; }
+        JSONArray optJSONArray(String key) { Object v = values.get(key); return v instanceof JSONArray ? (JSONArray) v : null; }
     }
 
     private static final class JSON {
