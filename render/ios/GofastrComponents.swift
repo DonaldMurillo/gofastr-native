@@ -642,7 +642,7 @@ struct MobileHelloNegotiation {
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
         "sectioned-list/v1", "list-reorder/v1", "store-review/v1",
-        "notification-actions/v1"
+        "notification-actions/v1", "passkeys/v1"
     ]
 
     private(set) var capabilities: [String: String]
@@ -728,6 +728,13 @@ struct MobileHelloNegotiation {
                 return true
             }
             return operations.removeValue(forKey: "notifications/v1") != nil
+        }
+        if message == #"nativeui: invalid operation for capability "passkeys/v1""# ||
+            message == #"nativeui: invalid operations for capability "passkeys/v1""# ||
+            (message.contains(#""passkeys/v1""#) && message.contains("invalid operation")) {
+            let removedOps = operations.removeValue(forKey: "passkeys/v1") != nil
+            let removedCap = capabilities.removeValue(forKey: "passkeys/v1") != nil
+            return removedOps || removedCap
         }
         let prefix = "nativeui: invalid capability \""
         let suffix = "\""

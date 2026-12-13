@@ -104,7 +104,7 @@ public class VideoPipHarness extends Activity {
     static class Grids { static final String CAPABILITY = "grid/v1"; }
     static class RichText { static final String CAPABILITY = "rich-text/v1"; }
     static class PhotoLibrary { static final String CAPABILITY = "photos/v1"; static final String LIBRARY = "library"; }
-    static class NfcReader { static final String CAPABILITY = "nfc/v1"; }
+    static class NfcReader { static final String CAPABILITY = "nfc/v1"; static final String WRITE_NDEF = "write-ndef"; }
     static class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
     static class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }

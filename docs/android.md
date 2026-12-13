@@ -149,8 +149,9 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
 - [Bluetooth LE discovery and GATT](#bluetooth-le-discovery) uses `--bluetooth-le`
   for foreground discovery and bounded GATT sessions (`connect`, `disconnect`,
   `read`, `write`, `read-notifications`) on Android 12+.
-- [NFC NDEF tag reading](#nfc-ndef-tag-reading) uses `--android-nfc` for
-  foreground read-only NDEF tag discovery (`nfc/v1`, `read-ndef`).
+- [NFC NDEF tag reading and writing](#nfc-ndef-tag-reading-and-writing) uses
+  `--android-nfc` for foreground NDEF tag reads and writes (`nfc/v1`,
+  `read-ndef`, `write-ndef`).
 - [Foreground motion sensors](motion.md) advertise accelerometer, gyroscope,
   compass, and barometer availability independently under `motion/v1` without a
   build flag or permission. Build native Android with `--android-steps` to opt
@@ -821,23 +822,29 @@ disposal release their GATT sessions. Unsuccessful outcomes carry no device or
 characteristic data.
 [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
 
-## NFC NDEF tag reading
+## NFC NDEF tag reading and writing
 
 Build with `--renderer native --android-nfc`. Check
 `contract.OperationSupport(nativeui.CapabilityNFC, nfc.ReadNDEF)` before showing
-a tag-reading action. Android advertises `nfc/v1` and `read-ndef` when the build
-opts in and the device has NFC hardware (`FEATURE_NFC` and
-`NfcAdapter.getDefaultAdapter(activity) != null`), without prompting or requiring
-NFC to be switched on in system settings.
+a tag-reading action and
+`contract.OperationSupport(nativeui.CapabilityNFC, nfc.WriteNDEF)` before
+showing a tag-writing action. Android advertises `nfc/v1` with `read-ndef` and
+`write-ndef` when the build opts in and the device has NFC hardware
+(`FEATURE_NFC` and `NfcAdapter.getDefaultAdapter(activity) != null`), without
+prompting or requiring NFC to be switched on in system settings. Older Go
+runtimes that reject `write-ndef` receive a selective `hello` downgrade that
+strips only `write-ndef` while keeping `read-ndef`.
 
 The opt-in adds `android.permission.NFC` and
 `<uses-feature android:name="android.hardware.nfc" android:required="false" />`.
 Return a `device/nfc.Request` from an explicit, non-committing screen action.
-Android uses foreground `NfcAdapter.enableReaderMode` and `android.nfc.tech.Ndef`
-and always calls `disableReaderMode` on completion, timeout, cancellation, owner
+Android uses foreground `NfcAdapter.enableReaderMode` with
+`android.nfc.tech.Ndef` and `android.nfc.tech.NdefFormatable`, rejects read-only
+and undersized tags before writing, never makes tags permanently read-only, and
+always calls `disableReaderMode` on completion, timeout, cancellation, owner
 loss, pause, stop, or activity teardown. Hardware UIDs stay inside Android behind
-a process-scoped opaque `tagId`. See [NFC NDEF tag reading](nfc.md) for request
-bounds, record decoding, and outcomes.
+a process-scoped opaque `tagId`. See [NFC NDEF tag reading and writing](nfc.md)
+for request bounds, record encoding/decoding, and outcomes.
 
 ## Clipboard
 
