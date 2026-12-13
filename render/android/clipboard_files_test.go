@@ -89,7 +89,7 @@ func TestAndroidClipboardFilesHelloDowngrade(t *testing.T) {
 
 public class ClipboardHelloDowngradeCheck {
     static final class BluetoothLE { static final String CAPABILITY = "bluetooth-le/v1", GATT_CAPABILITY = "bluetooth-le-gatt/v1", CONNECT = "connect", SCAN = "scan"; }
-    static final class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static final class MotionSensors { static final String CAPABILITY = "motion/v1"; static final String STEPS = "steps"; }
     static final class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }

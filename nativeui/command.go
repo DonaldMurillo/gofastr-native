@@ -49,6 +49,7 @@ type Command struct {
 	AngularVelocity *motion.AngularVelocity `json:"angularVelocity,omitempty"`
 	Heading         *motion.Heading         `json:"heading,omitempty"`
 	Pressure        *motion.Pressure        `json:"pressure,omitempty"`
+	StepCount       *motion.StepCount       `json:"stepCount,omitempty"`
 
 	// DraftNumbers carries entered text for writable number fields whose Values
 	// entries were normalized for submission. Hello replies advertise support.
@@ -184,4 +185,5 @@ type MotionWatch struct {
 	Gyroscope     uint64 `json:"gyroscope"`
 	Compass       uint64 `json:"compass"`
 	Barometer     uint64 `json:"barometer"`
+	Steps         uint64 `json:"steps"`
 }

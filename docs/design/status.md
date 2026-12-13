@@ -5590,15 +5590,23 @@ acceptance are **NOT RUN**. The emulator could not start because its installed
 version rejected a launch option.
 
 [Foreground motion sensors](../motion.md) provide typed accelerometer,
-gyroscope, compass (magnetic heading), and barometer (atmospheric pressure)
-samples on native Android. Hardware discovery is independent for each operation
-under `motion/v1` without prompting. Go and executable JVM checks with a fake
-sensor provider cover discovery, heading normalization, singular and
-gravity-free matrix rejection, pressure validation, independent polling, a
-50 ms delivery floor, last unsubscribe, pause, stop, destroy, owner loss and
-late callbacks. The renderer compiles against the Android SDK and generated Go
-bindings. Emulator services smoke, physical Android sensor hardware, and
-TalkBack accessibility checks are **NOT RUN**.
+gyroscope, compass (magnetic heading), barometer (atmospheric pressure), and
+opt-in step-counter (`steps` via `--android-steps`) samples on native Android.
+Hardware discovery is independent for each operation under `motion/v1` without
+prompting; default builds omit `ACTIVITY_RECOGNITION` and
+`android.hardware.sensor.stepcounter` and never advertise `steps`, while
+opted-in builds advertise `steps` only when `Sensor.TYPE_STEP_COUNTER` is
+present and selectively strip only `steps` in `hello` when an older Go runtime
+rejects it. Go and executable JVM checks with a fake sensor provider cover
+discovery, heading normalization, singular and gravity-free matrix rejection,
+pressure validation, step-count bounds and monotonicity, API 28 vs API 29+
+`ACTIVITY_RECOGNITION` permission grant/denial/cancel/revocation handling,
+baseline anchoring and sensor-reset clamping, independent polling, a 50 ms
+delivery floor, last unsubscribe, pause, stop, destroy, owner loss and late
+callbacks, plus `--android-steps` manifest/CLI gating and selective legacy
+`hello` downgrade. The renderer compiles against the Android SDK and generated
+Go bindings. Physical Android step-counter and motion sensor hardware, Android
+emulator runtime, and TalkBack accessibility checks are **NOT RUN**.
 
 [App orientation](../android.md#app-orientation) is available through a
 foreground screen action on native Android. Go and JVM tests cover discovery,
