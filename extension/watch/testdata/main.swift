@@ -8,11 +8,15 @@ import Foundation
 final class MemoryStore: WatchCompanionStore, @unchecked Sendable {
     private let lock = NSLock()
     private var data: [String: String] = [:]
+    var failReads = false
     var failWrites = false
 
-    func read(_ key: String) -> String? {
+    func read(_ key: String) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
+        if failReads {
+            throw WatchStoreError.unreadable
+        }
         return data[key]
     }
 
@@ -88,6 +92,8 @@ final class FakeSessionClient: WatchSessionClient, @unchecked Sendable {
     var isReachable = false
 
     var activateCalls = 0
+    var delegateAttached = false
+    var isDetached = false
     var contextUpdates: [[String: Any]] = []
     var throwOnContextUpdate = false
     var sentMessages: [[String: Any]] = []
@@ -113,7 +119,19 @@ final class FakeSessionClient: WatchSessionClient, @unchecked Sendable {
 
     func activate() {
         lock.lock()
+        guard !isDetached else {
+            lock.unlock()
+            return
+        }
+        delegateAttached = true
         activateCalls += 1
+        lock.unlock()
+    }
+
+    func detach() {
+        lock.lock()
+        isDetached = true
+        delegateAttached = false
         lock.unlock()
     }
 
@@ -735,6 +753,304 @@ func testThreadSafetyAndConcurrentSettlement() {
     }
 }
 
+func testSlashHeavyUpdateState() {
+    let client = FakeSessionClient()
+    client.isSupported = true
+    client.activationState = .activated
+    client.isPaired = true
+    client.isWatchAppInstalled = true
+    client.isReachable = true
+
+    let bridge = WatchSessionBridge(client: client)
+    let policy = WatchCompanionPolicy(store: MemoryStore(), transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge.attach(policy: policy)
+
+    var entries: [String: String] = [:]
+    for i in 0..<7 {
+        entries["p\(i)"] = String(repeating: "/", count: 987)
+    }
+    entries["p7"] = String(repeating: "/", count: 991)
+
+    let outcome = performSync(policy, .updateState(revision: 1, entries: entries))
+    check(outcome.status == .completed && outcome.acceptedRevision == 1 && outcome.delivered,
+          "slash-heavy <=8192B update-state must not be rejected due to JSON slash escaping")
+    check(policy.currentState().entries["p7"] == entries["p7"], "slash-heavy state entries persisted verbatim")
+
+    let replyOutcome = WatchOutcome.sendMessageResult(
+        messageID: "wmsg-0123456789abcdef0123456789abcdef",
+        replyPayload: "https://example.com/a/b/c"
+    )
+    let encodedReply = replyOutcome.encodeResultJSON() ?? ""
+    check(!encodedReply.contains(#"\/"#), "encodeResultJSON must not escape forward slashes")
+}
+
+func testActivationFailureAllowsRetry() {
+    let client = FakeSessionClient()
+    client.isSupported = true
+    client.activationState = .notActivated
+    client.isPaired = true
+    client.isWatchAppInstalled = true
+    client.isReachable = true
+
+    let bridge = WatchSessionBridge(client: client)
+    let policy = WatchCompanionPolicy(store: MemoryStore(), transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge.attach(policy: policy)
+
+    let first = performSync(policy, .status)
+    check(first.status == .completed && !first.paired && client.activateCalls == 1,
+          "initial status triggers first activate call")
+
+    // Transient activation error resets activationRequested so subsequent operations retry.
+    bridge.handleActivationDidComplete(state: .notActivated, error: FakeSessionError.generic("transient"))
+    check(bridge.observedActivationState == .notActivated, "observed activation state records notActivated")
+
+    let second = performSync(policy, .status)
+    check(second.status == .completed && client.activateCalls == 2,
+          "subsequent operation after failed activation must retry activate()")
+
+    // Non-activated completion without error also allows retry.
+    bridge.handleActivationDidComplete(state: .notActivated, error: nil)
+    let third = performSync(policy, .status)
+    check(third.status == .completed && client.activateCalls == 3,
+          "subsequent operation after .notActivated completion must retry activate()")
+
+    // Activation now succeeds; subsequent operations complete without extra activate() calls.
+    client.activationState = .activated
+    bridge.handleActivationDidComplete(state: .activated, error: nil)
+    let ready = performSync(policy, .status)
+    check(ready.status == .completed && ready.paired && ready.companionInstalled && ready.reachable,
+          "retried activation completes and reports live watch status")
+    check(client.activateCalls == 3, "activated session does not redundantly re-call activate()")
+}
+
+func testPendingStateFlushOnActivationAndWatchStateChange() {
+    // (a) Pre-activation update-state(revision: 1) flushes automatically on handleActivationDidComplete(.activated).
+    let client1 = FakeSessionClient()
+    client1.isSupported = true
+    client1.activationState = .notActivated
+    client1.isPaired = false
+    client1.isWatchAppInstalled = false
+    client1.isReachable = false
+
+    let bridge1 = WatchSessionBridge(client: client1)
+    let policy1 = WatchCompanionPolicy(store: MemoryStore(), transport: bridge1, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge1.attach(policy: policy1)
+
+    let preAct = performSync(policy1, .updateState(revision: 1, entries: ["phase": "warmup"]))
+    check(preAct.status == .completed && preAct.acceptedRevision == 1 && !preAct.delivered,
+          "pre-activation update-state persists locally with delivered=false")
+    check(client1.contextUpdates.isEmpty, "pre-activation update does not call updateApplicationContext before activation")
+
+    client1.activationState = .activated
+    client1.isPaired = true
+    client1.isWatchAppInstalled = true
+    client1.isReachable = false
+    bridge1.handleActivationDidComplete(state: .activated, error: nil)
+
+    check(client1.contextUpdates.count == 1,
+          "handleActivationDidComplete(.activated) must flush pending pre-activation snapshot")
+    check((client1.contextUpdates[0]["revision"] as? NSNumber)?.int64Value == 1,
+          "flushed snapshot carries revision 1")
+    check((client1.contextUpdates[0]["entries"] as? [String: String])?["phase"] == "warmup",
+          "flushed snapshot carries persisted entries")
+
+    // Repeated state/reachability notifications do not redundantly republish already-published revision 1.
+    bridge1.handleWatchStateDidChange()
+    bridge1.handleReachabilityDidChange()
+    check(client1.contextUpdates.count == 1, "already-published snapshot is not redundantly republished")
+
+    // (b) Watch becoming paired and installed via sessionWatchStateDidChange flushes pending snapshot.
+    let client2 = FakeSessionClient()
+    client2.isSupported = true
+    client2.activationState = .activated
+    client2.isPaired = false
+    client2.isWatchAppInstalled = false
+    client2.isReachable = false
+
+    let bridge2 = WatchSessionBridge(client: client2)
+    let policy2 = WatchCompanionPolicy(store: MemoryStore(), transport: bridge2, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge2.attach(policy: policy2)
+
+    let unpairedUpd = performSync(policy2, .updateState(revision: 1, entries: ["mode": "trail"]))
+    check(unpairedUpd.status == .completed && unpairedUpd.acceptedRevision == 1 && !unpairedUpd.delivered,
+          "unpaired update-state persists locally with delivered=false")
+    check(client2.contextUpdates.isEmpty, "unpaired watch does not publish context")
+
+    client2.isPaired = true
+    client2.isWatchAppInstalled = false
+    bridge2.handleWatchStateDidChange()
+    check(client2.contextUpdates.isEmpty, "paired but uninstalled watch still waits to publish")
+
+    client2.isWatchAppInstalled = true
+    bridge2.handleWatchStateDidChange()
+    check(client2.contextUpdates.count == 1,
+          "sessionWatchStateDidChange must flush pending snapshot when watch becomes paired+installed")
+    check((client2.contextUpdates[0]["revision"] as? NSNumber)?.int64Value == 1,
+          "watch-state flush carries revision 1")
+
+    // (c) Transient updateApplicationContext failure retries on handleReachabilityDidChange.
+    client2.throwOnContextUpdate = true
+    let transientUpd = performSync(policy2, .updateState(revision: 2, entries: ["mode": "race"]))
+    check(transientUpd.status == .completed && transientUpd.acceptedRevision == 2 && !transientUpd.delivered,
+          "transient publish failure persists revision 2 with delivered=false")
+    check(client2.contextUpdates.count == 1, "failed publish does not record update")
+
+    client2.throwOnContextUpdate = false
+    client2.isReachable = true
+    bridge2.handleReachabilityDidChange()
+    check(client2.contextUpdates.count == 2, "handleReachabilityDidChange retries unpublished snapshot after transient failure")
+    check((client2.contextUpdates[1]["revision"] as? NSNumber)?.int64Value == 2,
+          "retried snapshot carries revision 2")
+
+    // No duplicate publish once revision 2 succeeded.
+    bridge2.handleReachabilityDidChange()
+    check(client2.contextUpdates.count == 2, "successful retry stops further republishing for same revision")
+
+    // (d) Watch switch (sessionDidDeactivate -> re-activation) flushes latest snapshot to the new watch.
+    bridge2.handleSessionDidDeactivate()
+    client2.activationState = .activated
+    bridge2.handleActivationDidComplete(state: .activated, error: nil)
+    check(client2.contextUpdates.count == 3, "watch switch re-activation flushes latest persisted snapshot")
+    check((client2.contextUpdates[2]["revision"] as? NSNumber)?.int64Value == 2,
+          "watch switch flush carries latest revision 2")
+}
+
+func testDetachBlocksLateSessionDidDeactivate() {
+    let client = FakeSessionClient()
+    client.isSupported = true
+    client.activationState = .activated
+    client.isPaired = true
+    client.isWatchAppInstalled = true
+    client.isReachable = true
+
+    let bridge = WatchSessionBridge(client: client)
+    let policy = WatchCompanionPolicy(store: MemoryStore(), transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge.attach(policy: policy)
+
+    _ = performSync(policy, .status)
+    check(client.activateCalls == 1 && client.delegateAttached, "initial activation attaches delegate")
+
+    // Detach tears down both bridge and client permanently.
+    bridge.detach()
+    policy.dispose()
+    check(client.isDetached && !client.delegateAttached, "detach marks client detached and clears delegate")
+
+    // Late sessionDidDeactivate callback must be a no-op and never re-activate or re-attach.
+    bridge.handleSessionDidDeactivate()
+    check(client.activateCalls == 1 && !client.delegateAttached,
+          "late sessionDidDeactivate after detach must not call activate() or re-attach delegate")
+
+    // Even a direct activate() racing after detach must be a permanent no-op.
+    client.activate()
+    check(client.activateCalls == 1 && !client.delegateAttached,
+          "detached client activate() must remain a permanent no-op")
+
+    // Other late callbacks after detach are also no-ops.
+    bridge.handleActivationDidComplete(state: .activated, error: nil)
+    bridge.handleWatchStateDidChange()
+    bridge.handleReachabilityDidChange()
+    check(bridge.handleDidReceiveMessage(["topic": "late", "payload": "x"]) == nil,
+          "detached bridge must ignore late inbound messages")
+    check(client.activateCalls == 1 && !client.delegateAttached,
+          "late delegate callbacks must not reactivate detached client")
+}
+
+func testFileStoreBackupExclusionAndFailClosedCorruption(tempDir: URL) {
+    let storeDir = tempDir.appendingPathComponent("fail-closed-store", isDirectory: true)
+    let fileStore = WatchFileStore(directory: storeDir)
+    let client = FakeSessionClient()
+    client.isSupported = true
+    client.activationState = .activated
+    client.isPaired = true
+    client.isWatchAppInstalled = true
+    client.isReachable = true
+
+    let bridge = WatchSessionBridge(client: client)
+    let policy = WatchCompanionPolicy(store: fileStore, transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge.attach(policy: policy)
+
+    // Persist revision 10 and one inbound message.
+    let upd10 = performSync(policy, .updateState(revision: 10, entries: ["workout": "tempo"]))
+    check(upd10.status == .completed && upd10.acceptedRevision == 10, "persisted revision 10")
+    let msgID = policy.enqueueInbound(topic: "workout.lap", payload: #"{"lap":1}"#)
+    check(msgID != nil && WatchCompanionPolicy.validMessageID(msgID!), "persisted inbound message")
+
+    let stateFile = storeDir.appendingPathComponent(WatchCompanionPolicy.keyState + ".json")
+    let inboxFile = storeDir.appendingPathComponent(WatchCompanionPolicy.keyInbox + ".json")
+    check(FileManager.default.fileExists(atPath: stateFile.path), "state file created")
+    check(FileManager.default.fileExists(atPath: inboxFile.path), "inbox file created")
+
+    #if os(iOS) || os(macOS)
+    let dirExcluded = (try? storeDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) ?? false
+    let stateExcluded = (try? stateFile.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) ?? false
+    let inboxExcluded = (try? inboxFile.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) ?? false
+    check(dirExcluded, "store directory must have isExcludedFromBackup == true")
+    check(stateExcluded, "freshly created state file must have isExcludedFromBackup == true")
+    check(inboxExcluded, "freshly created inbox file must have isExcludedFromBackup == true")
+    #endif
+
+    // Corrupt watch_state.json -> update-state(revision: 1) and status MUST fail closed without regressing!
+    let originalStateBytes = try! Data(contentsOf: stateFile)
+    let corruptState = "{corrupt-state-json"
+    try! Data(corruptState.utf8).write(to: stateFile, options: [.atomic])
+
+    let regressAttempt = performSync(policy, .updateState(revision: 1, entries: ["workout": "regressed"]))
+    check(regressAttempt.status == .failed,
+          "corrupt state file must fail closed on update-state(revision: 1) instead of regressing")
+    let advanceAttempt = performSync(policy, .updateState(revision: 11, entries: [:]))
+    check(advanceAttempt.status == .failed,
+          "corrupt state file must fail closed on update-state(revision: 11)")
+    let corruptStatus = performSync(policy, .status)
+    check(corruptStatus.status == .failed, "corrupt state file must fail closed on status")
+    let stillCorrupt = try! String(contentsOf: stateFile, encoding: .utf8)
+    check(stillCorrupt == corruptState, "failed update-state must not overwrite corrupt state file")
+
+    // Truncated 0-byte state file must also fail closed (never treated as missing file / revision 0).
+    try! Data().write(to: stateFile, options: [.atomic])
+    let emptyFileAttempt = performSync(policy, .updateState(revision: 1, entries: [:]))
+    check(emptyFileAttempt.status == .failed, "truncated empty state file must fail closed")
+
+    // Restore valid revision 10 and verify monotonic enforcement resumes.
+    try! originalStateBytes.write(to: stateFile, options: [.atomic])
+    let restoredStatus = performSync(policy, .status)
+    check(restoredStatus.status == .completed && restoredStatus.stateRevision == 10,
+          "restored state file reports revision 10")
+    check(performSync(policy, .updateState(revision: 1, entries: [:])).status == .failed,
+          "revision 1 still rejected against revision 10")
+
+    // Corrupt watch_inbox.json -> next-message, acknowledge, status, and enqueueInbound MUST fail closed!
+    let corruptInbox = "[corrupt-inbox"
+    try! Data(corruptInbox.utf8).write(to: inboxFile, options: [.atomic])
+    check(performSync(policy, .nextMessage).status == .failed,
+          "corrupt inbox file must fail closed on next-message")
+    check(performSync(policy, .acknowledge(messageID: msgID!)).status == .failed,
+          "corrupt inbox file must fail closed on acknowledge")
+    check(performSync(policy, .status).status == .failed,
+          "corrupt inbox file must fail closed on status")
+    check(policy.enqueueInbound(topic: "ping", payload: "") == nil,
+          "corrupt inbox file must fail closed on enqueueInbound")
+    let inboxAfter = try! String(contentsOf: inboxFile, encoding: .utf8)
+    check(inboxAfter == corruptInbox, "failed inbox operations must not overwrite corrupt inbox file")
+
+    // Store read I/O error fails closed without resetting revision 10.
+    let ioStore = MemoryStore()
+    let ioPolicy = WatchCompanionPolicy(store: ioStore, transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    check(performSync(ioPolicy, .updateState(revision: 10, entries: ["k": "v"])).status == .completed,
+          "seed revision 10 in memory store")
+    ioStore.failReads = true
+    check(performSync(ioPolicy, .updateState(revision: 1, entries: [:])).status == .failed,
+          "unreadable store must fail closed on update-state(revision: 1)")
+    check(performSync(ioPolicy, .status).status == .failed,
+          "unreadable store must fail closed on status")
+    check(performSync(ioPolicy, .nextMessage).status == .failed,
+          "unreadable store must fail closed on next-message")
+    check(performSync(ioPolicy, .acknowledge(messageID: msgID!)).status == .failed,
+          "unreadable store must fail closed on acknowledge")
+    ioStore.failReads = false
+    check(performSync(ioPolicy, .status).stateRevision == 10,
+          "revision 10 preserved after transient read I/O failure")
+}
+
 func runGoWireRoundTrip(payloads: [String]) -> [String] {
     let client = FakeSessionClient()
     client.isSupported = true
@@ -754,42 +1070,49 @@ func runGoWireRoundTrip(payloads: [String]) -> [String] {
     let req0 = try! WatchRequest.parse(payloads[0])
     results.append(performSync(policy, req0).encodeResultJSON()!)
 
-    // 1: update-state (entries + Int64.max or positive revision)
+    // 1: update-state (entries with special chars)
     let req1 = try! WatchRequest.parse(payloads[1])
     results.append(performSync(policy, req1).encodeResultJSON()!)
 
-    // 2: update-state (empty entries, unreachable)
-    client.isReachable = false
+    // 2: update-state (slash-heavy ~8017B Go payload)
     let req2 = try! WatchRequest.parse(payloads[2])
-    results.append(performSync(policy, req2).encodeResultJSON()!)
+    let res2 = performSync(policy, req2)
+    check(res2.status == .completed && res2.acceptedRevision == 6 && res2.delivered,
+          "slash-heavy Go update-state payload must succeed in handleUpdateState")
+    results.append(res2.encodeResultJSON()!)
+
+    // 3: update-state (Int64.max, empty entries, unreachable)
+    client.isReachable = false
+    let req3 = try! WatchRequest.parse(payloads[3])
+    results.append(performSync(policy, req3).encodeResultJSON()!)
     client.isReachable = true
 
-    // 3: send-message (with reply payload)
-    let req3 = try! WatchRequest.parse(payloads[3])
-    var send3Out: WatchOutcome?
-    policy.perform(request: req3, actionCurrent: { true }) { send3Out = $0 }
-    client.lastReplyHandler?(["replyPayload": #"{"ok":true}"#])
-    results.append(send3Out!.encodeResultJSON()!)
-
-    // 4: send-message (empty reply)
+    // 4: send-message (with reply payload)
     let req4 = try! WatchRequest.parse(payloads[4])
     var send4Out: WatchOutcome?
     policy.perform(request: req4, actionCurrent: { true }) { send4Out = $0 }
-    client.lastReplyHandler?([:])
+    client.lastReplyHandler?(["replyPayload": #"{"ok":true}"#])
     results.append(send4Out!.encodeResultJSON()!)
 
-    // 5: next-message (empty)
+    // 5: send-message (empty reply)
     let req5 = try! WatchRequest.parse(payloads[5])
-    results.append(performSync(policy, req5).encodeResultJSON()!)
+    var send5Out: WatchOutcome?
+    policy.perform(request: req5, actionCurrent: { true }) { send5Out = $0 }
+    client.lastReplyHandler?([:])
+    results.append(send5Out!.encodeResultJSON()!)
 
-    // 6: next-message (present)
-    let seededID = bridge.handleDidReceiveMessage(["topic": "workout.lap", "payload": #"{"lap":2}"#])!
+    // 6: next-message (empty)
     let req6 = try! WatchRequest.parse(payloads[6])
     results.append(performSync(policy, req6).encodeResultJSON()!)
 
-    // 7: acknowledge (using Go-supplied acknowledge payload, plus acking seededID)
+    // 7: next-message (present)
+    let seededID = bridge.handleDidReceiveMessage(["topic": "workout.lap", "payload": #"{"lap":2}"#])!
     let req7 = try! WatchRequest.parse(payloads[7])
     results.append(performSync(policy, req7).encodeResultJSON()!)
+
+    // 8: acknowledge (using Go-supplied acknowledge payload, plus acking seededID)
+    let req8 = try! WatchRequest.parse(payloads[8])
+    results.append(performSync(policy, req8).encodeResultJSON()!)
 
     // Verify seededID acknowledge works too.
     let seededAck = performSync(policy, .acknowledge(messageID: seededID))
@@ -801,7 +1124,7 @@ func runGoWireRoundTrip(payloads: [String]) -> [String] {
 // MARK: - Entry Point
 
 let args = Array(CommandLine.arguments.dropFirst())
-check(args.count >= 9, "expected tempDir plus 8 Go wire payloads")
+check(args.count >= 10, "expected tempDir plus 9 Go wire payloads")
 let tempDir = URL(fileURLWithPath: args[0], isDirectory: true)
 let wirePayloads = Array(args.dropFirst())
 
@@ -813,6 +1136,11 @@ testDelegateLifecycleWatchSwitchAndCancellation()
 testInboundDeliveryDeduplicationAndInboxCap(tempDir: tempDir)
 testStrictRequestParsingAndBounds()
 testThreadSafetyAndConcurrentSettlement()
+testSlashHeavyUpdateState()
+testActivationFailureAllowsRetry()
+testPendingStateFlushOnActivationAndWatchStateChange()
+testDetachBlocksLateSessionDidDeactivate()
+testFileStoreBackupExclusionAndFailClosedCorruption(tempDir: tempDir)
 
 let replies = runGoWireRoundTrip(payloads: wirePayloads)
 let encoded = try! JSONEncoder().encode(replies)

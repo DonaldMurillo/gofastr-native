@@ -11,8 +11,16 @@ import Foundation
 
 // MARK: - Store, Transport, Scheduler, Clock Seams
 
+enum WatchStoreError: Error, Equatable {
+    case invalidKey
+    case unreadable
+    case corrupt
+}
+
 protocol WatchCompanionStore: AnyObject {
-    func read(_ key: String) -> String?
+    /// Reads stored UTF-8 text for `key`.
+    /// Returns `nil` only when the key/file does not exist yet; throws on I/O or decode errors.
+    func read(_ key: String) throws -> String?
     func write(_ key: String, value: String) -> Bool
 }
 
@@ -312,7 +320,7 @@ struct WatchOutcome: Equatable, Sendable {
     func encodeResultJSON() -> String? {
         guard status == .completed else { return nil }
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data: Data?
         switch operation {
         case WatchCompanionPolicy.opStatus:
@@ -426,13 +434,27 @@ final class WatchFileStore: WatchCompanionStore, @unchecked Sendable {
         return directory.appendingPathComponent(key + ".json", isDirectory: false)
     }
 
-    func read(_ key: String) -> String? {
+    func read(_ key: String) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
-        guard let url = fileURL(for: key),
-              let data = try? Data(contentsOf: url),
-              let text = String(data: data, encoding: .utf8) else {
+        guard let url = fileURL(for: key) else {
+            throw WatchStoreError.invalidKey
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return nil
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return nil
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain &&
+            (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError) {
+            return nil
+        } catch {
+            throw WatchStoreError.unreadable
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw WatchStoreError.corrupt
         }
         return text
     }
@@ -447,8 +469,25 @@ final class WatchFileStore: WatchCompanionStore, @unchecked Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            try Data(value.utf8).write(to: url, options: [.atomic])
+            #if os(iOS) || os(macOS)
+            var dirURL = directory
+            var dirValues = URLResourceValues()
+            dirValues.isExcludedFromBackup = true
+            try dirURL.setResourceValues(dirValues)
+            #endif
+            let data = Data(value.utf8)
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: url, options: [.atomic])
+            #endif
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            #if os(iOS) || os(macOS)
+            var fileURL = url
+            var fileValues = URLResourceValues()
+            fileValues.isExcludedFromBackup = true
+            try fileURL.setResourceValues(fileValues)
+            #endif
             return true
         } catch {
             return false
@@ -574,6 +613,7 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     private let clock: WatchClock
     private let lock = NSLock()
     private var activeSend: InFlightSend?
+    private var lastPublishedRevision: Int64 = 0
     private var disposed = false
 
     init(
@@ -651,13 +691,13 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     func currentState() -> WatchStateSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        return loadStateLocked()
+        return (try? loadStateLocked()) ?? WatchStateSnapshot(revision: 0, entries: [:])
     }
 
     func pendingInbox() -> [WatchInboundMessage] {
         lock.lock()
         defer { lock.unlock() }
-        return loadInboxLocked()
+        return (try? loadInboxLocked()) ?? []
     }
 
     // MARK: Inbound Inbox Enqueue (Bounded 32-Entry FIFO + Optional Deduplication)
@@ -687,12 +727,16 @@ final class WatchCompanionPolicy: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        var dedupe = loadDedupeLocked()
+        guard var dedupe = try? loadDedupeLocked() else {
+            return nil
+        }
         if let key = normalizedDedupe, let existing = dedupe.first(where: { $0.key == key }) {
             return existing.messageID
         }
 
-        var inbox = loadInboxLocked()
+        guard var inbox = try? loadInboxLocked() else {
+            return nil
+        }
         let id = generateUniqueMessageIDLocked(existing: inbox)
         while inbox.count >= Self.maxInboxEntries {
             inbox.removeFirst()
@@ -769,6 +813,50 @@ final class WatchCompanionPolicy: @unchecked Sendable {
         pending?.settle(.error(.failed, "Watch session became inactive."), cancelTransport: true)
     }
 
+    func onSessionDeactivated() {
+        lock.lock()
+        lastPublishedRevision = 0
+        let pending = activeSend
+        lock.unlock()
+        pending?.settle(.error(.failed, "Watch session became inactive."), cancelTransport: true)
+    }
+
+    func markStatePublishPending() {
+        lock.lock()
+        lastPublishedRevision = 0
+        lock.unlock()
+    }
+
+    /// Publishes the latest persisted state snapshot if it has not yet been
+    /// accepted by the active watch transport. Updates `lastPublishedRevision`
+    /// only on success so transient failures retry on subsequent state changes.
+    func flushPendingState() {
+        lock.lock()
+        if disposed {
+            lock.unlock()
+            return
+        }
+        guard let state = try? loadStateLocked(),
+              state.revision > 0,
+              state.revision > lastPublishedRevision else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+
+        let snapshot = safeStatus()
+        guard snapshot.paired && snapshot.companionInstalled, let transport else {
+            return
+        }
+        if transport.publishState(revision: state.revision, entries: state.entries) {
+            lock.lock()
+            if state.revision > lastPublishedRevision {
+                lastPublishedRevision = state.revision
+            }
+            lock.unlock()
+        }
+    }
+
     func dispose() {
         lock.lock()
         disposed = true
@@ -782,8 +870,15 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     private func handleStatus() -> WatchOutcome {
         let snapshot = safeStatus()
         lock.lock()
-        let revision = loadStateLocked().revision
-        let pending = loadInboxLocked().count
+        let revision: Int64
+        let pending: Int
+        do {
+            revision = try loadStateLocked().revision
+            pending = try loadInboxLocked().count
+        } catch {
+            lock.unlock()
+            return .error(.failed, "Watch storage could not be read.")
+        }
         lock.unlock()
         return .statusResult(
             paired: snapshot.paired,
@@ -809,15 +904,20 @@ final class WatchCompanionPolicy: @unchecked Sendable {
                 return .error(.failed, "Watch state value is invalid or too large.")
             }
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = Self.makeJSONEncoder()
         guard let entriesData = try? encoder.encode(entries),
               entriesData.count <= Self.maxRequestBytes else {
             return .error(.failed, "Watch state snapshot exceeds the request size limit.")
         }
 
         lock.lock()
-        let existing = loadStateLocked()
+        let existing: WatchStateSnapshot
+        do {
+            existing = try loadStateLocked()
+        } catch {
+            lock.unlock()
+            return .error(.failed, "Watch state storage could not be read.")
+        }
         guard revision > existing.revision else {
             lock.unlock()
             return .error(.failed, "Watch state revision must advance past the accepted revision.")
@@ -833,6 +933,13 @@ final class WatchCompanionPolicy: @unchecked Sendable {
         var delivered = false
         if snapshot.paired && snapshot.companionInstalled, let transport {
             let published = transport.publishState(revision: revision, entries: entries)
+            if published {
+                lock.lock()
+                if revision > lastPublishedRevision {
+                    lastPublishedRevision = revision
+                }
+                lock.unlock()
+            }
             delivered = snapshot.reachable && published
         }
         return .updateStateResult(acceptedRevision: revision, delivered: delivered)
@@ -927,7 +1034,13 @@ final class WatchCompanionPolicy: @unchecked Sendable {
 
     private func handleNextMessage() -> WatchOutcome {
         lock.lock()
-        let first = loadInboxLocked().first
+        let first: WatchInboundMessage?
+        do {
+            first = try loadInboxLocked().first
+        } catch {
+            lock.unlock()
+            return .error(.failed, "Watch inbox storage could not be read.")
+        }
         lock.unlock()
         return .nextMessageResult(first)
     }
@@ -937,7 +1050,13 @@ final class WatchCompanionPolicy: @unchecked Sendable {
             return .error(.failed, "Watch acknowledge requires a valid messageId.")
         }
         lock.lock()
-        let inbox = loadInboxLocked()
+        let inbox: [WatchInboundMessage]
+        do {
+            inbox = try loadInboxLocked()
+        } catch {
+            lock.unlock()
+            return .error(.failed, "Watch inbox storage could not be read.")
+        }
         let kept = inbox.filter { $0.id != messageID }
         let removed = kept.count != inbox.count
         if removed && !saveInboxLocked(kept) {
@@ -986,32 +1105,58 @@ final class WatchCompanionPolicy: @unchecked Sendable {
         return Self.generateMessageID()
     }
 
-    private func loadStateLocked() -> WatchStateSnapshot {
-        guard let raw = store.read(Self.keyState), !raw.isEmpty,
-              let decoded = try? JSONDecoder().decode(WatchStateSnapshot.self, from: Data(raw.utf8)),
-              decoded.revision >= 0 else {
+    private static func makeJSONEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+
+    private func loadStateLocked() throws -> WatchStateSnapshot {
+        guard let raw = try store.read(Self.keyState) else {
             return WatchStateSnapshot(revision: 0, entries: [:])
+        }
+        guard !raw.isEmpty else {
+            throw WatchStoreError.corrupt
+        }
+        let decoded: WatchStateSnapshot
+        do {
+            decoded = try JSONDecoder().decode(WatchStateSnapshot.self, from: Data(raw.utf8))
+        } catch {
+            throw WatchStoreError.corrupt
+        }
+        guard decoded.revision >= 0 else {
+            throw WatchStoreError.corrupt
         }
         return decoded
     }
 
     private func saveStateLocked(_ state: WatchStateSnapshot) -> Bool {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = Self.makeJSONEncoder()
         guard let data = try? encoder.encode(state) else { return false }
         return store.write(Self.keyState, value: String(decoding: data, as: UTF8.self))
     }
 
-    private func loadInboxLocked() -> [WatchInboundMessage] {
-        guard let raw = store.read(Self.keyInbox), !raw.isEmpty,
-              let decoded = try? JSONDecoder().decode([WatchInboundMessage].self, from: Data(raw.utf8)) else {
+    private func loadInboxLocked() throws -> [WatchInboundMessage] {
+        guard let raw = try store.read(Self.keyInbox) else {
             return []
+        }
+        guard !raw.isEmpty else {
+            throw WatchStoreError.corrupt
+        }
+        let decoded: [WatchInboundMessage]
+        do {
+            decoded = try JSONDecoder().decode([WatchInboundMessage].self, from: Data(raw.utf8))
+        } catch {
+            throw WatchStoreError.corrupt
         }
         let valid = decoded.filter { item in
             Self.validMessageID(item.id) &&
             Self.validToken(item.topic, maxBytes: Self.maxMessageTopicBytes) &&
             Self.validBoundedString(item.payload, maxBytes: Self.maxInboxPayloadBytes) &&
             item.receivedAtMillis > 0
+        }
+        guard valid.count == decoded.count else {
+            throw WatchStoreError.corrupt
         }
         if valid.count > Self.maxInboxEntries {
             return Array(valid.suffix(Self.maxInboxEntries))
@@ -1020,18 +1165,28 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     }
 
     private func saveInboxLocked(_ inbox: [WatchInboundMessage]) -> Bool {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = Self.makeJSONEncoder()
         guard let data = try? encoder.encode(inbox) else { return false }
         return store.write(Self.keyInbox, value: String(decoding: data, as: UTF8.self))
     }
 
-    private func loadDedupeLocked() -> [DedupeEntry] {
-        guard let raw = store.read(Self.keyDedupe), !raw.isEmpty,
-              let decoded = try? JSONDecoder().decode([DedupeEntry].self, from: Data(raw.utf8)) else {
+    private func loadDedupeLocked() throws -> [DedupeEntry] {
+        guard let raw = try store.read(Self.keyDedupe) else {
             return []
         }
+        guard !raw.isEmpty else {
+            throw WatchStoreError.corrupt
+        }
+        let decoded: [DedupeEntry]
+        do {
+            decoded = try JSONDecoder().decode([DedupeEntry].self, from: Data(raw.utf8))
+        } catch {
+            throw WatchStoreError.corrupt
+        }
         let valid = decoded.filter { Self.validToken($0.key, maxBytes: 128) && Self.validMessageID($0.messageID) }
+        guard valid.count == decoded.count else {
+            throw WatchStoreError.corrupt
+        }
         if valid.count > Self.maxDedupeEntries {
             return Array(valid.suffix(Self.maxDedupeEntries))
         }
@@ -1039,8 +1194,7 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     }
 
     private func saveDedupeLocked(_ entries: [DedupeEntry]) -> Bool {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = Self.makeJSONEncoder()
         guard let data = try? encoder.encode(entries) else { return false }
         return store.write(Self.keyDedupe, value: String(decoding: data, as: UTF8.self))
     }
@@ -1076,6 +1230,7 @@ protocol WatchSessionClient: AnyObject {
     var isSupported: Bool { get }
     var snapshot: WatchSessionSnapshot { get }
     func activate()
+    func detach()
     func updateApplicationContext(_ context: [String: Any]) throws
     func sendMessage(
         _ message: [String: Any],
@@ -1083,6 +1238,10 @@ protocol WatchSessionClient: AnyObject {
         errorHandler: ((Error) -> Void)?
     )
     func transferUserInfo(_ userInfo: [String: Any])
+}
+
+extension WatchSessionClient {
+    func detach() {}
 }
 
 /// Bridges a WatchSessionClient (real WCSession on iOS or a fake in tests) to
@@ -1115,6 +1274,7 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
     private let lock = NSLock()
     private weak var policy: WatchCompanionPolicy?
     private var activationRequested = false
+    private var detached = false
     private var lastActivationState: WatchSessionActivationState = .notActivated
 
     init(
@@ -1127,15 +1287,32 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
 
     func attach(policy: WatchCompanionPolicy) {
         lock.lock()
-        self.policy = policy
+        if !detached {
+            self.policy = policy
+        }
         lock.unlock()
+    }
+
+    func detach() {
+        lock.lock()
+        detached = true
+        activationRequested = false
+        policy = nil
+        lock.unlock()
+        client.detach()
+    }
+
+    private var isDetached: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return detached
     }
 
     func ensureActivated() {
         guard client.isSupported else { return }
         var shouldActivate = false
         lock.lock()
-        if !activationRequested {
+        if !detached && !activationRequested {
             activationRequested = true
             shouldActivate = true
         }
@@ -1148,13 +1325,13 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
     // MARK: WatchCompanionTransport
 
     func isAvailable() -> Bool {
-        guard client.isSupported else { return false }
+        guard !isDetached, client.isSupported else { return false }
         ensureActivated()
         return true
     }
 
     func status() -> WatchStatusSnapshot {
-        guard client.isSupported else {
+        guard !isDetached, client.isSupported else {
             return WatchStatusSnapshot(paired: false, companionInstalled: false, reachable: false)
         }
         ensureActivated()
@@ -1162,7 +1339,7 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
     }
 
     func publishState(revision: Int64, entries: [String: String]) -> Bool {
-        guard client.isSupported else { return false }
+        guard !isDetached, client.isSupported else { return false }
         ensureActivated()
         let snap = client.snapshot
         guard snap.activationState == .activated, snap.isPaired, snap.isWatchAppInstalled else {
@@ -1190,6 +1367,10 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
         onFailure: @escaping @Sendable (WatchTransportErrorKind) -> Void
     ) -> WatchSendHandle {
         let handle = CancellableSendHandle()
+        guard !isDetached else {
+            onFailure(.cancelled)
+            return handle
+        }
         guard client.isSupported else {
             onFailure(.unsupported)
             return handle
@@ -1224,16 +1405,30 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
 
     func handleActivationDidComplete(state: WatchSessionActivationState, error: Error?) {
         lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return
+        }
         lastActivationState = state
+        let failed = error != nil || state != .activated
+        if failed {
+            activationRequested = false
+        }
         let currentPolicy = policy
         lock.unlock()
-        if error != nil || state != .activated {
+        if failed {
             currentPolicy?.onSessionInterrupted()
+        } else {
+            currentPolicy?.flushPendingState()
         }
     }
 
     func handleSessionDidBecomeInactive() {
         lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return
+        }
         lastActivationState = .inactive
         let currentPolicy = policy
         lock.unlock()
@@ -1242,19 +1437,46 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
 
     func handleSessionDidDeactivate() {
         lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return
+        }
         lastActivationState = .notActivated
         activationRequested = true
         let currentPolicy = policy
         lock.unlock()
-        currentPolicy?.onSessionInterrupted()
-        if client.isSupported {
-            client.activate()
+        currentPolicy?.onSessionDeactivated()
+        guard !isDetached, client.isSupported else { return }
+        client.activate()
+    }
+
+    func handleWatchStateDidChange() {
+        lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return
+        }
+        let currentPolicy = policy
+        lock.unlock()
+        guard client.isSupported else { return }
+        let snap = client.snapshot
+        if snap.activationState == .activated && snap.isPaired && snap.isWatchAppInstalled {
+            currentPolicy?.flushPendingState()
+        } else {
+            currentPolicy?.markStatePublishPending()
         }
     }
 
     func handleReachabilityDidChange() {
-        // Live reachability is queried directly from client.snapshot on demand;
-        // in-flight sends settle via replyHandler, errorHandler, timeout, or cancel.
+        lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return
+        }
+        let currentPolicy = policy
+        lock.unlock()
+        guard client.isSupported else { return }
+        currentPolicy?.flushPendingState()
     }
 
     @discardableResult
@@ -1325,6 +1547,10 @@ final class WatchSessionBridge: WatchCompanionTransport, @unchecked Sendable {
             }
         }
         lock.lock()
+        guard !detached else {
+            lock.unlock()
+            return nil
+        }
         let currentPolicy = policy
         lock.unlock()
         return currentPolicy?.enqueueInbound(topic: topic, payload: payload, dedupeKey: dedupeKey)
