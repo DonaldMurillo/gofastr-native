@@ -39,30 +39,32 @@ func testMediaJPEGBytes(t *testing.T, w, h int) []byte {
 func TestMediaPickNegotiationAndAdmission(t *testing.T) {
 	ctx := t.Context()
 
-	// 1. Negotiate rejects pick-media without files/v1 stream and unknown photos/v1 operations.
-	if _, err := Negotiate(Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
-			CapabilityPhotos: SupportAvailable, CapabilityFiles: SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityPhotos: {photos.Save, photos.PickMedia},
-		},
-	}); err == nil {
-		t.Fatal("negotiated pick-media without files/v1 stream")
-	}
-	if _, err := Negotiate(Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
-			CapabilityPhotos: SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityPhotos: {"bogus-op"},
-		},
-	}); err == nil {
-		t.Fatal("negotiated unknown photos/v1 operation")
+	// 1. Negotiate rejects pick-media without files/v1 stream (on android and uikit) and unknown photos/v1 operations.
+	for _, renderer := range []string{"android", "uikit"} {
+		if _, err := Negotiate(Hello{
+			Minimum: 1, Maximum: 1, Renderer: renderer,
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+				CapabilityPhotos: SupportAvailable, CapabilityFiles: SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityPhotos: {photos.Save, photos.PickMedia},
+			},
+		}); err == nil {
+			t.Fatalf("%s negotiated pick-media without files/v1 stream", renderer)
+		}
+		if _, err := Negotiate(Hello{
+			Minimum: 1, Maximum: 1, Renderer: renderer,
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+				CapabilityPhotos: SupportAvailable,
+			},
+			Operations: map[Capability][]string{
+				CapabilityPhotos: {"bogus-op"},
+			},
+		}); err == nil {
+			t.Fatalf("%s negotiated unknown photos/v1 operation", renderer)
+		}
 	}
 
 	pickReq := &photos.MediaPickRequest{
@@ -107,6 +109,46 @@ func TestMediaPickNegotiationAndAdmission(t *testing.T) {
 			wantLibErr: true,
 		},
 		{
+			name:       "uikit pick-media alone with stream admits media pick and refuses library",
+			renderer:   "uikit",
+			photoOps:   []string{photos.PickMedia},
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  true,
+			wantLibErr: true,
+		},
+		{
+			name:       "uikit library+pick-media with stream admits both",
+			renderer:   "uikit",
+			photoOps:   []string{photos.PickLibrary, photos.PickMedia},
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  true,
+			wantLibErr: false,
+		},
+		{
+			name:       "uikit library+save+pick-media with stream admits both",
+			renderer:   "uikit",
+			photoOps:   []string{photos.PickLibrary, photos.Save, photos.PickMedia},
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  true,
+			wantLibErr: false,
+		},
+		{
+			name:       "uikit library-only with stream refuses media pick and admits library",
+			renderer:   "uikit",
+			photoOps:   []string{photos.PickLibrary},
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  false,
+			wantLibErr: false,
+		},
+		{
+			name:       "uikit without photos operations refuses media pick and admits legacy library",
+			renderer:   "uikit",
+			photoOps:   nil,
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  false,
+			wantLibErr: false,
+		},
+		{
 			name:       "webview refuses media pick even if advertised",
 			renderer:   "webview",
 			photoOps:   []string{photos.PickMedia},
@@ -115,8 +157,32 @@ func TestMediaPickNegotiationAndAdmission(t *testing.T) {
 			wantLibErr: true,
 		},
 		{
-			name:       "uikit refuses media pick",
-			renderer:   "uikit",
+			name:       "appkit refuses media pick even if advertised",
+			renderer:   "appkit",
+			photoOps:   []string{photos.PickMedia},
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  false,
+			wantLibErr: true,
+		},
+		{
+			name:       "win32 refuses media pick even if advertised",
+			renderer:   "win32",
+			photoOps:   []string{photos.PickMedia},
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  false,
+			wantLibErr: true,
+		},
+		{
+			name:       "gtk refuses media pick even if advertised",
+			renderer:   "gtk",
+			photoOps:   []string{photos.PickMedia},
+			fileOps:    []string{FileStreamOperation},
+			wantAdmit:  false,
+			wantLibErr: true,
+		},
+		{
+			name:       "gpu refuses media pick even if advertised",
+			renderer:   "gpu",
 			photoOps:   []string{photos.PickMedia},
 			fileOps:    []string{FileStreamOperation},
 			wantAdmit:  false,
@@ -157,16 +223,20 @@ func TestMediaPickNegotiationAndAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			ops := map[Capability][]string{}
+			if len(tc.photoOps) > 0 {
+				ops[CapabilityPhotos] = tc.photoOps
+			}
+			if len(tc.fileOps) > 0 {
+				ops[CapabilityFiles] = tc.fileOps
+			}
 			hello := serviceCommand(t, ctx, rt, Command{Kind: "hello", Hello: &Hello{
 				Minimum: 1, Maximum: 1, Renderer: tc.renderer,
 				Capabilities: map[Capability]Support{
 					CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
 					CapabilityPhotos: SupportAvailable, CapabilityFiles: SupportAvailable,
 				},
-				Operations: map[Capability][]string{
-					CapabilityPhotos: tc.photoOps,
-					CapabilityFiles:  tc.fileOps,
-				},
+				Operations: ops,
 			}})
 			if hello.Error != nil {
 				t.Fatalf("hello failed: %+v", hello.Error)
@@ -279,39 +349,66 @@ func TestMediaPickRequiresExplicitNonCommittingActionAndRefusesContinuationAndDr
 	if _, err := app.result(ctx, Route{Files: handlers}, Result{Files: &FileRequest{ID: "media", MediaPick: pickReq}}, nil, false); err == nil {
 		t.Fatal("app.result admitted MediaPick from non-explicit continuation")
 	}
-	rt, err := NewRuntime(app, RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello := serviceCommand(t, ctx, rt, Command{Kind: "hello", Hello: &Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
-			CapabilityPhotos: SupportAvailable, CapabilityFiles: SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityPhotos: {photos.Save, photos.PickMedia},
-			CapabilityFiles:  {FileStreamOperation},
-		},
-	}})
-	opened := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
-	session := rt.sessions[opened.Instance]
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			rt, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			photoOps := []string{photos.PickMedia}
+			if renderer == "android" {
+				photoOps = []string{photos.Save, photos.PickMedia}
+			}
+			hello := serviceCommand(t, ctx, rt, Command{Kind: "hello", Hello: &Hello{
+				Minimum: 1, Maximum: 1, Renderer: renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+					CapabilityPhotos: SupportAvailable, CapabilityFiles: SupportAvailable,
+				},
+				Operations: map[Capability][]string{
+					CapabilityPhotos: photoOps,
+					CapabilityFiles:  {FileStreamOperation},
+				},
+			}})
+			opened := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			session := rt.sessions[opened.Instance]
 
-	rev := uint64(1)
-	for _, tc := range []struct {
-		name   string
-		record *runtimeAction
-	}{
-		{"continuation", &runtimeAction{resolves: "prev-id"}},
-		{"file drop", &runtimeAction{dropRevision: &rev}},
-	} {
-		session.mu.Lock()
-		reply := Reply{Version: ProtocolVersion, Response: &Response{Version: 1, Result: Result{Files: &FileRequest{ID: "media", MediaPick: pickReq}}}}
-		rt.presentFiles(session, tc.record, &reply)
-		session.mu.Unlock()
-		if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.FileID != "" || reply.Response.Files != nil {
-			t.Fatalf("%s admitted MediaPick: %+v", tc.name, reply)
-		}
+			rev := uint64(1)
+			for _, tc := range []struct {
+				name   string
+				record *runtimeAction
+			}{
+				{"continuation", &runtimeAction{resolves: "prev-id"}},
+				{"file drop", &runtimeAction{dropRevision: &rev}},
+			} {
+				session.mu.Lock()
+				reply := Reply{Version: ProtocolVersion, Response: &Response{Version: 1, Result: Result{Files: &FileRequest{ID: "media", MediaPick: pickReq}}}}
+				rt.presentFiles(session, tc.record, &reply)
+				session.mu.Unlock()
+				if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.FileID != "" || reply.Response.Files != nil {
+					t.Fatalf("%s/%s admitted MediaPick: %+v", renderer, tc.name, reply)
+				}
+			}
+		})
+	}
+}
+
+func TestMediaPickRevokedExportRejectsMediaPayload(t *testing.T) {
+	export := revokedExport{fileID: "file-export-1"}
+	reply := export.settle(Command{
+		Version:   ProtocolVersion,
+		Kind:      "file-result",
+		RequestID: "req-1",
+		FileID:    "file-export-1",
+		FileResult: &FileResult{
+			Status: EffectCompleted,
+			Media: &photos.MediaPickResult{Items: []photos.MediaItem{
+				{Kind: photos.MediaPhoto, Name: "shot.jpg", MediaType: "image/jpeg", Size: 16},
+			}},
+		},
+	}, Reply{Version: ProtocolVersion})
+	if reply.Error == nil || reply.Error.Code != "invalid_request" {
+		t.Fatalf("revokedExport.settle accepted outcome.Media != nil: %+v", reply)
 	}
 }
 
@@ -328,7 +425,7 @@ func TestMediaPickSettlementCleanupAndReplayRejection(t *testing.T) {
 		MaxImageDimension: 64,
 	}
 
-	newFixture := func(t *testing.T, cont func(FileResult) (Result, error)) (*Runtime, string, string) {
+	newFixtureFor := func(t *testing.T, renderer string, cont func(FileResult) (Result, error)) (*Runtime, string, string) {
 		t.Helper()
 		app, err := New("/media", Route{
 			Path: "/media",
@@ -349,19 +446,26 @@ func TestMediaPickSettlementCleanupAndReplayRejection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		photoOps := []string{photos.PickMedia}
+		if renderer == "android" {
+			photoOps = []string{photos.Save, photos.PickMedia}
+		}
 		hello := serviceCommand(t, ctx, rt, Command{Kind: "hello", Hello: &Hello{
-			Minimum: 1, Maximum: 1, Renderer: "android",
+			Minimum: 1, Maximum: 1, Renderer: renderer,
 			Capabilities: map[Capability]Support{
 				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
 				CapabilityPhotos: SupportAvailable, CapabilityFiles: SupportAvailable,
 			},
 			Operations: map[Capability][]string{
-				CapabilityPhotos: {photos.Save, photos.PickMedia},
+				CapabilityPhotos: photoOps,
 				CapabilityFiles:  {FileStreamOperation},
 			},
 		}})
 		opened := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/media"})
 		return rt, hello.Connection, opened.Instance
+	}
+	newFixture := func(t *testing.T, cont func(FileResult) (Result, error)) (*Runtime, string, string) {
+		return newFixtureFor(t, "android", cont)
 	}
 
 	admit := func(t *testing.T, rt *Runtime, conn, inst, reqID string) string {
@@ -378,114 +482,124 @@ func TestMediaPickSettlementCleanupAndReplayRejection(t *testing.T) {
 		return reply.FileID
 	}
 
-	t.Run("ordered mixed photo+video settlement and replay rejection", func(t *testing.T) {
-		var calls int
-		var gotItems []photos.MediaItem
-		rt, conn, inst := newFixture(t, func(res FileResult) (Result, error) {
-			calls++
-			if res.Handles != nil {
-				t.Errorf("MediaPick continuation should receive handles via Media.Items, got Handles=%d", len(res.Handles))
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer+"/ordered mixed photo+video settlement and replay rejection", func(t *testing.T) {
+			var calls int
+			var gotItems []photos.MediaItem
+			rt, conn, inst := newFixtureFor(t, renderer, func(res FileResult) (Result, error) {
+				calls++
+				if res.Handles != nil {
+					t.Errorf("MediaPick continuation should receive handles via Media.Items, got Handles=%d", len(res.Handles))
+				}
+				if res.Media == nil {
+					t.Fatal("missing Media result")
+				}
+				gotItems = slices.Clone(res.Media.Items)
+				return Result{Announcement: "2 media items imported"}, nil
+			})
+			id := admit(t, rt, conn, inst, "pick-1")
+			t.Cleanup(func() { filebridge.Release(id) })
+			dir := t.TempDir()
+
+			// Stream photo then video.
+			for _, item := range []struct {
+				name, mime string
+				data       []byte
+			}{
+				{"shot.jpg", "image/jpeg", jpgBytes},
+				{"clip.mp4", "video/mp4", mp4Bytes},
+			} {
+				if err := filebridge.BeginImport(id, dir, item.name, item.mime); err != nil {
+					t.Fatal(err)
+				}
+				if err := filebridge.WriteImport(id, item.data); err != nil {
+					t.Fatal(err)
+				}
+				if err := filebridge.FinishImport(id); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if res.Media == nil {
-				t.Fatal("missing Media result")
+			if err := filebridge.FinishMultiImport(id); err != nil {
+				t.Fatal(err)
 			}
-			gotItems = slices.Clone(res.Media.Items)
-			return Result{Announcement: "2 media items imported"}, nil
+
+			// Forged handle (via in-process Handle), inline document, and invalid media item rejected before settlement.
+			if reply := rt.Handle(ctx, Command{
+				Version: ProtocolVersion, Kind: "file-result", Connection: conn, Instance: inst, RequestID: "forged", FileID: id, Revision: 1,
+				FileResult: &FileResult{Status: EffectCompleted, Media: &photos.MediaPickResult{Items: []photos.MediaItem{
+					{Kind: photos.MediaPhoto, Handle: &files.Handle{}, Name: "shot.jpg", MediaType: "image/jpeg", Size: int64(len(jpgBytes))},
+				}}},
+			}); reply.Error == nil || reply.Error.Code != "invalid_request" {
+				t.Fatalf("forged handle accepted: %+v", reply)
+			}
+			if reply := serviceCommand(t, ctx, rt, Command{
+				Kind: "file-result", Connection: conn, Instance: inst, RequestID: "inline", FileID: id, Revision: 1,
+				FileResult: &FileResult{Status: EffectCompleted, File: &files.Document{Name: "shot.jpg", MediaType: "image/jpeg", Data: jpgBytes}},
+			}); reply.Error == nil || reply.Error.Code != "invalid_request" {
+				t.Fatalf("inline document accepted: %+v", reply)
+			}
+			if reply := serviceCommand(t, ctx, rt, Command{
+				Kind: "file-result", Connection: conn, Instance: inst, RequestID: "bad-item", FileID: id, Revision: 1,
+				FileResult: &FileResult{Status: EffectCompleted, Media: &photos.MediaPickResult{Items: []photos.MediaItem{
+					{Kind: photos.MediaPhoto, Name: "../escape.jpg", MediaType: "image/jpeg", Size: int64(len(jpgBytes))},
+				}}},
+			}); reply.Error == nil || reply.Error.Code != "validation" {
+				t.Fatalf("invalid traversal media item accepted: %+v", reply)
+			}
+
+			settle := Command{
+				Kind: "file-result", Connection: conn, Instance: inst, RequestID: "settle-1", FileID: id, Revision: 1,
+				FileResult: &FileResult{
+					Status: EffectCompleted,
+					Media: &photos.MediaPickResult{Items: []photos.MediaItem{
+						{Kind: photos.MediaPhoto, Name: "shot.jpg", MediaType: "image/jpeg", Size: int64(len(jpgBytes)), Width: 16, Height: 12},
+						{Kind: photos.MediaVideo, Name: "clip.mp4", MediaType: "video/mp4", Size: int64(len(mp4Bytes)), Width: 1280, Height: 720, DurationMillis: 2500},
+					}},
+				},
+			}
+			// Duplicate requestID settles once (idempotent).
+			for range 2 {
+				reply := serviceCommand(t, ctx, rt, settle)
+				if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != "2 media items imported" {
+					t.Fatalf("settlement failed: %+v", reply)
+				}
+			}
+			settle.Kind = "complete"
+			if reply := serviceCommand(t, ctx, rt, settle); reply.Error != nil {
+				t.Fatalf("complete failed: %+v", reply)
+			}
+			if calls != 1 || len(gotItems) != 2 {
+				t.Fatalf("calls=%d items=%d", calls, len(gotItems))
+			}
+			if gotItems[0].Kind != photos.MediaPhoto || gotItems[0].Name != "shot.jpg" ||
+				gotItems[1].Kind != photos.MediaVideo || gotItems[1].Name != "clip.mp4" || gotItems[1].DurationMillis != 2500 {
+				t.Fatalf("unexpected settled items: %+v", gotItems)
+			}
+			// Verify both settled handles are readable and owned by the app until closed.
+			for i, want := range [][]byte{jpgBytes, mp4Bytes} {
+				rc, err := gotItems[i].Handle.Open()
+				if err != nil {
+					t.Fatalf("open item %d: %v", i, err)
+				}
+				got, err := io.ReadAll(rc)
+				rc.Close()
+				if err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("item %d bytes mismatch", i)
+				}
+				gotItems[i].Handle.Close()
+				if _, err := gotItems[i].Handle.Open(); !errors.Is(err, files.ErrRevoked) {
+					t.Fatalf("closed handle %d still opened: %v", i, err)
+				}
+			}
+
+			// Replaying with a new RequestID against the settled FileID is rejected.
+			replay := settle
+			replay.Kind, replay.RequestID = "file-result", "replay-2"
+			if reply := serviceCommand(t, ctx, rt, replay); reply.Error == nil || reply.Error.Code != "invalid_request" {
+				t.Fatalf("replayed settlement accepted: %+v", reply)
+			}
 		})
-		id := admit(t, rt, conn, inst, "pick-1")
-		t.Cleanup(func() { filebridge.Release(id) })
-		dir := t.TempDir()
-
-		// Stream photo then video.
-		for _, item := range []struct {
-			name, mime string
-			data       []byte
-		}{
-			{"shot.jpg", "image/jpeg", jpgBytes},
-			{"clip.mp4", "video/mp4", mp4Bytes},
-		} {
-			if err := filebridge.BeginImport(id, dir, item.name, item.mime); err != nil {
-				t.Fatal(err)
-			}
-			if err := filebridge.WriteImport(id, item.data); err != nil {
-				t.Fatal(err)
-			}
-			if err := filebridge.FinishImport(id); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := filebridge.FinishMultiImport(id); err != nil {
-			t.Fatal(err)
-		}
-
-		// Forged handle (via in-process Handle) and inline document rejected before settlement.
-		if reply := rt.Handle(ctx, Command{
-			Version: ProtocolVersion, Kind: "file-result", Connection: conn, Instance: inst, RequestID: "forged", FileID: id, Revision: 1,
-			FileResult: &FileResult{Status: EffectCompleted, Media: &photos.MediaPickResult{Items: []photos.MediaItem{
-				{Kind: photos.MediaPhoto, Handle: &files.Handle{}, Name: "shot.jpg", MediaType: "image/jpeg", Size: int64(len(jpgBytes))},
-			}}},
-		}); reply.Error == nil || reply.Error.Code != "invalid_request" {
-			t.Fatalf("forged handle accepted: %+v", reply)
-		}
-		if reply := serviceCommand(t, ctx, rt, Command{
-			Kind: "file-result", Connection: conn, Instance: inst, RequestID: "inline", FileID: id, Revision: 1,
-			FileResult: &FileResult{Status: EffectCompleted, File: &files.Document{Name: "shot.jpg", MediaType: "image/jpeg", Data: jpgBytes}},
-		}); reply.Error == nil || reply.Error.Code != "invalid_request" {
-			t.Fatalf("inline document accepted: %+v", reply)
-		}
-
-		settle := Command{
-			Kind: "file-result", Connection: conn, Instance: inst, RequestID: "settle-1", FileID: id, Revision: 1,
-			FileResult: &FileResult{
-				Status: EffectCompleted,
-				Media: &photos.MediaPickResult{Items: []photos.MediaItem{
-					{Kind: photos.MediaPhoto, Name: "shot.jpg", MediaType: "image/jpeg", Size: int64(len(jpgBytes)), Width: 16, Height: 12},
-					{Kind: photos.MediaVideo, Name: "clip.mp4", MediaType: "video/mp4", Size: int64(len(mp4Bytes)), Width: 1280, Height: 720, DurationMillis: 2500},
-				}},
-			},
-		}
-		// Duplicate requestID settles once (idempotent).
-		for range 2 {
-			reply := serviceCommand(t, ctx, rt, settle)
-			if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != "2 media items imported" {
-				t.Fatalf("settlement failed: %+v", reply)
-			}
-		}
-		settle.Kind = "complete"
-		if reply := serviceCommand(t, ctx, rt, settle); reply.Error != nil {
-			t.Fatalf("complete failed: %+v", reply)
-		}
-		if calls != 1 || len(gotItems) != 2 {
-			t.Fatalf("calls=%d items=%d", calls, len(gotItems))
-		}
-		if gotItems[0].Kind != photos.MediaPhoto || gotItems[0].Name != "shot.jpg" ||
-			gotItems[1].Kind != photos.MediaVideo || gotItems[1].Name != "clip.mp4" || gotItems[1].DurationMillis != 2500 {
-			t.Fatalf("unexpected settled items: %+v", gotItems)
-		}
-		// Verify both settled handles are readable and owned by the app until closed.
-		for i, want := range [][]byte{jpgBytes, mp4Bytes} {
-			rc, err := gotItems[i].Handle.Open()
-			if err != nil {
-				t.Fatalf("open item %d: %v", i, err)
-			}
-			got, err := io.ReadAll(rc)
-			rc.Close()
-			if err != nil || !bytes.Equal(got, want) {
-				t.Fatalf("item %d bytes mismatch", i)
-			}
-			gotItems[i].Handle.Close()
-			if _, err := gotItems[i].Handle.Open(); !errors.Is(err, files.ErrRevoked) {
-				t.Fatalf("closed handle %d still opened: %v", i, err)
-			}
-		}
-
-		// Replaying with a new RequestID against the settled FileID is rejected.
-		replay := settle
-		replay.Kind, replay.RequestID = "file-result", "replay-2"
-		if reply := serviceCommand(t, ctx, rt, replay); reply.Error == nil || reply.Error.Code != "invalid_request" {
-			t.Fatalf("replayed settlement accepted: %+v", reply)
-		}
-	})
+	}
 
 	t.Run("spoofed magic bytes rejected and scratch cleaned up", func(t *testing.T) {
 		var calls int

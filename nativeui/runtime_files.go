@@ -109,7 +109,7 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		return
 	}
 	if definition.MediaPick != nil {
-		if session.contract.Renderer != "android" ||
+		if !rendererSupportsMediaPick(session.contract.Renderer) ||
 			session.contract.OperationSupport(CapabilityPhotos, photos.PickMedia) != SupportAvailable ||
 			session.contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
 			reply.Response.Files = nil
@@ -551,6 +551,14 @@ func fileOutcomeAnnouncement(status EffectStatus, streamedExport bool) string {
 func rendererSupportsBookmarks(renderer string) bool {
 	switch renderer {
 	case "android", "win32", "gpu", "appkit", "uikit":
+		return true
+	}
+	return false
+}
+
+func rendererSupportsMediaPick(renderer string) bool {
+	switch renderer {
+	case "android", "uikit":
 		return true
 	}
 	return false

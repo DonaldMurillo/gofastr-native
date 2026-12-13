@@ -36,7 +36,7 @@ Neither path saves the note or discards newer text as a side effect.
   error rather than attempting a local continuation.
 - Exactly one `pick`, `export`, `streamPick`, `multiPick`, `streamExport`,
   `pickBookmark`, `reopenBookmark`, `forgetBookmark`, `listBookmarks`,
-  `extension`, or optional `photo` is accepted. Photo acquisition shares the
+  `mediaPick`, `extension`, or optional `photo` is accepted. Photo acquisition shares the
   file result/lifecycle; see [photos.md](photos.md) for its bounded JPEG,
   camera permission, metadata, and device-acceptance contract. Legacy inline
   `pick` uses `forOpeningContentTypes:asCopy:true`; streamed `streamPick`,
@@ -194,6 +194,63 @@ optimized simulator compilation, Mac Catalyst UIKit checks, and Foundation
 checks do not establish those UIKit/provider behaviors. Never assign an adaptive
 `presentationController.delegate` to `UIAlertController`; that runtime
 assertion remains guarded in the presentation adapter.
+
+## Mixed photo and video picking (`photos/v1` `pick-media`)
+
+`GofastrMediaPicker.swift` implements bounded multi-select mixed photo and
+video picking (`FileRequest.MediaPick` / `photos.MediaPickRequest`) on native
+iOS UIKit without duplicating the single-photo `extension/photos` adapter or
+requesting broad `PHPhotoLibrary` access.
+
+- **Capability advertisement and downgrade:** When `GofastrIOSFileStreams` is
+  wired, native UIKit advertises `photos/v1` as `available` with operation
+  `pick-media` (preserving `library` alongside `pick-media` when
+  `extension/photos` is compiled in). iOS WKWebView hosts and builds without
+  `files/v1` `stream` never advertise `pick-media`. `MobileHelloNegotiation`
+  selectively strips `pick-media` when an older Go runtime rejects it
+  (preserving `library`/`save` and all `files/v1` operations, or marking
+  `photos/v1` `unavailable` when `pick-media` was its only operation).
+  `MobileHost.supportsMediaPick` gates execution on negotiated support.
+- **Picker and temporary-file rules:** `PHPickerViewController` (behind an
+  injectable `MobileMediaPickerPresenting` seam) uses `selection = .ordered`,
+  `selectionLimit = maxItems` (`1..10`), `preferredAssetRepresentationMode =
+  .current`, and filters matching `Kinds` (`.images`, `.videos`, or both).
+  Selected providers are processed sequentially in picker order off the main
+  thread; every provider temporary file is opened with `O_RDONLY | O_NOFOLLOW |
+  O_NONBLOCK`, verified with `fstat` (`S_IFREG`), validated, normalized or
+  streamed, and metadata-probed completely before `loadFileRepresentation`'s
+  completion handler returns.
+- **Container and photo validation:** Video sniffing matches
+  `device/photos/media.go` 1:1 (strict ISO-BMFF `ftyp` bounds, printable ASCII
+  brands with zero-slot skipping, `qt  ` as `video/quicktime`, allowlisted MP4
+  video major brands, rejection of still-image and audio brands such as `heic`,
+  `mif1`, `avif`, and `M4A ` in both major and compatible slots, and strict
+  EBML WebM `DocType == "webm"` verification). Videos stream directly from the
+  validated file descriptor in `<= 32 KiB` chunks into `iosfilebind` without
+  buffering the whole video in memory, with optional bounded `AVURLAsset`
+  dimensions and duration metadata. Photos validate headers and decoded
+  dimensions unconditionally (even when `MaxImageDimension == 0`), cap
+  dimensions to `MaxImageDimension` when set, normalize JPEG/PNG and iOS
+  HEIC/HEIF photos via ImageIO/CoreGraphics sRGB redrawing to strip EXIF, GPS,
+  and camera metadata, and stream validated bytes into `iosfilebind`.
+- **Atomicity and privacy:** Any validation error, per-item or combined byte
+  overflow, item-count violation, user cancellation, scene backgrounding,
+  privacy lock, owner loss, or host teardown cancels and releases the
+  `iosfilebind` session without calling `FinishMultiImport`, cleaning up all
+  staged scratch files and settling once. No OS paths, file URLs, or `PHAsset`
+  identifiers cross the wire.
+- **Verification:** Go tests cover `nativeui` `"uikit"` admission, refusal when
+  `pick-media` or `files/v1` `stream` is missing, refusal on `"webview"` and
+  desktop renderers, continuation/file-drop refusal, `revokedExport.settle`
+  rejecting `Media`, and `inspect` profile parity. Executable Swift and Mac
+  Catalyst UIKit tests cover `hello` advertisement and selective downgrade,
+  ISO-BMFF/EBML parity, unconditional photo validation, HEIC-to-JPEG
+  normalization with EXIF/GPS stripping, ordered multi-chunk streaming through
+  real `iosfilebind` + `nativeui.Runtime`, byte/count caps, cancellation,
+  backgrounding, owner loss, privacy lock, and zero-warning iOS Simulator SDK
+  compilation. Interactive iOS Simulator and physical iPhone
+  `PHPickerViewController` runs, iCloud Photos downloads, HEIC/ProRes camera
+  roll assets, and VoiceOver checks are **NOT RUN**.
 
 ## PDF previews and system printing
 

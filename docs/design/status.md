@@ -173,6 +173,39 @@ Go command tests, an Android JVM dialog fixture and a Mac Catalyst command
 test cover these cases. Interactive device and accessibility checks for these
 changes: **NOT RUN**.
 
+## UIKit multi-select mixed photo and video picking
+
+Native iOS UIKit advertises `photos/v1` `pick-media` when `GofastrIOSFileStreams`
+(`files/v1` `stream`) is wired (preserving `library` alongside `pick-media` when
+`extension/photos` is installed), with selective legacy `hello` downgrade that
+strips only `pick-media` against older Go runtimes and runtime gating via
+`MobileHost.supportsMediaPick`. iOS WKWebView hosts and builds without streamed
+files never advertise `pick-media`. `GofastrMediaPicker.swift` uses
+`PHPickerViewController` (`selection = .ordered`, `selectionLimit = maxItems`,
+kind-filtered) behind an injectable presenter seam, reads and streams provider
+temporary files off the main thread before `loadFileRepresentation`'s completion
+handler returns, enforces 1:1 ISO-BMFF `ftyp` and EBML WebM validation parity
+with `device/photos/media.go`, streams videos in bounded chunks directly from
+`O_NOFOLLOW`-validated regular-file descriptors into `iosfilebind`, validates
+photo headers and dimensions unconditionally (even with `MaxImageDimension ==
+0`), converts HEIC/HEIF photos and normalizes JPEG/PNG photos via ImageIO to
+strip EXIF/GPS/camera metadata, rolls back the whole batch on any failure,
+cancellation, backgrounding, owner loss, or privacy lock, and keeps OS paths
+and `PHAsset` identifiers off the wire. See
+[UIKit mixed photo and video picking](../../render/ios/docs/files.md#mixed-photo-and-video-picking-photosv1-pick-media).
+
+Go checks cover `nativeui` `"uikit"` admission and renderer gating,
+continuation/file-drop refusal, `revokedExport.settle` media rejection, forged
+item rejection, and `inspect` profile parity. Executable macOS Swift and Mac
+Catalyst UIKit checks cover `hello` downgrade, ISO-BMFF/EBML parity,
+unconditional photo validation, HEIC-to-JPEG normalization with metadata
+stripping, ordered mixed multi-chunk streaming through real `iosfilebind` and
+`nativeui.Runtime`, byte/count bounds, cancellation/background/owner-loss/
+privacy-lock scratch cleanup, and zero-warning iOS Simulator SDK compilation.
+Interactive iOS Simulator and physical iPhone `PHPickerViewController` runs,
+iCloud Photos downloads, HEIC/ProRes camera roll assets, and VoiceOver checks
+are **NOT RUN**.
+
 ## UIKit multi-file streamed import
 
 Native iOS UIKit advertises `multi-import` alongside `stream` under `files/v1`

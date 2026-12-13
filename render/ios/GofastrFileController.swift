@@ -1,7 +1,7 @@
 import UIKit
 import UniformTypeIdentifiers
 
-final class MobileFileTask: NSObject, MobileForegroundTask, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+final class MobileFileTask: NSObject, MobileStreamForegroundTask, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     let identifier: String
     private let model: MobileFiles
     private weak var source: UIViewController?
