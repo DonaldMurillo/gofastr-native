@@ -388,16 +388,26 @@ func TestNotificationActionsRequireAdvertisedSupportAndRegisteredRoutes(t *testi
 		{ID: "open", Label: "Open note", Route: "/device"},
 		{ID: "snooze", Label: "Snooze", Route: "/snooze"},
 	}
+	replyActions := []notifications.Action{{ID: "reply", Label: "Reply", Route: "/device", Reply: &notifications.ReplyInput{Placeholder: "Message"}}}
 	for _, test := range []struct {
 		name           string
 		renderer       string
 		actions        []notifications.Action
 		repeat         notifications.Repeat
+		badge          *int
+		operations     []string
+		events         bool
 		actionsSupport Support
 		repeatSupport  Support
 		wantActionErr  bool
 		wantCode       string
 	}{
+		{name: "badge clear", renderer: "android", badge: new(int), operations: []string{notifications.BadgeCount}},
+		{name: "badge without operation", renderer: "android", badge: new(int), wantCode: "unsupported"},
+		{name: "badge on webview", renderer: "webview", badge: new(int), operations: []string{notifications.BadgeCount}, wantCode: "unsupported"},
+		{name: "inline reply", renderer: "android", actions: replyActions, actionsSupport: SupportAvailable, operations: []string{notifications.InlineReply}, events: true},
+		{name: "reply without event owner", renderer: "android", actions: replyActions, actionsSupport: SupportAvailable, operations: []string{notifications.InlineReply}, wantCode: "unsupported"},
+		{name: "reply without operation", renderer: "android", actions: replyActions, actionsSupport: SupportAvailable, events: true, wantCode: "unsupported"},
 		{name: "plain reminder on webview", renderer: "webview"},
 		{name: "plain reminder on uikit", renderer: "uikit"},
 		{name: "actions on Android", renderer: "android", actions: validActions, actionsSupport: SupportAvailable},
@@ -414,7 +424,7 @@ func TestNotificationActionsRequireAdvertisedSupportAndRegisteredRoutes(t *testi
 			ctx := context.Background()
 			definition := ServiceRequest{ID: "device", Notification: &notifications.Request{
 				Operation: notifications.Schedule, Identifier: "notes:1", Title: "Reminder",
-				Route: "/device", Date: "2028-02-29", Time: "09:00", Repeat: test.repeat, Actions: test.actions,
+				Route: "/device", Date: "2028-02-29", Time: "09:00", Repeat: test.repeat, Actions: test.actions, BadgeCount: test.badge,
 			}}
 			if len(test.actions) > 0 && definition.capability() != CapabilityNotificationActions {
 				t.Fatalf("capability() = %q, want %q", definition.capability(), CapabilityNotificationActions)
@@ -444,7 +454,12 @@ func TestNotificationActionsRequireAdvertisedSupportAndRegisteredRoutes(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			runtime, err := NewRuntime(app, RuntimeOptions{})
+			options := RuntimeOptions{}
+			if test.events {
+				options.Events = &AppEvents{}
+				defer options.Events.Close()
+			}
+			runtime, err := NewRuntime(app, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -457,8 +472,15 @@ func TestNotificationActionsRequireAdvertisedSupportAndRegisteredRoutes(t *testi
 			if test.repeatSupport != "" {
 				capabilities[CapabilityRepeatingNotifications] = test.repeatSupport
 			}
+			var ops map[Capability][]string
+			if test.operations != nil {
+				ops = map[Capability][]string{CapabilityNotifications: test.operations}
+			}
+			if test.events {
+				capabilities[CapabilityLifecycle] = SupportAvailable
+			}
 			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
-				Minimum: 1, Maximum: 1, Renderer: test.renderer, Capabilities: capabilities,
+				Minimum: 1, Maximum: 1, Renderer: test.renderer, Capabilities: capabilities, Operations: ops,
 			}})
 			if connected.Error != nil {
 				t.Fatal(connected.Error)

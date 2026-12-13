@@ -20,6 +20,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
@@ -287,6 +288,17 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		android := contract.Renderer == "android"
 		androidOrWebView := android || contract.Renderer == "webview"
 		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
+		if ops := contract.Operations[CapabilityNotifications]; len(ops) > 0 {
+			ops = slices.DeleteFunc(ops, func(op string) bool {
+				return op == notifications.InlineReply && (!android || !reply.AppEvents || contract.Capabilities[CapabilityNotificationActions] != SupportAvailable) ||
+					op == notifications.BadgeCount && !android
+			})
+			if len(ops) == 0 {
+				delete(contract.Operations, CapabilityNotifications)
+			} else {
+				contract.Operations[CapabilityNotifications] = ops
+			}
+		}
 		if !reply.AppEvents || !android {
 			if operations := contract.Operations[CapabilityDeviceInfo]; len(operations) > 0 {
 				operations = slices.DeleteFunc(operations, func(operation string) bool {
@@ -371,6 +383,21 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	switch command.Kind {
+	case "notification-reply":
+		if connection.contract.OperationSupport(CapabilityNotifications, notifications.InlineReply) != SupportAvailable {
+			reply.Error = commandFailure("unsupported", "Inline replies are unavailable.")
+			return reply
+		}
+		event := command.NotificationReply
+		if event == nil || event.Validate() != nil {
+			reply.Error = commandFailure("invalid_request", "Invalid notification reply.")
+			return reply
+		}
+		if _, err := runtime.app.Resolve(event.Route); err != nil {
+			reply.Error = commandFailure("invalid_request", "Unknown notification reply destination.")
+			return reply
+		}
+		return runtime.options.Events.handle(ctx, command, reply)
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
 		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
 		"audio-visibility", "audio-route-interest", "audio-route-change",
@@ -892,8 +919,23 @@ func appendDraftText(values map[string]string, edit *DraftAppend) *ActionError {
 
 func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, command Command, reply Reply, reconcileAppend bool) Reply {
 	record := session.actions[command.RequestID]
+	// file-result claims the ticket and records the request under this lock
+	// before running a continuation. Only an undelivered result can leave
+	// the matching ticket unclaimed with no receipt.
+	if pending := session.files; record == nil && pending != nil && pending.id == command.FileID &&
+		!pending.resolved && command.RequestID != "" && len(command.RequestID) <= 128 {
+		runtime.releaseFiles(session)
+		reply.Editor = runtime.editorState(session)
+		reply.Error = commandFailure("unknown", "The file result was not received. The operation was not retried.")
+		return reply
+	}
 	if record == nil || !record.finished {
 		reply.Error = commandFailure("pending", "No completed action is available for this request.")
+		if record != nil && command.FileID != "" && record.resolves == command.FileID {
+			// The result arrived and owns this task. The renderer can wait
+			// for its receipt without resubmitting the continuation.
+			reply.FileID = command.FileID
+		}
 		return reply
 	}
 	if record.admittingClipboard {

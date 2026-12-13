@@ -23,6 +23,8 @@ const CheckpointDelay = 250 * time.Millisecond
 // results, so a word typed quickly is one query.
 const SearchDelay = 300 * time.Millisecond
 
+const fileSettlementDelay = 150 * time.Millisecond
+
 // Surface is what the controller needs from a window. Each renderer's
 // window implements it; tests use a recorder.
 type Surface interface {
@@ -115,6 +117,7 @@ type session struct {
 	closed           bool
 	services         map[string]bool // opaque service IDs already dispatched
 	retryService     func()          // settles an observed outcome after an edit or on close
+	retryFile        func()          // reads a pending file receipt without resubmitting the result
 	// pending is a list's query (search, filters and page) waiting to be
 	// opened; nil when the shown rows match the query. It stays out of
 	// values, which the runtime checks against the opened instance.
@@ -549,7 +552,10 @@ func (c *Controller) pane(level, selected int) PaneView {
 	pane.Level = level
 	pane.Key = s.key()
 	pane.CanGoBack = level > 0
-	if c.fileDrop && !c.busy && !c.asking && !s.unresolvedSave() && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
+	if s.retryFile != nil {
+		pane.Commands, pane.More = nil, nil
+		pane.Primary = &ActionView{ID: checkFileResult, Label: "Check result", Primary: true}
+	} else if c.fileDrop && !c.busy && !c.asking && !s.unresolvedSave() && s.screen.FileDropAction != "" && c.renderer.blocked(s.screen) == "" {
 		pane.FileDrop = &FileDropTarget{level: level, serial: s.serial, revision: s.revision, action: s.screen.FileDropAction}
 	}
 	if list := pane.List; list != nil {
@@ -903,8 +909,26 @@ func (c *Controller) checkpoint(s *session) {
 	})
 }
 
+// The prefix keeps this local command distinct from app action IDs.
+const checkFileResult = "@check-file-result"
+
+// Complete checks the topmost pending file result. It never repeats the
+// picker or its continuation and does nothing if no result is pending.
+func (c *Controller) Complete() {
+	for _, s := range slices.Backward(c.stack) {
+		if s.retryFile != nil {
+			s.retryFile()
+			return
+		}
+	}
+}
+
 // Action runs action id on the screen at level and follows its result.
 func (c *Controller) Action(level int, id string) {
+	if s := c.at(level); id == checkFileResult && s != nil && s.retryFile != nil {
+		s.retryFile()
+		return
+	}
 	c.action(level, id, "", nil)
 }
 
@@ -1031,7 +1055,7 @@ func (c *Controller) runAction(s *session, id string, extra map[string]string, d
 					c.changed()
 				}
 			}
-			c.complete(request, s, 1, values, "", drop, false)
+			c.complete(request, "", s, 1, values, "", drop, false)
 		}
 	})
 }
@@ -1056,20 +1080,23 @@ func encodeSelection(ids []string) string {
 // complete asks again once against the newest one, and otherwise reports
 // that the result could not be confirmed instead of replacing newer typing.
 //
+// fileID identifies the task to release if its result never arrived.
 // values are what the action sent, including the list selection for any
 // foreground effect it opens. complete itself sends the live buffer.
 // announcement is a host outcome to show once the runtime settles it.
 // keepScreen preserves the open page and editor for print outcomes.
-func (c *Controller) complete(request string, s *session, retries int, values map[string]string, announcement string, drop fileStream, keepScreen bool) {
+func (c *Controller) complete(request, fileID string, s *session, retries int, values map[string]string, announcement string, drop fileStream, keepScreen bool) {
 	sent := s.revision
-	c.send(s, "complete", func(command *nativeui.Command) { command.RequestID = request }, func(reply nativeui.Reply, err error) {
+	c.send(s, "complete", func(command *nativeui.Command) {
+		command.RequestID, command.FileID = request, fileID
+	}, func(reply nativeui.Reply, err error) {
 		if s.closed {
 			return
 		}
 		settlingService := c.servicePending
 		if err != nil {
-			if settlingService && retries > 0 {
-				c.complete(request, s, retries-1, values, announcement, drop, keepScreen)
+			if (settlingService || fileID != "") && retries > 0 {
+				c.complete(request, fileID, s, retries-1, values, announcement, drop, keepScreen)
 				return
 			}
 			c.filePending, c.servicePending = false, false
@@ -1081,10 +1108,29 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			c.report(s, &nativeui.ActionError{Code: "unknown", Message: message})
 			return
 		}
+		if fileID != "" && reply.FileID == fileID && reply.Error != nil && reply.Error.Code == "pending" {
+			// A manual check and the timer can both be queued. Only one may
+			// read this receipt, even if the next read also returns pending.
+			retry := sync.OnceFunc(func() {
+				s.retryFile = nil
+				if s.closed || c.shutdown {
+					return
+				}
+				c.complete(request, fileID, s, 1, values, announcement, nil, false)
+			})
+			cancel := c.surface.After(fileSettlementDelay, retry)
+			s.retryFile = func() {
+				cancel()
+				retry()
+			}
+			c.begin("The file operation is still running.")
+			return
+		}
 		response := reply.Response
 		issuedService := reply.Error == nil && response != nil && response.Service != nil && reply.ServiceID != ""
 		outdated := (reply.Error != nil && reply.Error.Code == "stale") || (reply.Error == nil && s.revision != sent)
-		if outdated && drop != nil && reply.FileID != "" {
+		folder := response != nil && response.Files != nil && response.Files.FolderPick != nil
+		if outdated && (drop != nil || folder) && reply.FileID != "" {
 			// The admission created a transfer for a revision the editor
 			// has since left. Close the task without reading from disk.
 			c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
@@ -1093,7 +1139,7 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			return
 		}
 		if outdated && !issuedService && retries > 0 {
-			c.complete(request, s, retries-1, values, announcement, drop, keepScreen)
+			c.complete(request, fileID, s, retries-1, values, announcement, drop, keepScreen)
 			return
 		}
 		c.filePending, c.servicePending = false, false
@@ -1164,7 +1210,13 @@ func (c *Controller) complete(request string, s *session, retries int, values ma
 			case file.StreamPick != nil || file.StreamExport != nil || file.MultiPick != nil || file.FolderPick != nil:
 				if surface, ok := c.surface.(StreamFileSurface); ok {
 					c.file(s, values, reply.FileID, false, func(answer func(nativeui.FileResult)) {
-						surface.StreamFile(reply.FileID, *file, answer)
+						surface.StreamFile(reply.FileID, *file, func(result nativeui.FileResult) {
+							// A folder snapshot belongs to the revision that opened the picker.
+							if folder && (s.closed || s.revision != sent) {
+								result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+							}
+							answer(result)
+						})
 					})
 					return
 				}
@@ -1243,7 +1295,7 @@ func (c *Controller) fileResult(s *session, values map[string]string, id string,
 		}
 		// Read completion even if the acknowledgement was lost. Never resubmit
 		// an outcome that might already have run the continuation.
-		c.complete(request, s, 1, values, announcement, nil, false)
+		c.complete(request, id, s, 1, values, announcement, nil, false)
 	})
 }
 
@@ -1277,7 +1329,7 @@ func (c *Controller) present(s *session, values map[string]string, presentation 
 				c.busy, c.status = false, ""
 				c.report(s, reply.Error)
 			default:
-				c.complete(request, s, 1, values, "", nil, false)
+				c.complete(request, "", s, 1, values, "", nil, false)
 			}
 		})
 	})

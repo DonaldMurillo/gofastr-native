@@ -222,7 +222,7 @@ func newScreensWithFileDialogs(app nativeframe.App, dir string, run nativeframe.
 	}
 	if dialogs.choose != nil {
 		renderer.Capabilities[nativeui.CapabilityFiles] = nativeui.SupportAvailable
-		renderer.FolderPick = dialogs.folderPick
+		renderer.FolderPick = dialogs.transferFolder != nil
 		w.fileDrops = platformFileDropsAvailable()
 		renderer.FileDrop = w.fileDrops
 		renderer.MultiFilePick = dialogs.chooseMultiple != nil
