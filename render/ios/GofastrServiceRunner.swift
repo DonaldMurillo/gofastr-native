@@ -12,6 +12,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let nativeServices: Bool
     private let admittedAction: Bool
     private let isForegroundActive: () -> Bool
+    private let passkeysConfiguration: MobilePasskeysConfiguration
     private let queue: DispatchQueue
     private let notifications: MobileNotificationCoordinator
     private lazy var clipboardAdapter = MobileClipboardAdapter(
@@ -35,6 +36,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var durableServiceActive = false
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
+    private var passkeysController: MobilePasskeysController?
     private var networkSnapshot: GofastrNetworkSnapshot?
     private var printController: MobilePrintController?
     private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] presented in
@@ -48,6 +50,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 
     init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false,
          isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+         passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
          queue: DispatchQueue? = nil,
          clipboardAdapter: MobileClipboardAdapter? = nil,
          notificationCoordinator: MobileNotificationCoordinator = .shared) {
@@ -55,6 +58,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.openRoute = openRoute
         self.nativeServices = nativeServices
         self.admittedAction = admittedAction
+        self.passkeysConfiguration = passkeysConfiguration
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         self.notifications = notificationCoordinator
         self.isForegroundActive = isForegroundActive
@@ -64,11 +68,16 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     static func nativeCapabilities() -> [String: String] {
+        nativeCapabilities(passkeys: .disabled)
+    }
+
+    static func nativeCapabilities(passkeys: MobilePasskeysConfiguration) -> [String: String] {
         capabilities().merging([
             "notification-actions/v1": "available",
             "open-url/v1": "available",
             "ar/v1": "available",
             "store-review/v1": "available",
+            "passkeys/v1": passkeys.isAvailable ? "available" : "unavailable",
             "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
         ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
@@ -117,9 +126,16 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         MobileNotificationRouter.shared.flush()
         let allowNativeServices = nativeServices
+        let allowPasskeys = passkeysConfiguration.isAvailable
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
+                if !allowNativeServices, request.passkey != nil {
+                    throw MobileServiceFailure.unsupported
+                }
+                if request.passkey != nil, !allowPasskeys {
+                    throw MobileServiceFailure.unsupported
+                }
                 if !allowNativeServices, let notification = request.notification,
                    !(notification.actions ?? []).isEmpty || notification.badgeCount != nil || notification.attachment != nil {
                     throw MobileServiceFailure.unsupported
@@ -151,6 +167,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if secureStorageActive { secureStorage.cancel(); return }
         if locationActive { location.cancel(); return }
         if let authentication { authentication.cancel(); return }
+        if let passkeysController { passkeysController.cancel(); return }
         if durableServiceActive { return }
         if let extensionActive { extensionActive.cancel(); return }
         if let scheduleCancellation {
@@ -169,7 +186,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil || request.passkey != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -193,6 +210,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             ) { [weak self] result in
                 self?.finish(token, result)
             }
+            return
+        }
+        if let passkey = request.passkey {
+            performPasskeys(passkey, token: token)
             return
         }
         if let ar = request.ar { performAR(ar, token: token); return }
@@ -561,6 +582,23 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         presenter.present(placement, animated: true)
     }
 
+    private func performPasskeys(_ request: MobilePasskeyRequest, token: UUID) {
+        let passkeysSession = MobilePasskeysController(
+            configuration: passkeysConfiguration,
+            presenter: UIKitPasskeysPresenter(presenter: presenter),
+            isForegroundActive: { [weak self] in
+                guard let self else { return false }
+                return self.isForegroundActive()
+            }
+        )
+        passkeysController = passkeysSession
+        passkeysSession.perform(request, nativeServices: nativeServices, admittedAction: admittedAction) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.passkeysController = nil
+            self.finish(token, result)
+        }
+    }
+
     private func performPrint(_ request: MobilePrintRequest, token: UUID) {
         let anchor = presenter?.viewIfLoaded
         let printSession = MobilePrintController(
@@ -587,6 +625,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         networkSnapshot?.cancel()
         networkSnapshot = nil
         printController = nil
+        passkeysController = nil
         scheduling = false
         scheduleCancellation = nil
         let completion = self.completion
@@ -660,6 +699,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if let directory { queue.async { try? FileManager.default.removeItem(at: directory) } }
         let presented = controller
         let authentication = authentication
+        let activePasskeys = passkeysController
         let activePrint = printController
         let recording = (presented as? UINavigationController)?.viewControllers.first as? MobileAudioRecorderController
         if Thread.isMainThread {
@@ -667,6 +707,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             activePrint?.cancel()
             ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
             authentication?.cancel()
+            activePasskeys?.cancel()
             recording?.shutdown()
             MobileForegroundDismissal.dismiss(presented) {}
         } else {
@@ -675,6 +716,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 activePrint?.cancel()
                 ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
                 authentication?.cancel()
+                activePasskeys?.cancel()
                 recording?.shutdown()
                 MobileForegroundDismissal.dismiss(presented) {}
             }

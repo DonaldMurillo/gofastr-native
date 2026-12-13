@@ -34,7 +34,7 @@ var rendererSourceFiles = []string{
 	"GofastrDeviceSnapshots.swift", "GofastrSpeechSession.swift",
 	"GofastrWebLinks.swift", "GofastrARPlacement.swift", "GofastrPushInbox.swift", "GofastrNotifications.swift", "GofastrClipboard.swift",
 	"GofastrPDFPreview.swift", "GofastrPrint.swift",
-	"GofastrStoreReview.swift",
+	"GofastrStoreReview.swift", "GofastrPasskeys.swift",
 }
 
 // readSource returns one source file of fsys as a string.
