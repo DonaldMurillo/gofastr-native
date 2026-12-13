@@ -73,6 +73,50 @@ the 8,192-byte cap. The space available for state entries or an outbound
 payload varies with those fields. Replies and inbox messages use the separate
 64 KiB `extension.MaxServiceResult` envelope.
 
+## Native iOS adapter (`WatchConnectivity`)
+
+`GofastrWatch.swift` implements `MobileServiceExtensionFactory` using UIKit and
+Apple's `WatchConnectivity` framework with zero external dependencies.
+
+- **Pure-Foundation policy and session bridge**: `WatchCompanionPolicy.swift`
+  isolates strict wire parsing, UTF-8 byte and token validation, monotonic state
+  persistence in app-private storage (`Application Support/gofastr-watch/`,
+  excluded from backups and written with
+  `.completeFileProtectionUntilFirstUserAuthentication` on iOS, failing closed
+  on corrupt or unreadable files), bounded 32-entry FIFO inbox storage with
+  deduplication, single-settlement guards, and an injectable
+  `WatchSessionClient` / `WatchSessionBridge` seam so policy and delegate
+  lifecycle checks execute directly under both macOS Swift and Linux Swift.
+- **No-prompt capability discovery**: `capabilities()` checks
+  `WCSession.isSupported()` without prompting or accessing `WCSession.default`
+  on unsupported hardware (such as iPad), reporting `"unavailable"` cleanly and
+  settling operations as `unsupported`. When supported, it lazily activates
+  `WCSession.default` and reports `paired`, `companionInstalled`, and
+  `reachable` as `false` until `activationState == .activated`.
+- **State updates, messaging, and `WCSessionDelegate` lifecycle**:
+  `update-state` persists monotonic revisions durably and publishes plist-safe
+  application context via `updateApplicationContext(_:)`, reporting
+  `delivered: true` only when the watch is reachable and the update succeeds.
+  Snapshots persisted before activation, while unpaired/uninstalled, or after a
+  transient publish failure flush automatically once
+  `activationDidCompleteWith`, `sessionWatchStateDidChange(_:)`, or
+  `sessionReachabilityDidChange(_:)` observes a paired and installed watch.
+  Failed initial activation clears the activation guard so subsequent calls can
+  retry `activate()`. `send-message` requires a live foreground screen action
+  and reachable watch, maps `WCError` failures to fixed adapter-owned messages,
+  and cancels cleanly on timeout, pause/background, session deactivation, or
+  `cancel()`. `sessionDidDeactivate(_:)` re-activates `WCSession.default` for
+  watch switches unless the client/bridge has been detached during teardown.
+  `didReceiveMessage` (with and without `replyHandler`),
+  `didReceiveApplicationContext`, and `didReceiveUserInfo` validate and enqueue
+  watch-originated messages into the bounded 32-entry app-private inbox with
+  opaque `wmsg-` IDs.
+- **Pluggable transport and teardown hooks**: Host apps can call
+  `GofastrWatch.activate()`, install a custom `WatchCompanionTransport` via
+  `GofastrWatch.installTransport(_:)`, enqueue inbound messages via
+  `GofastrWatch.deliverInboundMessage(topic:payload:receivedAtMillis:dedupeKey:)`,
+  and unregister observers and session delegates via `GofastrWatch.teardown()`.
+
 ## Native Android adapter
 
 `GofastrWatch.java` implements `Extensions.ActionServiceFactory` using only
@@ -122,9 +166,30 @@ Verified:
   Android renderer (`go test ./extension/watch/...` and
   `gofastr-native extension check --pkg ./extension/watch --java`).
 
+- Executable Swift policy and wire round-trip tests compiling and running
+  unmodified `WatchCompanionPolicy.swift` for unsupported hardware
+  (`WCSession.isSupported() == false`), activation and retry after transient
+  activation failure, honest reachability status, monotonic state persistence,
+  backup exclusion, fail-closed corruption/I/O error handling, restart reload,
+  slash-heavy 8 KiB `update-state` round-trips, `updateApplicationContext`
+  queuing, pre-activation and `sessionWatchStateDidChange` pending-snapshot
+  flush, delivery reporting, foreground `send-message` authority, timeout,
+  error mapping, `WCSessionDelegate` lifecycle (`activationDidCompleteWith`,
+  `sessionDidBecomeInactive`, `sessionDidDeactivate` re-activation and
+  post-detach tombstone protection, `sessionWatchStateDidChange`,
+  `sessionReachabilityDidChange`, `didReceiveMessage` with and without
+  `replyHandler`, `didReceiveApplicationContext`, `didReceiveUserInfo`),
+  deduplication, 32-entry FIFO eviction, strict request validation, thread-safe
+  single settlement, and Go `AcceptService` validation of Swift-encoded results.
+- Real Xcode iOS Simulator SDK compilation of unmodified `GofastrWatch.swift`
+  and `WatchCompanionPolicy.swift` with the bundled UIKit renderer and
+  `MobileServiceExtensions.install([GofastrWatch.self])`
+  (`TestIOSWatchCompileAgainstSDK`).
+
 **NOT RUN**:
+- Paired Apple Watch / watchOS Simulator live `WatchConnectivity` delivery
+- Physical iPhone and Apple Watch pairing and runtime execution
 - Android emulator runtime execution
 - Physical Wear OS / watch pairing
-- Physical watchOS or watchOS simulator
 - Wear Data Layer transport delivery
 - TalkBack and VoiceOver accessibility checks

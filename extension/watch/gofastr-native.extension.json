@@ -3,6 +3,10 @@
   "api": 2,
   "kind": "service",
   "capabilities": ["gofastr.watch/v1"],
+  "ios": {
+    "factory": "GofastrWatch",
+    "sources": ["GofastrWatch.swift", "WatchCompanionPolicy.swift"]
+  },
   "android": {
     "factory": "GofastrWatch",
     "sources": ["GofastrWatch.java", "WatchCompanionPolicy.java"]
