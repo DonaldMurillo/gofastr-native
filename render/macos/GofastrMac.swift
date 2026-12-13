@@ -819,6 +819,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
     private var dataDirectory = ""
     private var fileDropEnabled = false
     private var bookmarksEnabled = false
+    private var folderImportEnabled = false
     private var dropBlockedByModal = false
     private var initialTitle = ""
     private var retiredSheets: [MacSession] = []
@@ -1170,10 +1171,11 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "drop", "bookmarks"] }
         if backend.fileStreams?.finishMultiImport != nil {
             operations["files/v1"]?.append("multi-import")
+            operations["files/v1"]?.append("folder-import")
         }
         let hello: [String: Any] = ["minimum": 1, "maximum": 1, "renderer": "appkit", "capabilities": capabilities,
                                     "components": [MacMediaComponent.name], "operations": operations]
-        func negotiate(_ payload: [String: Any], secondary: Bool, drop: Bool, bookmarks: Bool) {
+        func negotiate(_ payload: [String: Any], secondary: Bool, drop: Bool, bookmarks: Bool, folderImport: Bool) {
             command(["kind": "hello", "hello": payload], advertisesSecondaryWindows: secondary) { result in
                 var fallback = payload
                 if secondary, case .success(let reply) = result,
@@ -1181,34 +1183,79 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
                     var legacy = (fallback["capabilities"] as? [String: String]) ?? capabilities
                     legacy.removeValue(forKey: "secondary-windows/v1")
                     fallback["capabilities"] = legacy
-                    return negotiate(fallback, secondary: false, drop: drop, bookmarks: bookmarks)
+                    return negotiate(fallback, secondary: false, drop: drop, bookmarks: bookmarks, folderImport: folderImport)
                 }
                 if case .success(let reply) = result, let message = reply.error?.message,
                    let currentOperations = fallback["operations"] as? [String: [String]],
                    let downgraded = Self.downgradeClipboardHelloOperations(currentOperations, for: message) {
                     fallback["operations"] = downgraded
-                    return negotiate(fallback, secondary: secondary, drop: drop, bookmarks: bookmarks)
+                    return negotiate(fallback, secondary: secondary, drop: drop, bookmarks: bookmarks, folderImport: folderImport)
+                }
+                if folderImport,
+                   let currentOperations = fallback["operations"] as? [String: [String]],
+                   let downgraded = Self.downgradeFolderImportHelloOperations(currentOperations, for: result) {
+                    fallback["operations"] = downgraded
+                    return negotiate(fallback, secondary: secondary, drop: drop, bookmarks: bookmarks, folderImport: false)
                 }
                 if bookmarks,
                    let currentOperations = fallback["operations"] as? [String: [String]],
                    let downgraded = Self.downgradeBookmarkHelloOperations(currentOperations, for: result) {
                     fallback["operations"] = downgraded
-                    return negotiate(fallback, secondary: secondary, drop: drop, bookmarks: false)
+                    return negotiate(fallback, secondary: secondary, drop: drop, bookmarks: false, folderImport: folderImport)
                 }
                 if drop && macShouldDowngradeFileDrop(result) {
                     var fallbackOperations = (fallback["operations"] as? [String: [String]]) ?? operations
                     fallbackOperations["files/v1"] = ["stream"]
                     fallback["operations"] = fallbackOperations
-                    return negotiate(fallback, secondary: secondary, drop: false, bookmarks: false)
+                    return negotiate(fallback, secondary: secondary, drop: false, bookmarks: false, folderImport: false)
                 }
                 if case .success(let reply) = result, reply.error == nil {
                     self.fileDropEnabled = macContractSupportsFileDrop(reply.contract, advertised: drop)
                     self.bookmarksEnabled = macContractSupportsBookmarks(reply.contract, advertised: bookmarks)
+                    self.folderImportEnabled = macContractSupportsFolderImport(reply.contract, advertised: folderImport)
                 }
                 done(result, secondary)
             }
         }
-        negotiate(hello, secondary: true, drop: backend.fileStreams != nil, bookmarks: backend.fileStreams != nil)
+        negotiate(
+            hello,
+            secondary: true,
+            drop: backend.fileStreams != nil,
+            bookmarks: backend.fileStreams != nil,
+            folderImport: backend.fileStreams?.finishMultiImport != nil
+        )
+    }
+
+    private static func downgradeFolderImportHelloOperations(
+        _ operations: [String: [String]],
+        for result: Result<MacReply, Error>
+    ) -> [String: [String]]? {
+        guard let current = operations["files/v1"], current.contains("folder-import") else { return nil }
+        let shouldDowngrade: Bool
+        switch result {
+        case .success(let reply):
+            guard let error = reply.error, error.code == "protocol" || error.code == "invalid_request" else {
+                return nil
+            }
+            let msg = error.message
+            if (msg.contains(#""drop""#) || msg.contains(#""bookmarks""#) ||
+                msg == "nativeui: document bookmarks require streamed files" ||
+                msg == "nativeui: file drop requires streamed files") &&
+                !msg.contains(#""folder-import""#) {
+                return nil
+            }
+            shouldDowngrade = msg.contains(#""folder-import""#) ||
+                msg.contains(#""files/v1""#) ||
+                msg == "nativeui: folder import requires streamed files" ||
+                macShouldDowngradeFileDrop(result)
+        case .failure(let error):
+            shouldDowngrade = error.localizedDescription == "nativeui: invalid command"
+        }
+        guard shouldDowngrade else { return nil }
+        let filtered = current.filter { $0 != "folder-import" }
+        var next = operations
+        next["files/v1"] = filtered.isEmpty ? nil : filtered
+        return next
     }
 
     private static func downgradeBookmarkHelloOperations(
@@ -2688,6 +2735,7 @@ public final class GofastrMacRenderer: NSObject, NSWindowDelegate, NSToolbarDele
             stream: stream,
             bookmarkStore: resolvedBookmarkStore(),
             bookmarksSupported: bookmarksEnabled && backend.fileStreams != nil,
+            folderImportSupported: folderImportEnabled && backend.fileStreams?.finishMultiImport != nil,
             onEndSheet: restoreFocus,
             done: settle
         )
