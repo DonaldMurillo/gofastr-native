@@ -13,6 +13,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let admittedAction: Bool
     private let isForegroundActive: () -> Bool
     private let queue: DispatchQueue
+    private let notifications: MobileNotificationCoordinator
     private lazy var clipboardAdapter = MobileClipboardAdapter(
         pasteboard: GofastrSystemPasteboard(),
         isForeground: { [weak self] in self?.clipboardForegroundActive ?? false }
@@ -48,12 +49,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false,
          isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
          queue: DispatchQueue? = nil,
-         clipboardAdapter: MobileClipboardAdapter? = nil) {
+         clipboardAdapter: MobileClipboardAdapter? = nil,
+         notificationCoordinator: MobileNotificationCoordinator = .shared) {
         self.presenter = presenter
         self.openRoute = openRoute
         self.nativeServices = nativeServices
         self.admittedAction = admittedAction
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
+        self.notifications = notificationCoordinator
         self.isForegroundActive = isForegroundActive
         super.init()
         if let clipboardAdapter { self.clipboardAdapter = clipboardAdapter }
@@ -62,6 +65,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 
     static func nativeCapabilities() -> [String: String] {
         capabilities().merging([
+            "notification-actions/v1": "available",
             "open-url/v1": "available",
             "ar/v1": "available",
             "store-review/v1": "available",
@@ -158,6 +162,11 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
         if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil {
+            finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
+            return
+        }
+        if !nativeServices, let notification = request.notification,
+           !(notification.actions ?? []).isEmpty || notification.badgeCount != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -598,68 +607,29 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func performNotification(_ request: MobileNotificationRequest, token: UUID) {
-        let center = UNUserNotificationCenter.current()
-        let identifier = MobileNotificationRouter.prefix + request.identifier
         if request.operation == "cancel" {
-            center.removePendingNotificationRequests(withIdentifiers: [identifier])
-            center.removeDeliveredNotifications(withIdentifiers: [identifier])
-            finish(token, MobileServiceResult(status: "completed", identifier: request.identifier))
+            notifications.cancel(request.identifier) { [weak self] in
+                guard let self, self.settlement.active == token else { return }
+                self.finish(token, MobileServiceResult(status: "completed", identifier: request.identifier))
+            }
             return
         }
         if request.operation == "status" {
-            center.getNotificationSettings { settings in
-                center.getPendingNotificationRequests { requests in
-                    let scheduled = requests.contains { $0.identifier == identifier }
-                    DispatchQueue.main.async {
-                        self.finish(token, MobileServiceResult(status: "completed", message: scheduled ? "scheduled" : "not scheduled",
-                                                              permission: Self.permission(settings.authorizationStatus), identifier: request.identifier))
-                    }
-                }
+            notifications.status(request.identifier) { [weak self] status, scheduled in
+                guard let self, self.settlement.active == token else { return }
+                self.finish(token, MobileServiceResult(status: "completed", message: scheduled ? "scheduled" : "not scheduled",
+                                                       permission: Self.permission(status), identifier: request.identifier))
             }
             return
         }
-        do { _ = try request.scheduledDate() }
-        catch { finish(token, MobileServiceResult(status: "failed", message: "Choose a valid future local date and time.")); return }
-        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
-            DispatchQueue.main.async {
-                guard self.settlement.active == token else { return }
-                guard error == nil, granted else {
-                    self.finish(token, MobileServiceResult(status: error == nil ? "denied" : "failed", message: error?.localizedDescription,
-                                                          permission: granted ? "granted" : "denied", identifier: request.identifier))
-                    return
-                }
-                do {
-                    let date = try request.scheduledDate()
-                    let content = UNMutableNotificationContent()
-                    content.title = request.title ?? ""
-                    content.body = request.body ?? ""
-                    content.sound = .default
-                    content.userInfo = [MobileNotificationRouter.routeKey: request.route ?? ""]
-                    var calendar = Calendar(identifier: .gregorian)
-                    calendar.timeZone = .current
-                    var components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-                    components.calendar = calendar
-                    components.timeZone = calendar.timeZone
-                    let notification = UNNotificationRequest(identifier: identifier, content: content,
-                        trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
-                    self.scheduling = true
-                    center.add(notification) { error in
-                        DispatchQueue.main.async {
-                            guard self.settlement.active == token else { return }
-                            if self.cancellingSchedule {
-                                center.removePendingNotificationRequests(withIdentifiers: [identifier])
-                                center.removeDeliveredNotifications(withIdentifiers: [identifier])
-                                self.finish(token, MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
-                                return
-                            }
-                            self.finish(token, MobileServiceResult(status: error == nil ? "completed" : "failed", message: error?.localizedDescription,
-                                                                  permission: "granted", identifier: request.identifier))
-                        }
-                    }
-                } catch {
-                    self.finish(token, MobileServiceResult(status: "failed", message: "The chosen local time is no longer in the future."))
-                }
-            }
+        notifications.schedule(
+            request,
+            isActive: { [weak self] in self?.settlement.active == token },
+            beginCommit: { [weak self] in self?.scheduling = true },
+            isCancelled: { [weak self] in self?.cancellingSchedule == true }
+        ) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.finish(token, result)
         }
     }
 
@@ -853,14 +823,30 @@ public enum GofastrPush {
     }
 }
 
+public enum GofastrNotifications {
+    /// Call from scene connection with its notification response, if any.
+    public static func handleSceneNotificationResponse(_ response: UNNotificationResponse) {
+        guard !(response.notification.request.trigger is UNPushNotificationTrigger) else { return }
+        MobileNotificationRouter.shared.handleLocalSceneResponse(response)
+    }
+}
+
 final class MobileNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = MobileNotificationRouter()
-    static let prefix = "gofastr.notification."
-    static let routeKey = "gofastr.route"
+    static let prefix = MobileNotificationBounds.prefix
+    static let routeKey = MobileNotificationBounds.routeKey
     private weak var previous: UNUserNotificationCenterDelegate?
     private var openRoute: ((String) -> Bool)?
+    private var deliverReply: ((MobileNotificationReply) -> Bool)?
     private let routes = MobileNotificationRouteQueue()
+    private let replies = MobileNotificationReplyQueue()
+    private let coordinator: MobileNotificationCoordinator
     private var observer: NSObjectProtocol?
+
+    init(coordinator: MobileNotificationCoordinator = .shared) {
+        self.coordinator = coordinator
+        super.init()
+    }
 
     func install(_ openRoute: @escaping (String) -> Bool) {
         precondition(Thread.isMainThread)
@@ -869,18 +855,41 @@ final class MobileNotificationRouter: NSObject, UNUserNotificationCenterDelegate
         flush()
     }
 
+    func installReplyHandler(_ deliverReply: @escaping (MobileNotificationReply) -> Bool) {
+        precondition(Thread.isMainThread)
+        self.deliverReply = deliverReply
+        installDelegate()
+        flushReplies()
+    }
+
     func installDelegate() {
         precondition(Thread.isMainThread)
         let center = UNUserNotificationCenter.current()
         if center.delegate !== self { previous = center.delegate; center.delegate = self }
         if observer == nil {
-            observer = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.flush() }
+            observer = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.flushReplies()
+                self?.flush()
+            }
         }
+        flushReplies()
         flush()
     }
 
     func flush() {
         routes.flush(openRoute)
+    }
+
+    func flushReplies() {
+        replies.flush(deliverReply)
+    }
+
+    func handleLocalSceneResponse(_ response: UNNotificationResponse) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            handleDefaultTap(response.notification) { _ in }
+            return
+        }
+        handleLocalActionResponse(response) { _ in }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
@@ -890,8 +899,14 @@ final class MobileNotificationRouter: NSObject, UNUserNotificationCenterDelegate
                 previous.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
             } else { completionHandler() }
         }
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { forward(); return }
-        handleDefaultTap(response.notification) { handled in
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            handleDefaultTap(response.notification) { handled in
+                if handled { completionHandler() } else { forward() }
+            }
+            return
+        }
+        guard !(response.notification.request.trigger is UNPushNotificationTrigger) else { forward(); return }
+        handleLocalActionResponse(response) { handled in
             if handled { completionHandler() } else { forward() }
         }
     }
@@ -907,12 +922,50 @@ final class MobileNotificationRouter: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
+    func handleLocalActionResponse(_ response: UNNotificationResponse, completion: @escaping (Bool) -> Void) {
+        let request = response.notification.request
+        let userText = (response as? UNTextInputNotificationResponse)?.userText
+        coordinator.handleLocalResponse(
+            remote: request.trigger is UNPushNotificationTrigger,
+            requestIdentifier: request.identifier,
+            deliveryDate: response.notification.date,
+            actionIdentifier: response.actionIdentifier,
+            userText: userText,
+            userInfo: request.content.userInfo
+        ) { outcome in
+            switch outcome {
+            case .unhandled:
+                completion(false)
+            case .defaultTap:
+                self.handleDefaultTap(response.notification, completion: completion)
+            case .staleOrDuplicate, .rejectedAfterClaim:
+                completion(true)
+            case .handledAction(let route):
+                self.routes.enqueue(route)
+                self.flush()
+                completion(true)
+            case .handledReply(let reply):
+                self.replies.enqueue(reply)
+                self.flushReplies()
+                self.routes.enqueue(reply.route)
+                self.flush()
+                completion(true)
+            }
+        }
+    }
+
     func handleDefaultTap(_ notification: UNNotification, completion: @escaping (Bool) -> Void) {
         let observation = observe(notification, callback: .defaultTap)
         GofastrPush.record(observation.inboxMessage) {
             guard let route = observation.tapRoute else { completion(false); return }
+            let tapID = observation.inboxMessage?.identifier ?? MobileNotificationReplyStore.claimKey(
+                requestIdentifier: notification.request.identifier,
+                deliveryDate: notification.date,
+                token: notification.request.content.userInfo[MobileNotificationBounds.tokenKey] as? String ?? "",
+                actionID: UNNotificationDefaultActionIdentifier
+            )
             DispatchQueue.main.async {
-                self.routes.enqueue(route, remoteIdentifier: observation.inboxMessage?.identifier)
+                self.routes.enqueue(route, remoteIdentifier: tapID)
                 self.flush()
                 completion(true)
             }

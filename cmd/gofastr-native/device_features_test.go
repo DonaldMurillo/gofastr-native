@@ -166,13 +166,15 @@ func TestPushOptIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, hook := range []string{"didRegisterForRemoteNotificationsWithDeviceToken", "didFailToRegisterForRemoteNotificationsWithError", "options.notificationResponse", "GofastrPush.handleSceneNotificationResponse(response)"} {
+		for _, hook := range []string{"didRegisterForRemoteNotificationsWithDeviceToken", "didFailToRegisterForRemoteNotificationsWithError", "GofastrPush.handleSceneNotificationResponse(response)"} {
 			if bytes.Contains(swift, []byte(hook)) != enabled {
 				t.Fatalf("push enabled=%t: unexpected Swift hook state for %s", enabled, hook)
 			}
 		}
-		if !bytes.Contains(swift, []byte("GofastrPush.prepare()")) {
-			t.Fatal("the notification delegate must be installed at launch, including for local reminders")
+		for _, hook := range []string{"GofastrPush.prepare()", "options.notificationResponse", "GofastrNotifications.handleSceneNotificationResponse(response)"} {
+			if !bytes.Contains(swift, []byte(hook)) {
+				t.Fatalf("local notification hook %s must be installed unconditionally", hook)
+			}
 		}
 	}
 	a.Push = true

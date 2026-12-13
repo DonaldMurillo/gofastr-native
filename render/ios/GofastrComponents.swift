@@ -641,7 +641,8 @@ struct MobileHelloNegotiation {
         "slider/v1",
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
-        "sectioned-list/v1", "list-reorder/v1", "store-review/v1"
+        "sectioned-list/v1", "list-reorder/v1", "store-review/v1",
+        "notification-actions/v1"
     ]
 
     private(set) var capabilities: [String: String]
@@ -706,6 +707,22 @@ struct MobileHelloNegotiation {
             message == "nativeui: multi-file import requires streamed files" {
             return removeOperations(["multi-import"], for: "files/v1")
         }
+        let rejectsInlineReply = message.contains("inline-reply")
+        let rejectsBadgeCount = message.contains("badge-count")
+        if rejectsInlineReply && !rejectsBadgeCount {
+            return removeOperations(["inline-reply"], for: "notifications/v1")
+        }
+        if rejectsBadgeCount && !rejectsInlineReply {
+            return removeOperations(["badge-count"], for: "notifications/v1")
+        }
+        if message == #"nativeui: invalid operation for capability "notifications/v1""# ||
+            message == #"nativeui: invalid operations for capability "notifications/v1""# ||
+            (rejectsInlineReply && rejectsBadgeCount) {
+            if removeOperations(["inline-reply", "badge-count"], for: "notifications/v1") {
+                return true
+            }
+            return operations.removeValue(forKey: "notifications/v1") != nil
+        }
         let prefix = "nativeui: invalid capability \""
         let suffix = "\""
         guard message.hasPrefix(prefix), message.hasSuffix(suffix) else { return false }
@@ -716,6 +733,9 @@ struct MobileHelloNegotiation {
         guard Self.downgradableCapabilities.contains(capability),
               capabilities.removeValue(forKey: capability) != nil else { return false }
         operations.removeValue(forKey: capability)
+        if capability == "notification-actions/v1" {
+            _ = removeOperations(["inline-reply"], for: "notifications/v1")
+        }
         return true
     }
 }

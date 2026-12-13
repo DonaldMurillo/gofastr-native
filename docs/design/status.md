@@ -46,6 +46,40 @@ Go protocol and JVM lifecycle tests. Swift compilation, simulator and
 emulator interaction, screen readers, physical devices and device performance
 were NOT RUN locally.
 
+## iOS UIKit notification actions, inline replies, and badge counts
+
+Native iOS UIKit advertises `notification-actions/v1` and `notifications/v1`
+operations `status`, `schedule`, `cancel`, `inline-reply`, and `badge-count`
+(with selective legacy `hello` downgrade when an older Go runtime rejects
+`notification-actions/v1`, `inline-reply`, `badge-count`, or `notifications/v1`
+operations). iOS WKWebView hosts omit `notification-actions/v1` and refuse
+reminders with actions or badge counts as `unsupported`.
+
+Scheduled reminders register up to three actions on a per-reminder
+`UNNotificationCategory` using `UNTextInputNotificationAction` for inline
+replies and `UNNotificationAction` for regular buttons while preserving
+unrelated host and sibling reminder categories. `BadgeCount` (`0..9999`) sets
+`UNMutableNotificationContent.badge` (including `0` to clear) and requests
+`.badge` authorization alongside `.alert` and `.sound`; omitting `BadgeCount`
+leaves `badge` unset. Warm and cold-launch inline replies are verified against
+notification metadata and a durable app-private claim store before queuing
+`notification-reply` events to `AppEvents.SubscribeNotificationReplies` and
+opening the action route, preventing double delivery across duplicate
+delegate/scene callbacks, reconnects, and relaunches, and rejecting stale,
+malformed, or oversized replies whole without emitting invalid Go events. See
+[UIKit reminders and inline replies](../../render/ios/docs/services.md#reminders-actions-inline-replies-and-badge-counts).
+
+Go checks cover `device/notifications` validation, `nativeui` UIKit admission
+and `notification-reply` delivery with redaction, CLI scene hook wiring, and
+`inspect` profile parity. Executable macOS Swift checks cover
+`UNTextInputNotificationAction` and regular action category registration and
+preservation, `badgeCount` (`nil`, `0`, positive, and out-of-range rejection),
+warm and cold inline-reply delivery, durable deduplication, stale/oversized/
+malformed/corrupt-store rejection, mid-flight cancellation rollback, and legacy
+`hello` downgrade; full iOS Simulator SDK compilation passes. Live APNs/banner
+interaction, interactive iOS Simulator notification replies, physical iPhone
+testing, and VoiceOver checks are **NOT RUN**.
+
 ## iOS push inbox
 
 iOS native apps can opt into `push/v1` with `--push` for explicit APNs

@@ -1,0 +1,624 @@
+import CryptoKit
+import Foundation
+import UserNotifications
+
+enum MobileNotificationBounds {
+    static let maxActions = 3
+    static let maxBadgeCount = 9999
+    static let maxReplyBytes = 1024
+    static let maxIdentifierBytes = 128
+    static let maxActionIDBytes = 64
+    static let maxLabelBytes = 48
+    static let maxPendingReplies = 64
+    static let maxClaimedDeliveries = 128
+    static let maxActiveTokens = 256
+
+    static let prefix = "gofastr.notification."
+    static let categoryPrefix = "gofastr.notification.category."
+    static let actionPrefix = "gofastr.notification.action."
+    static let routeKey = "gofastr.route"
+    static let identifierKey = "gofastr.notification.id"
+    static let tokenKey = "gofastr.notification.token"
+    static let actionsKey = "gofastr.notification.actions"
+
+    static func validToken(_ value: String, maxBytes: Int) -> Bool {
+        !value.isEmpty && value.utf8.count <= maxBytes &&
+            value.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [46, 95, 58, 45].contains($0) }
+    }
+
+    static func validPlainText(_ value: String, maxBytes: Int) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            value.utf8.count <= maxBytes &&
+            !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+    }
+
+    static func validClaimKey(_ value: String) -> Bool {
+        value.utf8.count == 32 && value.allSatisfy { "0123456789abcdef".contains($0) }
+    }
+}
+
+struct MobileNotificationReplyInput: Codable, Equatable {
+    let placeholder: String
+    var maxBytes: Int? = nil
+
+    var effectiveMaxBytes: Int {
+        (maxBytes ?? 0) == 0 ? MobileNotificationBounds.maxReplyBytes : maxBytes!
+    }
+
+    func validate() throws {
+        guard MobileNotificationBounds.validPlainText(placeholder, maxBytes: MobileNotificationBounds.maxLabelBytes) else {
+            throw MobileServiceFailure.invalid
+        }
+        if let maxBytes {
+            guard (0...MobileNotificationBounds.maxReplyBytes).contains(maxBytes) else {
+                throw MobileServiceFailure.invalid
+            }
+        }
+    }
+}
+
+struct MobileNotificationAction: Codable, Equatable {
+    let id: String
+    let label: String
+    let route: String
+    var reply: MobileNotificationReplyInput? = nil
+
+    func validate() throws {
+        guard MobileNotificationBounds.validToken(id, maxBytes: MobileNotificationBounds.maxActionIDBytes),
+              MobileNotificationBounds.validPlainText(label, maxBytes: MobileNotificationBounds.maxLabelBytes),
+              MobileNotificationRequest.localRoute(route) else {
+            throw MobileServiceFailure.invalid
+        }
+        try reply?.validate()
+    }
+}
+
+struct MobileNotificationReply: Codable, Equatable {
+    let identifier: String
+    let actionId: String
+    let route: String
+    let text: String
+
+    func validate(maxBytes: Int = MobileNotificationBounds.maxReplyBytes) throws {
+        let limit = min(max(1, maxBytes), MobileNotificationBounds.maxReplyBytes)
+        guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
+              MobileNotificationBounds.validToken(actionId, maxBytes: MobileNotificationBounds.maxActionIDBytes),
+              MobileNotificationRequest.localRoute(route),
+              MobileNotificationBounds.validPlainText(text, maxBytes: limit) else {
+            throw MobileServiceFailure.invalid
+        }
+    }
+
+    var wire: [String: Any] {
+        ["identifier": identifier, "actionId": actionId, "route": route, "text": text]
+    }
+}
+
+enum MobileNotificationBuilder {
+    static func categoryIdentifier(for reminderID: String) -> String {
+        MobileNotificationBounds.categoryPrefix + reminderID
+    }
+
+    static func actionIdentifier(for actionID: String) -> String {
+        MobileNotificationBounds.actionPrefix + actionID
+    }
+
+    static func category(for request: MobileNotificationRequest) -> UNNotificationCategory? {
+        guard let actions = request.actions, !actions.isEmpty else { return nil }
+        let built: [UNNotificationAction] = actions.map { action in
+            let identifier = actionIdentifier(for: action.id)
+            if let reply = action.reply {
+                return UNTextInputNotificationAction(
+                    identifier: identifier,
+                    title: action.label,
+                    options: [.foreground],
+                    textInputButtonTitle: action.label,
+                    textInputPlaceholder: reply.placeholder
+                )
+            }
+            return UNNotificationAction(identifier: identifier, title: action.label, options: [.foreground])
+        }
+        return UNNotificationCategory(
+            identifier: categoryIdentifier(for: request.identifier),
+            actions: built,
+            intentIdentifiers: [],
+            options: []
+        )
+    }
+
+    static func mergedCategories(existing: Set<UNNotificationCategory>, reminderID: String,
+                                 category: UNNotificationCategory?) -> Set<UNNotificationCategory> {
+        let targetID = categoryIdentifier(for: reminderID)
+        var updated = existing.filter { $0.identifier != targetID }
+        if let category { updated.insert(category) }
+        return updated
+    }
+
+    static func content(for request: MobileNotificationRequest, token: String) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = request.title ?? ""
+        content.body = request.body ?? ""
+        content.sound = .default
+        if let badgeCount = request.badgeCount {
+            content.badge = NSNumber(value: badgeCount)
+        }
+        var userInfo: [AnyHashable: Any] = [
+            MobileNotificationBounds.routeKey: request.route ?? "",
+            MobileNotificationBounds.identifierKey: request.identifier,
+            MobileNotificationBounds.tokenKey: token
+        ]
+        if let actions = request.actions, !actions.isEmpty {
+            content.categoryIdentifier = categoryIdentifier(for: request.identifier)
+            var metadata: [String: [String: Any]] = [:]
+            for action in actions {
+                var entry: [String: Any] = ["route": action.route, "reply": action.reply != nil]
+                if let reply = action.reply {
+                    entry["maxBytes"] = reply.effectiveMaxBytes
+                }
+                metadata[action.id] = entry
+            }
+            userInfo[MobileNotificationBounds.actionsKey] = metadata
+        }
+        content.userInfo = userInfo
+        return content
+    }
+}
+
+protocol MobileNotificationCenter: AnyObject {
+    func requestAuthorization(includeBadge: Bool, completion: @escaping (Bool, Error?) -> Void)
+    func getNotificationSettings(completion: @escaping (UNAuthorizationStatus) -> Void)
+    func getPendingNotificationRequestIdentifiers(completion: @escaping ([String]) -> Void)
+    func getNotificationCategories(completion: @escaping (Set<UNNotificationCategory>) -> Void)
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>)
+    func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void)
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+}
+
+final class GofastrSystemNotificationCenter: MobileNotificationCenter {
+    func requestAuthorization(includeBadge: Bool, completion: @escaping (Bool, Error?) -> Void) {
+        let options: UNAuthorizationOptions = includeBadge ? [.alert, .sound, .badge] : [.alert, .sound]
+        UNUserNotificationCenter.current().requestAuthorization(options: options, completionHandler: completion)
+    }
+
+    func getNotificationSettings(completion: @escaping (UNAuthorizationStatus) -> Void) {
+        UNUserNotificationCenter.current().getNotificationSettings { completion($0.authorizationStatus) }
+    }
+
+    func getPendingNotificationRequestIdentifiers(completion: @escaping ([String]) -> Void) {
+        UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
+            completion(requests.map(\.identifier))
+        }
+    }
+
+    func getNotificationCategories(completion: @escaping (Set<UNNotificationCategory>) -> Void) {
+        UNUserNotificationCenter.current().getNotificationCategories(completionHandler: completion)
+    }
+
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+        UNUserNotificationCenter.current().setNotificationCategories(categories)
+    }
+
+    func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void) {
+        UNUserNotificationCenter.current().add(request) { completion($0) }
+    }
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+}
+
+/// Durable app-private store tracking active reminder delivery tokens and
+/// consumed reply/action deliveries so duplicate callbacks, scene reconnects,
+/// cancellations, reschedules, and relaunches cannot deliver a reply twice.
+struct MobileNotificationReplyStore {
+    private static let maximumBytes = 1_048_576
+    let directory: URL
+
+    private var file: URL { directory.appendingPathComponent("claims.json") }
+
+    enum ClaimOutcome: Equatable {
+        case claimed
+        case staleOrDuplicate
+        case storageFailed(matchedActive: Bool)
+    }
+
+    private struct Snapshot: Codable {
+        var activeOrder: [String] = []
+        var activeTokens: [String: String] = [:]
+        var claimed: [String] = []
+
+        mutating func setActive(identifier: String, token: String) {
+            activeOrder.removeAll { $0 == identifier }
+            activeOrder.append(identifier)
+            activeTokens[identifier] = token
+            while activeOrder.count > MobileNotificationBounds.maxActiveTokens {
+                let evicted = activeOrder.removeFirst()
+                activeTokens.removeValue(forKey: evicted)
+            }
+        }
+
+        mutating func removeActive(identifier: String, matchingToken: String? = nil) -> Bool {
+            guard let existing = activeTokens[identifier] else { return false }
+            if let matchingToken, existing != matchingToken { return false }
+            activeTokens.removeValue(forKey: identifier)
+            activeOrder.removeAll { $0 == identifier }
+            return true
+        }
+
+        mutating func rememberClaim(_ key: String) {
+            claimed.removeAll { $0 == key }
+            claimed.append(key)
+            if claimed.count > MobileNotificationBounds.maxClaimedDeliveries {
+                claimed.removeFirst()
+            }
+        }
+    }
+
+    static func claimKey(requestIdentifier: String, deliveryDate: Date, token: String, actionID: String) -> String {
+        let identity = "\(deliveryDate.timeIntervalSinceReferenceDate.bitPattern):\(requestIdentifier):\(token):\(actionID)"
+        let digest = SHA256.hash(data: Data(identity.utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func registerActive(identifier: String, token: String) throws {
+        guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
+              MobileNotificationBounds.validToken(token, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else {
+            throw MobileServiceFailure.invalid
+        }
+        var snapshot = try read()
+        snapshot.setActive(identifier: identifier, token: token)
+        try write(snapshot)
+    }
+
+    func removeActive(identifier: String, matchingToken: String? = nil) throws {
+        guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes) else {
+            throw MobileServiceFailure.invalid
+        }
+        var snapshot = try read()
+        guard snapshot.removeActive(identifier: identifier, matchingToken: matchingToken) else { return }
+        try write(snapshot)
+    }
+
+    func claimDelivery(identifier: String, token: String, claimKey: String) -> ClaimOutcome {
+        guard MobileNotificationBounds.validToken(identifier, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
+              MobileNotificationBounds.validToken(token, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
+              MobileNotificationBounds.validClaimKey(claimKey) else {
+            return .staleOrDuplicate
+        }
+        var snapshot: Snapshot
+        do {
+            snapshot = try read()
+        } catch {
+            return .storageFailed(matchedActive: false)
+        }
+        guard snapshot.activeTokens[identifier] == token, !snapshot.claimed.contains(claimKey) else {
+            return .staleOrDuplicate
+        }
+        _ = snapshot.removeActive(identifier: identifier, matchingToken: token)
+        snapshot.rememberClaim(claimKey)
+        do {
+            try write(snapshot)
+            return .claimed
+        } catch {
+            return .storageFailed(matchedActive: true)
+        }
+    }
+
+    private func read() throws -> Snapshot {
+        let stream: FileHandle
+        do {
+            stream = try FileHandle(forReadingFrom: file)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return Snapshot()
+        }
+        defer { try? stream.close() }
+        let data = try stream.read(upToCount: Self.maximumBytes + 1) ?? Data()
+        guard data.count <= Self.maximumBytes else { throw MobileServiceFailure.tooLarge }
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        guard snapshot.activeOrder.count <= MobileNotificationBounds.maxActiveTokens,
+              snapshot.activeTokens.count <= MobileNotificationBounds.maxActiveTokens,
+              snapshot.claimed.count <= MobileNotificationBounds.maxClaimedDeliveries,
+              snapshot.claimed.allSatisfy(MobileNotificationBounds.validClaimKey),
+              snapshot.activeTokens.allSatisfy({
+                  MobileNotificationBounds.validToken($0.key, maxBytes: MobileNotificationBounds.maxIdentifierBytes) &&
+                  MobileNotificationBounds.validToken($0.value, maxBytes: MobileNotificationBounds.maxIdentifierBytes)
+              }) else {
+            throw MobileServiceFailure.invalid
+        }
+        return snapshot
+    }
+
+    private func write(_ snapshot: Snapshot) throws {
+        let data = try JSONEncoder().encode(snapshot)
+        guard data.count <= Self.maximumBytes else { throw MobileServiceFailure.tooLarge }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        #if os(iOS)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: file, options: .atomic)
+        #endif
+    }
+}
+
+final class MobileNotificationReplyQueue {
+    private(set) var pending: [MobileNotificationReply] = []
+
+    func enqueue(_ reply: MobileNotificationReply) {
+        if pending.count == MobileNotificationBounds.maxPendingReplies {
+            pending.removeFirst()
+        }
+        pending.append(reply)
+    }
+
+    func flush(_ deliver: ((MobileNotificationReply) -> Bool)?) {
+        while let first = pending.first {
+            guard deliver?(first) == true else { return }
+            pending.removeFirst()
+        }
+    }
+}
+
+enum MobileNotificationActionOutcome: Equatable {
+    case unhandled
+    case defaultTap
+    case staleOrDuplicate
+    case rejectedAfterClaim
+    case handledAction(route: String)
+    case handledReply(MobileNotificationReply)
+}
+
+/// Coordinates local notification scheduling, category updates, cancellation,
+/// and single-delivery action/reply verification against the durable claim store.
+final class MobileNotificationCoordinator {
+    static let shared = MobileNotificationCoordinator(
+        center: GofastrSystemNotificationCenter(),
+        store: MobileNotificationReplyStore(
+            directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("gofastr-notifications", isDirectory: true)
+        )
+    )
+
+    let center: MobileNotificationCenter
+    let store: MobileNotificationReplyStore
+    let claimQueue: DispatchQueue
+    private let tokenFactory: () -> String
+
+    init(center: MobileNotificationCenter,
+         store: MobileNotificationReplyStore,
+         claimQueue: DispatchQueue = DispatchQueue(label: "gofastr.native.notifications.claims", qos: .userInitiated),
+         tokenFactory: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+        self.center = center
+        self.store = store
+        self.claimQueue = claimQueue
+        self.tokenFactory = tokenFactory
+    }
+
+    func cancel(_ reminderID: String, completion: @escaping () -> Void) {
+        let identifier = MobileNotificationBounds.prefix + reminderID
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        center.getNotificationCategories { existing in
+            let updated = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: reminderID, category: nil)
+            if updated.count != existing.count {
+                self.center.setNotificationCategories(updated)
+            }
+            self.claimQueue.async {
+                try? self.store.removeActive(identifier: reminderID)
+                DispatchQueue.main.async { completion() }
+            }
+        }
+    }
+
+    func status(_ reminderID: String, completion: @escaping (UNAuthorizationStatus, Bool) -> Void) {
+        let identifier = MobileNotificationBounds.prefix + reminderID
+        center.getNotificationSettings { status in
+            self.center.getPendingNotificationRequestIdentifiers { identifiers in
+                let scheduled = identifiers.contains(identifier)
+                DispatchQueue.main.async { completion(status, scheduled) }
+            }
+        }
+    }
+
+    func schedule(_ request: MobileNotificationRequest,
+                  isActive: @escaping () -> Bool = { true },
+                  beginCommit: @escaping () -> Void = {},
+                  isCancelled: @escaping () -> Bool,
+                  now: @escaping () -> Date = Date.init,
+                  timeZone: TimeZone = .current,
+                  completion: @escaping (MobileServiceResult) -> Void) {
+        do { _ = try request.scheduledDate(now: now(), timeZone: timeZone) }
+        catch {
+            completion(MobileServiceResult(status: "failed", message: "Choose a valid future local date and time."))
+            return
+        }
+        let identifier = MobileNotificationBounds.prefix + request.identifier
+        center.requestAuthorization(includeBadge: request.badgeCount != nil) { granted, error in
+            DispatchQueue.main.async {
+                guard isActive() else { return }
+                if isCancelled() {
+                    completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
+                    return
+                }
+                guard error == nil, granted else {
+                    completion(MobileServiceResult(status: error == nil ? "denied" : "failed",
+                                                   message: error?.localizedDescription,
+                                                   permission: granted ? "granted" : "denied",
+                                                   identifier: request.identifier))
+                    return
+                }
+                let date: Date
+                do { date = try request.scheduledDate(now: now(), timeZone: timeZone) }
+                catch {
+                    completion(MobileServiceResult(status: "failed", message: "The chosen local time is no longer in the future."))
+                    return
+                }
+                let deliveryToken = self.tokenFactory()
+                let category = MobileNotificationBuilder.category(for: request)
+                let content = MobileNotificationBuilder.content(for: request, token: deliveryToken)
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = timeZone
+                var components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                components.calendar = calendar
+                components.timeZone = timeZone
+                let notification = UNNotificationRequest(
+                    identifier: identifier,
+                    content: content,
+                    trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                )
+                beginCommit()
+                self.claimQueue.async {
+                    do {
+                        try self.store.registerActive(identifier: request.identifier, token: deliveryToken)
+                    } catch {
+                        DispatchQueue.main.async {
+                            guard isActive() else { return }
+                            completion(MobileServiceResult(status: "failed", message: "The reminder state could not be saved.", identifier: request.identifier))
+                        }
+                        return
+                    }
+                    self.center.getNotificationCategories { existing in
+                        DispatchQueue.main.async {
+                            guard isActive() else { return }
+                            if isCancelled() {
+                                self.rollbackSchedule(reminderID: request.identifier, identifier: identifier, token: deliveryToken) {
+                                    completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
+                                }
+                                return
+                            }
+                            let updated = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: request.identifier, category: category)
+                            if category != nil || updated.count != existing.count {
+                                self.center.setNotificationCategories(updated)
+                            }
+                            self.center.add(notification) { addError in
+                                DispatchQueue.main.async {
+                                    guard isActive() else { return }
+                                    if isCancelled() {
+                                        self.rollbackSchedule(reminderID: request.identifier, identifier: identifier, token: deliveryToken) {
+                                            completion(MobileServiceResult(status: "cancelled", message: "Reminder scheduling cancelled.", identifier: request.identifier))
+                                        }
+                                        return
+                                    }
+                                    if let addError {
+                                        self.rollbackSchedule(reminderID: request.identifier, identifier: identifier, token: deliveryToken) {
+                                            completion(MobileServiceResult(status: "failed", message: addError.localizedDescription,
+                                                                           permission: "granted", identifier: request.identifier))
+                                        }
+                                        return
+                                    }
+                                    completion(MobileServiceResult(status: "completed", permission: "granted", identifier: request.identifier))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func rollbackSchedule(reminderID: String, identifier: String, token: String, completion: @escaping () -> Void) {
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        center.getNotificationCategories { existing in
+            let updated = MobileNotificationBuilder.mergedCategories(existing: existing, reminderID: reminderID, category: nil)
+            if updated.count != existing.count {
+                self.center.setNotificationCategories(updated)
+            }
+            self.claimQueue.async {
+                try? self.store.removeActive(identifier: reminderID, matchingToken: token)
+                DispatchQueue.main.async { completion() }
+            }
+        }
+    }
+
+    /// Evaluates a local notification action or inline reply response on `claimQueue`
+    /// with single-delivery durable claim enforcement before returning on main.
+    func handleLocalResponse(remote: Bool, requestIdentifier: String, deliveryDate: Date,
+                             actionIdentifier: String, userText: String?,
+                             userInfo: [AnyHashable: Any],
+                             completion: @escaping (MobileNotificationActionOutcome) -> Void) {
+        if remote || !requestIdentifier.hasPrefix(MobileNotificationBounds.prefix) {
+            DispatchQueue.main.async { completion(.unhandled) }
+            return
+        }
+        if actionIdentifier == UNNotificationDefaultActionIdentifier {
+            DispatchQueue.main.async { completion(.defaultTap) }
+            return
+        }
+        guard actionIdentifier.hasPrefix(MobileNotificationBounds.actionPrefix) else {
+            DispatchQueue.main.async { completion(.unhandled) }
+            return
+        }
+        let reminderID = String(requestIdentifier.dropFirst(MobileNotificationBounds.prefix.count))
+        let actionID = String(actionIdentifier.dropFirst(MobileNotificationBounds.actionPrefix.count))
+        guard MobileNotificationBounds.validToken(reminderID, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
+              MobileNotificationBounds.validToken(actionID, maxBytes: MobileNotificationBounds.maxActionIDBytes),
+              let storedID = userInfo[MobileNotificationBounds.identifierKey] as? String, storedID == reminderID,
+              let token = userInfo[MobileNotificationBounds.tokenKey] as? String,
+              MobileNotificationBounds.validToken(token, maxBytes: MobileNotificationBounds.maxIdentifierBytes),
+              let actions = userInfo[MobileNotificationBounds.actionsKey] as? [String: [String: Any]],
+              let actionInfo = actions[actionID],
+              let route = actionInfo["route"] as? String,
+              MobileNotificationRequest.localRoute(route),
+              let isReply = actionInfo["reply"] as? Bool else {
+            DispatchQueue.main.async { completion(.staleOrDuplicate) }
+            return
+        }
+        let maxBytes: Int
+        if isReply {
+            guard userText != nil,
+                  let limit = actionInfo["maxBytes"] as? Int,
+                  (1...MobileNotificationBounds.maxReplyBytes).contains(limit) else {
+                DispatchQueue.main.async { completion(.staleOrDuplicate) }
+                return
+            }
+            maxBytes = limit
+        } else {
+            guard userText == nil else {
+                DispatchQueue.main.async { completion(.staleOrDuplicate) }
+                return
+            }
+            maxBytes = 0
+        }
+
+        let claimKey = MobileNotificationReplyStore.claimKey(
+            requestIdentifier: requestIdentifier,
+            deliveryDate: deliveryDate,
+            token: token,
+            actionID: actionID
+        )
+        claimQueue.async {
+            let claimed = self.store.claimDelivery(identifier: reminderID, token: token, claimKey: claimKey)
+            switch claimed {
+            case .staleOrDuplicate:
+                DispatchQueue.main.async { completion(.staleOrDuplicate) }
+            case .storageFailed(let matchedActive):
+                if matchedActive {
+                    self.center.removeDeliveredNotifications(withIdentifiers: [requestIdentifier])
+                }
+                DispatchQueue.main.async { completion(.rejectedAfterClaim) }
+            case .claimed:
+                self.center.removeDeliveredNotifications(withIdentifiers: [requestIdentifier])
+                if !isReply {
+                    DispatchQueue.main.async { completion(.handledAction(route: route)) }
+                    return
+                }
+                let reply = MobileNotificationReply(identifier: reminderID, actionId: actionID, route: route, text: userText ?? "")
+                do {
+                    try reply.validate(maxBytes: maxBytes)
+                    DispatchQueue.main.async { completion(.handledReply(reply)) }
+                } catch {
+                    DispatchQueue.main.async { completion(.rejectedAfterClaim) }
+                }
+            }
+        }
+    }
+}
