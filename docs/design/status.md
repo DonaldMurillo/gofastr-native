@@ -26,7 +26,7 @@ and the [implementation log](agent-notes.md).
 | Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions). |
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
 | macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
-| Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total, and [persistent document bookmarks](#windows-persistent-document-bookmarks). |
+| Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total, [persistent document bookmarks](#windows-persistent-document-bookmarks), and [streamed outgoing file shares](#windows-streamed-outgoing-file-shares) (`sharing/v1` `stream-files`, up to 64 MiB combined). |
 | macOS AppKit | [Persistent document bookmarks](#macos-appkit-persistent-document-bookmarks) (`files/v1` `bookmarks`) with `O_NOFOLLOW` descriptor streaming and rollback on teardown. |
 
 On Windows, private file writes retry sharing violations during atomic
@@ -35,6 +35,44 @@ cancellation and preservation of the original file under a persistent lock.
 
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
+
+## Windows streamed outgoing file shares
+
+`device/sharing`, `nativeui`, `render/nativeframe`, `render/internal/winhost`,
+Win32 (`render/windows`), and Windows GPU (`render/desktop`) support streamed
+outgoing file shares under `sharing/v1` (`stream-files`). `sharing.Request`
+adds bounded `StreamFiles []sharing.StreamFile` (`json:"streamFiles,omitempty"`)
+built from live `*files.Handle` snapshots (`sharing.StreamFileFromHandle`), up
+to `sharing.MaxFiles` (4) non-duplicate files and `files.MaxStreamBytes`
+(64 MiB combined), rejecting mixed inline `Files` and `StreamFiles` as well as
+arbitrary OS paths or remote URLs.
+
+`nativeui` validates `sharing/v1` operations in `Negotiate` while preserving
+legacy renderers, strips `stream-files` during `hello` on renderers other than
+`win32` and `gpu`, withholds streamed shares behind `actionService` and
+`complete`, requires an explicit non-committing screen action, verifies every
+requested handle belongs to the current session's active snapshot table before
+admission, passes validated handles once in process through `internal/sharebridge`
+without leaking OS paths or bytes onto JSON, enforces one-shot settlement with
+replay rejection, and cancels/revokes active claims on privacy lock, close,
+draft superseding, or disconnect. Non-Windows GPU (Linux and macOS) omits
+`stream-files`. On Windows, `winhost.StreamFileSharer` streams snapshots off
+the UI thread in 32 KiB chunks into hardened, pinned, fixed-drive staging
+subdirectories (`gofastr-native-outgoing/share-<rand>/<index>/<name>`),
+hands them to `IDataTransferManagerInterop` (`DataPackage.SetStorageItems`),
+and removes staged files cleanly on completion (in tests), cancellation,
+failure, revocation, privacy lock, or window teardown without leaking file
+handles. See [Streamed file sharing on Windows](device-services.md#streamed-file-sharing-on-windows).
+
+Go checks (`GOWORK=off`) cover `device/sharing` validation and JSON wire
+round-trips, `nativeui` negotiation/stripping/ownership/admission/revocation
+tests, `render/nativeframe` lifecycle and legacy `hello` downgrade,
+`render/internal/winhost` > 1 MiB chunked staging, WinRT `DataPackage`
+round-trip, cancellation, and teardown cleanup, `render/windows` and
+`render/desktop` end-to-end multi-MiB streaming and cleanup, non-Windows GPU
+omission, cross-OS Linux/macOS compilation, and `cmd/gofastr-native` inspect
+profile parity. Live Windows Share UI picker presentation, recipient app
+handoff, and Narrator/UI Automation checks are **NOT RUN**.
 
 ## Independent native chart
 

@@ -18,11 +18,14 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/mediacontrols"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
 const (
@@ -110,6 +113,7 @@ type runtimeSession struct {
 	presentation    *runtimePresentation
 	files           *runtimeFiles
 	service         *runtimeService
+	handles         map[string]*files.Handle
 	watchCancel     context.CancelFunc
 	watchGeneration uint64
 	watchRetired    bool
@@ -136,6 +140,36 @@ func (session *runtimeSession) foreground() string {
 		return "service"
 	}
 	return ""
+}
+
+func (session *runtimeSession) recordHandles(handles ...*files.Handle) {
+	if len(handles) == 0 {
+		return
+	}
+	if session.handles == nil {
+		session.handles = make(map[string]*files.Handle, len(handles))
+	}
+	for id, existing := range session.handles {
+		if !filebridge.HandleActive(existing) {
+			delete(session.handles, id)
+		}
+	}
+	for _, handle := range handles {
+		if id := filebridge.HandleID(handle); id != "" && filebridge.HandleActive(handle) {
+			session.handles[id] = handle
+		}
+	}
+}
+
+func (session *runtimeSession) ownsStreamFiles(streamFiles []sharing.StreamFile) error {
+	for _, file := range streamFiles {
+		id := filebridge.HandleID(file.Handle)
+		owned, ok := session.handles[id]
+		if id == "" || !ok || !filebridge.HandleActive(owned) || !filebridge.SameHandle(owned, file.Handle) {
+			return errors.New("nativeui: streamed share handle is not owned by this screen or has been revoked")
+		}
+	}
+	return nil
 }
 
 type runtimeAction struct {
@@ -289,6 +323,17 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		notificationExtras := android || contract.Renderer == "uikit"
 		androidOrWebView := android || contract.Renderer == "webview"
 		localeRead := androidOrWebView || contract.Renderer == "win32" || contract.Renderer == "gpu"
+		streamShare := contract.Renderer == "win32" || contract.Renderer == "gpu"
+		if ops := contract.Operations[CapabilitySharing]; len(ops) > 0 && !streamShare {
+			ops = slices.DeleteFunc(ops, func(op string) bool {
+				return op == sharing.ShareStreamFiles
+			})
+			if len(ops) == 0 {
+				delete(contract.Operations, CapabilitySharing)
+			} else {
+				contract.Operations[CapabilitySharing] = ops
+			}
+		}
 		if ops := contract.Operations[CapabilityNotifications]; len(ops) > 0 {
 			ops = slices.DeleteFunc(ops, func(op string) bool {
 				return op == notifications.InlineReply && (!notificationExtras || !reply.AppEvents || contract.Capabilities[CapabilityNotificationActions] != SupportAvailable) ||
@@ -481,7 +526,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return reply
 	}
 	if !runtime.ownsDraft(session) {
-		if session.service != nil && session.service.definition.OCR != nil {
+		if session.service != nil && (session.service.definition.OCR != nil || withholdStreamShare(&session.service.definition)) {
 			runtime.releaseService(session)
 		}
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
@@ -746,7 +791,7 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 			continue
 		}
 		previous.mu.Lock()
-		if id == previousOwner && previous.service != nil && previous.service.definition.OCR != nil {
+		if id == previousOwner && previous.service != nil && (previous.service.definition.OCR != nil || withholdStreamShare(&previous.service.definition)) {
 			runtime.releaseService(previous)
 		}
 		if previous.connection == command.Connection || runtime.options.Drafts != nil && session.draftKey != "" && previous.draftKey == session.draftKey {
@@ -919,6 +964,7 @@ func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 		withholdNotificationAttachment(request) ||
 		withholdNFCWrite(request) ||
 		withholdBackgroundLocation(request) ||
+		withholdStreamShare(request) ||
 		request.Speech != nil && (request.Speech.Policy == speech.RequireOnDevice || renderer == "uikit") ||
 		withholdClipboard(request) ||
 		renderer == "appkit" && request.Share != nil) {
@@ -1010,7 +1056,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		session.appendRevision = command.Revision
 	}
 	record.settled = true
-	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) || withholdNFCWrite(record.response.Service) || withholdBackgroundLocation(record.response.Service) {
+	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) || withholdNFCWrite(record.response.Service) || withholdBackgroundLocation(record.response.Service) || withholdStreamShare(record.response.Service) {
 		record.admittingService = true
 		defer func() {
 			record.admittingService = false

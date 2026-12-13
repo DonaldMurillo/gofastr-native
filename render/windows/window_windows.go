@@ -131,6 +131,8 @@ type window struct {
 	ocrWorkers     sync.WaitGroup
 	cancelSpeech   context.CancelFunc
 	speechWorkers  sync.WaitGroup
+	cancelShare    context.CancelFunc
+	shareWorkers   sync.WaitGroup
 	fileWorkers    sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
@@ -1963,6 +1965,10 @@ func (w *window) destroy() {
 	if w.cancelSpeech != nil {
 		w.cancelSpeech()
 		w.speechWorkers.Wait()
+	}
+	if w.cancelShare != nil {
+		w.cancelShare()
+		w.shareWorkers.Wait()
 	}
 	w.pdf.clear()
 	for _, p := range w.panes {

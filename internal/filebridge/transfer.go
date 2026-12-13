@@ -3,6 +3,8 @@ package filebridge
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -32,8 +34,33 @@ type Handle struct {
 }
 
 type blob struct {
+	id   string
 	mu   sync.Mutex
 	file *os.File
+}
+
+// HandleID returns the opaque process-local identifier for an imported handle,
+// or "" if the handle is nil or uninitialized.
+func HandleID(h *Handle) string {
+	if h == nil || h.blob == nil {
+		return ""
+	}
+	return h.blob.id
+}
+
+// HandleActive reports whether h owns a live, unrevoked snapshot.
+func HandleActive(h *Handle) bool {
+	if h == nil || h.blob == nil || h.blob.id == "" {
+		return false
+	}
+	h.blob.mu.Lock()
+	defer h.blob.mu.Unlock()
+	return h.blob.file != nil
+}
+
+// SameHandle reports whether a and b reference the same underlying snapshot.
+func SameHandle(a, b *Handle) bool {
+	return a != nil && b != nil && a.blob != nil && a.blob == b.blob
 }
 
 // Info returns the filename, media type and observed byte count.
@@ -277,7 +304,13 @@ func BeginImport(id, directory, name, mediaType string) error {
 		t.failed = t.multi != nil
 		return errTransfer
 	}
-	t.imported = &Handle{info: Info{Name: name, MediaType: mediaType}, blob: &blob{file: file}}
+	var rawID [16]byte
+	if _, err := rand.Read(rawID[:]); err != nil {
+		_ = file.Close()
+		t.failed = t.multi != nil
+		return errTransfer
+	}
+	t.imported = &Handle{info: Info{Name: name, MediaType: mediaType}, blob: &blob{id: hex.EncodeToString(rawID[:]), file: file}}
 	return nil
 }
 
