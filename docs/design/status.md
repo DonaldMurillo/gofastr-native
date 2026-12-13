@@ -27,6 +27,7 @@ and the [implementation log](agent-notes.md).
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
 | macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
 | Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total, and [persistent document bookmarks](#windows-persistent-document-bookmarks). |
+| macOS AppKit | [Persistent document bookmarks](#macos-appkit-persistent-document-bookmarks) (`files/v1` `bookmarks`) with `O_NOFOLLOW` descriptor streaming and rollback on teardown. |
 
 On Windows, private file writes retry sharing violations during atomic
 replacement. Tests hold a file open and check recovery after release,
@@ -522,6 +523,53 @@ updates, and legacy-hello downgrade in `GofastrActivity.connect`. The native
 Android renderer compiles against the Android SDK and generated Go bindings.
 Android emulator runtime checks, physical-device keyboard/IME/slider
 interaction, and TalkBack accessibility acceptance: **NOT RUN**.
+
+## macOS AppKit persistent document bookmarks
+
+Native macOS AppKit (`render/macos`) advertises `bookmarks` alongside `stream`
+and `drop` under `files/v1` when `GofastrMacFileStreams` is bound, with
+selective legacy `hello` downgrade stripping only `bookmarks` against older Go
+runtimes while preserving `stream`, `drop`, `multi-import`, and all other
+operations. `nativeui` admits `appkit` only when `files/v1` negotiates both
+`stream` and `bookmarks`; WebView and non-advertising renderers continue to
+refuse bookmark requests as unsupported.
+
+`GofastrMacBookmarks.swift` persists opaque `bm-<32 hex>` identifiers (capped at
+32 entries and 256 KiB) in `document_bookmarks.json` inside an app-private
+`0700` directory via atomic `0600` temp file + `fsync` + `renameat`, excluded
+from backups. Each entry records macOS bookmark data (`URL.bookmarkData`,
+pairing `startAccessingSecurityScopedResource()` /
+`stopAccessingSecurityScopedResource()` when applicable), canonical POSIX path
+(`F_GETPATH`), and POSIX file identity (`st_dev`, `st_ino`). Picking and
+reopening use component-wise `openat(..., O_NOFOLLOW | O_DIRECTORY)` traversal
+and final `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK)` plus `fstat`
+(`S_IFREG`), rejecting symlinks, ancestor symlinks, directories, FIFOs,
+sockets, device nodes, Finder aliases, and packages. `ReopenBookmark` resolves
+the stored bookmark with `.withoutUI` and `.withoutMounting`, verifies canonical
+path and `(st_dev, st_ino)` identity, streams directly from the validated file
+descriptor in 32 KiB chunks into `macfilebind` behind a cancellable progress
+sheet, updates stored size after in-place edits, prunes stale entries on
+`EACCES`/`EPERM` (`denied`/`revoked`) or missing/identity-mismatched/symlink-
+replaced targets (`failed`/`expired`), and preserves valid bookmarks on
+`MaxBytes` overflow, extension mismatch, or user cancellation. Corrupt store
+files fail closed without overwriting disk state. If a primary window,
+secondary window, or attached sheet closes, cancels, or fails Go validation
+before `PickBookmark` delivery is accepted, the newly persisted bookmark is
+rolled back guaranteed-once with zero orphaned entries. Raw OS paths never cross
+the wire. See
+[persistent document bookmarks](../files-services.md#persistent-document-bookmarks).
+
+Automated Go and executable macOS Swift checks (`GOWORK=off`) cover
+`device/files` validation, `nativeui` `appkit` admission and refusal,
+`cmd/gofastr-native` inspect profile parity, zero-warning AppKit Swift
+compilation (`-warnings-as-errors`), `PickBookmark` -> store reload ->
+`ReopenBookmark` multi-chunk streaming through `macfilebind` -> in-place edit
+size update -> `ListBookmarks` -> `ForgetBookmark`, deleted/replaced-inode/
+`chmod 000`/symlink/ancestor-symlink/directory/FIFO/alias/oversized/
+extension-mismatch/forged-ID/32-entry-cap/corrupt-store handling, zero wire path
+leakage, primary/sheet/secondary window teardown rollback, mid-stream reopen
+cancellation, and selective legacy `hello` downgrade. Interactive `NSOpenPanel`
+dialog runs and VoiceOver accessibility checks are **NOT RUN**.
 
 ## Windows persistent document bookmarks
 

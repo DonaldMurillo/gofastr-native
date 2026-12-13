@@ -29,6 +29,7 @@ struct MacWindowHooks {
     var makeFilePanel: () -> MacFilePanel = { MacFilePanel() }
     var makeShare: () -> MacShare = { MacShare() }
     var services: MacDesktopServices = MacDesktopServices()
+    var bookmarkDirectory: URL? = nil
     var isForeground: (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }
     var askLeave: ((NSWindow, MacLeavePrompt, Bool, @escaping (String) -> Void) -> Void)? = nil
     var presentError: ((NSWindow?, String) -> Void)? = nil
