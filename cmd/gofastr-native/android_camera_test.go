@@ -55,6 +55,9 @@ class CameraPermission {
         static final int PERMISSION_REQUEST=497;
         void permissionsResult(int[] grants) { throw new AssertionError("wrong callback"); }
     }
+    static class BackgroundLocation {
+        boolean permissionsResult(int code, int[] grants) { return false; }
+    }
     static class CalendarEvents {
         static final int PERMISSION_REQUEST=409;
         int calls;
@@ -85,6 +88,7 @@ class CameraPermission {
     static class Host extends Context {}
     static final int CAMERA=403, MICROPHONE=405, NOTIFICATION=406;
     final DeviceLocation location=new DeviceLocation();
+    final BackgroundLocation backgroundLocation=new BackgroundLocation();
     final CalendarEvents calendar=new CalendarEvents();
     final Contacts contacts=new Contacts();
     final DocumentScan documentScan=new DocumentScan();

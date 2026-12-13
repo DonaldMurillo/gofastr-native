@@ -14,6 +14,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -71,6 +72,7 @@ public class AndroidMediaControlsFixture {
         testLateStartCannotPromoteReplacement();
         testLaunchAndPromotionRefusal();
         testEventRelayDemandAndBackgroundDelivery();
+        testBackgroundLocationMutualExclusion();
     }
 
     private static void testDiscoveryAndDisabledAndValidation() {
@@ -502,6 +504,101 @@ public class AndroidMediaControlsFixture {
         relay.close();
         controls.dispose();
         service.onDestroy();
+    }
+
+    private static void testBackgroundLocationMutualExclusion() {
+        MediaSession.resetTracking();
+        BackgroundLocationService.stop();
+        Build.VERSION.SDK_INT = 34;
+        Context ctx = new Context();
+        MediaControls controls = new MediaControls(ctx, () -> true);
+        JSONObject playing = publishRequest("Ambient", "Artist", "", "playing", 0, 60000, 1.0,
+                Arrays.asList("pause", "stop"), true);
+
+        // 1. BackgroundLocationService PENDING -> MediaControls background publish is rejected cleanly
+        // without creating a MediaSession or launching MediaPlaybackService.
+        List<Boolean> locPromoted = new ArrayList<>();
+        BackgroundLocationService.startOrUpdate(ctx, "Recording route", locPromoted::add);
+        check(BackgroundLocationService.isActiveOrPending(), "pending location service must report activeOrPending");
+        check(ctx.startedForegroundServices.size() == 1, "expected 1 location service intent");
+
+        JSONObject mediaBlockedPending = perform(controls, playing, true);
+        check("failed".equals(mediaBlockedPending.optString("status"))
+                        && mediaBlockedPending.optString("message").contains("background location"),
+                "media publish must fail cleanly while background location start is pending: " + mediaBlockedPending);
+        check(MediaSession.created.isEmpty() && ctx.startedForegroundServices.size() == 1,
+                "blocked media publish must not create MediaSession or start MediaPlaybackService");
+
+        // 2. BackgroundLocationService ACTIVE -> MediaControls background publish and direct
+        // MediaPlaybackService.startOrUpdate are both rejected cleanly.
+        BackgroundLocationService locService = new BackgroundLocationService();
+        locService.attachContext(ctx);
+        locService.onStartCommand(ctx.startedForegroundServices.remove(0), 0, 1);
+        check(locPromoted.equals(List.of(true)) && BackgroundLocationService.isRunning(),
+                "location service did not promote");
+
+        JSONObject mediaBlockedActive = perform(controls, playing, true);
+        check("failed".equals(mediaBlockedActive.optString("status"))
+                        && mediaBlockedActive.optString("message").contains("background location"),
+                "media publish must fail cleanly while background location is active: " + mediaBlockedActive);
+        check(ctx.startedForegroundServices.isEmpty() && ctx.startedServices.isEmpty(),
+                "blocked media publish must not launch MediaPlaybackService");
+
+        List<Boolean> directMedia = new ArrayList<>();
+        MediaPlaybackService.Snapshot dummySnap = new MediaPlaybackService.Snapshot(
+                "T", "", "", Set.of("pause"), null, "s1", cmd -> {}, () -> {});
+        MediaPlaybackService.startOrUpdate(ctx, dummySnap, directMedia::add);
+        check(directMedia.equals(List.of(false)) && ctx.startedForegroundServices.isEmpty(),
+                "direct MediaPlaybackService.startOrUpdate must reject while BackgroundLocationService is active");
+
+        // 3. Stop BackgroundLocationService -> starting MediaPlaybackService succeeds!
+        BackgroundLocationService.stop();
+        locService.onDestroy();
+        check(!BackgroundLocationService.isActiveOrPending(), "stopped location service must clear activeOrPending");
+
+        // 4. MediaPlaybackService PENDING -> BackgroundLocationService.startOrUpdate is rejected cleanly.
+        List<JSONObject> mediaStartResults = new ArrayList<>();
+        controls.perform(playing, true, mediaStartResults::add);
+        check(mediaStartResults.isEmpty() && MediaPlaybackService.isActiveOrPending(),
+                "pending media playback service must report activeOrPending");
+        check(ctx.startedForegroundServices.size() == 1, "expected 1 media service intent");
+
+        List<Boolean> locBlockedPending = new ArrayList<>();
+        BackgroundLocationService.startOrUpdate(ctx, "Blocked", locBlockedPending::add);
+        check(locBlockedPending.equals(List.of(false)) && ctx.startedForegroundServices.size() == 1,
+                "BackgroundLocationService must reject while MediaPlaybackService start is pending");
+
+        // 5. MediaPlaybackService ACTIVE -> BackgroundLocationService.startOrUpdate is rejected cleanly.
+        MediaPlaybackService mediaService = new MediaPlaybackService();
+        mediaService.attachContext(ctx);
+        mediaService.onStartCommand(ctx.startedForegroundServices.remove(0), 0, 1);
+        check(mediaStartResults.size() == 1 && "completed".equals(mediaStartResults.get(0).optString("status")),
+                "media playback service did not promote: " + mediaStartResults);
+        check(MediaPlaybackService.isActiveOrPending(), "active media service must report activeOrPending");
+
+        List<Boolean> locBlockedActive = new ArrayList<>();
+        BackgroundLocationService.startOrUpdate(ctx, "Blocked", locBlockedActive::add);
+        check(locBlockedActive.equals(List.of(false)) && ctx.startedForegroundServices.isEmpty(),
+                "BackgroundLocationService must reject while MediaPlaybackService is active");
+
+        // 6. Stop MediaPlaybackService -> BackgroundLocationService starts and promotes cleanly!
+        check("completed".equals(perform(controls, JSON.object("operation", "clear"), true).optString("status")),
+                "clear media controls failed");
+        mediaService.onDestroy();
+        check(!MediaPlaybackService.isActiveOrPending(), "stopped media service must clear activeOrPending");
+
+        List<Boolean> locAfterClear = new ArrayList<>();
+        BackgroundLocationService.startOrUpdate(ctx, "Resumed route", locAfterClear::add);
+        check(ctx.startedForegroundServices.size() == 1, "location service must start after media stops");
+        BackgroundLocationService locService2 = new BackgroundLocationService();
+        locService2.attachContext(ctx);
+        locService2.onStartCommand(ctx.startedForegroundServices.remove(0), 0, 2);
+        check(locAfterClear.equals(List.of(true)) && BackgroundLocationService.isRunning(),
+                "location service must promote after media stops");
+
+        BackgroundLocationService.stop();
+        locService2.onDestroy();
+        controls.dispose();
     }
 
     private static void checkResult(List<JSONObject> settled, int index, String id, String status) {

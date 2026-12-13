@@ -40,6 +40,7 @@ public final class Geofences {
     static final String EXTRA_GEOFENCE_ID = "gofastr.geofence.id";
     static final String PREFS = "gofastr.geofences";
     static final String LOCATION_PREFS = "gofastr.location";
+    private static final String BACKGROUND_PERMISSION = "android.permission.ACCESS_BACKGROUND_LOCATION";
     private static final String KEY_REGISTRATIONS = "registrations";
     private static final String KEY_PENDING_EVENTS = "pendingEvents";
     private static final String SCHEME = "gofastr-geofence";
@@ -130,9 +131,10 @@ public final class Geofences {
         int timeout = request.optInt("timeoutMillis");
         int samples = request.optInt("maxSamples");
         int duration = request.optInt("durationMillis");
+        int interval = request.optInt("intervalMillis");
         double distance = request.optDouble("distanceFilterMeters", 0.0);
         if (!accuracy.isEmpty() || !reason.isEmpty() || timeout != 0 || samples != 0 ||
-                duration != 0 || !finite(distance) || distance != 0.0) {
+                duration != 0 || interval != 0 || !finite(distance) || distance != 0.0) {
             throw new IllegalArgumentException("Unexpected non-geofence arguments");
         }
         String op = request.optString("operation");
@@ -163,10 +165,18 @@ public final class Geofences {
     }
 
     static JSONObject perform(Context context, JSONObject request, boolean enabled, boolean admittedForeground) {
-        return perform(context, request, enabled, admittedForeground, System.currentTimeMillis());
+        return perform(context, request, enabled, false, admittedForeground, System.currentTimeMillis());
     }
 
     static JSONObject perform(Context context, JSONObject request, boolean enabled, boolean admittedForeground, long now) {
+        return perform(context, request, enabled, false, admittedForeground, now);
+    }
+
+    static JSONObject perform(Context context, JSONObject request, boolean enabled, boolean backgroundOptIn, boolean admittedForeground) {
+        return perform(context, request, enabled, backgroundOptIn, admittedForeground, System.currentTimeMillis());
+    }
+
+    static JSONObject perform(Context context, JSONObject request, boolean enabled, boolean backgroundOptIn, boolean admittedForeground, long now) {
         validateRequest(request);
         if (!admittedForeground) {
             return outcome("cancelled", "Geofence operation cancelled.");
@@ -178,7 +188,7 @@ public final class Geofences {
         if (manager == null) {
             return outcome("unsupported", "Location service is unavailable.");
         }
-        String permission = permission(context);
+        String permission = permission(context, backgroundOptIn);
         boolean fine = hasFineLocation(context);
         boolean servicesEnabled = locationEnabled(manager);
         String op = request.optString("operation");
@@ -634,10 +644,20 @@ public final class Geofences {
         return context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private static String permission(Context context) {
+    private static boolean hasBackgroundLocation(Context context, boolean backgroundOptIn) {
+        if (!backgroundOptIn) return false;
+        if (!hasFineLocation(context) &&
+                context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 29) return true;
+        return context.checkSelfPermission(BACKGROUND_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static String permission(Context context, boolean backgroundOptIn) {
         if (hasFineLocation(context) ||
                 context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            return "when_in_use";
+            return hasBackgroundLocation(context, backgroundOptIn) ? "always" : "when_in_use";
         }
         return context.getSharedPreferences(LOCATION_PREFS, Context.MODE_PRIVATE).getBoolean("requested", false)
                 ? "denied" : "not_determined";

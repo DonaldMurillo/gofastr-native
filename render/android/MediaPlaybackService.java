@@ -78,17 +78,37 @@ public final class MediaPlaybackService extends Service {
         }
     }
 
+    static boolean isActiveOrPending() {
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            return isActiveOrPendingLocked();
+        }
+    }
+
+    static boolean isActiveOrPendingLocked() {
+        return pending != null || (running != null && running.foregrounded);
+    }
+
     static void startOrUpdate(Context context, Snapshot snapshot, Consumer<Boolean> settled) {
-        if (pending != null) {
+        MediaPlaybackService activeRunning = null;
+        Start attempt = null;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (pending != null || BackgroundLocationService.isActiveOrPendingLocked()) {
+                // Reject without starting a second foreground service.
+            } else if (running != null && running.foregrounded) {
+                activeRunning = running;
+            } else {
+                attempt = new Start(snapshot, settled);
+                pending = attempt;
+            }
+        }
+        if (activeRunning != null) {
+            settled.accept(activeRunning.promote(snapshot));
+            return;
+        }
+        if (attempt == null) {
             settled.accept(false);
             return;
         }
-        if (running != null && running.foregrounded) {
-            settled.accept(running.promote(snapshot));
-            return;
-        }
-        Start attempt = new Start(snapshot, settled);
-        pending = attempt;
         Intent intent = new Intent(context, MediaPlaybackService.class).setAction(ACTION_START)
                 .putExtra(EXTRA_START, attempt.id);
         try {
@@ -98,14 +118,24 @@ public final class MediaPlaybackService extends Service {
         } catch (RuntimeException failure) {
             Log.w("gofastr-native", "Could not start media playback service", failure);
         }
-        pending = null;
-        settled.accept(false);
+        boolean cleared;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            cleared = pending == attempt;
+            if (cleared) pending = null;
+        }
+        if (cleared) {
+            settled.accept(false);
+        }
     }
 
     static boolean pauseIfRunning(Snapshot snapshot) {
-        if (!owns(snapshot.session)) return true;
+        MediaPlaybackService service;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (!owns(snapshot.session)) return true;
+            service = running;
+        }
         try {
-            running.showPaused(snapshot);
+            service.showPaused(snapshot);
             return true;
         } catch (RuntimeException failure) {
             Log.w("gofastr-native", "Could not update media playback service", failure);
@@ -114,28 +144,40 @@ public final class MediaPlaybackService extends Service {
     }
 
     static void stop(String session) {
-        if (pending != null && pending.snapshot.session.equals(session)) {
-            pending = null;
+        MediaPlaybackService service = null;
+        boolean shouldStopSelf = false;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (pending != null && pending.snapshot.session.equals(session)) {
+                pending = null;
+            }
+            if (owns(session)) {
+                service = running;
+                running = null;
+                service.snapshot = null;
+                shouldStopSelf = pending == null;
+            }
         }
-        if (owns(session)) {
-            MediaPlaybackService service = running;
-            running = null;
-            service.snapshot = null;
+        if (service != null) {
             service.removeNotification();
-            if (pending == null) service.stopSelf();
+            if (shouldStopSelf) service.stopSelf();
         }
     }
 
     static void cancelOtherStart(String session) {
-        if (pending != null && !pending.snapshot.session.equals(session)) {
-            Snapshot previous = pending.snapshot;
-            pending = null;
+        Snapshot previous = null;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (pending != null && !pending.snapshot.session.equals(session)) {
+                previous = pending.snapshot;
+                pending = null;
+            }
+        }
+        if (previous != null) {
             previous.onLost.run();
         }
     }
 
     private static boolean owns(String session) {
-        return running != null && running.snapshot.session.equals(session);
+        return running != null && running.snapshot != null && running.snapshot.session.equals(session);
     }
 
     @Override
@@ -148,26 +190,42 @@ public final class MediaPlaybackService extends Service {
         String action = intent == null ? null : intent.getAction();
         if (action != null && action.startsWith(ACTION_CONTROL)) {
             String command = intent.getStringExtra(EXTRA_COMMAND);
-            if (running == this && snapshot.session.equals(intent.getStringExtra(EXTRA_SESSION))
-                    && snapshot.allowedActions.contains(command)) {
-                snapshot.onCommand.accept(command);
+            Snapshot current;
+            synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+                current = running == this ? snapshot : null;
+            }
+            if (current != null && current.session.equals(intent.getStringExtra(EXTRA_SESSION))
+                    && current.allowedActions.contains(command)) {
+                current.onCommand.accept(command);
             }
         } else if (ACTION_START.equals(action)) {
-            if (pending != null && pending.id.equals(intent.getStringExtra(EXTRA_START))) {
-                Start attempt = pending;
-                pending = null;
-                attempt.settled.accept(promote(attempt.snapshot));
-            } else if (!foregrounded) {
+            Start attempt = null;
+            synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+                if (pending != null && pending.id.equals(intent.getStringExtra(EXTRA_START))) {
+                    attempt = pending;
+                }
+            }
+            if (attempt != null) {
+                attempt.settled.accept(promoteStart(attempt));
+            } else if (!isForegrounded()) {
                 // A clear can arrive before Android delivers the foreground start.
+                Snapshot current;
+                synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+                    current = snapshot;
+                }
                 try {
-                    enterForeground(snapshot == null ? buildFallbackNotification() : buildNotification(snapshot, false));
-                    if (snapshot != null) showPaused(snapshot);
+                    enterForeground(current == null ? buildFallbackNotification() : buildNotification(current, false));
+                    if (current != null) showPaused(current);
                 } catch (RuntimeException failure) {
                     Log.w("gofastr-native", "Could not finish a cancelled media playback start", failure);
                 }
             }
         }
-        if (running != this && pending == null) {
+        boolean shouldStop;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            shouldStop = running != this && pending == null;
+        }
+        if (shouldStop) {
             removeNotification();
             stopSelf(startId);
         }
@@ -176,37 +234,87 @@ public final class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
-        if (running == this) {
-            running = null;
-            Snapshot lost = snapshot;
-            snapshot = null;
+        Snapshot lost = null;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (running == this) {
+                running = null;
+                lost = snapshot;
+                snapshot = null;
+            }
+        }
+        if (lost != null) {
             lost.onLost.run();
         }
         removeNotification();
         super.onDestroy();
     }
 
+    private boolean promoteStart(Start attempt) {
+        try {
+            enterForeground(buildNotification(attempt.snapshot, true));
+        } catch (RuntimeException failure) {
+            Log.w("gofastr-native", "Foreground media playback start refused", failure);
+            synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+                if (pending == attempt) pending = null;
+            }
+            return false;
+        }
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (pending == attempt && !BackgroundLocationService.isActiveOrPendingLocked()) {
+                pending = null;
+                snapshot = attempt.snapshot;
+                running = this;
+                return true;
+            }
+            if (pending == attempt) pending = null;
+        }
+        removeNotification();
+        return false;
+    }
+
     private boolean promote(Snapshot next) {
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (BackgroundLocationService.isActiveOrPendingLocked()) {
+                return false;
+            }
+        }
         try {
             enterForeground(buildNotification(next, true));
         } catch (RuntimeException failure) {
             Log.w("gofastr-native", "Foreground media playback start refused", failure);
             return false;
         }
-        snapshot = next;
-        running = this;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            if (BackgroundLocationService.isActiveOrPendingLocked()) {
+                return false;
+            }
+            snapshot = next;
+            running = this;
+        }
         return true;
     }
 
     private void showPaused(Snapshot next) {
         Notification notification = buildNotification(next, false);
-        if (foregrounded) {
-            stopForeground(STOP_FOREGROUND_DETACH);
+        boolean wasForeground;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            wasForeground = foregrounded;
             foregrounded = false;
+        }
+        if (wasForeground) {
+            stopForeground(STOP_FOREGROUND_DETACH);
         }
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager != null) manager.notify(notificationId, notification);
-        snapshot = next;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            snapshot = next;
+        }
+    }
+
+    private boolean isForegrounded() {
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            return foregrounded;
+        }
     }
 
     private void enterForeground(Notification notification) {
@@ -215,13 +323,19 @@ public final class MediaPlaybackService extends Service {
         } else {
             startForeground(notificationId, notification);
         }
-        foregrounded = true;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            foregrounded = true;
+        }
     }
 
     private void removeNotification() {
-        if (foregrounded) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
+        boolean wasForeground;
+        synchronized (BackgroundLocationService.FOREGROUND_LOCK) {
+            wasForeground = foregrounded;
             foregrounded = false;
+        }
+        if (wasForeground) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
         }
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager != null) manager.cancel(notificationId);
