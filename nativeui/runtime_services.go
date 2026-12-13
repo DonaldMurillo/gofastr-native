@@ -256,6 +256,16 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if notification := definition.Notification; notification != nil {
+		if notification.Attachment != nil {
+			// Never retain raw attachment bytes on the action record after admission or refusal.
+			defer func() {
+				record.response.Service = nil
+			}()
+			if session.contract.OperationSupport(CapabilityNotifications, notifications.RichAttachment) != SupportAvailable {
+				reply.Error = commandFailure("unsupported", "This window cannot attach images to reminders.")
+				return
+			}
+		}
 		if notification.BadgeCount != nil && session.contract.OperationSupport(CapabilityNotifications, notifications.BadgeCount) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "This window cannot set reminder badge counts.")
 			return

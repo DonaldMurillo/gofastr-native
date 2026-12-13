@@ -484,6 +484,11 @@ public final class SnapshotChecks {
         withBadge.put("badgeCount", 0);
         require("failed".equals(Reminders.perform(context, withBadge).optString("status")) &&
                 context.alarmManager.scheduled.isEmpty(), "the WebView adapter cannot schedule badge counts");
+        JSONObject withAttachment = schedule("with-attachment", "2050-11-05");
+        withAttachment.put("attachment", JSON.object("mediaType", "image/png", "data", "iVBORw0KGgo="));
+        require("failed".equals(Reminders.perform(context, withAttachment).optString("status")) &&
+                context.alarmManager.scheduled.isEmpty() && !ReminderReceiver.exists(context, "with-attachment"),
+                "the WebView adapter cannot schedule image attachments");
         JSONObject withActions = schedule("with-actions", "2050-11-05");
         JSONArray actions = new JSONArray();
         actions.put(JSON.object("id", "open", "label", "Open", "route", "/note?id=one"));

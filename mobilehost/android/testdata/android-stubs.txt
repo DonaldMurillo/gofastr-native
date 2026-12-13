@@ -124,6 +124,27 @@ public class NotificationChannel {
     public NotificationChannel(String id, String name, int importance) { this.importance = importance; }
     public int getImportance() { return importance; }
 }
+--- android/graphics/Bitmap.java
+package android.graphics;
+public class Bitmap {
+    private final int width, height;
+    public Bitmap(int width, int height) { this.width = width; this.height = height; }
+    public int getWidth() { return width; }
+    public int getHeight() { return height; }
+    public void recycle() {}
+}
+--- android/graphics/BitmapFactory.java
+package android.graphics;
+public class BitmapFactory {
+    public static class Options {
+        public boolean inJustDecodeBounds;
+        public int inSampleSize = 1;
+        public int outWidth, outHeight;
+        public String outMimeType;
+    }
+    public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options opts) { return null; }
+    public static Bitmap decodeFile(String path, Options opts) { return null; }
+}
 --- android/graphics/drawable/Icon.java
 package android.graphics.drawable;
 public class Icon {}
@@ -148,8 +169,15 @@ public class Notification {
     public final Bundle extras = new Bundle();
     PendingIntent tap;
     final List<Action> actions = new ArrayList<>();
-    public static class BigTextStyle {
+    public static class Style {}
+    public static class BigTextStyle extends Style {
         public BigTextStyle bigText(String value) { return this; }
+    }
+    public static class BigPictureStyle extends Style {
+        public BigPictureStyle bigPicture(android.graphics.Bitmap value) { return this; }
+        public BigPictureStyle bigLargeIcon(android.graphics.Bitmap value) { return this; }
+        public BigPictureStyle setSummaryText(CharSequence value) { return this; }
+        public BigPictureStyle setContentDescription(CharSequence value) { return this; }
     }
     public static class Action {
         public final CharSequence title;
@@ -170,7 +198,7 @@ public class Notification {
         public Builder setSmallIcon(int icon) { return this; }
         public Builder setContentTitle(String title) { return this; }
         public Builder setContentText(String text) { return this; }
-        public Builder setStyle(BigTextStyle style) { return this; }
+        public Builder setStyle(Style style) { return this; }
         public Builder setAutoCancel(boolean enabled) { return this; }
         public Builder setNumber(int count) { return this; }
         public Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
@@ -274,6 +302,7 @@ public class Context {
         if (type == ClipboardManager.class) return type.cast(clipboard);
         return null;
     }
+    public java.io.File getFilesDir() { return null; }
     public SharedPreferences getSharedPreferences(String name, int mode) { return preferences; }
     public PackageManager getPackageManager() { return packages; }
     public Resources getResources() { return resources; }
@@ -644,6 +673,12 @@ public class Handler {
     public void removeCallbacks(Runnable task) { tasks.remove(task); }
     public static void drain() { while (!tasks.isEmpty()) tasks.remove().run(); }
 }
+--- android/util/Base64.java
+package android.util;
+public class Base64 {
+    public static final int NO_WRAP = 2;
+    public static byte[] decode(String str, int flags) { return java.util.Base64.getDecoder().decode(str); }
+}
 --- android/util/Log.java
 package android.util;
 public class Log {
@@ -756,9 +791,11 @@ public class JSONObject {
     public JSONObject(Map<String,String> values) { fields.putAll(values); }
     public int length() { return fields.size(); }
     public void put(String name, Object value) { fields.put(name, value); }
+    public Object remove(String name) { return fields.remove(name); }
     public String optString(String name) { return String.valueOf(fields.getOrDefault(name, "")); }
     public String getString(String name) { return (String) fields.get(name); }
     public boolean has(String name) { return fields.containsKey(name); }
+    public boolean isNull(String name) { return !fields.containsKey(name) || fields.get(name) == null; }
     public Object opt(String name) { return fields.get(name); }
     public long getLong(String name) { return (long) fields.get(name); }
     public JSONObject optJSONObject(String name) { return (JSONObject) fields.get(name); }

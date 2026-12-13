@@ -1,7 +1,14 @@
 package notifications
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"reflect"
 	"strings"
 	"testing"
@@ -199,5 +206,166 @@ func TestNotificationReplyBoundsAndRedaction(t *testing.T) {
 		if err := reply.Validate(); err == nil || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "\U0001f642") {
 			t.Fatal("accepted or disclosed invalid reply")
 		}
+	}
+}
+
+func makeTestPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	img.Set(0, 0, color.RGBA{R: 0x22, G: 0x66, B: 0xaa, A: 0xff})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestJPEG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	img.Set(0, 0, color.RGBA{R: 0xaa, G: 0x44, B: 0x22, A: 0xff})
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makePNGHeaderOnly(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	var ihdr [13]byte
+	binary.BigEndian.PutUint32(ihdr[0:4], width)
+	binary.BigEndian.PutUint32(ihdr[4:8], height)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 2 // RGB
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], 13)
+	buf.Write(length[:])
+	buf.WriteString("IHDR")
+	buf.Write(ihdr[:])
+	crc := crc32.ChecksumIEEE(append([]byte("IHDR"), ihdr[:]...))
+	var crcBytes [4]byte
+	binary.BigEndian.PutUint32(crcBytes[:], crc)
+	buf.Write(crcBytes[:])
+	return buf.Bytes()
+}
+
+func TestNotificationAttachmentValidationAndRoundTrip(t *testing.T) {
+	pngBytes := makeTestPNG(t, 8, 6)
+	jpegBytes := makeTestJPEG(t, 10, 8)
+	base := Request{
+		Operation:  Schedule,
+		Identifier: "notes:photo-1",
+		Title:      "Photo reminder",
+		Body:       "Check the attached image",
+		Route:      "/notes/photo-1",
+		Date:       "2030-06-15",
+		Time:       "14:30",
+	}
+
+	// Plain schedule omits attachment on the wire.
+	plainWire, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plainWire), `"attachment"`) {
+		t.Fatalf("plain request includes attachment: %s", plainWire)
+	}
+
+	// Valid PNG and JPEG attachments (with and without AltText) validate and round-trip.
+	for _, tc := range []struct {
+		name       string
+		attachment Attachment
+		wantAlt    bool
+	}{
+		{"png with alt", Attachment{MediaType: "image/png", Data: pngBytes, AltText: "Sketch preview"}, true},
+		{"png without alt", Attachment{MediaType: "image/png", Data: pngBytes}, false},
+		{"jpeg with alt", Attachment{MediaType: "image/jpeg", Data: jpegBytes, AltText: "Receipt scan"}, true},
+		{"jpeg max alt bytes", Attachment{MediaType: "image/jpeg", Data: jpegBytes, AltText: strings.Repeat("a", MaxAttachmentAltBytes)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			att := tc.attachment
+			req.Attachment = &att
+			if err := req.Validate(); err != nil {
+				t.Fatalf("valid attachment rejected: %v", err)
+			}
+			encoded, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.wantAlt && strings.Contains(string(encoded), `"altText"`) {
+				t.Fatalf("empty altText was not omitted: %s", encoded)
+			}
+			var decoded Request
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded, req) {
+				t.Fatalf("round trip mismatch:\ngot:  %+v\nwant: %+v", decoded.Attachment, req.Attachment)
+			}
+		})
+	}
+
+	// Cancel and Status reject attachments.
+	for _, op := range []string{Cancel, Status} {
+		req := Request{
+			Operation:  op,
+			Identifier: base.Identifier,
+			Attachment: &Attachment{MediaType: "image/png", Data: pngBytes},
+		}
+		if req.Validate() == nil {
+			t.Fatalf("%s accepted attachment", op)
+		}
+	}
+
+	// Oversized payload (> MaxAttachmentBytes).
+	oversizedPNG := make([]byte, MaxAttachmentBytes+1)
+	copy(oversizedPNG, pngBytes)
+
+	// Truncated PNG (valid header + IHDR, missing IDAT/IEND).
+	truncatedPNG := makePNGHeaderOnly(4, 4)
+	// Truncated JPEG (valid SOI + partial data).
+	truncatedJPEG := append([]byte(nil), jpegBytes[:len(jpegBytes)/2]...)
+
+	for _, tc := range []struct {
+		name       string
+		attachment Attachment
+	}{
+		{"empty mediaType", Attachment{MediaType: "", Data: pngBytes}},
+		{"unsupported gif mediaType", Attachment{MediaType: "image/gif", Data: pngBytes}},
+		{"unsupported webp mediaType", Attachment{MediaType: "image/webp", Data: pngBytes}},
+		{"uppercase mediaType", Attachment{MediaType: "IMAGE/PNG", Data: pngBytes}},
+		{"empty data", Attachment{MediaType: "image/png", Data: nil}},
+		{"oversized bytes", Attachment{MediaType: "image/png", Data: oversizedPNG}},
+		{"png declared as jpeg", Attachment{MediaType: "image/jpeg", Data: pngBytes}},
+		{"jpeg declared as png", Attachment{MediaType: "image/png", Data: jpegBytes}},
+		{"plain text as png", Attachment{MediaType: "image/png", Data: []byte("not a png image")}},
+		{"plain text as jpeg", Attachment{MediaType: "image/jpeg", Data: []byte("not a jpeg image")}},
+		{"truncated png", Attachment{MediaType: "image/png", Data: truncatedPNG}},
+		{"truncated jpeg", Attachment{MediaType: "image/jpeg", Data: truncatedJPEG}},
+		{"bomb width over 2048", Attachment{MediaType: "image/png", Data: makePNGHeaderOnly(MaxAttachmentDimension+1, 1)}},
+		{"bomb height over 2048", Attachment{MediaType: "image/png", Data: makePNGHeaderOnly(1, MaxAttachmentDimension+1)}},
+		{"bomb 4096x4096", Attachment{MediaType: "image/png", Data: makePNGHeaderOnly(4096, 4096)}},
+		{"whitespace alt text", Attachment{MediaType: "image/png", Data: pngBytes, AltText: "   "}},
+		{"nbsp alt text", Attachment{MediaType: "image/png", Data: pngBytes, AltText: "\u00a0"}},
+		{"newline alt text", Attachment{MediaType: "image/png", Data: pngBytes, AltText: "secret\nalt"}},
+		{"nul alt text", Attachment{MediaType: "image/png", Data: pngBytes, AltText: "secret\x00alt"}},
+		{"invalid utf8 alt text", Attachment{MediaType: "image/png", Data: pngBytes, AltText: "secret\xff"}},
+		{"oversized alt text", Attachment{MediaType: "image/png", Data: pngBytes, AltText: "secret" + strings.Repeat("x", MaxAttachmentAltBytes)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			att := tc.attachment
+			req.Attachment = &att
+			err := req.Validate()
+			if err == nil {
+				t.Fatalf("invalid attachment accepted: %s", tc.name)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatalf("error disclosed alt text: %v", err)
+			}
+		})
 	}
 }
