@@ -1,6 +1,458 @@
+import Foundation
+
+enum MobileAudioRouteOutputKind: String, Codable, CaseIterable, Equatable, Hashable {
+    case speaker = "speaker"
+    case earpiece = "earpiece"
+    case wiredHeadset = "wired-headset"
+    case wiredHeadphones = "wired-headphones"
+    case bluetoothA2DP = "bluetooth-a2dp"
+    case bluetoothSCO = "bluetooth-sco"
+    case bluetoothLE = "bluetooth-le"
+    case usb = "usb"
+    case hdmi = "hdmi"
+    case other = "other"
+
+    var isBluetooth: Bool {
+        switch self {
+        case .bluetoothA2DP, .bluetoothSCO, .bluetoothLE:
+            return true
+        case .speaker, .earpiece, .wiredHeadset, .wiredHeadphones, .usb, .hdmi, .other:
+            return false
+        }
+    }
+
+    var isExternal: Bool {
+        switch self {
+        case .wiredHeadset, .wiredHeadphones, .bluetoothA2DP, .bluetoothSCO, .bluetoothLE, .usb, .hdmi:
+            return true
+        case .speaker, .earpiece, .other:
+            return false
+        }
+    }
+}
+
+struct MobileAudioRoute: Codable, Equatable {
+    static let maxOutputs = 10
+
+    let outputs: [MobileAudioRouteOutputKind]
+    let bluetoothActive: Bool
+    let hasExternalOutput: Bool
+
+    static func snapshot(outputs rawOutputs: [MobileAudioRouteOutputKind]) -> MobileAudioRoute? {
+        guard !rawOutputs.isEmpty else { return nil }
+        let present = Set(rawOutputs)
+        let ordered = Array(MobileAudioRouteOutputKind.allCases.filter { present.contains($0) }.prefix(maxOutputs))
+        guard !ordered.isEmpty else { return nil }
+        let bluetoothActive = ordered.contains(where: \.isBluetooth)
+        let hasExternalOutput = ordered.contains(where: \.isExternal)
+        return MobileAudioRoute(
+            outputs: ordered,
+            bluetoothActive: bluetoothActive,
+            hasExternalOutput: hasExternalOutput
+        )
+    }
+
+    var wire: [String: Any] {
+        [
+            "outputs": outputs.map(\.rawValue),
+            "bluetoothActive": bluetoothActive,
+            "hasExternalOutput": hasExternalOutput
+        ]
+    }
+}
+
+struct MobileAudioRouteSelectionRequest: Codable, Equatable {
+    static let capability = "audio/v1"
+    static let selectRouteOperation = "select-route"
+    static let systemPickerMode = "system-picker"
+
+    let mode: String?
+
+    private struct AnyCodingKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+            self.intValue = nil
+        }
+
+        init?(intValue: Int) {
+            self.stringValue = String(intValue)
+            self.intValue = intValue
+        }
+    }
+
+    init(mode: String? = nil) {
+        self.mode = mode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: AnyCodingKey.self)
+        for key in container.allKeys where key.stringValue != "mode" {
+            throw MobileServiceFailure.invalid
+        }
+        if let modeKey = AnyCodingKey(stringValue: "mode"), container.contains(modeKey) {
+            if try container.decodeNil(forKey: modeKey) {
+                mode = nil
+            } else {
+                mode = try container.decode(String.self, forKey: modeKey)
+            }
+        } else {
+            mode = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: AnyCodingKey.self)
+        if let mode, let modeKey = AnyCodingKey(stringValue: "mode") {
+            try container.encode(mode, forKey: modeKey)
+        }
+    }
+
+    var effectiveMode: String {
+        guard let mode, !mode.isEmpty else { return Self.systemPickerMode }
+        return mode
+    }
+
+    func validate() throws {
+        guard effectiveMode == Self.systemPickerMode else {
+            throw MobileServiceFailure.unsupported
+        }
+    }
+}
+
+struct MobileAudioRouteSelectionResult: Codable, Equatable {
+    /// Confirms only that iOS accepted the handoff to open its system output
+    /// picker. It never proves that the user changed the active output route.
+    let handedOff: Bool
+    let route: MobileAudioRoute?
+
+    init(handedOff: Bool, route: MobileAudioRoute? = nil) {
+        self.handedOff = handedOff
+        self.route = route
+    }
+
+    var wire: [String: Any] {
+        var value: [String: Any] = ["handedOff": handedOff]
+        if let route { value["route"] = route.wire }
+        return value
+    }
+}
+
+enum MobileAudioRoutePickerOutcome: Equatable {
+    case handedOff(MobileAudioRoute?)
+    case cancelled(String?)
+    case unsupported(String?)
+    case failed(String?)
+}
+
+protocol MobileAudioRoutePickerPresenter: AnyObject {
+    func presentRoutePicker(completion: @escaping (MobileAudioRoutePickerOutcome) -> Void)
+    func cancel()
+}
+
+final class MobileAudioRouteCoordinator {
+    private var settled = false
+    private var activePresenter: MobileAudioRoutePickerPresenter?
+    private var completion: ((MobileServiceResult) -> Void)?
+
+    func perform(
+        _ request: MobileAudioRouteSelectionRequest,
+        nativeServices: Bool,
+        allowRouteSelection: Bool,
+        admittedAction: Bool,
+        isForegroundActive: Bool,
+        presenter: MobileAudioRoutePickerPresenter,
+        completion: @escaping (MobileServiceResult) -> Void
+    ) {
+        guard !settled, self.completion == nil else {
+            completion(MobileServiceResult(status: "failed", message: "Another audio route selection is already active."))
+            return
+        }
+        self.completion = completion
+        guard nativeServices else {
+            settle(MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
+            return
+        }
+        guard allowRouteSelection else {
+            settle(MobileServiceResult(status: "unsupported", message: "Audio route selection is unavailable in this session."))
+            return
+        }
+        guard request.effectiveMode == MobileAudioRouteSelectionRequest.systemPickerMode else {
+            settle(MobileServiceResult(status: "unsupported", message: "This audio route selection mode is unavailable."))
+            return
+        }
+        guard admittedAction, isForegroundActive else {
+            settle(MobileServiceResult(status: "cancelled", message: "Audio route selection cancelled."))
+            return
+        }
+        activePresenter = presenter
+        presenter.presentRoutePicker { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .handedOff(let route):
+                self.settle(MobileServiceResult(
+                    status: "completed",
+                    message: "System audio output picker handed off to iOS.",
+                    audioRoute: MobileAudioRouteSelectionResult(handedOff: true, route: route)
+                ))
+            case .cancelled(let message):
+                self.settle(MobileServiceResult(
+                    status: "cancelled",
+                    message: message ?? "Audio route selection cancelled."
+                ))
+            case .unsupported(let message):
+                self.settle(MobileServiceResult(
+                    status: "unsupported",
+                    message: message ?? "System audio output picker is unavailable."
+                ))
+            case .failed(let message):
+                self.settle(MobileServiceResult(
+                    status: "failed",
+                    message: message ?? "The system audio output picker could not be opened."
+                ))
+            }
+        }
+    }
+
+    func cancel() {
+        guard !settled else { return }
+        let presenter = activePresenter
+        activePresenter = nil
+        presenter?.cancel()
+        settle(MobileServiceResult(status: "cancelled", message: "Audio route selection cancelled."))
+    }
+
+    private func settle(_ result: MobileServiceResult) {
+        guard !settled else { return }
+        settled = true
+        activePresenter = nil
+        let finish = completion
+        completion = nil
+        finish?(result)
+    }
+}
+
 #if canImport(UIKit)
 import UIKit
 import AVFoundation
+import AVKit
+
+enum GofastrAudioRouteSnapshot {
+    static func outputKind(for portType: AVAudioSession.Port, hasWiredHeadsetMic: Bool = false) -> MobileAudioRouteOutputKind {
+        switch portType {
+        case .builtInSpeaker:
+            return .speaker
+        case .builtInReceiver:
+            return .earpiece
+        case .headphones:
+            return hasWiredHeadsetMic ? .wiredHeadset : .wiredHeadphones
+        case .bluetoothA2DP:
+            return .bluetoothA2DP
+        case .bluetoothHFP:
+            return .bluetoothSCO
+        case .bluetoothLE:
+            return .bluetoothLE
+        case .usbAudio:
+            return .usb
+        case .HDMI:
+            return .hdmi
+        default:
+            return .other
+        }
+    }
+
+    static func snapshot(outputPorts: [AVAudioSession.Port], inputPorts: [AVAudioSession.Port] = []) -> MobileAudioRoute? {
+        guard !outputPorts.isEmpty else { return nil }
+        let hasWiredHeadsetMic = inputPorts.contains(.headsetMic)
+        let kinds = outputPorts.map { outputKind(for: $0, hasWiredHeadsetMic: hasWiredHeadsetMic) }
+        return MobileAudioRoute.snapshot(outputs: kinds)
+    }
+
+    /// Reads the current AVAudioSession route without activating or changing
+    /// session category/mode and without reading portName or hardware UIDs.
+    static func currentRoute(session: AVAudioSession = .sharedInstance()) -> MobileAudioRoute? {
+        let route = session.currentRoute
+        return snapshot(
+            outputPorts: route.outputs.map(\.portType),
+            inputPorts: route.inputs.map(\.portType)
+        )
+    }
+}
+
+private final class MobileAudioRoutePickerAttachment: NSObject, AVRoutePickerViewDelegate {
+    private static var active: [ObjectIdentifier: MobileAudioRoutePickerAttachment] = [:]
+
+    private weak var picker: UIView?
+    private let cleanupDelay: TimeInterval
+    private(set) var didBeginPresenting = false
+    private var timer: Timer?
+    private var backgroundObserver: NSObjectProtocol?
+    private var cleanedUp = false
+
+    init(picker: UIView, cleanupDelay: TimeInterval) {
+        self.picker = picker
+        self.cleanupDelay = cleanupDelay
+        super.init()
+    }
+
+    func arm() {
+        precondition(Thread.isMainThread)
+        Self.active[ObjectIdentifier(self)] = self
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.cleanup()
+        }
+        if cleanupDelay > 0 {
+            timer = Timer.scheduledTimer(withTimeInterval: cleanupDelay, repeats: false) { [weak self] _ in
+                guard let self, !self.didBeginPresenting else { return }
+                self.cleanup()
+            }
+        }
+    }
+
+    func finishTriggerIfUnpresented() {
+        if cleanupDelay <= 0 && !didBeginPresenting {
+            cleanup()
+        }
+    }
+
+    func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.routePickerViewWillBeginPresentingRoutes(routePickerView) }
+            return
+        }
+        didBeginPresenting = true
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.routePickerViewDidEndPresentingRoutes(routePickerView) }
+            return
+        }
+        cleanup()
+    }
+
+    func cleanup() {
+        guard !cleanedUp else { return }
+        cleanedUp = true
+        timer?.invalidate()
+        timer = nil
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+            self.backgroundObserver = nil
+        }
+        if let picker {
+            if let routePicker = picker as? AVRoutePickerView {
+                routePicker.delegate = nil
+            }
+            picker.removeFromSuperview()
+            self.picker = nil
+        }
+        Self.active.removeValue(forKey: ObjectIdentifier(self))
+    }
+
+    deinit {
+        timer?.invalidate()
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+        }
+    }
+}
+
+final class GofastrAudioRoutePickerPresenter: MobileAudioRoutePickerPresenter {
+    private weak var presenter: UIViewController?
+    private let isForegroundActive: () -> Bool
+    private let requireForegroundActiveScene: Bool
+    private let makeRoutePickerView: () -> UIView
+    private let readCurrentRoute: () -> MobileAudioRoute?
+    private let triggerButton: (UIButton) -> Void
+    private let cleanupDelay: TimeInterval
+    private var cancelled = false
+
+    init(
+        presenter: UIViewController?,
+        isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+        requireForegroundActiveScene: Bool = true,
+        makeRoutePickerView: @escaping () -> UIView = { AVRoutePickerView(frame: .zero) },
+        readCurrentRoute: @escaping () -> MobileAudioRoute? = { GofastrAudioRouteSnapshot.currentRoute() },
+        triggerButton: @escaping (UIButton) -> Void = { $0.sendActions(for: .touchUpInside) },
+        cleanupDelay: TimeInterval = 1.5
+    ) {
+        self.presenter = presenter
+        self.isForegroundActive = isForegroundActive
+        self.requireForegroundActiveScene = requireForegroundActiveScene
+        self.makeRoutePickerView = makeRoutePickerView
+        self.readCurrentRoute = readCurrentRoute
+        self.triggerButton = triggerButton
+        self.cleanupDelay = cleanupDelay
+    }
+
+    func presentRoutePicker(completion: @escaping (MobileAudioRoutePickerOutcome) -> Void) {
+        precondition(Thread.isMainThread)
+        guard !cancelled,
+              isForegroundActive(),
+              let presenter,
+              presenter.presentedViewController == nil,
+              let hostView = presenter.viewIfLoaded,
+              !hostView.isHidden,
+              let window = hostView.window,
+              !window.isHidden,
+              !requireForegroundActiveScene || window.windowScene == nil || window.windowScene?.activationState == .foregroundActive else {
+            completion(.cancelled("Audio route selection requires an active foreground window."))
+            return
+        }
+        let picker = makeRoutePickerView()
+        picker.frame = CGRect(x: hostView.bounds.midX, y: hostView.bounds.midY, width: 1, height: 1)
+        picker.alpha = 0.01
+        picker.isAccessibilityElement = false
+        picker.accessibilityElementsHidden = true
+        picker.isUserInteractionEnabled = false
+        hostView.addSubview(picker)
+        picker.layoutIfNeeded()
+
+        guard let button = Self.findTriggerButton(in: picker) else {
+            picker.removeFromSuperview()
+            completion(.unsupported("System audio output picker is unavailable."))
+            return
+        }
+
+        let attachment = MobileAudioRoutePickerAttachment(picker: picker, cleanupDelay: cleanupDelay)
+        if let routePicker = picker as? AVRoutePickerView {
+            routePicker.delegate = attachment
+        }
+        attachment.arm()
+
+        triggerButton(button)
+        attachment.finishTriggerIfUnpresented()
+        let route = readCurrentRoute()
+        completion(.handedOff(route))
+    }
+
+    func cancel() {
+        cancelled = true
+    }
+
+    static func findTriggerButton(in root: UIView) -> UIButton? {
+        var queue: [UIView] = [root]
+        var index = 0
+        while index < queue.count {
+            let current = queue[index]
+            index += 1
+            if let button = current as? UIButton, button.isEnabled {
+                return button
+            }
+            queue.append(contentsOf: current.subviews)
+        }
+        return nil
+    }
+}
 
 final class MobileAudioRecorderController: UIViewController, AVAudioRecorderDelegate, AVAudioPlayerDelegate {
     private let request: MobileAudioRequest
@@ -140,7 +592,7 @@ final class MobileAudioRecorderController: UIViewController, AVAudioRecorderDele
                     guard recorder.record(forDuration: Double(self.request.seconds)) else { self.fail(MobileServiceFailure.unsupported); return }
                     self.phase = "recording"
                     self.update("Recording…")
-                    self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
+                    self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self = self] _ in self?.tick() }
                 }
             }
         }

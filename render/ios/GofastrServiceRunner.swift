@@ -11,8 +11,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private let openRoute: (String) -> Bool
     private let nativeServices: Bool
     private let admittedAction: Bool
+    private let allowAudioRouteSelection: Bool
     private let isForegroundActive: () -> Bool
     private let passkeysConfiguration: MobilePasskeysConfiguration
+    private let audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)?
     private let queue: DispatchQueue
     private let notifications: MobileNotificationCoordinator
     private lazy var clipboardAdapter = MobileClipboardAdapter(
@@ -37,6 +39,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private var extensionActive: MobileServiceExtensionFactory.Type?
     private var authentication: MobileAuthentication?
     private var passkeysController: MobilePasskeysController?
+    private var audioRouteCoordinator: MobileAudioRouteCoordinator?
     private var networkSnapshot: GofastrNetworkSnapshot?
     private var printController: MobilePrintController?
     private lazy var dismissalDelegate = MobileServiceDismissalDelegate { [weak self] presented in
@@ -50,7 +53,9 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
 
     init(presenter: UIViewController, openRoute: @escaping (String) -> Bool, nativeServices: Bool, admittedAction: Bool = false,
          isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+         allowAudioRouteSelection: Bool? = nil,
          passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
+         audioRoutePickerPresenterFactory: ((UIViewController?) -> MobileAudioRoutePickerPresenter)? = nil,
          queue: DispatchQueue? = nil,
          clipboardAdapter: MobileClipboardAdapter? = nil,
          notificationCoordinator: MobileNotificationCoordinator = .shared) {
@@ -58,13 +63,20 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         self.openRoute = openRoute
         self.nativeServices = nativeServices
         self.admittedAction = admittedAction
+        self.allowAudioRouteSelection = allowAudioRouteSelection ?? nativeServices
         self.passkeysConfiguration = passkeysConfiguration
+        self.audioRoutePickerPresenterFactory = audioRoutePickerPresenterFactory
         self.queue = queue ?? DispatchQueue(label: "gofastr.native.services", qos: .userInitiated)
         self.notifications = notificationCoordinator
         self.isForegroundActive = isForegroundActive
         super.init()
         if let clipboardAdapter { self.clipboardAdapter = clipboardAdapter }
         MobileNotificationRouter.shared.install(openRoute)
+    }
+
+    static var microphoneRecordingAvailable: Bool {
+        let purpose = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String
+        return purpose?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     static func nativeCapabilities() -> [String: String] {
@@ -76,6 +88,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "notification-actions/v1": "available",
             "open-url/v1": "available",
             "ar/v1": "available",
+            "audio/v1": "available",
             "store-review/v1": "available",
             "passkeys/v1": passkeys.isAvailable ? "available" : "unavailable",
             "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
@@ -91,7 +104,6 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     public static func capabilities() -> [String: String] {
-        let purpose = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String
         let iap: String
         if #available(iOS 15.0, *) { iap = "available" } else { iap = "unavailable" }
         return ["browser/v1": "available", "contacts/v1": "available", "notifications/v1": "available", "sharing/v1": "available", "clipboard/v1": "available",
@@ -107,7 +119,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 "sign-in-with-apple/v1": MobileAuthentication.appleEnabled ? "available" : "unavailable",
                 "oauth-web-login/v1": "available",
                 "background-refresh/v1": GofastrBackgroundRefresh.enabled ? "available" : "unavailable",
-                "audio/v1": purpose?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? "available" : "unavailable"]
+                "audio/v1": microphoneRecordingAvailable ? "available" : "unavailable"]
     }
 
     public func perform(requestJSON: String, completion: @escaping (String) -> Void) {
@@ -130,7 +142,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         queue.async {
             let decoded = Result { () throws -> MobileServiceRequest in
                 let request = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(requestJSON.utf8))
-                if !allowNativeServices, request.passkey != nil {
+                if !allowNativeServices, request.passkey != nil || request.audioRoute != nil {
                     throw MobileServiceFailure.unsupported
                 }
                 if request.passkey != nil, !allowPasskeys {
@@ -171,6 +183,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         if locationActive { location.cancel(); return }
         if let authentication { authentication.cancel(); return }
         if let passkeysController { passkeysController.cancel(); return }
+        if let audioRouteCoordinator { audioRouteCoordinator.cancel(); return }
         if durableServiceActive { return }
         if let extensionActive { extensionActive.cancel(); return }
         if let scheduleCancellation {
@@ -189,7 +202,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil || request.passkey != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -217,6 +230,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let passkey = request.passkey {
             performPasskeys(passkey, token: token)
+            return
+        }
+        if let audioRoute = request.audioRoute {
+            performAudioRoute(audioRoute, token: token)
             return
         }
         if let ar = request.ar { performAR(ar, token: token); return }
@@ -536,7 +553,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                     sheet.title = request.title
                     sheet.popoverPresentationController?.sourceView = presenter.view
                     sheet.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
-                    sheet.completionWithItemsHandler = { [weak self] _, completed, _, error in
+                    sheet.completionWithItemsHandler = { [weak self = self] _, completed, _, error in
                         DispatchQueue.main.async {
                             self?.finish(token, MobileServiceResult(status: error != nil ? "failed" : completed ? "completed" : "cancelled", message: error?.localizedDescription))
                         }
@@ -550,7 +567,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func performAudio(_ request: MobileAudioRequest, token: UUID, presenter: UIViewController) {
-        guard Self.capabilities()["audio/v1"] == "available" else {
+        guard Self.microphoneRecordingAvailable else {
             finish(token, MobileServiceResult(status: "unsupported", message: "Microphone purpose text is missing."))
             return
         }
@@ -562,6 +579,27 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         controller = navigation
         presenter.present(navigation, animated: true)
         navigation.presentationController?.delegate = dismissalDelegate
+    }
+
+    private func performAudioRoute(_ request: MobileAudioRouteSelectionRequest, token: UUID) {
+        let coordinator = MobileAudioRouteCoordinator()
+        audioRouteCoordinator = coordinator
+        let routePresenter = audioRoutePickerPresenterFactory?(presenter) ?? GofastrAudioRoutePickerPresenter(
+            presenter: presenter,
+            isForegroundActive: { [weak self] in self?.isForegroundActive() ?? false }
+        )
+        coordinator.perform(
+            request,
+            nativeServices: nativeServices,
+            allowRouteSelection: allowAudioRouteSelection,
+            admittedAction: admittedAction,
+            isForegroundActive: isForegroundActive(),
+            presenter: routePresenter
+        ) { [weak self] result in
+            guard let self, self.settlement.active == token else { return }
+            self.audioRouteCoordinator = nil
+            self.finish(token, result)
+        }
     }
 
     private func performAR(_ request: MobileARRequest, token: UUID) {
@@ -630,6 +668,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         networkSnapshot = nil
         printController = nil
         passkeysController = nil
+        audioRouteCoordinator = nil
         scheduling = false
         scheduleCancellation = nil
         let completion = self.completion
@@ -704,6 +743,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         let presented = controller
         let authentication = authentication
         let activePasskeys = passkeysController
+        let activeAudioRoute = audioRouteCoordinator
         let activePrint = printController
         let recording = (presented as? UINavigationController)?.viewControllers.first as? MobileAudioRecorderController
         if Thread.isMainThread {
@@ -712,6 +752,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
             authentication?.cancel()
             activePasskeys?.cancel()
+            activeAudioRoute?.cancel()
             recording?.shutdown()
             MobileForegroundDismissal.dismiss(presented) {}
         } else {
@@ -721,6 +762,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
                 ((presented as? UINavigationController)?.viewControllers.first as? MobileScannerController)?.cancel()
                 authentication?.cancel()
                 activePasskeys?.cancel()
+                activeAudioRoute?.cancel()
                 recording?.shutdown()
                 MobileForegroundDismissal.dismiss(presented) {}
             }

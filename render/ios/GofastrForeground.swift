@@ -64,6 +64,14 @@ final class MobileForegroundCoordinator {
         (active as? MobileServiceTask)?.cancelPasskeys(for: source)
     }
 
+    func suspendAudioRoute() {
+        (active as? MobileServiceTask)?.suspendAudioRoute()
+    }
+
+    func cancelAudioRoute(for source: UIViewController) {
+        (active as? MobileServiceTask)?.cancelAudioRoute(for: source)
+    }
+
     func backgroundClipboard() {
         clipboardGeneration += 1
         cancelClipboardImage()
@@ -159,11 +167,13 @@ final class MobileForegroundCoordinator {
     func show(_ model: MobileServiceRequest, identifier: String, from source: UIViewController,
               admittedAction: Bool = false,
               isForegroundActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+              allowAudioRouteSelection: Bool = true,
               passkeysConfiguration: MobilePasskeysConfiguration = .disabled,
               openRoute: @escaping (String) -> Bool, respond: @escaping (MobileServiceResult) -> Void) -> Bool {
         guard let focus = begin(identifier, source: source) else { return false }
         let runner = GofastrServiceRunner(presenter: source, openRoute: openRoute, nativeServices: true,
                                           admittedAction: admittedAction, isForegroundActive: isForegroundActive,
+                                          allowAudioRouteSelection: allowAudioRouteSelection,
                                           passkeysConfiguration: passkeysConfiguration,
                                           queue: serviceRunnerQueue, clipboardAdapter: clipboardAdapter)
         return present(MobileServiceTask(model, identifier: identifier, source: source, focus: focus,
@@ -270,6 +280,21 @@ final class MobileServiceTask: MobileForegroundTask {
     func cancelPasskeys(for controller: UIViewController) {
         guard model.passkey != nil, source === controller, !reported else { return }
         suspendPasskeys()
+    }
+
+    func suspendAudioRoute() {
+        guard model.audioRoute != nil, !reported else { return }
+        if started {
+            runner.cancel()
+        } else {
+            reported = true
+            respond(MobileServiceResult(status: "cancelled", message: "Audio route selection cancelled."))
+        }
+    }
+
+    func cancelAudioRoute(for controller: UIViewController) {
+        guard model.audioRoute != nil, source === controller, !reported else { return }
+        suspendAudioRoute()
     }
 
     func cancelClipboardImage(from source: UIViewController?) -> Bool {

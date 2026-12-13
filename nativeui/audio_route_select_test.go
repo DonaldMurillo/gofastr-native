@@ -39,8 +39,8 @@ func TestAudioNegotiateOperationsAndRequires(t *testing.T) {
 		t.Fatal("Negotiate accepted unknown audio/v1 operation")
 	}
 
-	// Runtime hello keeps select-route on native Android even without AppEvents or record,
-	// and strips select-route on non-Android renderers (downgrading audio/v1 when nothing else remains).
+	// Runtime hello keeps select-route on native Android and UIKit even without AppEvents or record,
+	// strips observe-* on UIKit, and strips select-route on non-mobile renderers (downgrading audio/v1 when nothing else remains).
 	for _, tc := range []struct {
 		name        string
 		renderer    string
@@ -56,9 +56,13 @@ func TestAudioNegotiateOperationsAndRequires(t *testing.T) {
 		{"android observe plus select with events", "android", true, []string{audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute}, SupportAvailable, SupportAvailable, SupportUnavailable, true},
 		{"android full with record and events", "android", true, []string{audio.Record, audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute}, SupportAvailable, SupportAvailable, SupportAvailable, true},
 		{"android API 33 without select-route or events", "android", false, []string{audio.ObserveRoute, audio.ObserveInterruptions}, SupportUnavailable, SupportUnavailable, SupportUnavailable, false},
-		{"uikit select-route only stripped", "uikit", false, []string{audio.SelectRoute}, SupportUnavailable, SupportUnavailable, SupportUnavailable, false},
-		{"uikit record plus select keeps record only", "uikit", false, []string{audio.Record, audio.SelectRoute}, SupportAvailable, SupportUnavailable, SupportAvailable, false},
+		{"uikit select-route only", "uikit", false, []string{audio.SelectRoute}, SupportAvailable, SupportAvailable, SupportUnavailable, false},
+		{"uikit record plus select-route", "uikit", false, []string{audio.Record, audio.SelectRoute}, SupportAvailable, SupportAvailable, SupportAvailable, false},
+		{"uikit record only", "uikit", false, []string{audio.Record}, SupportAvailable, SupportUnavailable, SupportAvailable, false},
+		{"uikit observe stripped keeping select-route", "uikit", true, []string{audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute}, SupportAvailable, SupportAvailable, SupportUnavailable, false},
+		{"uikit observe only stripped to unavailable", "uikit", true, []string{audio.ObserveRoute, audio.ObserveInterruptions}, SupportUnavailable, SupportUnavailable, SupportUnavailable, false},
 		{"webview select-route stripped", "webview", false, []string{audio.SelectRoute}, SupportUnavailable, SupportUnavailable, SupportUnavailable, false},
+		{"appkit select-route stripped", "appkit", false, []string{audio.SelectRoute}, SupportUnavailable, SupportUnavailable, SupportUnavailable, false},
 		{"win32 select-route stripped", "win32", false, []string{audio.SelectRoute}, SupportUnavailable, SupportUnavailable, SupportUnavailable, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,8 +193,14 @@ func TestAudioRouteSelectionAdmissionSettlementAndReplay(t *testing.T) {
 		{name: "legacy Android without operations", renderer: "android", support: SupportAvailable},
 		{name: "native Android unavailable", renderer: "android", support: SupportUnavailable},
 		{name: "native Android fallback", renderer: "android", support: SupportFallback, operations: []string{audio.SelectRoute}},
-		{name: "UIKit", renderer: "uikit", support: SupportAvailable, operations: []string{audio.SelectRoute}},
+		{name: "UIKit select-route only", renderer: "uikit", support: SupportAvailable, operations: []string{audio.SelectRoute}, wantAdmit: true},
+		{name: "UIKit record plus select-route", renderer: "uikit", support: SupportAvailable, operations: []string{audio.Record, audio.SelectRoute}, wantAdmit: true},
+		{name: "UIKit record only", renderer: "uikit", support: SupportAvailable, operations: []string{audio.Record}},
+		{name: "legacy UIKit without operations", renderer: "uikit", support: SupportAvailable},
+		{name: "UIKit unavailable", renderer: "uikit", support: SupportUnavailable},
+		{name: "UIKit fallback", renderer: "uikit", support: SupportFallback, operations: []string{audio.SelectRoute}},
 		{name: "WebView", renderer: "webview", support: SupportAvailable, operations: []string{audio.SelectRoute}},
+		{name: "desktop appkit", renderer: "appkit", support: SupportAvailable, operations: []string{audio.SelectRoute}},
 		{name: "desktop win32", renderer: "win32", support: SupportAvailable, operations: []string{audio.SelectRoute}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -391,92 +401,96 @@ func TestAudioRouteSelectionRequiresExplicitNonCommittingActionAndRefusesContinu
 		})
 	}
 
-	// Continuation and file-drop refusal on Android.
+	// Continuation and file-drop refusal on Android and UIKit.
 	ctx := context.Background()
-	app, err := New("/", Route{
-		Path: "/",
-		Screen: func(context.Context, Request) (Screen, error) {
-			return Screen{Title: "Check", Text: "Status", Actions: []Action{{ID: "check", Label: "Check"}}}, nil
-		},
-		Actions: map[string]Handle{"check": func(context.Context, Request) (Result, error) {
-			return Result{Service: &ServiceRequest{ID: "net", Network: &network.Request{Operation: network.Status}}}, nil
-		}},
-		Services: map[string]ServiceRespond{
-			"net": func(context.Context, Request, ServiceResult) (Result, error) {
-				return Result{Service: routeReq}, nil
-			},
-			"route": func(context.Context, Request, ServiceResult) (Result, error) {
-				return Result{}, nil
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := NewRuntime(app, RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable,
-			CapabilityEditor:     SupportAvailable,
-			CapabilityNetwork:    SupportAvailable,
-			CapabilityAudio:      SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityNetwork: {network.Status},
-			CapabilityAudio:   {audio.SelectRoute},
-		},
-	}})
-	opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
-	cmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: "check", RequestID: "check-1"}
-	_ = serviceCommand(t, ctx, runtime, cmd)
-	cmd.Kind = "complete"
-	admitted := serviceCommand(t, ctx, runtime, cmd)
-	if admitted.Error != nil || admitted.ServiceID == "" {
-		t.Fatalf("network admission failed: %+v", admitted)
-	}
-	chained := serviceCommand(t, ctx, runtime, Command{
-		Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, Revision: 1,
-		RequestID: "net-done", ServiceID: admitted.ServiceID,
-		ServiceResult: &ServiceResult{Status: EffectCompleted, Network: &network.Result{Connected: true, Transport: "wifi"}},
-	})
-	if chained.Error == nil {
-		t.Fatalf("service continuation was allowed to start audio route selection: %+v", chained)
-	}
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run("continuation and file-drop/"+renderer, func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Check", Text: "Status", Actions: []Action{{ID: "check", Label: "Check"}}}, nil
+				},
+				Actions: map[string]Handle{"check": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "net", Network: &network.Request{Operation: network.Status}}}, nil
+				}},
+				Services: map[string]ServiceRespond{
+					"net": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{Service: routeReq}, nil
+					},
+					"route": func(context.Context, Request, ServiceResult) (Result, error) {
+						return Result{}, nil
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
+				Minimum: 1, Maximum: 1, Renderer: renderer,
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation: SupportAvailable,
+					CapabilityEditor:     SupportAvailable,
+					CapabilityNetwork:    SupportAvailable,
+					CapabilityAudio:      SupportAvailable,
+				},
+				Operations: map[Capability][]string{
+					CapabilityNetwork: {network.Status},
+					CapabilityAudio:   {audio.SelectRoute},
+				},
+			}})
+			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+			cmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Action: "check", RequestID: "check-1"}
+			_ = serviceCommand(t, ctx, runtime, cmd)
+			cmd.Kind = "complete"
+			admitted := serviceCommand(t, ctx, runtime, cmd)
+			if admitted.Error != nil || admitted.ServiceID == "" {
+				t.Fatalf("network admission failed: %+v", admitted)
+			}
+			chained := serviceCommand(t, ctx, runtime, Command{
+				Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance, Revision: 1,
+				RequestID: "net-done", ServiceID: admitted.ServiceID,
+				ServiceResult: &ServiceResult{Status: EffectCompleted, Network: &network.Result{Connected: true, Transport: "wifi"}},
+			})
+			if chained.Error == nil {
+				t.Fatalf("service continuation was allowed to start audio route selection: %+v", chained)
+			}
 
-	session := runtime.sessions[opened.Instance]
-	dropRev := uint64(1)
-	for _, rec := range []struct {
-		name   string
-		record *runtimeAction
-	}{
-		{
-			name: "continuation",
-			record: &runtimeAction{
-				sourceAction: "check",
-				resolves:     admitted.ServiceID,
-				response:     Response{Version: 1, Result: Result{Service: routeReq}},
-			},
-		},
-		{
-			name: "file drop",
-			record: &runtimeAction{
-				sourceAction: "check",
-				dropRevision: &dropRev,
-				response:     Response{Version: 1, Result: Result{Service: routeReq}},
-			},
-		},
-	} {
-		session.mu.Lock()
-		reply := Reply{Version: 1, Response: &Response{Version: 1, Result: Result{Service: routeReq}}}
-		runtime.presentService(ctx, session, rec.record, Command{Revision: session.revision}, &reply)
-		session.mu.Unlock()
-		if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
-			t.Fatalf("presentService did not refuse %s with invalid_request: %+v", rec.name, reply)
-		}
+			session := runtime.sessions[opened.Instance]
+			dropRev := uint64(1)
+			for _, rec := range []struct {
+				name   string
+				record *runtimeAction
+			}{
+				{
+					name: "continuation",
+					record: &runtimeAction{
+						sourceAction: "check",
+						resolves:     admitted.ServiceID,
+						response:     Response{Version: 1, Result: Result{Service: routeReq}},
+					},
+				},
+				{
+					name: "file drop",
+					record: &runtimeAction{
+						sourceAction: "check",
+						dropRevision: &dropRev,
+						response:     Response{Version: 1, Result: Result{Service: routeReq}},
+					},
+				},
+			} {
+				session.mu.Lock()
+				reply := Reply{Version: 1, Response: &Response{Version: 1, Result: Result{Service: routeReq}}}
+				runtime.presentService(ctx, session, rec.record, Command{Revision: session.revision}, &reply)
+				session.mu.Unlock()
+				if reply.Error == nil || reply.Error.Code != "invalid_request" || reply.ServiceID != "" || reply.Response.Service != nil {
+					t.Fatalf("presentService did not refuse %s with invalid_request: %+v", rec.name, reply)
+				}
+			}
+		})
 	}
 }
 
@@ -514,61 +528,67 @@ func TestAudioRecordingAndSelectRouteIndependence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name       string
-		ops        []string
-		wantRecord bool
-		wantSelect bool
-	}{
-		{"select-route only", []string{audio.SelectRoute}, false, true},
-		{"record only", []string{audio.Record}, true, false},
-		{"both record and select-route", []string{audio.Record, audio.SelectRoute}, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runtime, err := NewRuntime(app, RuntimeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
-				Minimum: 1, Maximum: 1, Renderer: "android",
-				Capabilities: map[Capability]Support{
-					CapabilityNavigation: SupportAvailable,
-					CapabilityEditor:     SupportAvailable,
-					CapabilityAudio:      SupportAvailable,
-				},
-				Operations: map[Capability][]string{CapabilityAudio: tc.ops},
-			}})
-			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/audio"})
-			tryAction := func(id, reqID string, wantOK bool) {
-				cmd := Command{Kind: "action", Action: id, RequestID: reqID, Connection: hello.Connection, Instance: opened.Instance, Revision: 1}
-				if reply := serviceCommand(t, ctx, runtime, cmd); reply.Error != nil {
-					t.Fatalf("%s action failed: %+v", id, reply)
+	for _, renderer := range []string{"android", "uikit"} {
+		for _, tc := range []struct {
+			name       string
+			ops        []string
+			wantRecord bool
+			wantSelect bool
+		}{
+			{"select-route only", []string{audio.SelectRoute}, false, true},
+			{"record only", []string{audio.Record}, true, false},
+			{"both record and select-route", []string{audio.Record, audio.SelectRoute}, true, true},
+			{"legacy without operations", nil, true, false},
+		} {
+			t.Run(renderer+"/"+tc.name, func(t *testing.T) {
+				runtime, err := NewRuntime(app, RuntimeOptions{})
+				if err != nil {
+					t.Fatal(err)
 				}
-				cmd.Kind = "complete"
-				reply := serviceCommand(t, ctx, runtime, cmd)
-				if wantOK {
-					if reply.Error != nil || reply.ServiceID == "" {
-						t.Fatalf("%s expected admission, got %+v", id, reply)
-					}
-					// Settle so the next action can run.
-					settle := Command{
-						Kind: "service-result", RequestID: reqID + "-done", ServiceID: reply.ServiceID,
-						Connection: hello.Connection, Instance: opened.Instance, Revision: 1,
-						ServiceResult: &ServiceResult{Status: EffectCancelled},
-					}
-					if s := serviceCommand(t, ctx, runtime, settle); s.Error != nil {
-						t.Fatalf("%s settle failed: %+v", id, s)
-					}
-					settle.Kind = "complete"
-					if s := serviceCommand(t, ctx, runtime, settle); s.Error != nil {
-						t.Fatalf("%s settle complete failed: %+v", id, s)
-					}
-				} else if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
-					t.Fatalf("%s expected unsupported refusal, got %+v", id, reply)
+				helloReq := &Hello{
+					Minimum: 1, Maximum: 1, Renderer: renderer,
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation: SupportAvailable,
+						CapabilityEditor:     SupportAvailable,
+						CapabilityAudio:      SupportAvailable,
+					},
 				}
-			}
-			tryAction("rec", "rec-1", tc.wantRecord)
-			tryAction("route", "route-1", tc.wantSelect)
-		})
+				if len(tc.ops) > 0 {
+					helloReq.Operations = map[Capability][]string{CapabilityAudio: tc.ops}
+				}
+				hello := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: helloReq})
+				opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/audio"})
+				tryAction := func(id, reqID string, wantOK bool) {
+					cmd := Command{Kind: "action", Action: id, RequestID: reqID, Connection: hello.Connection, Instance: opened.Instance, Revision: 1}
+					if reply := serviceCommand(t, ctx, runtime, cmd); reply.Error != nil {
+						t.Fatalf("%s action failed: %+v", id, reply)
+					}
+					cmd.Kind = "complete"
+					reply := serviceCommand(t, ctx, runtime, cmd)
+					if wantOK {
+						if reply.Error != nil || reply.ServiceID == "" {
+							t.Fatalf("%s expected admission, got %+v", id, reply)
+						}
+						// Settle so the next action can run.
+						settle := Command{
+							Kind: "service-result", RequestID: reqID + "-done", ServiceID: reply.ServiceID,
+							Connection: hello.Connection, Instance: opened.Instance, Revision: 1,
+							ServiceResult: &ServiceResult{Status: EffectCancelled},
+						}
+						if s := serviceCommand(t, ctx, runtime, settle); s.Error != nil {
+							t.Fatalf("%s settle failed: %+v", id, s)
+						}
+						settle.Kind = "complete"
+						if s := serviceCommand(t, ctx, runtime, settle); s.Error != nil {
+							t.Fatalf("%s settle complete failed: %+v", id, s)
+						}
+					} else if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" {
+						t.Fatalf("%s expected unsupported refusal, got %+v", id, reply)
+					}
+				}
+				tryAction("rec", "rec-1", tc.wantRecord)
+				tryAction("route", "route-1", tc.wantSelect)
+			})
+		}
 	}
 }

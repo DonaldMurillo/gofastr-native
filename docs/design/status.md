@@ -393,6 +393,24 @@ bindings. Live Android 14+ system output switcher UI on emulator or hardware,
 Android emulator service smoke, physical headset/Bluetooth route switching,
 call interruption, and TalkBack checks are **NOT RUN**.
 
+Native iOS UIKit also advertises `select-route` (`audio.SelectRoute`) under
+`audio/v1` independently of opt-in `record` (`NSMicrophoneUsageDescription`),
+with selective legacy `hello` downgrade that preserves `record` when configured
+or downgrades `audio/v1` to `unavailable` when `select-route` was the only
+operation; iOS WKWebView and desktop renderers continue to omit and refuse
+`select-route`. `GofastrAudio.swift` validates `mode: "system-picker"` strictly
+(rejecting unknown modes, extra fields, and `commit: true`), presents the iOS
+system output picker via `AVKit.AVRoutePickerView` on an active, admitted,
+non-privacy-shielded foreground window, cleans up the transient view, enforces
+single-slot one-shot settlement, and reports `HandedOff: true` with an optional
+coarse, privacy-safe `AVAudioSession.sharedInstance().currentRoute` snapshot
+without activating the audio session or exposing `portName` or `uid`. Go,
+executable Swift Foundation, iOS Simulator SDK zero-warning compilation, and
+Mac Catalyst UIKit end-to-end checks against `nativeui.Runtime` pass.
+Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
+UI, physical Bluetooth/headset route switching, and VoiceOver checks are
+**NOT RUN**.
+
 ## Android geofences
 
 `device/location`, `nativeui`, and opt-in native Android builds

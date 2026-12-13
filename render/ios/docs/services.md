@@ -629,3 +629,38 @@ cancels the active `ASAuthorizationController`, fences stale delegate callbacks,
 and settles once.
 Interactive iOS Simulator and physical iPhone passkey UI, Apple AASA
 `webcredentials` domain verification, and VoiceOver checks are **NOT RUN**.
+
+## Audio output route selection
+
+Native UIKit advertises `audio/v1` as `available` in
+`GofastrServiceRunner.nativeCapabilities()` even when
+`NSMicrophoneUsageDescription` is absent, with
+`operations["audio/v1"] = ["select-route"]` (or `["record", "select-route"]`
+when microphone purpose text is configured). Voice-note recording (`record`)
+still requires `NSMicrophoneUsageDescription` and settles `unsupported` when it
+is absent. Older Go runtimes that reject `select-route` selectively downgrade
+`audio/v1` during `hello`: `record` is preserved when configured, and
+`audio/v1` downgrades to `unavailable` when `select-route` was the only
+operation. Hosted iOS WKWebView runners (`nativeServices: false`) keep
+`audio/v1` gated on microphone purpose text, omit `select-route`, and refuse
+`audioRoute` requests as `unsupported`.
+
+`GofastrAudio.swift` validates `audioRoute` strictly (`mode: "system-picker"`,
+rejecting unknown modes, unexpected fields, non-object JSON, and `commit: true`)
+and invokes `AVKit.AVRoutePickerView` on the main thread only for an explicit,
+admitted, non-committing screen action in an active, non-privacy-shielded
+foreground window without an active modal. The transient picker view is attached
+and cleaned up after route presentation ends (or on fallback timeout /
+backgrounding) without leaking observers or leaving views behind. When no
+triggerable picker button is available, the service settles `unsupported`
+without stranding the active foreground slot. Completed results carry
+`{ "handedOff": true }` and an optional coarse `route` snapshot read from
+`AVAudioSession.sharedInstance().currentRoute` without activating or changing
+the audio session category/mode and without exposing `portName`, `uid`,
+hardware addresses, or Bluetooth device names. Resign-active during picker
+presentation does not double-settle; backgrounding, owner departure, or privacy
+lock cancels any unsettled request once.
+
+Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
+UI, physical Bluetooth/headset route switching, and VoiceOver checks are
+**NOT RUN**.
