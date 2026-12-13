@@ -997,7 +997,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		session.appendRevision = command.Revision
 	}
 	record.settled = true
-	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) {
+	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) || withholdNFCWrite(record.response.Service) {
 		record.admittingService = true
 		defer func() {
 			record.admittingService = false
