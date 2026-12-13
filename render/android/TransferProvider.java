@@ -31,7 +31,8 @@ public final class TransferProvider extends ContentProvider {
             PackageManager pm = context.getPackageManager();
             if (pm == null) return false;
             ProviderInfo info = pm.resolveContentProvider(authority(context), 0);
-            return info != null && pkg.equals(info.packageName) && !info.exported && info.grantUriPermissions;
+            return info != null && pkg.equals(info.packageName) && TransferProvider.class.getName().equals(info.name)
+                && !info.exported && info.grantUriPermissions;
         } catch (RuntimeException e) {
             return false;
         }
