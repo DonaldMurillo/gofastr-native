@@ -151,7 +151,7 @@ type runtimeAction struct {
 	response                   Response
 	failure                    *ActionError
 	serviceFailure             *ActionError
-	admittingClipboard         bool
+	admittingService           bool
 	finished                   bool
 	settled                    bool
 	unknown                    bool
@@ -292,7 +292,8 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		if ops := contract.Operations[CapabilityNotifications]; len(ops) > 0 {
 			ops = slices.DeleteFunc(ops, func(op string) bool {
 				return op == notifications.InlineReply && (!notificationExtras || !reply.AppEvents || contract.Capabilities[CapabilityNotificationActions] != SupportAvailable) ||
-					op == notifications.BadgeCount && !notificationExtras
+					op == notifications.BadgeCount && !notificationExtras ||
+					op == notifications.RichAttachment && !android
 			})
 			if len(ops) == 0 {
 				delete(contract.Operations, CapabilityNotifications)
@@ -898,6 +899,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 // complete checks the renderer contract and issues a service ID.
 func actionService(request *ServiceRequest, renderer string) *ServiceRequest {
 	if request != nil && (request.Print != nil || request.SavePhoto != nil || request.Orientation != nil || request.Passkey != nil ||
+		withholdNotificationAttachment(request) ||
 		request.Speech != nil && (request.Speech.Policy == speech.RequireOnDevice || renderer == "uikit") ||
 		withholdClipboard(request) ||
 		renderer == "appkit" && request.Share != nil) {
@@ -939,8 +941,8 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		}
 		return reply
 	}
-	if record.admittingClipboard {
-		reply.Error = commandFailure("pending", "The clipboard request is being admitted.")
+	if record.admittingService {
+		reply.Error = commandFailure("pending", "The service request is being admitted.")
 		return reply
 	}
 	if !record.settled && record.submitted != nil {
@@ -989,11 +991,11 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		session.appendRevision = command.Revision
 	}
 	record.settled = true
-	if withholdClipboard(record.response.Service) {
-		record.admittingClipboard = true
+	if withholdClipboard(record.response.Service) || withholdNotificationAttachment(record.response.Service) {
+		record.admittingService = true
 		defer func() {
-			record.admittingClipboard = false
-			if reply.Error != nil {
+			record.admittingService = false
+			if reply.Error != nil && reply.Error.Code != "pending" {
 				record.response.Service = nil
 				record.serviceFailure = reply.Error
 			}

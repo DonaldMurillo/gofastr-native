@@ -65,8 +65,11 @@ func TestAndroidNotificationActionIntentDelivery(t *testing.T) {
 	}
 
 	source := `
+import java.io.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -77,7 +80,33 @@ class NotificationActionActivityChecks {
         static class permission { static final String POST_NOTIFICATIONS = "post-notifications"; }
     }
     static class Build { static class VERSION { static int SDK_INT = 34; } }
-    static class Log { static void e(String tag, String text, Exception e) { throw new AssertionError(text, e); } }
+    static class Log {
+        static void w(String tag, String text, Throwable e) {}
+        static void e(String tag, String text, Exception e) { throw new AssertionError(text, e); }
+    }
+    static class Base64 {
+        static final int NO_WRAP = 2;
+        static byte[] decode(String input, int flags) { return java.util.Base64.getDecoder().decode(input); }
+    }
+    static class Bitmap {
+        enum Config { ARGB_8888 }
+        final int width, height;
+        Bitmap(int width, int height) { this.width = width; this.height = height; }
+        int getWidth() { return width; }
+        int getHeight() { return height; }
+        void recycle() {}
+    }
+    static class BitmapFactory {
+        static class Options {
+            boolean inJustDecodeBounds;
+            int inSampleSize = 1;
+            Bitmap.Config inPreferredConfig;
+            int outWidth, outHeight;
+            String outMimeType;
+        }
+        static Bitmap decodeByteArray(byte[] data, int offset, int length, Options opts) { return null; }
+        static Bitmap decodeFile(String path, Options opts) { return null; }
+    }
     static class android {
         static class R { static class drawable { static final int ic_popup_reminder = 1; } }
         static class net {
@@ -107,6 +136,7 @@ class NotificationActionActivityChecks {
         final AlarmManager alarms = new AlarmManager();
         NotificationManager notifications = new NotificationManager();
         final Map<List<String>, PendingIntent> broadcasts = new HashMap<>();
+        File getFilesDir() { return null; }
         Object getSystemService(String service) { return ALARM_SERVICE.equals(service) ? alarms : notifications; }
         String getPackageName() { return "dev.gofastr.notes"; }
         PackageManager getPackageManager() { return new PackageManager(); }
@@ -280,7 +310,16 @@ class NotificationActionActivityChecks {
         final Bundle extras = new Bundle();
         PendingIntent tap;
         final List<Action> actions = new ArrayList<>();
-        static class BigTextStyle { BigTextStyle bigText(String value) { return this; } }
+        static class Style {}
+        static class BigTextStyle extends Style { BigTextStyle bigText(String value) { return this; } }
+        static class BigPictureStyle extends Style {
+            Bitmap picture, largeIcon;
+            CharSequence summary, contentDescription;
+            BigPictureStyle bigPicture(Bitmap b) { picture = b; return this; }
+            BigPictureStyle bigLargeIcon(Bitmap b) { largeIcon = b; return this; }
+            BigPictureStyle setSummaryText(CharSequence s) { summary = s; return this; }
+            BigPictureStyle setContentDescription(CharSequence d) { contentDescription = d; return this; }
+        }
         static class Action {
             RemoteInput input;
             final CharSequence title;
@@ -303,7 +342,7 @@ class NotificationActionActivityChecks {
             Builder setSmallIcon(int icon) { return this; }
             Builder setContentTitle(String title) { return this; }
             Builder setContentText(String body) { return this; }
-            Builder setStyle(BigTextStyle style) { return this; }
+            Builder setStyle(Style style) { return this; }
             Builder setAutoCancel(boolean cancel) { return this; }
             Builder setContentIntent(PendingIntent tap) { value.tap = tap; return this; }
             Bundle getExtras() { return value.extras; }
@@ -327,7 +366,9 @@ class NotificationActionActivityChecks {
         JSONObject() { values = new HashMap<>(); }
         JSONObject(String text) { values = new HashMap<>(encoded.get(Integer.parseInt(text))); }
         JSONObject put(String key, Object value) { values.put(key, value); return this; }
+        Object remove(String key) { return values.remove(key); }
         boolean has(String key) { return values.containsKey(key); }
+        boolean isNull(String key) { return !values.containsKey(key) || values.get(key) == null; }
         Object opt(String key) { return values.get(key); }
         JSONArray optJSONArray(String key) {
             Object v = values.get(key);
@@ -661,6 +702,23 @@ class NotificationActionsHelloChecks {
         if ("always-reject-actions".equals(mode)) return invalid("notification-actions/v1");
         if ("no-actions".equals(mode) && caps.has("notification-actions/v1")) return invalid("notification-actions/v1");
         if ("no-lifecycle".equals(mode) && caps.has("lifecycle/v1")) return invalid("lifecycle/v1");
+        if ("no-attachment".equals(mode) && hello.has("operations")) {
+            Object ops = hello.getJSONObject("operations").get("notifications/v1");
+            if (ops instanceof Collection && ((Collection<?>) ops).contains("attachment")) {
+                return JSON.object("error", JSON.object("message", "nativeui: invalid operation for capability \"notifications/v1\""));
+            }
+        }
+        if ("no-notification-extras".equals(mode) && hello.has("operations")) {
+            Object ops = hello.getJSONObject("operations").get("notifications/v1");
+            if (ops instanceof Collection && (((Collection<?>) ops).contains("attachment")
+                    || ((Collection<?>) ops).contains("inline-reply")
+                    || ((Collection<?>) ops).contains("badge-count"))) {
+                return JSON.object("error", JSON.object("message", "nativeui: invalid operation for capability \"notifications/v1\""));
+            }
+        }
+        if ("always-reject-notifications-op".equals(mode)) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid operation for capability \"notifications/v1\""));
+        }
         return hello;
     }
 
@@ -676,7 +734,8 @@ class NotificationActionsHelloChecks {
         return connect(
             Map.of("notifications/v1", "available", "repeating-notifications/v1", "available",
                 "notification-actions/v1", "available", "lifecycle/v1", "available"),
-            Map.of("deviceinfo/v1", List.of("info", "battery", "observe-battery"))
+            Map.of("deviceinfo/v1", List.of("info", "battery", "observe-battery"),
+                "notifications/v1", List.of("status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"))
         );
     }
 
@@ -684,6 +743,26 @@ class NotificationActionsHelloChecks {
         NotificationActionsHelloChecks modern = new NotificationActionsHelloChecks("modern");
         JSONObject rModern = modern.run();
         check(modern.calls == 1 && rModern.getJSONObject("capabilities").has("notification-actions/v1"), "modern hello");
+        check(List.of("status", "schedule", "cancel", "inline-reply", "badge-count", "attachment")
+            .equals(rModern.getJSONObject("operations").get("notifications/v1")), "modern notification ops");
+
+        NotificationActionsHelloChecks noAttachment = new NotificationActionsHelloChecks("no-attachment");
+        JSONObject rNoAttachment = noAttachment.run();
+        check(noAttachment.calls == 2
+            && List.of("status", "schedule", "cancel", "inline-reply", "badge-count")
+                .equals(rNoAttachment.getJSONObject("operations").get("notifications/v1")),
+            "selective downgrade should strip only attachment");
+
+        NotificationActionsHelloChecks noExtras = new NotificationActionsHelloChecks("no-notification-extras");
+        JSONObject rNoExtras = noExtras.run();
+        check(noExtras.calls == 3
+            && List.of("status", "schedule", "cancel")
+                .equals(rNoExtras.getJSONObject("operations").get("notifications/v1")),
+            "staged downgrade should strip attachment then inline-reply/badge-count");
+
+        NotificationActionsHelloChecks loopNotif = new NotificationActionsHelloChecks("always-reject-notifications-op");
+        JSONObject rLoopNotif = loopNotif.run();
+        check(loopNotif.calls == 3 && rLoopNotif.has("error"), "notification ops fallback loop did not terminate");
 
         NotificationActionsHelloChecks noActions = new NotificationActionsHelloChecks("no-actions");
         JSONObject rNoActions = noActions.run();
@@ -697,7 +776,9 @@ class NotificationActionsHelloChecks {
         NotificationActionsHelloChecks noLifecycle = new NotificationActionsHelloChecks("no-lifecycle");
         JSONObject rNoLifecycle = noLifecycle.run();
         check(noLifecycle.calls == 2 && !rNoLifecycle.getJSONObject("capabilities").has("notification-actions/v1")
-            && !rNoLifecycle.getJSONObject("capabilities").has("lifecycle/v1"), "lifecycle fallback kept notification-actions/v1");
+            && !rNoLifecycle.getJSONObject("capabilities").has("lifecycle/v1")
+            && List.of("status", "schedule", "cancel").equals(rNoLifecycle.getJSONObject("operations").get("notifications/v1")),
+            "lifecycle fallback kept newer notification capabilities or ops");
 
         NotificationActionsHelloChecks noOps = new NotificationActionsHelloChecks("no-operations");
         JSONObject rNoOps = noOps.run();

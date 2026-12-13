@@ -249,7 +249,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (appSettings) operations.put("app-settings/v1", Collections.singletonList(AppSettings.OPEN_APP));
                 if (backgroundAudioEnabled()) operations.put("media-controls/v1", MediaControls.operations());
                 operations.put(StatusBar.CAPABILITY, StatusBar.operations());
-                operations.put("notifications/v1", Arrays.asList("status", "schedule", "cancel", "inline-reply", "badge-count"));
+                operations.put("notifications/v1", Arrays.asList("status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"));
                 if (!audioOps.isEmpty()) operations.put("audio/v1", audioOps);
                 operations.put(VideoPlayer.CAPABILITY, VideoPlayer.operations());
                 if (storeReview) operations.put(StoreReview.CAPABILITY, StoreReview.operations());
@@ -687,6 +687,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         hello.put("operations", new JSONObject(operations));
         List<String> fileOps = operations.get("files/v1");
         List<String> clipboardOps = operations.get("clipboard/v1");
+        List<String> notificationOps = operations.get("notifications/v1");
         try {
             boolean downgradedContacts = false;
             for (;;) {
@@ -695,6 +696,20 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (error == null) return result;
                 String message = error.optString("message");
                 // Older Go runtimes reject unknown capabilities before opening a connection.
+                if (notificationOps != null) {
+                    boolean invalidNotification = "nativeui: invalid operation for capability \"notifications/v1\"".equals(message)
+                            || "nativeui: invalid operations for capability \"notifications/v1\"".equals(message)
+                            || "nativeui: invalid operation \"attachment\" for capability \"notifications/v1\"".equals(message);
+                    if (invalidNotification && notificationOps.contains("attachment")) {
+                        notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "attachment");
+                        continue;
+                    }
+                    if (invalidNotification && (notificationOps.contains("inline-reply") || notificationOps.contains("badge-count"))) {
+                        notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "inline-reply");
+                        notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "badge-count");
+                        continue;
+                    }
+                }
                 if (fileOps != null) {
                     boolean invalid = "nativeui: invalid operation for capability \"files/v1\"".equals(message)
                             || "nativeui: invalid operations for capability \"files/v1\"".equals(message);
@@ -816,6 +831,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     fileOps = omitFileOperation(hello, fileOps, "bookmarks");
                     fileOps = omitFileOperation(hello, fileOps, "multi-import");
                     fileOps = omitFileOperation(hello, fileOps, "folder-import");
+                    notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "attachment");
+                    notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "inline-reply");
+                    notificationOps = omitCapabilityOperation(hello, "notifications/v1", notificationOps, "badge-count");
                     hello.getJSONObject("operations").put("deviceinfo/v1", new JSONArray(Arrays.asList("info", "battery")));
                 } else return result;
             }
@@ -874,11 +892,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return hello.getJSONObject("capabilities").remove(capability) != null;
     }
     private static List<String> omitFileOperation(JSONObject hello, List<String> fileOps, String operation) throws Exception {
-        if (fileOps == null || !fileOps.contains(operation)) return fileOps;
-        List<String> kept = new ArrayList<>(fileOps);
+        return omitCapabilityOperation(hello, "files/v1", fileOps, operation);
+    }
+    private static List<String> omitCapabilityOperation(JSONObject hello, String capability, List<String> currentOps, String operation) throws Exception {
+        if (currentOps == null || !currentOps.contains(operation)) return currentOps;
+        List<String> kept = new ArrayList<>(currentOps);
         kept.remove(operation);
-        if (kept.isEmpty()) hello.getJSONObject("operations").remove("files/v1");
-        else hello.getJSONObject("operations").put("files/v1", new JSONArray(kept));
+        if (kept.isEmpty()) hello.getJSONObject("operations").remove(capability);
+        else hello.getJSONObject("operations").put(capability, new JSONArray(kept));
         return kept;
     }
     private static List<String> omitClipboardOperations(JSONObject hello, List<String> clipboardOps, String... omitted) throws Exception {
