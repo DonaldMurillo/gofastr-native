@@ -48,43 +48,44 @@ import (
 
 // ServiceRequest is one immutable, explicitly initiated device operation.
 type ServiceRequest struct {
-	Network        *network.Request        `json:"network,omitempty"`
-	DeviceInfo     *deviceinfo.Request     `json:"deviceInfo,omitempty"`
-	Brightness     *brightness.Request     `json:"brightness,omitempty"`
-	Push           *push.Request           `json:"push,omitempty"`
-	BluetoothLE    *bluetoothle.Request    `json:"bluetoothLE,omitempty"`
-	NFC            *nfc.Request            `json:"nfc,omitempty"`
-	Browser        *browser.Request        `json:"browser,omitempty"`
-	Contacts       *contacts.Request       `json:"contacts,omitempty"`
-	ID             string                  `json:"id"`
-	Notification   *notifications.Request  `json:"notification,omitempty"`
-	Share          *sharing.Request        `json:"share,omitempty"`
-	Print          *PrintRequest           `json:"print,omitempty"`
-	SavePhoto      *photos.SaveRequest     `json:"savePhoto,omitempty"`
-	Clipboard      *sharing.Clipboard      `json:"clipboard,omitempty"`
-	OpenURL        *links.Open             `json:"openURL,omitempty"`
-	Handoff        *handoff.Request        `json:"handoff,omitempty"`
-	AppSettings    *settings.Request       `json:"appSettings,omitempty"`
-	KeepAwake      *keepawake.Request      `json:"keepAwake,omitempty"`
-	Audio          *audio.Request          `json:"audio,omitempty"`
-	MediaControls  *mediacontrols.Request  `json:"mediaControls,omitempty"`
-	Speech         *speech.Request         `json:"speech,omitempty"`
-	StatusBar      *statusbar.Request      `json:"statusBar,omitempty"`
-	StoreReview    *storereview.Request    `json:"storeReview,omitempty"`
-	Orientation    *orientation.Request    `json:"orientation,omitempty"`
-	IncomingShare  *sharein.Request        `json:"incomingShare,omitempty"`
-	Calendar       *calendar.Request       `json:"calendar,omitempty"`
-	SecureStorage  *securestore.Request    `json:"secureStorage,omitempty"`
-	Location       *location.Request       `json:"location,omitempty"`
-	Widget         *widgets.Request        `json:"widget,omitempty"`
-	Scan           *scanner.Request        `json:"scan,omitempty"`
-	OCR            *ocr.Request            `json:"ocr,omitempty"`
-	AR             *ar.Request             `json:"ar,omitempty"`
-	Authentication *authentication.Request `json:"authentication,omitempty"`
-	Passkey        *passkeys.Request       `json:"passkey,omitempty"`
-	Refresh        *refresh.Request        `json:"refresh,omitempty"`
-	BackgroundJob  *jobs.Request           `json:"backgroundJob,omitempty"`
-	IAP            *iap.Request            `json:"iap,omitempty"`
+	Network        *network.Request             `json:"network,omitempty"`
+	DeviceInfo     *deviceinfo.Request          `json:"deviceInfo,omitempty"`
+	Brightness     *brightness.Request          `json:"brightness,omitempty"`
+	Push           *push.Request                `json:"push,omitempty"`
+	BluetoothLE    *bluetoothle.Request         `json:"bluetoothLE,omitempty"`
+	NFC            *nfc.Request                 `json:"nfc,omitempty"`
+	Browser        *browser.Request             `json:"browser,omitempty"`
+	Contacts       *contacts.Request            `json:"contacts,omitempty"`
+	ID             string                       `json:"id"`
+	Notification   *notifications.Request       `json:"notification,omitempty"`
+	Share          *sharing.Request             `json:"share,omitempty"`
+	Print          *PrintRequest                `json:"print,omitempty"`
+	SavePhoto      *photos.SaveRequest          `json:"savePhoto,omitempty"`
+	Clipboard      *sharing.Clipboard           `json:"clipboard,omitempty"`
+	OpenURL        *links.Open                  `json:"openURL,omitempty"`
+	Handoff        *handoff.Request             `json:"handoff,omitempty"`
+	AppSettings    *settings.Request            `json:"appSettings,omitempty"`
+	KeepAwake      *keepawake.Request           `json:"keepAwake,omitempty"`
+	Audio          *audio.Request               `json:"audio,omitempty"`
+	AudioRoute     *audio.RouteSelectionRequest `json:"audioRoute,omitempty"`
+	MediaControls  *mediacontrols.Request       `json:"mediaControls,omitempty"`
+	Speech         *speech.Request              `json:"speech,omitempty"`
+	StatusBar      *statusbar.Request           `json:"statusBar,omitempty"`
+	StoreReview    *storereview.Request         `json:"storeReview,omitempty"`
+	Orientation    *orientation.Request         `json:"orientation,omitempty"`
+	IncomingShare  *sharein.Request             `json:"incomingShare,omitempty"`
+	Calendar       *calendar.Request            `json:"calendar,omitempty"`
+	SecureStorage  *securestore.Request         `json:"secureStorage,omitempty"`
+	Location       *location.Request            `json:"location,omitempty"`
+	Widget         *widgets.Request             `json:"widget,omitempty"`
+	Scan           *scanner.Request             `json:"scan,omitempty"`
+	OCR            *ocr.Request                 `json:"ocr,omitempty"`
+	AR             *ar.Request                  `json:"ar,omitempty"`
+	Authentication *authentication.Request      `json:"authentication,omitempty"`
+	Passkey        *passkeys.Request            `json:"passkey,omitempty"`
+	Refresh        *refresh.Request             `json:"refresh,omitempty"`
+	BackgroundJob  *jobs.Request                `json:"backgroundJob,omitempty"`
+	IAP            *iap.Request                 `json:"iap,omitempty"`
 	// Extension asks a registered service extension to do its work. The
 	// library's typed Go helper builds the operation; see extension.ServiceKind.
 	Extension *extension.ServiceOperation `json:"extension,omitempty"`
@@ -93,34 +94,35 @@ type ServiceRequest struct {
 
 // ServiceResult is an observed OS outcome, not permission to repeat an operation.
 type ServiceResult struct {
-	Network        *network.Result        `json:"network,omitempty"`
-	DeviceInfo     *deviceinfo.Result     `json:"deviceInfo,omitempty"`
-	Push           *push.State            `json:"push,omitempty"`
-	BluetoothLE    *bluetoothle.Result    `json:"bluetoothLE,omitempty"`
-	NFC            *nfc.Result            `json:"nfc,omitempty"`
-	Contacts       *contacts.Selection    `json:"contacts,omitempty"`
-	Status         EffectStatus           `json:"status"`
-	Message        string                 `json:"message,omitempty"`
-	Permission     string                 `json:"permission,omitempty"`
-	AppSettings    *settings.Result       `json:"appSettings,omitempty"`
-	Identifier     string                 `json:"identifier,omitempty"`
-	File           *files.Document        `json:"file,omitempty"`
-	DurationMillis int                    `json:"durationMillis,omitempty"`
-	Transcript     string                 `json:"transcript,omitempty"`
-	IncomingShare  *sharein.Item          `json:"incomingShare,omitempty"`
-	Calendar       *calendar.Result       `json:"calendar,omitempty"`
-	SecureStorage  *securestore.Result    `json:"secureStorage,omitempty"`
-	Location       *location.Result       `json:"location,omitempty"`
-	Widget         *widgets.State         `json:"widget,omitempty"`
-	Scan           *scanner.Result        `json:"scan,omitempty"`
-	OCR            *ocr.Result            `json:"ocr,omitempty"`
-	AR             *ar.Result             `json:"ar,omitempty"`
-	Authentication *authentication.Result `json:"authentication,omitempty"`
-	Passkey        *passkeys.Result       `json:"passkey,omitempty"`
-	Refresh        *refresh.State         `json:"refresh,omitempty"`
-	BackgroundJob  *jobs.State            `json:"backgroundJob,omitempty"`
-	IAP            *iap.Result            `json:"iap,omitempty"`
-	StoreReview    *storereview.Result    `json:"storeReview,omitempty"`
+	Network        *network.Result             `json:"network,omitempty"`
+	DeviceInfo     *deviceinfo.Result          `json:"deviceInfo,omitempty"`
+	Push           *push.State                 `json:"push,omitempty"`
+	BluetoothLE    *bluetoothle.Result         `json:"bluetoothLE,omitempty"`
+	NFC            *nfc.Result                 `json:"nfc,omitempty"`
+	Contacts       *contacts.Selection         `json:"contacts,omitempty"`
+	Status         EffectStatus                `json:"status"`
+	Message        string                      `json:"message,omitempty"`
+	Permission     string                      `json:"permission,omitempty"`
+	AppSettings    *settings.Result            `json:"appSettings,omitempty"`
+	Identifier     string                      `json:"identifier,omitempty"`
+	File           *files.Document             `json:"file,omitempty"`
+	DurationMillis int                         `json:"durationMillis,omitempty"`
+	Transcript     string                      `json:"transcript,omitempty"`
+	IncomingShare  *sharein.Item               `json:"incomingShare,omitempty"`
+	Calendar       *calendar.Result            `json:"calendar,omitempty"`
+	SecureStorage  *securestore.Result         `json:"secureStorage,omitempty"`
+	Location       *location.Result            `json:"location,omitempty"`
+	Widget         *widgets.State              `json:"widget,omitempty"`
+	Scan           *scanner.Result             `json:"scan,omitempty"`
+	OCR            *ocr.Result                 `json:"ocr,omitempty"`
+	AR             *ar.Result                  `json:"ar,omitempty"`
+	Authentication *authentication.Result      `json:"authentication,omitempty"`
+	Passkey        *passkeys.Result            `json:"passkey,omitempty"`
+	Refresh        *refresh.State              `json:"refresh,omitempty"`
+	BackgroundJob  *jobs.State                 `json:"backgroundJob,omitempty"`
+	IAP            *iap.Result                 `json:"iap,omitempty"`
+	StoreReview    *storereview.Result         `json:"storeReview,omitempty"`
+	AudioRoute     *audio.RouteSelectionResult `json:"audioRoute,omitempty"`
 	// Extension is a completed service extension's JSON result, already
 	// checked by the library's AcceptService. Decode it with the library's
 	// typed helper.
@@ -147,7 +149,7 @@ type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error
 // Validate checks the operation without invoking application or platform code.
 func (request ServiceRequest) Validate() error {
 	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.SavePhoto != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.MediaControls != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.SavePhoto != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.AudioRoute != nil, request.MediaControls != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
 		if present {
 			operations++
 		}
@@ -270,6 +272,11 @@ func (request ServiceRequest) Validate() error {
 			return errors.New("nativeui: a service extension payload must be a JSON object of at most 8 KiB")
 		}
 		return nil
+	case request.AudioRoute != nil:
+		if request.Commit {
+			return errors.New("nativeui: audio route selection cannot commit editor state")
+		}
+		return request.AudioRoute.Validate()
 	default:
 		return request.Audio.Validate()
 	}
@@ -367,6 +374,8 @@ func (request ServiceRequest) capability() Capability {
 		return CapabilityStoreReview
 	case request.Extension != nil:
 		return Capability(request.Extension.Name)
+	case request.AudioRoute != nil:
+		return CapabilityAudio
 	default:
 		return CapabilityAudio
 	}
@@ -396,6 +405,12 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 	}
 	if outcome.StoreReview != nil && (request.StoreReview == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected store review content")
+	}
+	if request.AudioRoute != nil && outcome.Permission != "" {
+		return errors.New("nativeui: audio route selection outcomes cannot report permission")
+	}
+	if outcome.AudioRoute != nil && (request.AudioRoute == nil || outcome.Status != EffectCompleted) {
+		return errors.New("nativeui: unexpected audio route selection content")
 	}
 	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
 		return errors.New("nativeui: unexpected background job content")
@@ -664,6 +679,14 @@ func (request ServiceRequest) accept(outcome ServiceResult) error {
 				return errors.New("nativeui: successful recording requires audio content")
 			}
 			return request.Audio.Accept(*outcome.File, outcome.DurationMillis)
+		}
+		if request.AudioRoute != nil {
+			if outcome.AudioRoute == nil {
+				return errors.New("nativeui: audio route selection result is required")
+			}
+			if err := request.AudioRoute.Accept(*outcome.AudioRoute); err != nil {
+				return err
+			}
 		}
 		if request.Speech != nil {
 			if err := request.Speech.AcceptCapabilities(outcome.SpeechCapabilities); err != nil {

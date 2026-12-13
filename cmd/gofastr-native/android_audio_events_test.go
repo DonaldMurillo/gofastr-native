@@ -2,9 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -52,6 +57,27 @@ func TestAndroidAudioWiringAndManifest(t *testing.T) {
 	}
 	if !strings.Contains(destroy, "eventControl.shutdown();") {
 		t.Fatal("activity destroy must shut down eventControl")
+	}
+	applyMutation := androidJavaSection(t, activity, "private void applyMutation(", "private void settleService(")
+	for _, fence := range []string{
+		`if (service != null && service.has("audioRoute")) {`,
+		`id.equals(frame.lastAudioRoute)`,
+		`actionGeneration != foregroundGeneration`,
+		`!foreground || destroyed || isFinishing()`,
+		`settleService(frame, id, AudioObserver.cancelled());`,
+	} {
+		if !strings.Contains(applyMutation, fence) {
+			t.Errorf("missing audioRoute foreground fence in applyMutation: %s", fence)
+		}
+	}
+	servicesSource, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audioRouteDispatch := androidJavaSection(t, string(servicesSource), `else if(request.has("audioRoute")) {`, `else if(request.has("mediaControls"))`)
+	if !strings.Contains(audioRouteDispatch, `AudioObserver.selectRoute(host, request.optJSONObject("audioRoute"),`) ||
+		!strings.Contains(audioRouteDispatch, `admittedAction && foreground && !disposed && !host.isFinishing()`) {
+		t.Fatalf("Services.java audioRoute dispatch missing foreground/admitted/teardown gate: %s", audioRouteDispatch)
 	}
 
 	// Default native manifest without microphone opt-in needs zero new permissions.
@@ -109,6 +135,13 @@ class AudioHelloDowngradeChecks {
         if (level < 2 && caps.has("lifecycle/v1")) {
             return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"lifecycle/v1\""));
         }
+        JSONObject ops = hello.optJSONObject("operations");
+        if (level == 2 && ops != null) {
+            Object audioOps = ops.get("audio/v1");
+            if (audioOps instanceof List && ((List<?>) audioOps).contains("select-route")) {
+                return JSON.object("error", JSON.object("message", "nativeui: invalid operation \"select-route\" for capability \"audio/v1\""));
+            }
+        }
         return hello;
     }
 
@@ -116,29 +149,35 @@ class AudioHelloDowngradeChecks {
         if (!ok) throw new AssertionError(message);
     }
 
-    void verify(boolean withMic, String wantAudioCap, List<String> wantAudioOps) throws Exception {
-        List<String> inputOps = withMic
-                ? List.of("record", "observe-route", "observe-interruptions")
-                : List.of("observe-route", "observe-interruptions");
+    void verify(List<String> inputOps, String wantAudioCap, List<String> wantAudioOps) throws Exception {
         JSONObject accepted = connect(
                 Map.of("lifecycle/v1", "available", "audio/v1", "available"),
                 Map.of("audio/v1", inputOps, "deviceinfo/v1", List.of("info", "battery", "observe-battery")));
         JSONObject caps = accepted.getJSONObject("capabilities");
         JSONObject ops = accepted.optJSONObject("operations");
         Object gotOps = ops == null ? null : ops.get("audio/v1");
-        check(wantAudioCap.equals(caps.get("audio/v1")), "level " + level + " mic=" + withMic + " audio cap=" + caps.get("audio/v1"));
-        check(Objects.equals(gotOps, wantAudioOps), "level " + level + " mic=" + withMic + " audio ops=" + gotOps);
+        check(wantAudioCap.equals(caps.get("audio/v1")), "level " + level + " in=" + inputOps + " audio cap=" + caps.get("audio/v1"));
+        check(Objects.equals(gotOps, wantAudioOps), "level " + level + " in=" + inputOps + " audio ops=" + gotOps);
     }
 
     public static void main(String[] args) throws Exception {
-        // Without microphone: older runtimes receive audio/v1=unavailable and no audio operations.
-        new AudioHelloDowngradeChecks(2).verify(false, "available", List.of("observe-route", "observe-interruptions"));
-        new AudioHelloDowngradeChecks(1).verify(false, "unavailable", null);
-        new AudioHelloDowngradeChecks(0).verify(false, "unavailable", null);
-        // With microphone: older runtimes keep audio/v1=available for recording and drop audio operations.
-        new AudioHelloDowngradeChecks(2).verify(true, "available", List.of("record", "observe-route", "observe-interruptions"));
-        new AudioHelloDowngradeChecks(1).verify(true, "available", null);
-        new AudioHelloDowngradeChecks(0).verify(true, "available", null);
+        List<String> withoutMic = List.of("observe-route", "observe-interruptions", "select-route");
+        List<String> withMic = List.of("record", "observe-route", "observe-interruptions", "select-route");
+        List<String> selectOnly = List.of("select-route");
+        // Level 3: current runtime accepts select-route alongside observe and record.
+        new AudioHelloDowngradeChecks(3).verify(withoutMic, "available", withoutMic);
+        new AudioHelloDowngradeChecks(3).verify(withMic, "available", withMic);
+        new AudioHelloDowngradeChecks(3).verify(selectOnly, "available", selectOnly);
+        // Level 2: older runtime rejects only select-route; observe-route, observe-interruptions, and record survive.
+        new AudioHelloDowngradeChecks(2).verify(withoutMic, "available", List.of("observe-route", "observe-interruptions"));
+        new AudioHelloDowngradeChecks(2).verify(withMic, "available", List.of("record", "observe-route", "observe-interruptions"));
+        new AudioHelloDowngradeChecks(2).verify(selectOnly, "unavailable", null);
+        // Level 1: older runtime rejects lifecycle/v1 -> drops audio ops; keeps audio/v1=available iff record enabled.
+        new AudioHelloDowngradeChecks(1).verify(withoutMic, "unavailable", null);
+        new AudioHelloDowngradeChecks(1).verify(withMic, "available", null);
+        // Level 0: legacy runtime rejects operations field -> keeps audio/v1=available iff record enabled.
+        new AudioHelloDowngradeChecks(0).verify(withoutMic, "unavailable", null);
+        new AudioHelloDowngradeChecks(0).verify(withMic, "available", null);
     }
     `+connect+"\n}")
 }
@@ -166,13 +205,71 @@ public class JSONArray {
 public class Build {
     public static class VERSION { public static int SDK_INT = 34; }
 }`,
+		"Looper.java": `package android.os;
+public class Looper {
+    public static final Looper MAIN = new Looper();
+    public static Looper current = MAIN;
+    public static Looper getMainLooper() { return MAIN; }
+    public static Looper myLooper() { return current; }
+}`,
 		"Context.java": `package android.content;
 import android.media.AudioManager;
+import android.media.MediaRouter2;
 public class Context {
     public static final String AUDIO_SERVICE = "audio";
     public AudioManager audioManager;
-    public Context(AudioManager audioManager) { this.audioManager = audioManager; }
+    public MediaRouter2 mediaRouter;
+    public RuntimeException mediaRouterError;
+    public Context(AudioManager audioManager) {
+        this(audioManager, audioManager != null ? new MediaRouter2() : null);
+    }
+    public Context(AudioManager audioManager, MediaRouter2 mediaRouter) {
+        this.audioManager = audioManager;
+        this.mediaRouter = mediaRouter;
+    }
     public Object getSystemService(String name) { return AUDIO_SERVICE.equals(name) ? audioManager : null; }
+}`,
+		"Activity.java": `package android.app;
+import android.content.Context;
+import android.media.AudioManager;
+import android.media.MediaRouter2;
+public class Activity extends Context {
+    public boolean finishing;
+    public boolean destroyed;
+    public Activity(AudioManager audioManager, MediaRouter2 mediaRouter) {
+        super(audioManager, mediaRouter);
+    }
+    public boolean isFinishing() { return finishing; }
+    public boolean isDestroyed() { return destroyed; }
+}`,
+		"MediaRouter2.java": `package android.media;
+import android.content.Context;
+import android.os.Build;
+public class MediaRouter2 {
+    public static int instanceCalls;
+    public int showCalls;
+    public boolean showResult = true;
+    public RuntimeException showError;
+    public static MediaRouter2 getInstance(Context context) {
+        if (Build.VERSION.SDK_INT < 34) throw new AssertionError("MediaRouter2.getInstance called below API 34");
+        instanceCalls++;
+        if (context == null) return null;
+        if (context.mediaRouterError != null) throw context.mediaRouterError;
+        return context.mediaRouter;
+    }
+    public boolean showSystemOutputSwitcher() {
+        if (Build.VERSION.SDK_INT < 34) throw new AssertionError("showSystemOutputSwitcher called below API 34");
+        showCalls++;
+        if (showError != null) throw showError;
+        return showResult;
+    }
+}`,
+		"Services.java": `package dev.gofastr.nativeui;
+import org.json.JSONObject;
+public final class Services {
+    public static JSONObject outcome(String status, String message) {
+        return JSON.object("status", status, "message", message);
+    }
 }`,
 		"AudioAttributes.java": `package android.media;
 public class AudioAttributes {
@@ -459,25 +556,35 @@ public class AudioEventChecks {
     }
 
     void checkDiscovery() {
-        Context missing = new Context(null);
-        check(AudioObserver.operations(missing, false).isEmpty(), "no ops when AudioManager and mic absent");
-        check(AudioObserver.operations(missing, true).equals(List.of("record")), "record only when AudioManager absent");
-        check(AudioObserver.operations(context, false).equals(List.of("observe-route", "observe-interruptions")),
-                "observe ops without microphone");
-        check(AudioObserver.operations(context, true).equals(List.of("record", "observe-route", "observe-interruptions")),
-                "record plus observe ops with microphone");
-        check(audio.routeQueries == 0 && audio.focusRequests == 0 && audio.legacyFocusRequests == 0,
-                "discovery never queries routes or requests audio focus");
+        Context missing = new Context(null, null);
+        check(AudioObserver.operations(missing, false).isEmpty(), "no ops when AudioManager, MediaRouter2, and mic absent");
+        check(AudioObserver.operations(missing, true).equals(List.of("record")), "record only when AudioManager and MediaRouter2 absent");
+        check(AudioObserver.operations(context, false).equals(List.of("observe-route", "observe-interruptions", "select-route")),
+                "API 34 observe and select-route ops without microphone");
+        check(AudioObserver.operations(context, true).equals(List.of("record", "observe-route", "observe-interruptions", "select-route")),
+                "API 34 record, observe, and select-route ops with microphone");
+        check(audio.routeQueries == 0 && audio.focusRequests == 0 && audio.legacyFocusRequests == 0
+                        && context.mediaRouter.showCalls == 0,
+                "discovery never queries routes, requests focus, or opens switcher");
+        Context noRouter = new Context(audio, null);
+        check(AudioObserver.operations(noRouter, false).equals(List.of("observe-route", "observe-interruptions")),
+                "API 34 without MediaRouter2 omits select-route");
+        Context throwingRouter = new Context(audio, null);
+        throwingRouter.mediaRouterError = new IllegalStateException("unavailable");
+        check(AudioObserver.operations(throwingRouter, true).equals(List.of("record", "observe-route", "observe-interruptions")),
+                "API 34 MediaRouter2 exception degrades cleanly without select-route");
         int previousSdk = Build.VERSION.SDK_INT;
         try {
             Build.VERSION.SDK_INT = 32;
             check(AudioObserver.operations(context, true).equals(List.of("record", "observe-interruptions")),
-                    "API 32 has recording and focus, but no selected route query");
+                    "API 32 has recording and focus, but no selected route query or switcher");
             check(AudioObserver.observeRoute(context, main, routeChanges::add) == null,
                     "API 32 does not start a route observer");
             Build.VERSION.SDK_INT = 33;
             check(AudioObserver.operations(context, false).equals(List.of("observe-route", "observe-interruptions")),
-                    "API 33 introduces selected route support");
+                    "API 33 introduces selected route support without API 34 switcher");
+            check(AudioObserver.operations(context, true).equals(List.of("record", "observe-route", "observe-interruptions")),
+                    "API 33 with microphone omits select-route");
         } finally {
             Build.VERSION.SDK_INT = previousSdk;
         }
@@ -658,6 +765,419 @@ public class AudioEventChecks {
         checks.checkDiscovery();
         checks.checkRoutesAndInterruptions();
         checks.checkFocusFailureAndLegacyApi24();
+    }
+}
+`
+
+func TestAndroidAudioRouteSelectionWithFakeMediaRouter(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("Java runtime unavailable")
+	}
+	servicesSource, err := renderandroid.Sources.ReadFile("Services.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch := androidJavaSection(t, string(servicesSource), `            else if(request.has("audioRoute")) {`, `            else if(request.has("mediaControls"))`)
+	audioObserverSource, err := renderandroid.Sources.ReadFile("AudioObserver.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"AudioObserver.java": string(audioObserverSource),
+		"JSONArray.java": `package org.json;
+import java.util.ArrayList;
+import java.util.List;
+public class JSONArray {
+    private final List<Object> items = new ArrayList<>();
+    public JSONArray put(Object value) { items.add(value); return this; }
+    public int length() { return items.size(); }
+    public String optString(int index) { return (String) items.get(index); }
+    public String toString() {
+        StringBuilder out = new StringBuilder("[");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) out.append(',');
+            Object v = items.get(i);
+            if (v instanceof String) out.append('"').append(v).append('"');
+            else out.append(v);
+        }
+        return out.append(']').toString();
+    }
+}`,
+		"JSONObject.java": `package org.json;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+public class JSONObject {
+    public static final Object NULL = new Object();
+    private final Map<String,Object> fields = new LinkedHashMap<>();
+    public void put(String key, Object value) { fields.put(key, value); }
+    public int length() { return fields.size(); }
+    public boolean has(String key) { return fields.containsKey(key); }
+    public Object opt(String key) { return fields.get(key); }
+    public Iterator<String> keys() { return fields.keySet().iterator(); }
+    public JSONObject optJSONObject(String key) { return (JSONObject) fields.get(key); }
+    public JSONObject getJSONObject(String key) { return optJSONObject(key); }
+    public String optString(String key) { return (String) fields.get(key); }
+    public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
+    public String toString() {
+        StringBuilder out = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String,Object> entry : fields.entrySet()) {
+            if (!first) out.append(',');
+            first = false;
+            out.append('"').append(entry.getKey()).append("\":");
+            Object v = entry.getValue();
+            if (v == null || v == NULL) out.append("null");
+            else if (v instanceof String) out.append('"').append(v).append('"');
+            else out.append(v);
+        }
+        return out.append('}').toString();
+    }
+}`,
+		"JSON.java": `package dev.gofastr.nativeui;
+import org.json.JSONObject;
+public class JSON {
+    public static JSONObject object(Object... fields) {
+        JSONObject result = new JSONObject();
+        for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
+        return result;
+    }
+}`,
+		"Services.java": `package dev.gofastr.nativeui;
+import org.json.JSONObject;
+public final class Services {
+    public static JSONObject outcome(String status, String message) {
+        return JSON.object("status", status, "message", message);
+    }
+}`,
+		"Build.java": `package android.os;
+public class Build {
+    public static class VERSION { public static int SDK_INT = 34; }
+}`,
+		"Handler.java": `package android.os;
+public class Handler {
+    public boolean post(Runnable task) { task.run(); return true; }
+    public boolean postDelayed(Runnable task, long millis) { return true; }
+    public void removeCallbacks(Runnable task) {}
+}`,
+		"Looper.java": `package android.os;
+public class Looper {
+    public static final Looper MAIN = new Looper();
+    public static final Looper WORKER = new Looper();
+    public static Looper current = MAIN;
+    public static Looper getMainLooper() { return MAIN; }
+    public static Looper myLooper() { return current; }
+}`,
+		"Context.java": `package android.content;
+import android.media.AudioManager;
+import android.media.MediaRouter2;
+public class Context {
+    public static final String AUDIO_SERVICE = "audio";
+    public AudioManager audioManager;
+    public MediaRouter2 mediaRouter;
+    public RuntimeException mediaRouterError;
+    public Context(AudioManager audioManager, MediaRouter2 mediaRouter) {
+        this.audioManager = audioManager;
+        this.mediaRouter = mediaRouter;
+    }
+    public Object getSystemService(String name) { return AUDIO_SERVICE.equals(name) ? audioManager : null; }
+}`,
+		"Activity.java": `package android.app;
+import android.content.Context;
+import android.media.AudioManager;
+import android.media.MediaRouter2;
+public class Activity extends Context {
+    public boolean finishing;
+    public boolean destroyed;
+    public Activity(AudioManager audioManager, MediaRouter2 mediaRouter) {
+        super(audioManager, mediaRouter);
+    }
+    public boolean isFinishing() { return finishing; }
+    public boolean isDestroyed() { return destroyed; }
+}`,
+		"AudioAttributes.java": `package android.media;
+public class AudioAttributes {
+    public static final int USAGE_MEDIA = 1;
+    public static final int CONTENT_TYPE_MUSIC = 2;
+    public static class Builder {
+        public Builder setUsage(int value) { return this; }
+        public Builder setContentType(int value) { return this; }
+        public AudioAttributes build() { return new AudioAttributes(); }
+    }
+}`,
+		"AudioDeviceInfo.java": `package android.media;
+public class AudioDeviceInfo {
+    public static final int TYPE_BUILTIN_EARPIECE = 1;
+    public static final int TYPE_BUILTIN_SPEAKER = 2;
+    public static final int TYPE_WIRED_HEADSET = 3;
+    public static final int TYPE_WIRED_HEADPHONES = 4;
+    public static final int TYPE_BLUETOOTH_SCO = 7;
+    public static final int TYPE_BLUETOOTH_A2DP = 8;
+    public static final int TYPE_HDMI = 9;
+    public static final int TYPE_HDMI_ARC = 10;
+    public static final int TYPE_USB_DEVICE = 11;
+    public static final int TYPE_USB_ACCESSORY = 12;
+    public static final int TYPE_USB_HEADSET = 22;
+    public static final int TYPE_HEARING_AID = 23;
+    public static final int TYPE_BUILTIN_SPEAKER_SAFE = 24;
+    public static final int TYPE_BLE_HEADSET = 26;
+    public static final int TYPE_BLE_SPEAKER = 27;
+    public static final int TYPE_HDMI_EARC = 29;
+    public static final int TYPE_BLE_BROADCAST = 30;
+    private final int type;
+    private final boolean sink;
+    public AudioDeviceInfo(int type, boolean sink) { this.type = type; this.sink = sink; }
+    public int getType() { return type; }
+    public boolean isSink() { return sink; }
+}`,
+		"AudioFocusRequest.java": `package android.media;
+import android.os.Handler;
+public class AudioFocusRequest {
+    public static class Builder {
+        public Builder(int focusGain) {}
+        public Builder setAudioAttributes(AudioAttributes value) { return this; }
+        public Builder setAcceptsDelayedFocusGain(boolean value) { return this; }
+        public Builder setWillPauseWhenDucked(boolean value) { return this; }
+        public Builder setOnAudioFocusChangeListener(AudioManager.OnAudioFocusChangeListener l, Handler h) { return this; }
+        public AudioFocusRequest build() { return new AudioFocusRequest(); }
+    }
+}`,
+		"AudioManager.java": `package android.media;
+import java.util.List;
+public class AudioManager {
+    public static final int STREAM_MUSIC = 3;
+    public static final int AUDIOFOCUS_GAIN = 1;
+    public static final int AUDIOFOCUS_GAIN_TRANSIENT = 2;
+    public static final int AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK = 3;
+    public static final int AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE = 4;
+    public static final int AUDIOFOCUS_LOSS = -1;
+    public static final int AUDIOFOCUS_LOSS_TRANSIENT = -2;
+    public static final int AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK = -3;
+    public static final int AUDIOFOCUS_REQUEST_FAILED = 0;
+    public static final int AUDIOFOCUS_REQUEST_GRANTED = 1;
+    public interface OnAudioFocusChangeListener { void onAudioFocusChange(int focusChange); }
+    public List<AudioDeviceInfo> selected = List.of();
+    public int routeQueries;
+    public int focusRequests;
+    public List<AudioDeviceInfo> getAudioDevicesForAttributes(AudioAttributes attributes) {
+        routeQueries++;
+        return selected;
+    }
+    public int requestAudioFocus(AudioFocusRequest request) { focusRequests++; return AUDIOFOCUS_REQUEST_GRANTED; }
+    public int abandonAudioFocusRequest(AudioFocusRequest request) { return AUDIOFOCUS_REQUEST_GRANTED; }
+    public int requestAudioFocus(OnAudioFocusChangeListener l, int s, int d) { focusRequests++; return AUDIOFOCUS_REQUEST_GRANTED; }
+    public int abandonAudioFocus(OnAudioFocusChangeListener l) { return AUDIOFOCUS_REQUEST_GRANTED; }
+}`,
+		"MediaRouter2.java": `package android.media;
+import android.content.Context;
+import android.os.Build;
+public class MediaRouter2 {
+    public static int instanceCalls;
+    public int showCalls;
+    public boolean showResult = true;
+    public RuntimeException showError;
+    public static MediaRouter2 getInstance(Context context) {
+        if (Build.VERSION.SDK_INT < 34) throw new AssertionError("MediaRouter2.getInstance called below API 34");
+        instanceCalls++;
+        if (context == null) return null;
+        if (context.mediaRouterError != null) throw context.mediaRouterError;
+        return context.mediaRouter;
+    }
+    public boolean showSystemOutputSwitcher() {
+        if (Build.VERSION.SDK_INT < 34) throw new AssertionError("showSystemOutputSwitcher called below API 34");
+        showCalls++;
+        if (showError != null) throw showError;
+        return showResult;
+    }
+}`,
+		"AudioRouteSelectChecks.java": strings.Replace(androidAudioRouteSelectChecks, "            // Production audioRoute dispatch\n", dispatch, 1),
+	}
+	args := []string{"--release", "11", "-d", dir}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, path)
+	}
+	if out, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("javac AudioRouteSelectChecks: %v\n%s", err, out)
+	}
+	out, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AudioRouteSelectChecks").CombinedOutput()
+	if err != nil {
+		t.Fatalf("java AudioRouteSelectChecks: %v\n%s", err, out)
+	}
+
+	// Verify emitted JSON payloads round-trip cleanly through Go's device/audio validator.
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 JSON outcome lines from JVM, got %d:\n%s", len(lines), out)
+	}
+	var withRoute audio.RouteSelectionResult
+	if err := json.Unmarshal([]byte(lines[0]), &withRoute); err != nil {
+		t.Fatalf("Go failed to decode JVM audioRoute payload with route %q: %v", lines[0], err)
+	}
+	if err := (audio.RouteSelectionRequest{}).Accept(withRoute); err != nil {
+		t.Fatalf("Go rejected JVM audioRoute payload with route %+v: %v", withRoute, err)
+	}
+	wantRoute := audio.Route{
+		Outputs:           []audio.OutputKind{audio.OutputSpeaker, audio.OutputBluetoothA2DP},
+		BluetoothActive:   true,
+		HasExternalOutput: true,
+	}
+	if withRoute.Route == nil || !withRoute.Route.Equal(wantRoute) {
+		t.Fatalf("round-tripped route = %+v, want %+v", withRoute.Route, wantRoute)
+	}
+
+	var withoutRoute audio.RouteSelectionResult
+	if err := json.Unmarshal([]byte(lines[1]), &withoutRoute); err != nil {
+		t.Fatalf("Go failed to decode JVM audioRoute payload without route %q: %v", lines[1], err)
+	}
+	if err := (audio.RouteSelectionRequest{}).Accept(withoutRoute); err != nil {
+		t.Fatalf("Go rejected JVM audioRoute payload without route %+v: %v", withoutRoute, err)
+	}
+	if withoutRoute.Route != nil || !withoutRoute.HandedOff {
+		t.Fatalf("round-tripped route-less result = %+v, want HandedOff:true Route:nil", withoutRoute)
+	}
+}
+
+const androidAudioRouteSelectChecks = `package dev.gofastr.nativeui;
+import android.app.Activity;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.media.MediaRouter2;
+import android.os.Build;
+import android.os.Looper;
+import java.util.List;
+import org.json.JSONObject;
+
+public class AudioRouteSelectChecks {
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    static final class ServicesHarness {
+        final Activity host;
+        boolean foreground;
+        boolean disposed;
+        JSONObject finished;
+
+        ServicesHarness(Activity host) { this.host = host; }
+
+        void finish(JSONObject outcome) { finished = outcome; }
+
+        void run(JSONObject request, boolean admittedAction) {
+            finished = null;
+            if (false) {}
+            // Production audioRoute dispatch
+            else throw new AssertionError("audioRoute request was not dispatched");
+        }
+    }
+
+    public static void main(String[] args) {
+        AudioManager audio = new AudioManager();
+        audio.selected = List.of(
+                new AudioDeviceInfo(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, true),
+                new AudioDeviceInfo(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, true),
+                new AudioDeviceInfo(AudioDeviceInfo.TYPE_WIRED_HEADSET, false));
+        MediaRouter2 router = new MediaRouter2();
+        Activity host = new Activity(audio, router);
+        ServicesHarness harness = new ServicesHarness(host);
+        JSONObject pickerReq = JSON.object("audioRoute", JSON.object("mode", "system-picker"));
+        JSONObject defaultReq = JSON.object("audioRoute", JSON.object());
+
+        // 1. Background / unadmitted / disposed / finishing / destroyed / off-main -> cancelled with zero MediaRouter2 calls.
+        int instancesBefore = MediaRouter2.instanceCalls;
+        harness.foreground = false;
+        harness.run(pickerReq, true);
+        check("cancelled".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "background must cancel");
+        harness.foreground = true;
+        harness.run(pickerReq, false);
+        check("cancelled".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "unadmitted must cancel");
+        harness.disposed = true;
+        harness.run(pickerReq, true);
+        check("cancelled".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "disposed must cancel");
+        harness.disposed = false;
+        host.finishing = true;
+        harness.run(pickerReq, true);
+        check("cancelled".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "finishing must cancel");
+        host.finishing = false;
+        host.destroyed = true;
+        harness.run(pickerReq, true);
+        check("cancelled".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "destroyed must cancel");
+        host.destroyed = false;
+        Looper.current = Looper.WORKER;
+        harness.run(pickerReq, true);
+        Looper.current = Looper.MAIN;
+        check("cancelled".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "off-main must cancel");
+        check(MediaRouter2.instanceCalls == instancesBefore && router.showCalls == 0, "cancelled paths must never call MediaRouter2");
+
+        // 2. Invalid / privacy-violating requests -> failed or unsupported with zero MediaRouter2 calls.
+        JSONObject nullReq = AudioObserver.selectRoute(host, null, true);
+        check("failed".equals(nullReq.optString("status")) && !nullReq.has("audioRoute"), "null request fails");
+        JSONObject unknownField = AudioObserver.selectRoute(host, JSON.object("mode", "system-picker", "deviceName", "AirPods"), true);
+        check("failed".equals(unknownField.optString("status")) && !unknownField.has("audioRoute"), "unknown deviceName field fails");
+        JSONObject badType = AudioObserver.selectRoute(host, JSON.object("mode", 42), true);
+        check("failed".equals(badType.optString("status")) && !badType.has("audioRoute"), "non-string mode fails");
+        JSONObject badMode = AudioObserver.selectRoute(host, JSON.object("mode", "bluetooth"), true);
+        check("unsupported".equals(badMode.optString("status")) && !badMode.has("audioRoute"), "unknown mode unsupported");
+        check(MediaRouter2.instanceCalls == instancesBefore && router.showCalls == 0, "invalid requests must never call MediaRouter2");
+
+        // 3. API < 34 -> unsupported with zero MediaRouter2 calls.
+        int previousSdk = Build.VERSION.SDK_INT;
+        try {
+            Build.VERSION.SDK_INT = 33;
+            harness.run(pickerReq, true);
+            check("unsupported".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "API 33 must be unsupported");
+            Build.VERSION.SDK_INT = 24;
+            harness.run(defaultReq, true);
+            check("unsupported".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"), "API 24 must be unsupported");
+            check(MediaRouter2.instanceCalls == instancesBefore && router.showCalls == 0, "API < 34 must never call MediaRouter2");
+        } finally {
+            Build.VERSION.SDK_INT = previousSdk;
+        }
+
+        // 4. API 34+ showSystemOutputSwitcher() == false -> unsupported (never completed!).
+        router.showResult = false;
+        harness.run(pickerReq, true);
+        check("unsupported".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"),
+                "showSystemOutputSwitcher()==false must settle unsupported without audioRoute payload: " + harness.finished);
+        check(router.showCalls == 1, "expected 1 switcher call");
+
+        // 5. SecurityException / RuntimeException -> failed without audioRoute payload.
+        router.showResult = true;
+        for (RuntimeException failure : new RuntimeException[]{new SecurityException("blocked"), new IllegalStateException("broken")}) {
+            router.showError = failure;
+            harness.run(pickerReq, true);
+            check("failed".equals(harness.finished.optString("status")) && !harness.finished.has("audioRoute"),
+                    "exception must fail cleanly: " + harness.finished);
+        }
+        router.showError = null;
+
+        // 6. Foreground admitted API 34+ showSystemOutputSwitcher() == true -> completed with handedOff:true and coarse route, zero focus requests.
+        harness.run(defaultReq, true);
+        check("completed".equals(harness.finished.optString("status")), "admitted handoff must complete: " + harness.finished);
+        JSONObject withRoutePayload = harness.finished.optJSONObject("audioRoute");
+        check(withRoutePayload != null && withRoutePayload.optBoolean("handedOff") && withRoutePayload.optJSONObject("route") != null,
+                "completed payload must include handedOff:true and coarse route: " + harness.finished);
+        check(audio.focusRequests == 0, "select-route must never request audio focus");
+
+        // 7. When AudioManager is absent, handoff still completes with handedOff:true and no route snapshot.
+        Activity noAudioMgrHost = new Activity(null, router);
+        JSONObject noRouteCompleted = AudioObserver.selectRoute(noAudioMgrHost, JSON.object("mode", "system-picker"), true);
+        check("completed".equals(noRouteCompleted.optString("status")), "handoff without AudioManager must complete");
+        JSONObject noRoutePayload = noRouteCompleted.optJSONObject("audioRoute");
+        check(noRoutePayload != null && noRoutePayload.optBoolean("handedOff") && !noRoutePayload.has("route"),
+                "payload without AudioManager must omit route: " + noRouteCompleted);
+
+        System.out.println(withRoutePayload.toString());
+        System.out.println(noRoutePayload.toString());
     }
 }
 `

@@ -2,6 +2,7 @@ package audio
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -212,6 +213,119 @@ func TestInterruptionValidation(t *testing.T) {
 	for _, event := range invalid {
 		if event.Validate() == nil {
 			t.Fatalf("accepted invalid interruption %+v", event)
+		}
+	}
+}
+
+func TestRouteSelectionValidationAndJSON(t *testing.T) {
+	if SelectRoute != "select-route" {
+		t.Fatalf("SelectRoute = %q, want select-route", SelectRoute)
+	}
+	speaker := Route{Outputs: []OutputKind{OutputSpeaker}}
+	bt := Route{Outputs: []OutputKind{OutputSpeaker, OutputBluetoothA2DP}, BluetoothActive: true, HasExternalOutput: true}
+
+	for _, req := range []RouteSelectionRequest{
+		{},
+		{Mode: RouteSelectionSystemPicker},
+	} {
+		if req.EffectiveMode() != RouteSelectionSystemPicker {
+			t.Fatalf("EffectiveMode(%+v) = %q, want %q", req, req.EffectiveMode(), RouteSelectionSystemPicker)
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("valid route selection request %+v rejected: %v", req, err)
+		}
+		for _, res := range []RouteSelectionResult{
+			{HandedOff: true},
+			{HandedOff: true, Route: &speaker},
+			{HandedOff: true, Route: &bt},
+		} {
+			if err := req.Accept(res); err != nil {
+				t.Fatalf("valid route selection result %+v rejected: %v", res, err)
+			}
+			cloned := res.Clone()
+			if cloned.Route != nil {
+				cloned.Route.Outputs[0] = OutputOther
+				if res.Route.Outputs[0] == OutputOther {
+					t.Fatal("Clone aliased Route.Outputs")
+				}
+			}
+		}
+	}
+
+	for _, req := range []RouteSelectionRequest{
+		{Mode: "bluetooth"},
+		{Mode: "speaker"},
+		{Mode: "airpods-pro"},
+	} {
+		if req.Validate() == nil {
+			t.Fatalf("accepted invalid route selection request %+v", req)
+		}
+		if req.Accept(RouteSelectionResult{HandedOff: true}) == nil {
+			t.Fatalf("invalid request %+v accepted result", req)
+		}
+	}
+
+	invalidResults := []RouteSelectionResult{
+		{},
+		{HandedOff: false, Route: &speaker},
+		{HandedOff: true, Route: &Route{Outputs: []OutputKind{"00:11:22:33:44:55"}}},
+		{HandedOff: true, Route: &Route{Outputs: []OutputKind{"Living Room Speaker"}}},
+		{HandedOff: true, Route: &Route{Outputs: []OutputKind{OutputSpeaker, OutputSpeaker}}},
+		{HandedOff: true, Route: &Route{Outputs: []OutputKind{OutputBluetoothA2DP}, BluetoothActive: false, HasExternalOutput: true}},
+		{HandedOff: true, Route: &Route{Outputs: []OutputKind{OutputSpeaker}, HasExternalOutput: true}},
+	}
+	for _, res := range invalidResults {
+		if res.Validate() == nil {
+			t.Fatalf("accepted invalid route selection result %+v", res)
+		}
+		if (RouteSelectionRequest{}).Accept(res) == nil {
+			t.Fatalf("accepted invalid route selection result %+v via Accept", res)
+		}
+	}
+
+	// Valid JSON round-trip.
+	var decodedReq RouteSelectionRequest
+	if err := json.Unmarshal([]byte(`{}`), &decodedReq); err != nil || decodedReq.EffectiveMode() != RouteSelectionSystemPicker {
+		t.Fatalf("unmarshal empty request: %+v, %v", decodedReq, err)
+	}
+	if err := json.Unmarshal([]byte(`{"mode":"system-picker"}`), &decodedReq); err != nil || decodedReq.Mode != RouteSelectionSystemPicker {
+		t.Fatalf("unmarshal explicit request: %+v, %v", decodedReq, err)
+	}
+	var decodedRes RouteSelectionResult
+	if err := json.Unmarshal([]byte(`{"handedOff":true,"route":{"outputs":["bluetooth-a2dp"],"bluetoothActive":true,"hasExternalOutput":true}}`), &decodedRes); err != nil {
+		t.Fatalf("unmarshal valid result: %v", err)
+	}
+	if err := decodedReq.Accept(decodedRes); err != nil {
+		t.Fatalf("accept decoded result: %v", err)
+	}
+
+	// Strict UnmarshalJSON rejects null, unknown/sensitive fields, wrong types, and trailing JSON.
+	for _, raw := range []string{
+		`null`,
+		`{"mode":"system-picker","deviceName":"AirPods"}`,
+		`{"address":"00:11:22:33:44:55"}`,
+		`{"serial":"USB123"}`,
+		`{"mode":123}`,
+		`{}{}`,
+	} {
+		var req RouteSelectionRequest
+		if err := json.Unmarshal([]byte(raw), &req); err == nil {
+			t.Errorf("accepted malformed route selection request JSON %s", raw)
+		}
+	}
+	for _, raw := range []string{
+		`null`,
+		`{"handedOff":true,"deviceName":"AirPods"}`,
+		`{"handedOff":true,"address":"00:11:22:33:44:55"}`,
+		`{"handedOff":true,"selectedRoute":"speaker"}`,
+		`{"handedOff":true,"route":{"outputs":["speaker"],"bluetoothActive":false,"hasExternalOutput":false,"deviceName":"My Phone"}}`,
+		`{"handedOff":true,"route":{"outputs":["speaker"],"bluetoothActive":false,"hasExternalOutput":false,"macAddress":"aa:bb:cc:dd:ee:ff"}}`,
+		`{"handedOff":"yes"}`,
+		`{"handedOff":true}{}`,
+	} {
+		var res RouteSelectionResult
+		if err := json.Unmarshal([]byte(raw), &res); err == nil {
+			t.Errorf("accepted malformed route selection result JSON %s", raw)
 		}
 	}
 }

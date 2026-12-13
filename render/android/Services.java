@@ -350,6 +350,10 @@ public final class Services {
             else if(request.has("share")) share(request.getJSONObject("share"));
             else if(request.has("notification")) notification(request.getJSONObject("notification"));
             else if(request.has("audio")) record(request.getJSONObject("audio"));
+            else if(request.has("audioRoute")) {
+                finish(AudioObserver.selectRoute(host, request.optJSONObject("audioRoute"),
+                        admittedAction && foreground && !disposed && !host.isFinishing()));
+            }
             else if(request.has("mediaControls")) mediaControls.perform(request.optJSONObject("mediaControls"), admittedAction && foreground, taskCallback(this::finish));
             else if(request.has("speech")) speech(request.getJSONObject("speech"));
             else if(request.has("network")) {

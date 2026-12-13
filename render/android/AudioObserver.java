@@ -1,24 +1,30 @@
 package dev.gofastr.nativeui;
 
+import android.app.Activity;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.MediaRouter2;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Foreground audio output route and audio focus interruption observer. */
+/** Foreground audio output route observer, route switcher handoff, and focus observer. */
 final class AudioObserver {
     static final String CAPABILITY = "audio/v1";
     static final String RECORD = "record";
     static final String OBSERVE_ROUTE = "observe-route";
     static final String OBSERVE_INTERRUPTIONS = "observe-interruptions";
+    static final String SELECT_ROUTE = "select-route";
+    static final String MODE_SYSTEM_PICKER = "system-picker";
     private static final long ROUTE_POLL_MILLIS = 1000;
 
     private static final String[] OUTPUT_ORDER = {
@@ -39,7 +45,82 @@ final class AudioObserver {
             if (Build.VERSION.SDK_INT >= 33) ops.add(OBSERVE_ROUTE);
             ops.add(OBSERVE_INTERRUPTIONS);
         }
+        if (canSelectRoute(context)) {
+            ops.add(SELECT_ROUTE);
+        }
         return ops;
+    }
+
+    private static boolean canSelectRoute(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < 34) return false;
+        try {
+            return Api34.available(context);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    static JSONObject cancelled() {
+        return Services.outcome("cancelled", "Audio route selection cancelled.");
+    }
+
+    /** Explicit foreground handoff to Android's system media output switcher (API 34+). */
+    static JSONObject selectRoute(Activity host, JSONObject request, boolean admitted) {
+        if (request == null) {
+            return Services.outcome("failed", "The audio route selection request is invalid.");
+        }
+        String mode = "";
+        for (Iterator<String> keys = request.keys(); keys.hasNext();) {
+            String key = keys.next();
+            if (!"mode".equals(key)) {
+                return Services.outcome("failed", "The audio route selection request is invalid.");
+            }
+            Object value = request.opt(key);
+            if (value == null || value == JSONObject.NULL) continue;
+            if (!(value instanceof String)) {
+                return Services.outcome("failed", "The audio route selection request is invalid.");
+            }
+            mode = (String) value;
+        }
+        if (!mode.isEmpty() && !MODE_SYSTEM_PICKER.equals(mode)) {
+            return Services.outcome("unsupported", "This audio route selection mode is unavailable.");
+        }
+        if (!admitted || host == null || host.isFinishing() || host.isDestroyed()
+                || Looper.myLooper() != Looper.getMainLooper()) {
+            return cancelled();
+        }
+        if (Build.VERSION.SDK_INT < 34) {
+            return Services.outcome("unsupported", "System audio output switcher requires Android 14 or later.");
+        }
+        boolean shown;
+        try {
+            shown = Api34.showSystemOutputSwitcher(host);
+        } catch (SecurityException e) {
+            return Services.outcome("failed", "Android blocked the system audio output switcher.");
+        } catch (RuntimeException e) {
+            return Services.outcome("failed", "The system audio output switcher could not be opened.");
+        }
+        if (!shown) {
+            return Services.outcome("unsupported", "System audio output switcher is unavailable.");
+        }
+        JSONObject route = currentRouteSnapshot(host);
+        JSONObject payload = route != null
+                ? JSON.object("handedOff", true, "route", route)
+                : JSON.object("handedOff", true);
+        return JSON.object("status", "completed",
+                "audioRoute", payload,
+                "message", "System audio output switcher handed off to Android.");
+    }
+
+    private static JSONObject currentRouteSnapshot(Context context) {
+        AudioManager manager = audioManager(context);
+        if (manager == null || Build.VERSION.SDK_INT < 33) return null;
+        try {
+            List<AudioDeviceInfo> devices = Api33.outputs(manager, mediaAttributes());
+            return devices == null ? null : routeSnapshot(devices);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     /** Samples the selected media outputs while resumed and subscribed. */
@@ -164,9 +245,11 @@ final class AudioObserver {
 
     private static JSONObject routeSnapshot(List<AudioDeviceInfo> devices) {
         boolean[] present = new boolean[OUTPUT_ORDER.length];
-        for (AudioDeviceInfo device : devices) {
-            if (device == null || !device.isSink()) continue;
-            present[outputIndex(device.getType())] = true;
+        if (devices != null) {
+            for (AudioDeviceInfo device : devices) {
+                if (device == null || !device.isSink()) continue;
+                present[outputIndex(device.getType())] = true;
+            }
         }
         JSONArray outputs = new JSONArray();
         for (int i = 0; i < OUTPUT_ORDER.length; i++) {
@@ -224,6 +307,18 @@ final class AudioObserver {
     private static final class Api33 {
         static List<AudioDeviceInfo> outputs(AudioManager manager, AudioAttributes attributes) {
             return manager.getAudioDevicesForAttributes(attributes);
+        }
+    }
+
+    // Keep references to API 34 MediaRouter2 behind the SDK check.
+    private static final class Api34 {
+        static boolean available(Context context) {
+            return MediaRouter2.getInstance(context) != null;
+        }
+
+        static boolean showSystemOutputSwitcher(Context context) {
+            MediaRouter2 router = MediaRouter2.getInstance(context);
+            return router != null && router.showSystemOutputSwitcher();
         }
     }
 

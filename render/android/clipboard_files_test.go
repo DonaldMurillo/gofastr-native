@@ -94,6 +94,7 @@ public class ClipboardHelloDowngradeCheck {
     static final class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static final class StatusBar { static final String CAPABILITY = "status-bar/v1"; }
     static final class NfcReader { static final String CAPABILITY = "nfc/v1"; static final String WRITE_NDEF = "write-ndef"; }
+    static final class AudioObserver { static final String CAPABILITY = "audio/v1"; static final String SELECT_ROUTE = "select-route"; }
     static final class Passkeys { static final String CAPABILITY = "passkeys/v1"; }
     static final class StoreReview { static final String CAPABILITY = "store-review/v1"; }
     static final class SystemHandoff { static final String CAPABILITY = "system-handoff/v1"; }
