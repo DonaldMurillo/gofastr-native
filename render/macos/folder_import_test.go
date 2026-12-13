@@ -316,6 +316,7 @@ final class ObservingFilePresenter: NSObject, NSFilePresenter {
     let presentedItemURL: URL?
     let presentedItemOperationQueue: OperationQueue
     private let lock = NSLock()
+    private let reacquired = DispatchSemaphore(value: 0)
     private var readerRelinquishes = 0
     private var readerReacquires = 0
 
@@ -330,8 +331,14 @@ final class ObservingFilePresenter: NSObject, NSFilePresenter {
     func relinquishPresentedItem(toReader reader: @escaping ((() -> Void)?) -> Void) {
         lock.withLock { readerRelinquishes += 1 }
         reader { [weak self] in
-            self?.lock.withLock { self?.readerReacquires += 1 }
+            guard let self else { return }
+            self.lock.withLock { self.readerReacquires += 1 }
+            self.reacquired.signal()
         }
+    }
+
+    func waitForReacquire(timeout: DispatchTime = .now() + 5) -> Bool {
+        reacquired.wait(timeout: timeout) == .success
     }
 
     func counts() -> (relinquishes: Int, reacquires: Int) {
@@ -561,7 +568,9 @@ func checkSecurity(in base: URL) throws {
     try writeTree(insideExecOnly, ["sub/note.txt": Data("through-0111".utf8)])
     try FileManager.default.setAttributes([.posixPermissions: 0o111], ofItemAtPath: execOnlyAncestor.path)
     defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: execOnlyAncestor.path) }
-    expect(runFolderTransfer(insideExecOnly, pick: pick, bridge: bridge, id: "sec-0111", scratchDir: scratch) == .imported,
+    let execOutcome = runFolderTransfer(insideExecOnly, pick: pick, bridge: bridge, id: "sec-0111", scratchDir: scratch)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: execOnlyAncestor.path)
+    expect(execOutcome == .imported,
            "0111 execute-only ancestor directory succeeds via O_SEARCH")
     let execItems = bridge.committedItems(for: "sec-0111") ?? []
     expect(execItems.map(\.name) == ["sub/note.txt"] && execItems[0].data == Data("through-0111".utf8),
@@ -582,10 +591,14 @@ func checkSecurity(in base: URL) throws {
     try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadable.path)
     defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable.path) }
     if geteuid() != 0 {
-        expect(runFolderTransfer(deniedRoot, pick: pick, bridge: bridge, id: "sec-denied", scratchDir: scratch) == .denied,
+        let deniedOutcome = runFolderTransfer(deniedRoot, pick: pick, bridge: bridge, id: "sec-denied", scratchDir: scratch)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable.path)
+        expect(deniedOutcome == .denied,
                "chmod 000 file reports denied")
         expect(bridge.committedItems(for: "sec-denied") == nil && bridge.wasReleased("sec-denied") && !bridge.hasStaged(for: "sec-denied"),
                "denied batch rolled back earlier staged file")
+    } else {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable.path)
     }
 
     // 10. Mid-copy file growth fails whole batch and cleans up earlier snapshot.
@@ -780,6 +793,7 @@ func checkSecurity(in base: URL) throws {
     defer { NSFileCoordinator.removeFilePresenter(presenter) }
     let coordOutcome = runFolderTransfer(coordRoot, pick: pick, bridge: bridge, id: "sec-coordinated", scratchDir: scratch)
     expect(coordOutcome == .imported, "coordinated folder-file copy succeeded")
+    expect(presenter.waitForReacquire(), "NSFileCoordinator reacquired presenter")
     let coordCounts = presenter.counts()
     expect(coordCounts.relinquishes >= 1 && coordCounts.reacquires >= 1,
            "NSFileCoordinator coordinated read on folder file (relinquishes=\(coordCounts.relinquishes), reacquires=\(coordCounts.reacquires))")
@@ -1129,6 +1143,12 @@ try checkHelloAndLegacyDowngrade(in: rootDir)
 func TestMacFolderImportAdapter(t *testing.T) {
 	exe := compileMacSwift(t, folderImportAdapterChecks)
 	dir := t.TempDir()
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(dir, "security", "exec-only-ancestor"), 0o700)
+		_ = os.Chmod(filepath.Join(dir, "security", "denied-root", "b.txt"), 0o600)
+		_ = os.Chmod(filepath.Join(dir, "exec-only-ancestor"), 0o700)
+		_ = os.Chmod(filepath.Join(dir, "denied-root", "b.txt"), 0o600)
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, dir)
