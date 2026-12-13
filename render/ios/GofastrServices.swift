@@ -87,6 +87,7 @@ struct MobileServiceRequest: Codable {
     var openURL: MobileOpenURLRequest? = nil
     let clipboard: MobileClipboardRequest?
     let audio: MobileAudioRequest?
+    var audioRoute: MobileAudioRouteSelectionRequest? = nil
     let incomingShare: MobileIncomingShareRequest?
     let secureStorage: MobileSecureStorageRequest?
     var deviceInfo: MobileDeviceInfoRequest? = nil
@@ -110,7 +111,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -124,6 +125,10 @@ struct MobileServiceRequest: Codable {
         try openURL?.validate()
         try clipboard?.validate()
         try audio?.validate()
+        if let audioRoute {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try audioRoute.validate()
+        }
         try incomingShare?.validate()
         try secureStorage?.validate()
         try location?.validate()
@@ -535,6 +540,7 @@ struct MobileServiceResult: Codable {
     var network: MobileNetworkResult?
     var deviceInfo: MobileDeviceInfoResult?
     var storeReview: MobileStoreReviewResult?
+    var audioRoute: MobileAudioRouteSelectionResult? = nil
     var transcript: String?
     var speechCapabilities: MobileSpeechStatus?
     /// A completed service extension's JSON result, sent as "extension".
@@ -571,6 +577,7 @@ struct MobileServiceResult: Codable {
             if let iap, let data = try? JSONEncoder().encode(iap), let encoded = try? JSONSerialization.jsonObject(with: data) { value["iap"] = encoded }
             if let clipboard, let encoded = clipboard.wire { value["clipboard"] = encoded }
             if let storeReview { value["storeReview"] = ["handedOff": storeReview.handedOff] }
+            if let audioRoute { value["audioRoute"] = audioRoute.wire }
         }
         return value
     }
