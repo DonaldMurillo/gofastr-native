@@ -263,7 +263,18 @@ func TestIOSCarCompileAgainstSDK(t *testing.T) {
 	}
 	args = append(args, host...)
 	args = append(args, def.Manifest.IOS.Sources...)
-	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
+	output, err := exec.Command("xcrun", args...).CombinedOutput()
+	if err != nil {
 		t.Fatalf("compile CarPlay adapter with UIKit host: %v\n%s", err, output)
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if !strings.Contains(line, "warning:") {
+			continue
+		}
+		for _, src := range def.Manifest.IOS.Sources {
+			if strings.Contains(line, src+":") {
+				t.Fatalf("unexpected compiler warning in %s:\n%s", src, line)
+			}
+		}
 	}
 }
