@@ -52,7 +52,8 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Device features](device-features.md): share-in, secure storage, widgets, Android device snapshots.
 - [Device and battery snapshots](deviceinfo.md)
 - [Background refresh](background-refresh.md): periodic work and named Android jobs.
-- [Folder import and persistent bookmarks](files-services.md#import-a-folder) on Win32, Windows GPU, macOS AppKit, iOS UIKit, native Android and Linux GPU with portal FileChooser 3 or later.
+- [Folder import](files-services.md#import-a-folder) on Win32, Windows GPU, macOS AppKit, iOS UIKit, native Android and Linux GPU with portal FileChooser 3 or later.
+- [Persistent document bookmarks](files-services.md) on Win32, Windows GPU, macOS AppKit, iOS UIKit and native Android.
 - [Clipboard file transfers](design/device-services.md#reading-and-copying-clipboard-files) on Win32, Windows GPU, macOS AppKit, native Android and iOS UIKit, and [streamed outgoing file shares](design/device-services.md#streamed-file-sharing-on-windows) on Win32, Windows GPU and native Android.
 - [Photos](photos-services.md), including bounded multi-select mixed photo and video picking on native Android and iOS UIKit.
 - [Barcode scanner](scanner.md): `scanner/v1` live camera and selected-image scanning on iOS, Android and compatible WebViews.
