@@ -562,3 +562,250 @@ func TestNFCContinuationRejectsInvalidAndOversizedResults(t *testing.T) {
 		}
 	})
 }
+
+func TestNFCWriteCompleteReplayAndPendingInvariants(t *testing.T) {
+	secretText := "nfc-write-secret-payload-9421"
+	writeReq := &nfc.Request{
+		Operation:     nfc.WriteNDEF,
+		TimeoutMillis: 5000,
+		Records:       []nfc.Record{{Kind: nfc.RecordText, Language: "en", Text: secretText}},
+	}
+
+	assertNoPayloadLeak := func(t *testing.T, label string, reply Reply) {
+		t.Helper()
+		encoded, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), secretText) {
+			t.Fatalf("%s leaked NFC write payload: %s", label, encoded)
+		}
+	}
+
+	t.Run("refused complete replays error and scrubs withheld payload", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			operations []string
+			conflict   bool
+			wantCode   string
+		}{
+			{
+				name:       "android omits write-ndef",
+				operations: []string{nfc.ReadNDEF},
+				wantCode:   "unsupported",
+			},
+			{
+				name:       "android input conflict before admission",
+				operations: []string{nfc.ReadNDEF, nfc.WriteNDEF},
+				conflict:   true,
+				wantCode:   "conflict",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				app, err := New("/device", Route{
+					Path: "/device",
+					Screen: func(context.Context, Request) (Screen, error) {
+						return Screen{
+							Title:   "Device",
+							Form:    &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Body", Value: "draft-1"}}},
+							Actions: []Action{{ID: "start", Label: "Write Tag"}},
+						}, nil
+					},
+					Actions: map[string]Handle{
+						"start": func(context.Context, Request) (Result, error) {
+							return Result{Service: &ServiceRequest{ID: "device", NFC: writeReq}}, nil
+						},
+					},
+					Services: map[string]ServiceRespond{
+						"device": func(context.Context, Request, ServiceResult) (Result, error) {
+							t.Fatal("refused NFC write reached continuation")
+							return Result{}, nil
+						},
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				runtime, err := NewRuntime(app, RuntimeOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn := nfcRuntimeConnection(t, runtime, "android", true, tc.operations...)
+				opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: conn, Route: "/device"})
+				if opened.Error != nil {
+					t.Fatal(opened.Error)
+				}
+				cmd := Command{
+					Kind: "action", Action: "start", RequestID: "start",
+					Connection: conn, Instance: opened.Instance, Revision: opened.Revision,
+					Values: map[string]string{"body": "draft-1"},
+				}
+				acted := serviceCommand(t, ctx, runtime, cmd)
+				if acted.Error != nil {
+					t.Fatal(acted.Error)
+				}
+				assertNoPayloadLeak(t, "pre-admission action reply", acted)
+
+				cmd.Kind = "complete"
+				if tc.conflict {
+					cmd.Values = map[string]string{"body": "draft-2"}
+				}
+				refused := serviceCommand(t, ctx, runtime, cmd)
+				if refused.Error == nil || refused.Error.Code != tc.wantCode || refused.ServiceID != "" ||
+					(refused.Response != nil && refused.Response.Service != nil) {
+					t.Fatalf("expected %s refusal, got: %+v", tc.wantCode, refused)
+				}
+				assertNoPayloadLeak(t, "refused complete reply", refused)
+				session := runtime.sessions[opened.Instance]
+				if session.actions[cmd.RequestID].response.Service != nil || session.service != nil {
+					t.Fatal("refused NFC write retained withheld service payload in session")
+				}
+
+				if tc.conflict {
+					cmd.Values = map[string]string{"body": "draft-1"}
+				}
+				replay := serviceCommand(t, ctx, runtime, cmd)
+				if replay.Error == nil || replay.Error.Code != tc.wantCode || replay.Error.Message != refused.Error.Message ||
+					replay.ServiceID != "" || (replay.Response != nil && replay.Response.Service != nil) {
+					t.Fatalf("replayed refused complete changed: first=%+v replay=%+v", refused, replay)
+				}
+				assertNoPayloadLeak(t, "replayed refused complete reply", replay)
+			})
+		}
+	})
+
+	t.Run("transient pending foreground owner preserves withheld payload for replay", func(t *testing.T) {
+		ctx := context.Background()
+		settledCalls := 0
+		app, err := New("/device", Route{
+			Path: "/device",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{
+					Title:   "Device",
+					Text:    "Tags",
+					Actions: []Action{{ID: "hold", Label: "Hold"}, {ID: "write", Label: "Write"}},
+				}, nil
+			},
+			Actions: map[string]Handle{
+				"hold": func(context.Context, Request) (Result, error) {
+					return Result{Presentation: &Presentation{
+						ID: "alert", Kind: PresentationAlert, Title: "Busy",
+						Choices: []PresentationChoice{{ID: "ok", Label: "OK"}}, Dismissible: true,
+					}}, nil
+				},
+				"write": func(context.Context, Request) (Result, error) {
+					return Result{Service: &ServiceRequest{ID: "device", NFC: writeReq}}, nil
+				},
+			},
+			Presentations: map[string]Respond{
+				"alert": func(context.Context, Request, PresentationResult) (Result, error) { return Result{}, nil },
+			},
+			Services: map[string]ServiceRespond{
+				"device": func(context.Context, Request, ServiceResult) (Result, error) {
+					settledCalls++
+					return Result{Announcement: "Tag written."}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(app, RuntimeOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn := serviceCommand(t, ctx, runtime, Command{
+			Kind: "hello",
+			Hello: &Hello{
+				Minimum:  1,
+				Maximum:  1,
+				Renderer: "android",
+				Capabilities: map[Capability]Support{
+					CapabilityNavigation:   SupportAvailable,
+					CapabilityEditor:       SupportAvailable,
+					CapabilityPresentation: SupportAvailable,
+					CapabilityNFC:          SupportAvailable,
+				},
+				Operations: map[Capability][]string{
+					CapabilityNFC: {nfc.ReadNDEF, nfc.WriteNDEF},
+				},
+			},
+		})
+		if conn.Error != nil {
+			t.Fatal(conn.Error)
+		}
+		holder := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: conn.Connection, Route: "/device"})
+		target := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: conn.Connection, Route: "/device"})
+		if holder.Error != nil || target.Error != nil {
+			t.Fatalf("open failed: holder=%+v target=%+v", holder, target)
+		}
+
+		holdCmd := Command{Kind: "action", Action: "hold", RequestID: "hold", Connection: conn.Connection, Instance: holder.Instance, Revision: holder.Revision}
+		if reply := serviceCommand(t, ctx, runtime, holdCmd); reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		holdCmd.Kind = "complete"
+		held := serviceCommand(t, ctx, runtime, holdCmd)
+		if held.Error != nil || held.PresentationID == "" {
+			t.Fatalf("holder presentation not admitted: %+v", held)
+		}
+
+		writeCmd := Command{Kind: "action", Action: "write", RequestID: "write", Connection: conn.Connection, Instance: target.Instance, Revision: target.Revision}
+		acted := serviceCommand(t, ctx, runtime, writeCmd)
+		if acted.Error != nil {
+			t.Fatal(acted.Error)
+		}
+		assertNoPayloadLeak(t, "pre-admission pending action reply", acted)
+
+		writeCmd.Kind = "complete"
+		pending := serviceCommand(t, ctx, runtime, writeCmd)
+		if pending.Error == nil || pending.Error.Code != "pending" || pending.ServiceID != "" {
+			t.Fatalf("expected pending while holder active, got: %+v", pending)
+		}
+		assertNoPayloadLeak(t, "pending complete reply", pending)
+		targetSession := runtime.sessions[target.Instance]
+		if targetSession.actions[writeCmd.RequestID].response.Service == nil {
+			t.Fatal("transient pending cleared withheld NFC write service payload")
+		}
+		if targetSession.actions[writeCmd.RequestID].admittingService {
+			t.Fatal("admittingService leaked true after pending complete")
+		}
+
+		// Re-entering complete while admittingService is set returns pending immediately.
+		targetSession.actions[writeCmd.RequestID].admittingService = true
+		inFlight := serviceCommand(t, ctx, runtime, writeCmd)
+		targetSession.actions[writeCmd.RequestID].admittingService = false
+		if inFlight.Error == nil || inFlight.Error.Code != "pending" {
+			t.Fatalf("expected fast pending while admittingService=true, got: %+v", inFlight)
+		}
+
+		// Close the competing screen so the foreground owner is released, then replay complete.
+		if closed := serviceCommand(t, ctx, runtime, Command{Kind: "close", Connection: conn.Connection, Instance: holder.Instance}); closed.Error != nil {
+			t.Fatal(closed.Error)
+		}
+		admitted := serviceCommand(t, ctx, runtime, writeCmd)
+		if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil || admitted.Response.Service.NFC == nil {
+			t.Fatalf("expected NFC write admission after holder cleared, got: %+v", admitted)
+		}
+		if targetSession.actions[writeCmd.RequestID].response.Service != nil {
+			t.Fatal("admitted NFC write retained withheld service payload in action record")
+		}
+		settled := serviceCommand(t, ctx, runtime, Command{
+			Kind: "service-result", Connection: conn.Connection, Instance: target.Instance, Revision: target.Revision,
+			RequestID: "write-done", ServiceID: admitted.ServiceID,
+			ServiceResult: &ServiceResult{
+				Status: EffectCompleted,
+				NFC:    &nfc.Result{TagID: "nfc-0123456789abcdef0123456789abcdef", RecordCount: 1, BytesWritten: 38},
+			},
+		})
+		if settled.Error != nil || settledCalls != 1 {
+			t.Fatalf("expected NFC write settlement, got: %+v calls=%d", settled, settledCalls)
+		}
+		afterSettle := serviceCommand(t, ctx, runtime, writeCmd)
+		if afterSettle.Error != nil || afterSettle.ServiceID != "" || (afterSettle.Response != nil && afterSettle.Response.Service != nil) {
+			t.Fatalf("post-settlement replay re-emitted NFC write payload: %+v", afterSettle)
+		}
+		assertNoPayloadLeak(t, "post-settlement replay", afterSettle)
+	})
+}
