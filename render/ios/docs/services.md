@@ -317,7 +317,8 @@ action label as the title and submit button label and `reply.placeholder` as
 the input placeholder. Rescheduling without actions or cancelling removes only
 that reminder's category. `badgeCount` (`0..9999`) sets
 `UNMutableNotificationContent.badge` (including `0` to clear); omitting
-`badgeCount` leaves `badge` unset.
+`badgeCount` leaves `badge` unset. Foreground delivery also requests badge
+presentation for reminders that carry a count.
 
 The process-wide `MobileNotificationRouter` owns the UN delegate and shares
 both `didReceive` and scene connection `options.notificationResponse`
