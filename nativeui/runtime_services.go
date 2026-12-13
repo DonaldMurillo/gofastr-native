@@ -383,7 +383,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
-	if definition.Audio != nil && session.contract.Renderer == "android" &&
+	if definition.Audio != nil && (session.contract.Renderer == "android" || session.contract.Renderer == "uikit") &&
 		(session.contract.Capabilities[CapabilityAudio] != SupportAvailable ||
 			len(session.contract.Operations[CapabilityAudio]) > 0 &&
 				session.contract.OperationSupport(CapabilityAudio, audio.Record) != SupportAvailable) {
@@ -395,7 +395,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			reply.Error = commandFailure("invalid_request", "Audio route selection requires an explicit screen action.")
 			return
 		}
-		if session.contract.Renderer != "android" ||
+		if (session.contract.Renderer != "android" && session.contract.Renderer != "uikit") ||
 			session.contract.OperationSupport(CapabilityAudio, audio.SelectRoute) != SupportAvailable {
 			reply.Error = commandFailure("unsupported", "Audio route selection is unavailable in this window.")
 			return

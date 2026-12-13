@@ -629,3 +629,47 @@ cancels the active `ASAuthorizationController`, fences stale delegate callbacks,
 and settles once.
 Interactive iOS Simulator and physical iPhone passkey UI, Apple AASA
 `webcredentials` domain verification, and VoiceOver checks are **NOT RUN**.
+
+## Audio output route selection
+
+Native UIKit advertises `audio/v1` as `available` in
+`GofastrServiceRunner.nativeCapabilities()` even when
+`NSMicrophoneUsageDescription` is absent, with
+`operations["audio/v1"] = ["select-route"]` (or `["record", "select-route"]`
+when microphone purpose text is configured). Voice-note recording (`record`)
+still requires `NSMicrophoneUsageDescription` and settles `unsupported` when it
+is absent. Older Go runtimes that reject `select-route` selectively downgrade
+`audio/v1` during `hello`: `record` is preserved when configured, and
+`audio/v1` downgrades to `unavailable` when `select-route` was the only
+operation. Hosted iOS WKWebView runners (`nativeServices: false`) keep
+`audio/v1` gated on microphone purpose text, omit `select-route`, and refuse
+`audioRoute` requests as `unsupported`.
+
+`GofastrAudio.swift` validates `audioRoute` strictly (`mode: "system-picker"`,
+rejecting unknown modes, unexpected fields, non-object JSON, and `commit: true`)
+and presents a native UIKit `"Audio output"` sheet
+(`MobileAudioRoutePickerController` inside a `UINavigationController` with a
+`.medium()` sheet detent on iOS 15+) on the main thread only for an explicit,
+admitted, non-committing screen action in an active, non-privacy-shielded
+foreground window without an active modal or locked editor. The sheet displays
+a coarse current-output status label (`native.audio.route.status`) that updates
+live on `AVAudioSession.routeChangeNotification` and
+`AVRoutePickerViewDelegate.routePickerViewDidEndPresentingRoutes`, alongside a
+visible, interactive, VoiceOver-accessible `AVKit.AVRoutePickerView`
+(`native.audio.route.picker`, `prioritizesVideoDevices = false`, minimum
+44×44 pt touch target). Tapping `"Done"` (`native.audio.route.done`) dismisses
+the sheet and settles `completed` with `{ "handedOff": true }` and a fresh
+read-only coarse `route` snapshot from `AVAudioSession.sharedInstance().currentRoute`
+without activating or changing the audio session category/mode and without
+exposing `portName`, `uid`, hardware addresses, or Bluetooth device names.
+Tapping `"Cancel"` (`native.audio.route.cancel`) or swiping the sheet down
+(`UIAdaptivePresentationControllerDelegate`) settles `cancelled` once without
+an `audioRoute` payload. Resign-active while the sheet or its system AirPlay /
+Bluetooth route popover is open does not cancel or double-settle; backgrounding
+(`didEnterBackgroundNotification`), owner departure, or privacy lock dismisses
+the sheet, removes observers and delegates, and cancels any unsettled request
+once.
+
+Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker
+UI, physical Bluetooth/headset route switching, and VoiceOver checks are
+**NOT RUN**.

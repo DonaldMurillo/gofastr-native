@@ -33,8 +33,8 @@ const (
 	// playback.
 	ObserveInterruptions = "observe-interruptions"
 	// SelectRoute identifies explicit foreground OS audio output route selection
-	// under audio/v1. Native Android supports it on API 34 and later through
-	// MediaRouter2.showSystemOutputSwitcher.
+	// under audio/v1. Native Android (API 34+ via MediaRouter2.showSystemOutputSwitcher)
+	// and native iOS UIKit (via AVKit.AVRoutePickerView) support it.
 	SelectRoute = "select-route"
 
 	// MaxRouteOutputs bounds the number of distinct output categories in one Route.
