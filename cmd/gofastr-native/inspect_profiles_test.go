@@ -277,6 +277,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	fileOperations := map[string]string{
 		"FileStreamOperation": nativeui.FileStreamOperation, "FileDropOperation": nativeui.FileDropOperation,
 		"FileMultiImportOperation": nativeui.FileMultiImportOperation, "FileFolderImportOperation": nativeui.FileFolderImportOperation,
+		"FileBookmarkOperation": nativeui.FileBookmarkOperation,
 	}
 	for _, match := range regexp.MustCompile(`nativeui\.(File\w+Operation)`).FindAllStringSubmatch(fileHello, -1) {
 		operation, ok := fileOperations[match[1]]

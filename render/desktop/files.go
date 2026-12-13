@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
@@ -11,12 +12,21 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
+type bookmarkHandlers struct {
+	canAdd func(dataDir string) bool
+	create func(ctx context.Context, dataDir, path string, pick files.PickBookmark) nativeui.FileResult
+	list   func(ctx context.Context, dataDir string) nativeui.FileResult
+	reopen func(ctx context.Context, id, dataDir, scratchDir string, reopen files.ReopenBookmark) nativeui.FileResult
+	forget func(ctx context.Context, dataDir string, forget files.ForgetBookmark) nativeui.FileResult
+}
+
 // Paths selected in either dialog stay in the host.
 type fileDialogs struct {
 	choose         func(nativeui.FileRequest) (string, nativeui.EffectStatus)
 	chooseStream   func(string, nativeui.FileRequest) (string, nativeui.EffectStatus)
 	chooseMultiple func(string, nativeui.FileRequest) ([]string, nativeui.EffectStatus)
 	transferFolder func(string, string, string, files.FolderPick) nativeui.EffectStatus
+	bookmarks      *bookmarkHandlers
 	async          bool
 	close          func()
 }
@@ -31,6 +41,15 @@ func buildWindowsFileDialogs(chooserAvailable, subclassAvailable bool,
 	dialogs := fileDialogs{choose: choose, transferFolder: winhost.TransferFolderImport}
 	if subclassAvailable {
 		dialogs.chooseMultiple = chooseMultiple
+	}
+	if winhost.BookmarksAvailable() {
+		dialogs.bookmarks = &bookmarkHandlers{
+			canAdd: winhost.CanAddBookmark,
+			create: winhost.CreateBookmark,
+			list:   winhost.ListBookmarks,
+			reopen: winhost.ReopenBookmark,
+			forget: winhost.ForgetBookmark,
+		}
 	}
 	return dialogs
 }
@@ -114,6 +133,10 @@ func (w *screens) StreamFile(id string, request nativeui.FileRequest, answer fun
 		filebridge.Release(w.fileTransfer)
 	}
 	w.fileTransfer = id
+	if isBookmarkRequest(request) {
+		w.streamBookmark(id, request, answer)
+		return
+	}
 	if request.FolderPick != nil && (w.fileDialogs.transferFolder == nil || w.fileDialogs.choose == nil) {
 		filebridge.Release(id)
 		answer(nativeui.FileResult{Status: nativeui.EffectUnsupported})
@@ -243,4 +266,159 @@ func (w *screens) streamCopy(id, title string, importing bool, copyFiles func() 
 			answer(nativeui.FileResult{Status: status})
 		}
 	})
+}
+
+func isBookmarkRequest(request nativeui.FileRequest) bool {
+	return request.PickBookmark != nil || request.ReopenBookmark != nil || request.ForgetBookmark != nil || request.ListBookmarks != nil
+}
+
+func (w *screens) streamBookmark(id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+	handlers := w.fileDialogs.bookmarks
+	if handlers == nil {
+		if request.ReopenBookmark != nil {
+			filebridge.Release(id)
+		}
+		answer(nativeui.FileResult{Status: nativeui.EffectUnsupported})
+		return
+	}
+	if w.isClosed() {
+		if request.ReopenBookmark != nil {
+			filebridge.Release(id)
+		}
+		answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+		return
+	}
+	ctx := w.fileContext()
+	dataDir := w.dir
+
+	switch {
+	case request.PickBookmark != nil:
+		pick := *request.PickBookmark
+		if w.fileDialogs.choose == nil || pick.Validate() != nil || !handlers.canAdd(dataDir) {
+			answer(nativeui.FileResult{Status: nativeui.EffectFailed})
+			return
+		}
+		finishPick := func(path string, status nativeui.EffectStatus) {
+			if status == nativeui.EffectCompleted && w.isClosed() {
+				status = nativeui.EffectCancelled
+			}
+			if status != nativeui.EffectCompleted {
+				answer(nativeui.FileResult{Status: status})
+				return
+			}
+			var mu sync.Mutex
+			var createdID string
+			var settled bool
+			rollback := func() {
+				mu.Lock()
+				id := createdID
+				if settled || id == "" {
+					mu.Unlock()
+					return
+				}
+				settled = true
+				mu.Unlock()
+				_ = handlers.forget(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: id})
+			}
+			w.runFileWork(func() screensWork {
+				result := handlers.create(ctx, dataDir, path, pick)
+				if result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
+					mu.Lock()
+					createdID = result.Bookmark.ID
+					mu.Unlock()
+				}
+				if ctx.Err() != nil || w.isClosed() {
+					rollback()
+					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
+				return screensWork{
+					done: func() {
+						if w.isClosed() {
+							rollback()
+							answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+							return
+						}
+						mu.Lock()
+						settled = true
+						mu.Unlock()
+						answer(result)
+					},
+					cancel: func() {
+						rollback()
+						answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+					},
+				}
+			}, rollback)
+		}
+		if !w.fileDialogs.async {
+			path, status := w.fileDialogs.choose(request)
+			finishPick(path, status)
+			return
+		}
+		w.fileWorkers.Add(1)
+		go func() {
+			defer w.fileWorkers.Done()
+			path, status := w.fileDialogs.choose(request)
+			w.postWork(screensWork{
+				done:   func() { finishPick(path, status) },
+				cancel: func() { finishPick("", nativeui.EffectCancelled) },
+			})
+		}()
+	case request.ListBookmarks != nil:
+		w.fileWorkers.Add(1)
+		w.run(func() func() {
+			defer w.fileWorkers.Done()
+			result := handlers.list(ctx, dataDir)
+			return func() {
+				if w.isClosed() {
+					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
+				answer(result)
+			}
+		})
+	case request.ForgetBookmark != nil:
+		forget := *request.ForgetBookmark
+		w.fileWorkers.Add(1)
+		w.run(func() func() {
+			defer w.fileWorkers.Done()
+			result := handlers.forget(ctx, dataDir, forget)
+			return func() {
+				if w.isClosed() {
+					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
+				answer(result)
+			}
+		})
+	case request.ReopenBookmark != nil:
+		reopen := *request.ReopenBookmark
+		if filebridge.Check(id) != nil {
+			filebridge.Release(id)
+			answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+			return
+		}
+		w.Present(nativeframe.PresentView{
+			Title: "Opening bookmarked file", Default: -1, Cancellable: true, Cancel: "cancel",
+			Buttons: []nativeframe.ChoiceView{{ID: "cancel", Label: "Cancel"}},
+		}, func(string, []string) { filebridge.Cancel(id) })
+		dialog := w.presenting
+		w.fileWorkers.Add(1)
+		w.run(func() func() {
+			defer w.fileWorkers.Done()
+			result := handlers.reopen(ctx, id, dataDir, dataDir, reopen)
+			return func() {
+				if w.presenting == dialog {
+					w.presenting = nil
+				}
+				if w.isClosed() || filebridge.Check(id) != nil {
+					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
+				if result.Status != nativeui.EffectCompleted {
+					filebridge.Release(id)
+				}
+				answer(result)
+			}
+		})
+	default:
+		answer(nativeui.FileResult{Status: nativeui.EffectUnsupported})
+	}
 }

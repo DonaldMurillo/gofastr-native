@@ -210,7 +210,7 @@ func inspectProfiles() []inspectProfile {
 		if renderer == "win32" || name == "windows-gpu" {
 			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid", "table")
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles):      {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
+				string(nativeui.CapabilityFiles):      {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
 				string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
 				string(nativeui.CapabilityOpenURL):    {links.OpenOperation},
 				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles},

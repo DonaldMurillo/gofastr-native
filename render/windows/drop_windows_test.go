@@ -85,7 +85,7 @@ func TestWindowShellFileDrop(t *testing.T) {
 			}
 			switch cmd.Kind {
 			case "hello":
-				if ops := cmd.Hello.Operations[nativeui.CapabilityFiles]; !slices.Equal(ops, []string{nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation}) {
+				if ops := cmd.Hello.Operations[nativeui.CapabilityFiles]; !slices.Equal(ops, []string{nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation}) {
 					t.Errorf("advertised file operations %v", ops)
 				}
 			case "action":

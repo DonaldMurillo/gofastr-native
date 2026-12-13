@@ -59,10 +59,17 @@ func TestBookmarkAdmissionAndRendererGate(t *testing.T) {
 		{"android with bookmarks", "android", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
 		{"android stream only", "android", SupportAvailable, []string{FileStreamOperation}, false},
 		{"android no operations", "android", SupportAvailable, nil, false},
+		{"win32 with bookmarks", "win32", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
+		{"win32 stream only", "win32", SupportAvailable, []string{FileStreamOperation}, false},
+		{"win32 no operations", "win32", SupportAvailable, nil, false},
+		{"gpu with bookmarks", "gpu", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
+		{"gpu stream only", "gpu", SupportAvailable, []string{FileStreamOperation}, false},
+		{"gpu no operations", "gpu", SupportAvailable, nil, false},
 		{"uikit with bookmarks", "uikit", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
 		{"appkit with bookmarks", "appkit", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
-		{"win32 with bookmarks", "win32", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
+		{"gtk with bookmarks", "gtk", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
 		{"webview with bookmarks", "webview", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
+		{"tui with bookmarks", "tui", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, err := New("/docs", Route{
