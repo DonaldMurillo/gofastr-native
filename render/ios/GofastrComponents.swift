@@ -697,9 +697,23 @@ struct MobileHelloNegotiation {
     }
 
     mutating func downgradeForErrorMessage(_ message: String) -> Bool {
-        if message == #"nativeui: invalid operation for capability "clipboard/v1""# ||
-            message == #"nativeui: invalid operations for capability "clipboard/v1""# ||
-            message.contains("read-image") || message.contains("write-image") {
+        let isClipboardOpError = message == #"nativeui: invalid operation for capability "clipboard/v1""# ||
+            message == #"nativeui: invalid operations for capability "clipboard/v1""#
+        let rejectsReadFiles = message.contains("read-files")
+        let rejectsWriteFiles = message.contains("write-files")
+        if rejectsReadFiles || rejectsWriteFiles {
+            var rejected = Set<String>()
+            if rejectsReadFiles { rejected.insert("read-files") }
+            if rejectsWriteFiles { rejected.insert("write-files") }
+            return removeOperations(rejected, for: "clipboard/v1")
+        }
+        if message.contains("read-image") || message.contains("write-image") {
+            return removeOperations(["read-image", "write-image"], for: "clipboard/v1")
+        }
+        if isClipboardOpError {
+            if removeOperations(["read-files", "write-files"], for: "clipboard/v1") {
+                return true
+            }
             return removeOperations(["read-image", "write-image"], for: "clipboard/v1")
         }
         if message == #"nativeui: invalid operation for capability "files/v1""# ||

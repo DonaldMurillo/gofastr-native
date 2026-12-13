@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -70,7 +71,7 @@ func clipboardSyntheticIHDRPNG(width, height uint32, idat []byte) []byte {
 func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
-			`operations["clipboard/v1"] = ["write", "read-image", "write-image"]`,
+			`operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]`,
 			`MobileHelloNegotiation(capabilities: capabilities, operations: operations)`,
 			`retry(`,
 		},
@@ -81,19 +82,27 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 			`UIPasteboard.general.types.contains(type)`,
 			`UIPasteboard.general.data(forPasteboardType: type)`,
 			`UIPasteboard.general.items = [[type: data]]`,
+			`UIPasteboard.general.numberOfItems`,
+			`UIPasteboard.general.types(forItemSet:`,
+			`UIPasteboard.general.data(forPasteboardType: type, inItemSet:`,
+			`UIPasteboard.general.setItems(`,
 			`scene.activationState == .foregroundActive`,
 		},
 		"GofastrClipboard.swift": {
 			`protocol MobilePasteboard: AnyObject`,
+			`enum MobileClipboardFiles`,
 			`UTType.png.identifier`,
 			`static let maxBytes = 1 << 20`,
 			`static let maxDimension = 2048`,
+			`static let maxFiles = 4`,
+			`static let maxTotalBytes = 1 << 20`,
 			`CGImageSourceCreateWithData`,
 		},
 		"GofastrComponents.swift": {
+			`removeOperations(["read-files", "write-files"], for: "clipboard/v1")`,
 			`removeOperations(["read-image", "write-image"], for: "clipboard/v1")`,
 		},
-	}, "%s lost UIKit clipboard image contract")
+	}, "%s lost UIKit clipboard contract")
 
 	clipboardSource := readSource(t, Sources, "GofastrClipboard.swift")
 	for _, forbidden := range []string{"NSLog(", "print(", "os_log(", "Logger(", "UIPasteboard"} {
@@ -219,6 +228,13 @@ func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 			Operation: sharing.ClipboardWriteImage,
 			Image:     &sharing.ClipboardImage{MediaType: sharing.ClipboardPNGMediaType, Data: clipboardPNGBytes(t, 2, 2, "")},
 		}},
+		"readFiles": {ID: "read-files", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadFiles}},
+		"writeFiles": {ID: "write-files", Clipboard: &sharing.Clipboard{
+			Operation: sharing.ClipboardWriteFiles,
+			Files: []files.Document{
+				{Name: "summary.pdf", MediaType: "application/pdf", Data: []byte("%PDF-1.7\nlifecycle")},
+			},
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -320,6 +336,18 @@ final class MockPasteboard: MobilePasteboard {
             items = ["public.utf8-plain-text": Data(text.utf8)]
             stringValue = text
         }
+    }
+
+    var itemCount: Int { items.isEmpty ? 0 : 1 }
+    func itemTypes(at index: Int) -> [String] { index == 0 ? Array(items.keys) : [] }
+    func itemSuggestedNames() -> [String?] { [] }
+    func data(forPasteboardType type: String, at index: Int) -> Data? {
+        guard index == 0 else { return nil }
+        return data(forPasteboardType: type)
+    }
+    func setItems(_ newItems: [[String: Data]]) {
+        items = newItems.first ?? [:]
+        stringValue = nil
     }
 
     func resetCounts() {
