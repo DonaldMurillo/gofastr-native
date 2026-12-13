@@ -347,6 +347,7 @@ class AndroidStreamShareNonFormRefresh {
         app.nextReply = JSON.object("screen", JSON.object("route", "/table", "values", new JSONObject()));
         app.refresh(f);
         check(app.shortCalls.size() == 1 && app.openedKinds.isEmpty(), "table selection should still refresh in place");
+        check(f.dataVersion.isEmpty(), "refresh without live updates must clear the previous data version");
 
         // 3. render-screen error (e.g. stale/expired) falls back to open().
         app = new AndroidStreamShareNonFormRefresh();

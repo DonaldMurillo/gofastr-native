@@ -1518,7 +1518,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 f.screen = updated;
                 f.values = JSON.values(updated.optJSONObject("values"));
                 JSONObject live = updated.optJSONObject("live");
-                f.dataVersion = reply.optString("dataVersion", live != null ? live.optString("version", f.dataVersion) : f.dataVersion);
+                f.dataVersion = live == null ? "" : reply.optString("dataVersion", live.optString("version"));
                 f.update();
                 toolbar();
                 stopWatch();
