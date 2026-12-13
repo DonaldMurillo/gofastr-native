@@ -50,6 +50,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean documentScanEnabled() { return false; }
     protected boolean backgroundAudioEnabled() { return false; }
     protected boolean pictureInPictureEnabled() { return false; }
+    protected boolean stepsEnabled() { return false; }
     protected boolean microphoneEnabled() { return false; }
     protected boolean incomingSharesEnabled() { return false; }
     protected boolean locationEnabled() { return false; }
@@ -236,7 +237,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 List<String> clipboardModes = services.clipboardOperations();
                 caps.put("clipboard/v1", clipboardModes.isEmpty() ? "unavailable" : "available");
                 List<String> contactModes = Contacts.modes(this, contactsProviderEnabled());
-                List<String> motionSensors = MotionSensors.available(this);
+                List<String> motionSensors = MotionSensors.available(this, stepsEnabled());
                 caps.put("contacts/v1", contactModes.isEmpty() ? "unavailable" : "available");
                 List<String> handoffs = SystemHandoff.operations(this);
                 caps.put(SystemHandoff.CAPABILITY, handoffs.isEmpty() ? "unavailable" : "available");
@@ -341,16 +342,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean hasGyroscope = hasOperation(motion, MotionSensors.GYROSCOPE);
                 boolean hasCompass = hasOperation(motion, MotionSensors.COMPASS);
                 boolean hasBarometer = hasOperation(motion, MotionSensors.BAROMETER);
+                boolean hasSteps = stepsEnabled() && hasOperation(motion, MotionSensors.STEPS);
                 main.post(() -> {
                     if (destroyed) return;
                     videoPictureInPictureAllowed = canUseVideoPip;
                     if (eventSource) {
-                        MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope || hasCompass || hasBarometer
+                        MotionEventRelay motionEvents = hasAccelerometer || hasGyroscope || hasCompass || hasBarometer || hasSteps
                                 ? new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,
                                         hasAccelerometer ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_ACCELEROMETER, sample) : null,
                                         hasGyroscope ? sample -> MotionSensors.observe(this, main, Sensor.TYPE_GYROSCOPE, sample) : null,
                                         hasCompass ? sample -> MotionSensors.observeCompass(this, main, sample) : null,
-                                        hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null)
+                                        hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null,
+                                        hasSteps ? sample -> MotionSensors.observeSteps(this, main, sample, this::requestStepPermission) : null)
                                 : null;
                         Geofences.Relay geofenceRelay = canObserveGeofences
                                 ? new Geofences.Relay(this, connection, this::command, main::post, snapshots, geofenceWaits)
@@ -779,6 +782,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         pipFrame = null;
         if (mediaControlsEvents != null) mediaControlsEvents.close();
         if (events != null) events.close();
+        pendingStepPermission = null;
         dismissPresentation(presentation); services.dispose();
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
         // Go Stop drains in-flight commands. Start/Stop of successive activities
@@ -833,6 +837,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         List<String> clipboardOps = operations.get("clipboard/v1");
         List<String> notificationOps = operations.get("notifications/v1");
         List<String> videoOps = operations.get(VideoPlayer.CAPABILITY);
+        List<String> motionOps = operations.get(MotionSensors.CAPABILITY);
         List<String> nfcOps = operations.get(NfcReader.CAPABILITY);
         try {
             boolean downgradedContacts = false;
@@ -904,6 +909,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         clipboardOps = Collections.emptyList();
                         continue;
                     }
+                }
+                if (motionOps != null && motionOps.contains(MotionSensors.STEPS)
+                        && (("nativeui: invalid operation \"" + MotionSensors.STEPS + "\" for capability \"" + MotionSensors.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operation for capability \"" + MotionSensors.CAPABILITY + "\"").equals(message)
+                            || ("nativeui: invalid operations for capability \"" + MotionSensors.CAPABILITY + "\"").equals(message))) {
+                    motionOps = omitMotionOperation(hello, motionOps, MotionSensors.STEPS);
+                    continue;
                 }
                 if ("nativeui: invalid capability \"motion/v1\"".equals(message) && advertised.has(MotionSensors.CAPABILITY)) {
                     omitMotion(hello);
@@ -1080,6 +1092,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         for (String op : omitted) kept.remove(op);
         if (kept.isEmpty()) hello.getJSONObject("operations").remove("clipboard/v1");
         else hello.getJSONObject("operations").put("clipboard/v1", new JSONArray(kept));
+        return kept;
+    }
+    private static List<String> omitMotionOperation(JSONObject hello, List<String> motionOps, String operation) throws Exception {
+        List<String> kept = omitCapabilityOperation(hello, MotionSensors.CAPABILITY, motionOps, operation);
+        if (kept != null && kept.isEmpty()) {
+            hello.getJSONObject("capabilities").remove(MotionSensors.CAPABILITY);
+        }
         return kept;
     }
     private static void omitMotion(JSONObject hello) throws Exception {
@@ -2255,6 +2274,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     /** Static, because Android gives the answer to the activity that replaced the one that asked. Main thread only. */
     private static final Map<Integer,Consumer<Map<String,Boolean>>> extensionPermissions=new HashMap<>();
     private static int nextExtensionPermission=0x4700;
+    private boolean stepPermissionPrompted;
+    private Consumer<Boolean> pendingStepPermission;
+    private void requestStepPermission(Consumer<Boolean> done){
+        if(!stepsEnabled() || !MotionSensors.requiresStepPermission()){done.accept(true);return;}
+        if(MotionSensors.hasStepPermission(this)){stepPermissionPrompted=false;done.accept(true);return;}
+        if(stepPermissionPrompted || !foreground || destroyed){done.accept(false);return;}
+        stepPermissionPrompted=true;
+        pendingStepPermission=done;
+        requestPermissions(new String[]{MotionSensors.ACTIVITY_RECOGNITION_PERMISSION},MotionSensors.STEP_PERMISSION_REQUEST);
+    }
     /** Asks for runtime permissions for a compiled extension, after an explicit user action. Grants arrive on main. */
     @Override public void requestExtensionPermissions(String[] names,Consumer<Map<String,Boolean>> done){
         Map<String,Boolean> granted=new LinkedHashMap<>();List<String> missing=new ArrayList<>();
@@ -2266,6 +2295,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] results){
         super.onRequestPermissionsResult(requestCode,permissions,results);
+        if(requestCode==MotionSensors.STEP_PERMISSION_REQUEST){
+            Consumer<Boolean> stepCallback=pendingStepPermission;
+            pendingStepPermission=null;
+            boolean granted=results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED
+                    && MotionSensors.hasStepPermission(this);
+            if(granted)stepPermissionPrompted=false;
+            if(stepCallback!=null)stepCallback.accept(granted);
+            return;
+        }
         Consumer<Map<String,Boolean>> extension=extensionPermissions.remove(requestCode);
         if(extension!=null){Map<String,Boolean> granted=new LinkedHashMap<>();for(int i=0;i<permissions.length;i++)granted.put(permissions[i],i<results.length && results[i]==android.content.pm.PackageManager.PERMISSION_GRANTED);extension.accept(granted);return;}
         services.permissionsResult(requestCode,results);

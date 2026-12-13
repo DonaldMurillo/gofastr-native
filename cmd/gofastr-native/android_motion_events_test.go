@@ -1,25 +1,248 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"maps"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
 func TestAndroidMotionEventRelayWithFakeSensorManager(t *testing.T) {
 	runAndroidAppEventChecks(t, "MotionEventChecks", []string{"MotionSensors.java"}, maps.Clone(androidMotionEventStubs))
 }
 
+func TestAndroidStepsBuildGatingAndManifest(t *testing.T) {
+	const (
+		permission = `<uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />`
+		feature    = `<uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />`
+		hook       = `protected boolean stepsEnabled() { return true; }`
+		minSDK     = `android:minSdkVersion="24"`
+	)
+	for _, enabled := range []bool{false, true} {
+		a := nativeApp(t).forAndroid(34)
+		a.AndroidSteps = enabled
+		if err := validateDeviceFeatures(a, "android-emu"); err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wellFormed(t, "Android steps manifest", manifest)
+		if bytes.Contains(manifest, []byte(permission)) != enabled ||
+			bytes.Contains(manifest, []byte("ACTIVITY_RECOGNITION")) != enabled ||
+			bytes.Contains(manifest, []byte(feature)) != enabled ||
+			bytes.Contains(manifest, []byte("android.hardware.sensor.stepcounter")) != enabled ||
+			!bytes.Contains(manifest, []byte(minSDK)) {
+			t.Fatalf("opt-in=%t: unexpected step counter manifest entries", enabled)
+		}
+		host, err := render("templates/android/NativeActivity.java.tmpl", a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(host, []byte(hook)) != enabled {
+			t.Fatalf("opt-in=%t: unexpected stepsEnabled override in NativeActivity", enabled)
+		}
+		if enabled {
+			for _, badPlatform := range []string{"ios-sim", "ios-device", "macos", "windows", "linux"} {
+				if validateDeviceFeatures(a, badPlatform) == nil {
+					t.Fatalf("platform %s accepted --android-steps", badPlatform)
+				}
+			}
+			web := a
+			web.Renderer = "webview"
+			if validateDeviceFeatures(web, "android-emu") == nil {
+				t.Fatal("WebView accepted --android-steps")
+			}
+			webManifest, err := render("templates/android/AndroidManifest.xml.tmpl", web)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(webManifest, []byte("ACTIVITY_RECOGNITION")) || bytes.Contains(webManifest, []byte("stepcounter")) {
+				t.Fatal("WebView manifest must never declare ACTIVITY_RECOGNITION or stepcounter")
+			}
+		}
+	}
+
+	// Verify CLI flag parsing and dry-run acceptance/rejection.
+	outDir := filepath.Join(t.TempDir(), "steps-out")
+	var stdout, stderr bytes.Buffer
+	okArgs := []string{"build", "--platform", "android-emu", "--renderer", "native", "--android-steps", "--pkg", "../../examples/notes/notesnative", "--out", outDir, "--dry-run"}
+	if code := run(context.Background(), okArgs, &stdout, &stderr); code != 0 {
+		t.Fatalf("CLI dry-run with --android-steps failed (%d): %s", code, stderr.String())
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"webview", []string{"build", "--platform", "android-emu", "--renderer", "webview", "--android-steps", "--pkg", "../../examples/notes/notesnative", "--out", outDir, "--dry-run"}},
+		{"ios-sim", []string{"build", "--platform", "ios-sim", "--renderer", "native", "--android-steps", "--pkg", "../../examples/notes/notesnative", "--out", outDir, "--dry-run"}},
+		{"linux", []string{"build", "--platform", "linux", "--renderer", "native", "--android-steps", "--pkg", "../../examples/notes/notesnative", "--out", outDir, "--dry-run"}},
+		{"doctor", []string{"doctor", "--platform", "android-emu", "--android-steps"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout.Reset()
+			stderr.Reset()
+			if code := run(context.Background(), tc.args, &stdout, &stderr); code == 0 {
+				t.Fatalf("CLI unexpectedly accepted --android-steps for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestAndroidStepsLegacyHello(t *testing.T) {
+	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := androidJavaSection(t, string(activity), "private JSONObject connect(", "    private JSONObject request(")
+	runAndroidJavaFixture(t, "StepsLegacyHelloChecks", `
+import java.util.*;
+
+class StepsLegacyHelloChecks {
+`+androidConnectCapabilities+`
+    static class JSONObject extends LinkedHashMap<String,Object> {
+        JSONObject() {}
+        JSONObject(Map<String,?> values) { super(values); }
+        boolean has(String key) { return containsKey(key); }
+        JSONObject getJSONObject(String key) { return (JSONObject) get(key); }
+        JSONObject optJSONObject(String key) { return getJSONObject(key); }
+        String optString(String key) { return (String) get(key); }
+    }
+    static class JSONArray extends ArrayList<String> {
+        JSONArray(List<String> values) { super(values); }
+    }
+    static class JSON {
+        static JSONObject object(Object... fields) {
+            JSONObject result = new JSONObject();
+            for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
+            return result;
+        }
+    }
+
+    final int mode;
+    int calls;
+    StepsLegacyHelloChecks(int mode) { this.mode = mode; }
+
+    @SuppressWarnings("unchecked")
+    JSONObject command(JSONObject request) throws Exception {
+        calls++;
+        JSONObject hello = request.getJSONObject("hello");
+        JSONObject caps = hello.getJSONObject("capabilities");
+        JSONObject ops = hello.optJSONObject("operations");
+        List<String> motionOps = ops == null ? null : (List<String>) ops.get("motion/v1");
+        if (mode == 1 && motionOps != null && motionOps.contains("steps")) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid operation \"steps\" for capability \"motion/v1\""));
+        }
+        if (mode == 2 && motionOps != null && motionOps.contains("steps")) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid operation for capability \"motion/v1\""));
+        }
+        if (mode == 3 && caps.has("motion/v1")) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"motion/v1\""));
+        }
+        if (mode == 4) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid operation for capability \"motion/v1\""));
+        }
+        return hello;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) throws Exception {
+        // Selective downgrade strips ONLY "steps" and preserves accelerometer/gyroscope/compass/barometer.
+        StepsLegacyHelloChecks namedReject = new StepsLegacyHelloChecks(1);
+        JSONObject accepted = namedReject.connect(
+                Map.of("navigation/v1", "available", "motion/v1", "available"),
+                Map.of("motion/v1", List.of("accelerometer", "gyroscope", "compass", "barometer", "steps")));
+        List<String> kept = (List<String>) accepted.getJSONObject("operations").get("motion/v1");
+        if (namedReject.calls != 2 || !"available".equals(accepted.getJSONObject("capabilities").get("motion/v1")) ||
+                !List.of("accelerometer", "gyroscope", "compass", "barometer").equals(kept)) {
+            throw new AssertionError("expected selective strip of steps only: " + accepted);
+        }
+
+        // Generic invalid operation message also strips ONLY "steps".
+        StepsLegacyHelloChecks genericReject = new StepsLegacyHelloChecks(2);
+        JSONObject acceptedGeneric = genericReject.connect(
+                Map.of("navigation/v1", "available", "motion/v1", "available"),
+                Map.of("motion/v1", List.of("accelerometer", "steps")));
+        List<String> keptGeneric = (List<String>) acceptedGeneric.getJSONObject("operations").get("motion/v1");
+        if (genericReject.calls != 2 || !List.of("accelerometer").equals(keptGeneric)) {
+            throw new AssertionError("expected selective strip on generic message: " + acceptedGeneric);
+        }
+
+        // When "steps" is the sole motion sensor, stripping it removes motion/v1 from both capabilities and operations.
+        StepsLegacyHelloChecks stepsOnly = new StepsLegacyHelloChecks(1);
+        JSONObject acceptedEmpty = stepsOnly.connect(
+                Map.of("navigation/v1", "available", "motion/v1", "available"),
+                Map.of("motion/v1", List.of("steps")));
+        if (stepsOnly.calls != 2 || acceptedEmpty.getJSONObject("capabilities").has("motion/v1") ||
+                acceptedEmpty.getJSONObject("operations").has("motion/v1")) {
+            throw new AssertionError("expected motion/v1 removed when steps was sole sensor: " + acceptedEmpty);
+        }
+
+        // Pre-motion runtime rejecting motion/v1 removes the capability and operations cleanly.
+        StepsLegacyHelloChecks noMotion = new StepsLegacyHelloChecks(3);
+        JSONObject omitted = noMotion.connect(
+                Map.of("navigation/v1", "available", "motion/v1", "available"),
+                Map.of("motion/v1", List.of("accelerometer", "steps")));
+        if (noMotion.calls != 2 || omitted.getJSONObject("capabilities").has("motion/v1") ||
+                omitted.getJSONObject("operations").has("motion/v1")) {
+            throw new AssertionError("expected motion/v1 omitted: " + omitted);
+        }
+
+        // Broken peer returning repeated invalid operation terminates cleanly after stripping steps once.
+        StepsLegacyHelloChecks broken = new StepsLegacyHelloChecks(4);
+        JSONObject failed = broken.connect(
+                Map.of("navigation/v1", "available", "motion/v1", "available"),
+                Map.of("motion/v1", List.of("accelerometer", "steps")));
+        if (broken.calls != 2 || !failed.has("error")) {
+            throw new AssertionError("expected loop termination: calls=" + broken.calls + " reply=" + failed);
+        }
+    }
+    `+connect+"\n}")
+	if !strings.Contains(connect, "omitMotionOperation(hello, motionOps, MotionSensors.STEPS)") {
+		t.Fatal("GofastrActivity.connect must selectively omit MotionSensors.STEPS")
+	}
+}
+
 var androidMotionEventStubs = map[string]string{
+	"Manifest.java": `package android;
+public class Manifest {
+    public static class permission {
+        public static final String ACTIVITY_RECOGNITION = "android.permission.ACTIVITY_RECOGNITION";
+    }
+}`,
+	"PackageManager.java": `package android.content.pm;
+public class PackageManager {
+    public static final int PERMISSION_GRANTED = 0, PERMISSION_DENIED = -1;
+}`,
+	"Build.java": `package android.os;
+public class Build {
+    public static class VERSION {
+        public static int SDK_INT = 34;
+    }
+}`,
 	"Context.java": `package android.content;
+import android.content.pm.PackageManager;
 public class Context {
     public static final String SENSOR_SERVICE = "sensor";
     private final Object manager;
+    public int activityRecognitionPermission = PackageManager.PERMISSION_DENIED;
+    public int permissionChecks;
     public Context(Object manager) { this.manager = manager; }
     public Object getSystemService(String name) { return manager; }
+    public int checkSelfPermission(String permission) {
+        permissionChecks++;
+        if (android.Manifest.permission.ACTIVITY_RECOGNITION.equals(permission)) return activityRecognitionPermission;
+        return PackageManager.PERMISSION_DENIED;
+    }
 }`,
 	"Sensor.java": `package android.hardware;
 public class Sensor {
-    public static final int TYPE_ACCELEROMETER = 1, TYPE_MAGNETIC_FIELD = 2, TYPE_GYROSCOPE = 4, TYPE_PRESSURE = 6;
+    public static final int TYPE_ACCELEROMETER = 1, TYPE_MAGNETIC_FIELD = 2, TYPE_GYROSCOPE = 4, TYPE_PRESSURE = 6, TYPE_STEP_COUNTER = 19;
 }`,
 	"SensorEvent.java": `package android.hardware;
 public class SensorEvent {
@@ -108,14 +331,17 @@ public class SensorManager {
 }`,
 	"MotionEventChecks.java": `package dev.gofastr.nativeui;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.os.Build;
 import android.os.Handler;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import org.json.JSONObject;
 
 public class MotionEventChecks {
@@ -124,16 +350,18 @@ public class MotionEventChecks {
     final ArrayDeque<Runnable> motionWaits = new ArrayDeque<>(), networkWaits = new ArrayDeque<>();
     final SensorManager manager = new SensorManager();
     final Context context = new Context(manager);
-    final Sensor accelerometer = new Sensor(), gyroscope = new Sensor(), magnetometer = new Sensor(), barometer = new Sensor();
+    final Sensor accelerometer = new Sensor(), gyroscope = new Sensor(), magnetometer = new Sensor(), barometer = new Sensor(), stepCounter = new Sensor();
     final List<String> phases = new ArrayList<>();
     final List<JSONObject> changes = new ArrayList<>();
-    long cursor = 1, accelerationLease, rotationLease, compassLease, barometerLease;
+    final ArrayDeque<Consumer<Boolean>> permissionRequests = new ArrayDeque<>();
+    long cursor = 1, accelerationLease, rotationLease, compassLease, barometerLease, stepsLease;
     boolean expired, legacyWatch;
     final MotionEventRelay motion = new MotionEventRelay("owner", this::call, main::post, control::add, motionWaits::add,
             sample -> MotionSensors.observe(context, main, Sensor.TYPE_ACCELEROMETER, sample),
             sample -> MotionSensors.observe(context, main, Sensor.TYPE_GYROSCOPE, sample),
             sample -> MotionSensors.observeCompass(context, main, sample),
-            sample -> MotionSensors.observeBarometer(context, main, sample));
+            sample -> MotionSensors.observeBarometer(context, main, sample),
+            sample -> MotionSensors.observeSteps(context, main, sample, permissionRequests::add));
     boolean networkRegistered;
     final AppEventRelay relay = new AppEventRelay("owner", this::call, main::post, control::add, networkWaits::add, sample -> {
         networkRegistered = true;
@@ -156,7 +384,7 @@ public class MotionEventChecks {
                 }
                 return JSON.object("motionWatch", JSON.object("generation", cursor,
                         "accelerometer", accelerationLease, "gyroscope", rotationLease,
-                        "compass", compassLease, "barometer", barometerLease));
+                        "compass", compassLease, "barometer", barometerLease, "steps", stepsLease));
             case "motion-sample":
                 changes.add(request);
                 return JSON.object();
@@ -174,10 +402,14 @@ public class MotionEventChecks {
     }
     void deliver() { while (!control.isEmpty()) control.remove().run(); }
     void demand(long acceleration, long rotation, long compass, long pressure) {
+        demand(acceleration, rotation, compass, pressure, 0);
+    }
+    void demand(long acceleration, long rotation, long compass, long pressure, long steps) {
         accelerationLease = acceleration;
         rotationLease = rotation;
         compassLease = compass;
         barometerLease = pressure;
+        stepsLease = steps;
         cursor++;
         check(motionWaits.size() == 1, "one motion wait across all sensors");
         motionWaits.remove().run();
@@ -492,10 +724,203 @@ public class MotionEventChecks {
         relay.close();
         check(!networkRegistered && manager.listeners.isEmpty(), "close releases all observers");
     }
+    void stepCounter() {
+        Build.VERSION.SDK_INT = 34;
+        context.activityRecognitionPermission = PackageManager.PERMISSION_DENIED;
+        context.permissionChecks = 0;
+
+        // Discovery: requires BOTH opt-in flag AND hardware sensor, without checking or prompting permission.
+        check(MotionSensors.available(context, true).isEmpty(), "opted in without hardware omits steps");
+        manager.sensors.put(Sensor.TYPE_STEP_COUNTER, stepCounter);
+        check(MotionSensors.available(context).isEmpty(), "default discovery omits steps even when hardware exists");
+        check(MotionSensors.available(context, false).isEmpty(), "disabled opt-in omits steps even when hardware exists");
+        check(MotionSensors.available(context, true).equals(List.of("steps")) &&
+              context.permissionChecks == 0 && manager.registrations == 0,
+              "opted-in discovery advertises steps without checking permission or registering");
+
+        // API 28: ACTIVITY_RECOGNITION is not required; registers directly even when permissionStatus is DENIED.
+        Build.VERSION.SDK_INT = 28;
+        check(!MotionSensors.requiresStepPermission() && MotionSensors.hasStepPermission(context),
+              "API 28 does not require ACTIVITY_RECOGNITION");
+        List<JSONObject> api28Samples = new ArrayList<>();
+        Runnable stopApi28 = MotionSensors.observeSteps(context, main, api28Samples::add, permissionRequests::add);
+        check(permissionRequests.isEmpty() && manager.listenerCount() == 1,
+              "API 28 registers TYPE_STEP_COUNTER without permission request");
+        SensorEventListener api28Listener = manager.singleListener(stepCounter);
+        api28Listener.onSensorChanged(new SensorEvent(stepCounter, 1_000_000_000L, 200f));
+        api28Listener.onSensorChanged(new SensorEvent(stepCounter, 1_100_000_000L, 207f));
+        check(api28Samples.size() == 2 &&
+              api28Samples.get(0).optLong("steps") == 0L &&
+              api28Samples.get(1).optLong("steps") == 7L,
+              "API 28 anchors baseline and computes delta steps");
+        stopApi28.run();
+        check(manager.listeners.isEmpty(), "API 28 cancel unregisters listener");
+
+        // API 29+: ACTIVITY_RECOGNITION is required. Direct observeSteps throws SecurityException if denied.
+        Build.VERSION.SDK_INT = 29;
+        check(MotionSensors.requiresStepPermission() && !MotionSensors.hasStepPermission(context),
+              "API 29 requires ACTIVITY_RECOGNITION");
+        boolean deniedDirect = false;
+        try { MotionSensors.observeSteps(context, main, sample -> {}); }
+        catch (SecurityException expected) { deniedDirect = true; }
+        check(deniedDirect && manager.listeners.isEmpty(),
+              "API 29 direct observeSteps rejects missing ACTIVITY_RECOGNITION");
+
+        // API 29+: cancel before permission grant prevents late listener registration.
+        Runnable cancelBeforeGrant = MotionSensors.observeSteps(context, main, sample -> {}, permissionRequests::add);
+        check(permissionRequests.size() == 1 && manager.listeners.isEmpty(),
+              "API 29 requests permission before registering listener");
+        cancelBeforeGrant.run();
+        context.activityRecognitionPermission = PackageManager.PERMISSION_GRANTED;
+        permissionRequests.remove().accept(true);
+        check(manager.listeners.isEmpty(), "cancelled step subscription ignores late permission grant");
+
+        // API 29+: denied permission leaves zero listeners registered.
+        context.activityRecognitionPermission = PackageManager.PERMISSION_DENIED;
+        Runnable stopDenied = MotionSensors.observeSteps(context, main, sample -> {}, permissionRequests::add);
+        check(permissionRequests.size() == 1 && manager.listeners.isEmpty(), "requests permission when denied");
+        permissionRequests.remove().accept(false);
+        check(manager.listeners.isEmpty(), "denied permission registers no listener");
+        stopDenied.run();
+
+        // Relay end-to-end on API 34: legacy MotionWatch omitting steps never prompts or registers.
+        Build.VERSION.SDK_INT = 34;
+        manager.sensors.put(Sensor.TYPE_ACCELEROMETER, accelerometer);
+        relay.motionVisibility(true);
+        relay.visibility(true);
+        deliver();
+        main.drain();
+        legacyWatch = true;
+        demand(2, 0, 0, 0, 5);
+        check(permissionRequests.isEmpty() && !manager.listeners.containsKey(stepCounter) &&
+              manager.listeners.containsKey(accelerometer),
+              "legacy MotionWatch omitting steps never prompts or registers step counter");
+        legacyWatch = false;
+
+        // Subscribe steps on API 34 while permission is not yet granted -> prompts once -> user grants -> registers.
+        demand(2, 0, 0, 0, 5);
+        check(permissionRequests.size() == 1 && !manager.listeners.containsKey(stepCounter),
+              "step demand prompts for ACTIVITY_RECOGNITION");
+        context.activityRecognitionPermission = PackageManager.PERMISSION_GRANTED;
+        permissionRequests.remove().accept(true);
+        SensorEventListener stepsListener = manager.singleListener(stepCounter);
+        check(manager.listenerCount() == 2, "granted permission registers step counter alongside accelerometer");
+
+        // Malformed values are dropped before baseline anchoring.
+        long nanos = 9_007_199_254_740_993L;
+        stepsListener.onSensorChanged(new SensorEvent(accelerometer, nanos, 100f));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, 0, 100f));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, -1, 100f));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos, Float.NaN));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos, Float.POSITIVE_INFINITY));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos, Float.NEGATIVE_INFINITY));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos, -1f));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos, 1e20f));
+        check(control.isEmpty(), "malformed step events stay local and do not set baseline");
+
+        // First valid cumulative count anchors baseline at 0 steps.
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos, 5000f));
+        deliver();
+        check(changes.size() == 1 &&
+              changes.get(0).optLong("eventGeneration") == 5L &&
+              changes.get(0).optJSONObject("stepCount").optLong("steps") == 0L &&
+              changes.get(0).optJSONObject("stepCount").optLong("timestampNanos") == nanos,
+              "first valid step event anchors baseline at 0");
+
+        // Throttling: < 50 ms dropped even when queue is empty.
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 10_000_000L, 5003f));
+        deliver();
+        check(changes.size() == 1, "steps closer than 50 ms are dropped");
+
+        // Monotonic advancement and coalescing of multiple queued events.
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 50_000_000L, 5004f));
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 100_000_000L, 5015f));
+        check(control.size() == 1, "one queued step delivery");
+        deliver();
+        check(changes.size() == 2 &&
+              changes.get(1).optJSONObject("stepCount").optLong("steps") == 15L &&
+              changes.get(1).optJSONObject("stepCount").optLong("timestampNanos") == nanos + 100_000_000L,
+              "latest coalesced delta step count delivered");
+
+        // Sensor reset / non-monotonic raw value (e.g. sensor hub reboot to 0 then walking 5 steps):
+        // must NOT produce a negative jump; preserves 15 then advances to 20.
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 150_000_000L, 0f));
+        deliver();
+        check(changes.size() == 3 &&
+              changes.get(2).optJSONObject("stepCount").optLong("steps") == 15L,
+              "sensor reset re-anchors without negative jump");
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 200_000_000L, 5f));
+        deliver();
+        check(changes.size() == 4 &&
+              changes.get(3).optJSONObject("stepCount").optLong("steps") == 20L,
+              "steps after sensor reset advance monotonically from preserved total");
+
+        // Transient onPause (motionVisibility(false)) unregisters listener and discards queued sample.
+        stepsListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 250_000_000L, 8f));
+        relay.motionVisibility(false);
+        deliver();
+        check(manager.listeners.isEmpty() && changes.size() == 4,
+              "onPause unregisters step counter and discards queued sample");
+
+        // Permission revoked while paused: onResume must NOT re-register listener.
+        context.activityRecognitionPermission = PackageManager.PERMISSION_DENIED;
+        relay.motionVisibility(true);
+        motionWaits.remove().run();
+        main.drain();
+        demand(2, 0, 0, 0, 5);
+        check(permissionRequests.size() == 1 && !manager.listeners.containsKey(stepCounter),
+              "revoked permission blocks automatic re-registration on resume");
+        permissionRequests.remove().accept(false);
+        check(!manager.listeners.containsKey(stepCounter), "denied re-check registers no listener");
+
+        // Permission restored in settings: onPause -> onResume re-registers immediately without prompting
+        // and preserves monotonic step count for the same lease (lease 5).
+        relay.motionVisibility(false);
+        context.activityRecognitionPermission = PackageManager.PERMISSION_GRANTED;
+        relay.motionVisibility(true);
+        motionWaits.remove().run();
+        main.drain();
+        demand(2, 0, 0, 0, 5);
+        check(permissionRequests.isEmpty() && manager.listeners.containsKey(stepCounter),
+              "granted permission re-registers without prompting");
+        SensorEventListener resumedSameLease = manager.singleListener(stepCounter);
+        resumedSameLease.onSensorChanged(new SensorEvent(stepCounter, nanos + 300_000_000L, 100f));
+        resumedSameLease.onSensorChanged(new SensorEvent(stepCounter, nanos + 350_000_000L, 104f));
+        deliver();
+        check(changes.size() == 5 &&
+              changes.get(4).optJSONObject("stepCount").optLong("steps") == 27L,
+              "same lease after transient pause carries monotonic step count forward (23 carried + 4)");
+
+        // Unsubscribing steps removes only stepCounter listener while keeping accelerometer active.
+        demand(2, 0, 0, 0, 0);
+        check(!manager.listeners.containsKey(stepCounter) && manager.listeners.containsKey(accelerometer),
+              "unsubscribing steps preserves accelerometer listener");
+
+        // Fresh lease (e.g. after background/foreground or resubscribe) resets baseline to 0 and clamps at MAX_STEPS.
+        demand(2, 0, 0, 0, 9);
+        SensorEventListener freshListener = manager.singleListener(stepCounter);
+        freshListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 400_000_000L, 50f));
+        deliver();
+        check(changes.size() == 6 &&
+              changes.get(5).optLong("eventGeneration") == 9L &&
+              changes.get(5).optJSONObject("stepCount").optLong("steps") == 0L,
+              "fresh lease resets step baseline to 0");
+        freshListener.onSensorChanged(new SensorEvent(stepCounter, nanos + 450_000_000L, 2_000_000_000f));
+        deliver();
+        check(changes.size() == 7 &&
+              changes.get(6).optJSONObject("stepCount").optLong("steps") == MotionSensors.MAX_STEPS,
+              "huge raw jump clamps cleanly to MAX_STEPS");
+
+        // Activity close / teardown unregisters all listeners cleanly.
+        relay.close();
+        check(manager.listeners.isEmpty(), "close releases step counter and accelerometer listeners");
+    }
     public static void main(String[] args) {
         new MotionEventChecks().run();
         new MotionEventChecks().compassAndBarometer();
         new MotionEventChecks().pauseAndResume();
+        new MotionEventChecks().stepCounter();
     }
 }`,
 }

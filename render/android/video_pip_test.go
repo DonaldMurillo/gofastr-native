@@ -97,7 +97,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class VideoPipHarness extends Activity {
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static class MotionSensors { static final String CAPABILITY = "motion/v1"; static final String STEPS = "steps"; }
     static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }

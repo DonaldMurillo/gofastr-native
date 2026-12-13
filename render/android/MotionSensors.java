@@ -1,10 +1,13 @@
 package dev.gofastr.nativeui;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.os.Build;
 import android.os.Handler;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,12 +20,21 @@ final class MotionSensors {
     static final String GYROSCOPE = "gyroscope";
     static final String COMPASS = "compass";
     static final String BAROMETER = "barometer";
+    static final String STEPS = "steps";
+    static final int STEP_PERMISSION_REQUEST = 412;
+    static final long MAX_STEPS = 1_000_000_000L;
+    static final String ACTIVITY_RECOGNITION_PERMISSION = Manifest.permission.ACTIVITY_RECOGNITION;
+    private static final double MAX_RAW_STEPS = 9_000_000_000_000_000.0;
     private static final int SAMPLE_PERIOD_MICROS = 50_000;
     private static final long SAMPLE_PERIOD_NANOS = SAMPLE_PERIOD_MICROS * 1_000L;
 
     static List<String> available(Context context) {
+        return available(context, false);
+    }
+
+    static List<String> available(Context context, boolean stepsEnabled) {
         SensorManager manager = manager(context);
-        List<String> available = new ArrayList<>(4);
+        List<String> available = new ArrayList<>(5);
         if (manager == null) return available;
         boolean hasAccelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null;
         boolean hasMagnetometer = manager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) != null;
@@ -30,7 +42,18 @@ final class MotionSensors {
         if (manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null) available.add(GYROSCOPE);
         if (hasAccelerometer && hasMagnetometer) available.add(COMPASS);
         if (manager.getDefaultSensor(Sensor.TYPE_PRESSURE) != null) available.add(BAROMETER);
+        if (stepsEnabled && manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null) available.add(STEPS);
         return available;
+    }
+
+    static boolean requiresStepPermission() {
+        return Build.VERSION.SDK_INT >= 29;
+    }
+
+    static boolean hasStepPermission(Context context) {
+        if (!requiresStepPermission()) return true;
+        return context != null
+                && context.checkSelfPermission(ACTIVITY_RECOGNITION_PERMISSION) == PackageManager.PERMISSION_GRANTED;
     }
 
     static Runnable observe(Context context, Handler main, int type, Consumer<JSONObject> sample) {
@@ -138,6 +161,80 @@ final class MotionSensors {
         };
         if (!manager.registerListener(listener, sensor, SAMPLE_PERIOD_MICROS, main)) {
             throw new IllegalStateException("Could not register barometer sensor listener");
+        }
+        return () -> manager.unregisterListener(listener, sensor);
+    }
+
+    static Runnable observeSteps(Context context, Handler main, Consumer<JSONObject> sample) {
+        return observeSteps(context, main, sample, null);
+    }
+
+    static Runnable observeSteps(Context context, Handler main, Consumer<JSONObject> sample,
+                                 Consumer<Consumer<Boolean>> requestPermission) {
+        SensorManager manager = manager(context);
+        Sensor sensor = manager == null ? null : manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
+        if (sensor == null) throw new IllegalStateException("Step counter sensor unavailable");
+        if (hasStepPermission(context)) {
+            return registerStepCounter(manager, sensor, main, sample);
+        }
+        if (requestPermission == null) {
+            throw new SecurityException("Activity recognition permission denied");
+        }
+        final boolean[] cancelled = { false };
+        final Runnable[] activeCancel = { null };
+        requestPermission.accept(granted -> {
+            if (cancelled[0] || !Boolean.TRUE.equals(granted) || !hasStepPermission(context)) return;
+            try {
+                activeCancel[0] = registerStepCounter(manager, sensor, main, sample);
+            } catch (RuntimeException ignored) {
+                // Permission revoked concurrently or sensor registration failed.
+            }
+        });
+        return () -> {
+            cancelled[0] = true;
+            Runnable stop = activeCancel[0];
+            activeCancel[0] = null;
+            if (stop != null) stop.run();
+        };
+    }
+
+    private static Runnable registerStepCounter(SensorManager manager, Sensor sensor, Handler main,
+                                                Consumer<JSONObject> sample) {
+        SensorEventListener listener = new SensorEventListener() {
+            private long lastTimestamp;
+            private boolean hasBaseline;
+            private long lastRaw;
+            private long deltaSteps;
+
+            @Override public void onSensorChanged(SensorEvent event) {
+                if (event == null || event.sensor != sensor || event.timestamp <= lastTimestamp ||
+                        event.values == null || event.values.length < 1) return;
+                if (lastTimestamp != 0 && event.timestamp - lastTimestamp < SAMPLE_PERIOD_NANOS) return;
+                float raw = event.values[0];
+                if (!Float.isFinite(raw) || raw < 0f || (double) raw > MAX_RAW_STEPS) return;
+                long total = Math.round((double) raw);
+                if (total < 0L) return;
+                if (!hasBaseline) {
+                    hasBaseline = true;
+                    lastRaw = total;
+                    deltaSteps = 0L;
+                } else if (total < lastRaw) {
+                    // Sensor counter reset or non-monotonic drop: re-anchor without a negative jump.
+                    lastRaw = total;
+                } else {
+                    long increment = total - lastRaw;
+                    if (increment > MAX_STEPS - deltaSteps) deltaSteps = MAX_STEPS;
+                    else deltaSteps += increment;
+                    lastRaw = total;
+                }
+                lastTimestamp = event.timestamp;
+                sample.accept(JSON.object("steps", deltaSteps, "timestampNanos", event.timestamp));
+            }
+
+            @Override public void onAccuracyChanged(Sensor changed, int accuracy) {}
+        };
+        if (!manager.registerListener(listener, sensor, SAMPLE_PERIOD_MICROS, main)) {
+            throw new IllegalStateException("Could not register step counter sensor listener");
         }
         return () -> manager.unregisterListener(listener, sensor);
     }

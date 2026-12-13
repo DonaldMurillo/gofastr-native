@@ -39,9 +39,11 @@ func TestAndroidAppEventWiring(t *testing.T) {
 		`motionWaits = Executors.newSingleThreadExecutor();`,
 		`hasCompass = hasOperation(motion, MotionSensors.COMPASS);`,
 		`hasBarometer = hasOperation(motion, MotionSensors.BAROMETER);`,
+		`hasSteps = stepsEnabled() && hasOperation(motion, MotionSensors.STEPS);`,
 		`new MotionEventRelay(connection, this::command, main::post, snapshots, motionWaits,`,
 		`hasCompass ? sample -> MotionSensors.observeCompass(this, main, sample) : null`,
 		`hasBarometer ? sample -> MotionSensors.observeBarometer(this, main, sample) : null`,
+		`hasSteps ? sample -> MotionSensors.observeSteps(this, main, sample, this::requestStepPermission) : null`,
 		`events.motionVisibility(foreground && focused);`,
 		`eventSource = reply.optBoolean("appEvents");`,
 		`canObserveNetwork = eventSource && networkStatusEnabled() && hasOperation(network, "observe");`,
@@ -103,7 +105,7 @@ func TestAndroidAppEventWiring(t *testing.T) {
 // The JVM hello fixtures compile the same activity negotiation code.
 // The passkey fixture provides the real Passkeys class.
 const androidConnectPeers = `
-    static class MotionSensors { static final String CAPABILITY = "motion/v1"; }
+    static class MotionSensors { static final String CAPABILITY = "motion/v1"; static final String STEPS = "steps"; }
     static class WindowBrightness { static final String CAPABILITY = "window-brightness/v1"; }
     static class ScreenOrientation { static final String CAPABILITY = "screen-orientation/v1"; }
     static class StatusBar { static final String CAPABILITY = "status-bar/v1"; }

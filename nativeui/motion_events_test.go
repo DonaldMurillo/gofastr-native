@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"strconv"
 	"testing"
 	"testing/synctest"
 
@@ -36,7 +37,9 @@ func TestMotionEventsDiscoverSensorsIndependently(t *testing.T) {
 		{name: "gyroscope", sensors: []string{motion.Gyroscope}},
 		{name: "compass", sensors: []string{motion.Compass}},
 		{name: "barometer", sensors: []string{motion.Barometer}},
+		{name: "steps", sensors: []string{motion.Steps}},
 		{name: "compass-and-barometer", sensors: []string{motion.Compass, motion.Barometer}},
+		{name: "all-with-steps", sensors: []string{motion.Accelerometer, motion.Gyroscope, motion.Compass, motion.Barometer, motion.Steps}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := new(AppEvents)
@@ -55,8 +58,9 @@ func TestMotionEventsDiscoverSensorsIndependently(t *testing.T) {
 			hasGyro := hello.Contract.OperationSupport(CapabilityMotion, motion.Gyroscope) == SupportAvailable
 			hasCompass := hello.Contract.OperationSupport(CapabilityMotion, motion.Compass) == SupportAvailable
 			hasBaro := hello.Contract.OperationSupport(CapabilityMotion, motion.Barometer) == SupportAvailable
+			hasSteps := hello.Contract.OperationSupport(CapabilityMotion, motion.Steps) == SupportAvailable
 			if hasAccel != want(motion.Accelerometer) || hasGyro != want(motion.Gyroscope) ||
-				hasCompass != want(motion.Compass) || hasBaro != want(motion.Barometer) {
+				hasCompass != want(motion.Compass) || hasBaro != want(motion.Barometer) || hasSteps != want(motion.Steps) {
 				t.Fatalf("unexpected motion contract: %+v", hello.Contract)
 			}
 			send := func(command Command) Reply { return sendAppEvent(runtime, hello.Connection, command) }
@@ -65,6 +69,7 @@ func TestMotionEventsDiscoverSensorsIndependently(t *testing.T) {
 			g, _ := events.SubscribeGyroscope()
 			c, _ := events.SubscribeCompass()
 			b, _ := events.SubscribeBarometer()
+			s, _ := events.SubscribeSteps()
 			interest := send(Command{Kind: "motion-interest"})
 			watch := interest.MotionWatch
 			if tc.name == "neither" {
@@ -73,7 +78,8 @@ func TestMotionEventsDiscoverSensorsIndependently(t *testing.T) {
 			}
 			if interest.Error != nil || watch == nil ||
 				(watch.Accelerometer > 0) != hasAccel || (watch.Gyroscope > 0) != hasGyro ||
-				(watch.Compass > 0) != hasCompass || (watch.Barometer > 0) != hasBaro {
+				(watch.Compass > 0) != hasCompass || (watch.Barometer > 0) != hasBaro ||
+				(watch.Steps > 0) != hasSteps {
 				t.Fatalf("unexpected motion demand: %+v", watch)
 			}
 			activeLease := watch.Generation
@@ -93,10 +99,15 @@ func TestMotionEventsDiscoverSensorsIndependently(t *testing.T) {
 				requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: activeLease,
 					Pressure: &motion.Pressure{Hectopascals: 1013.25, TimestampNanos: 1}}), "unsupported")
 			}
+			if !hasSteps {
+				requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: activeLease,
+					StepCount: &motion.StepCount{Steps: 1, TimestampNanos: 1}}), "unsupported")
+			}
 			noEvent(t, a)
 			noEvent(t, g)
 			noEvent(t, c)
 			noEvent(t, b)
+			noEvent(t, s)
 		})
 	}
 }
@@ -114,7 +125,7 @@ func TestMotionEventsLegacyHelloAndNonAndroidRenderer(t *testing.T) {
 		if reply.Error != nil || !reply.AppEvents {
 			t.Fatalf("legacy motion hello: %+v", reply)
 		}
-		for _, op := range []string{motion.Accelerometer, motion.Gyroscope, motion.Compass, motion.Barometer} {
+		for _, op := range []string{motion.Accelerometer, motion.Gyroscope, motion.Compass, motion.Barometer, motion.Steps} {
 			if reply.Contract.OperationSupport(CapabilityMotion, op) != SupportUnavailable {
 				t.Fatalf("legacy hello advertised %s", op)
 			}
@@ -122,23 +133,231 @@ func TestMotionEventsLegacyHelloAndNonAndroidRenderer(t *testing.T) {
 		requireMotionError(t, sendAppEvent(runtime, reply.Connection, Command{Kind: "motion-interest"}), "unsupported")
 	})
 
-	t.Run("non-android-renderer", func(t *testing.T) {
-		events := new(AppEvents)
-		defer events.Close()
-		runtime := eventRuntime(t, events, nil)
+	t.Run("unknown-motion-operation-rejected", func(t *testing.T) {
 		hello := Hello{
-			Minimum: 1, Maximum: 1, Renderer: "uikit",
+			Minimum: 1, Maximum: 1, Renderer: "android",
 			Capabilities: map[Capability]Support{
 				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
 				CapabilityLifecycle: SupportAvailable, CapabilityMotion: SupportAvailable,
 			},
-			Operations: map[Capability][]string{CapabilityMotion: {motion.Compass, motion.Barometer}},
+			Operations: map[Capability][]string{CapabilityMotion: {motion.Accelerometer, "pedometer-bogus"}},
+		}
+		if _, err := Negotiate(hello); err == nil {
+			t.Fatal("expected unknown motion/v1 operation to fail negotiation")
+		}
+	})
+
+	t.Run("non-android-renderers-refuse-steps-and-motion", func(t *testing.T) {
+		for _, renderer := range []string{"uikit", "webview", "appkit", "win32", "gtk", "gpu", "tui"} {
+			t.Run(renderer, func(t *testing.T) {
+				events := new(AppEvents)
+				defer events.Close()
+				runtime := eventRuntime(t, events, nil)
+				hello := Hello{
+					Minimum: 1, Maximum: 1, Renderer: renderer,
+					Capabilities: map[Capability]Support{
+						CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+						CapabilityLifecycle: SupportAvailable, CapabilityMotion: SupportAvailable,
+					},
+					Operations: map[Capability][]string{CapabilityMotion: {motion.Compass, motion.Barometer, motion.Steps}},
+				}
+				reply := runtime.Handle(context.Background(), Command{Version: 1, Kind: "hello", Hello: &hello})
+				if reply.Error != nil {
+					t.Fatalf("%s hello: %+v", renderer, reply)
+				}
+				if reply.Contract.Capabilities[CapabilityMotion] != SupportUnavailable {
+					t.Fatalf("%s retained motion/v1 capability: %+v", renderer, reply.Contract)
+				}
+				if reply.Contract.OperationSupport(CapabilityMotion, motion.Steps) != SupportUnavailable {
+					t.Fatalf("%s advertised steps operation: %+v", renderer, reply.Contract)
+				}
+				if err := reply.Contract.Check([]Requirement{{Capability: CapabilityMotion}}); err == nil {
+					t.Fatalf("%s satisfied CapabilityMotion requirement", renderer)
+				}
+				wantErr := "unsupported"
+				if !reply.AppEvents {
+					wantErr = "expired"
+				}
+				requireMotionError(t, sendAppEvent(runtime, reply.Connection, Command{Kind: "motion-interest"}), wantErr)
+				requireMotionError(t, sendAppEvent(runtime, reply.Connection, Command{
+					Kind: "motion-sample", EventGeneration: 1, StepCount: &motion.StepCount{Steps: 1, TimestampNanos: 1},
+				}), wantErr)
+			})
+		}
+	})
+
+	t.Run("android-without-app-events", func(t *testing.T) {
+		runtime := eventRuntime(t, nil, nil)
+		hello := Hello{
+			Minimum: 1, Maximum: 1, Renderer: "android",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
+				CapabilityLifecycle: SupportAvailable, CapabilityMotion: SupportAvailable,
+			},
+			Operations: map[Capability][]string{CapabilityMotion: {motion.Steps}},
 		}
 		reply := runtime.Handle(context.Background(), Command{Version: 1, Kind: "hello", Hello: &hello})
-		if reply.Error != nil || !reply.AppEvents {
-			t.Fatalf("uikit hello: %+v", reply)
+		if reply.Error != nil || reply.AppEvents {
+			t.Fatalf("android without events hello: %+v", reply)
+		}
+		if reply.Contract.OperationSupport(CapabilityMotion, motion.Steps) != SupportUnavailable {
+			t.Fatalf("android without AppEvents advertised steps: %+v", reply.Contract)
 		}
 		requireMotionError(t, sendAppEvent(runtime, reply.Connection, Command{Kind: "motion-interest"}), "unsupported")
+	})
+}
+
+func TestMotionEventsStepsDeliveryValidationAndTeardown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := new(AppEvents)
+		defer events.Close()
+		runtime := eventRuntime(t, events, nil)
+		hello := motionHello(t, runtime, motion.Accelerometer, motion.Steps)
+		if err := hello.Contract.Check([]Requirement{{Capability: CapabilityMotion}}); err != nil {
+			t.Fatalf("android with steps failed CapabilityMotion requirement: %v", err)
+		}
+		send := func(command Command) Reply { return sendAppEvent(runtime, hello.Connection, command) }
+		foreground := Command{Kind: "lifecycle", Lifecycle: Foreground}
+		send(foreground)
+		interest := Command{Kind: "motion-interest"}
+		initial := requireMotionWatch(t, send(interest))
+		if initial.Steps != 0 || initial.Accelerometer != 0 {
+			t.Fatalf("discovery alone started motion observation: %+v", initial)
+		}
+
+		wait := func(cursor uint64) <-chan Reply {
+			done := make(chan Reply, 1)
+			go func() { done <- send(Command{Kind: "motion-interest", EventGeneration: cursor}) }()
+			synctest.Wait()
+			noEvent(t, done)
+			return done
+		}
+
+		pending := wait(initial.Generation)
+		s, stopSteps := events.SubscribeSteps()
+		stepsOnly := requireMotionWatch(t, needInterestReply(t, pending, "steps subscription"))
+		if stepsOnly.Steps == 0 || stepsOnly.Accelerometer != 0 || stepsOnly.Gyroscope != 0 || stepsOnly.Compass != 0 || stepsOnly.Barometer != 0 {
+			t.Fatalf("expected steps demand only: %+v", stepsOnly)
+		}
+
+		pending = wait(stepsOnly.Generation)
+		a, stopAccel := events.SubscribeAccelerometer()
+		both := requireMotionWatch(t, needInterestReply(t, pending, "accelerometer subscription alongside steps"))
+		if both.Steps != stepsOnly.Steps || both.Accelerometer == 0 {
+			t.Fatalf("accelerometer demand altered steps lease: %+v", both)
+		}
+
+		// Baseline 0 and monotonic increasing samples via struct and JSON wire decoding.
+		sample := motion.StepCount{Steps: 0, TimestampNanos: 9_007_199_254_740_993}
+		cmd := Command{Kind: "motion-sample", EventGeneration: both.Steps, StepCount: &sample}
+		requireMotionError(t, send(cmd), "")
+		needEvent(t, s, sample)
+		noEvent(t, a)
+
+		// Equal step count with newer timestamp is valid; slow reader receives newest sample.
+		sample.TimestampNanos++
+		requireMotionError(t, send(cmd), "")
+		sample.TimestampNanos++
+		sample.Steps = 12
+		requireMotionError(t, sendMotionJSON(t, runtime, hello.Connection, cmd), "")
+		needEvent(t, s, sample)
+
+		// Out-of-order / duplicate timestamp rejected as stale.
+		requireMotionError(t, send(cmd), "stale")
+
+		// Decreasing step count within the same lease is rejected as invalid_request.
+		decreasing := motion.StepCount{Steps: 11, TimestampNanos: sample.TimestampNanos + 1}
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: both.Steps, StepCount: &decreasing}), "invalid_request")
+
+		// Invalid bounds rejected cleanly.
+		nextTS := sample.TimestampNanos + 2
+		for _, bad := range []motion.StepCount{
+			{Steps: -1, TimestampNanos: nextTS},
+			{Steps: motion.MaxSteps + 1, TimestampNanos: nextTS},
+			{Steps: 12, TimestampNanos: 0},
+			{Steps: 12, TimestampNanos: -5},
+		} {
+			requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: both.Steps, StepCount: &bad}), "invalid_request")
+		}
+
+		// Unknown wire fields on stepCount rejected by HandleJSON.
+		badWire := `{"version":1,"kind":"motion-sample","connection":"` + hello.Connection + `","eventGeneration":` +
+			strconv.FormatUint(both.Steps, 10) + `,"stepCount":{"steps":15,"timestampNanos":` + strconv.FormatUint(uint64(nextTS), 10) + `,"extra":1}}`
+		if _, err := runtime.CommandJSON(context.Background(), badWire); err == nil {
+			t.Fatal("expected unknown field in stepCount JSON to be rejected")
+		}
+
+		// Multiple samples in one command rejected.
+		accel := motion.Acceleration{X: 0, Y: 0, Z: 9.81, TimestampNanos: nextTS}
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: both.Steps, StepCount: &sample, Acceleration: &accel}), "invalid_request")
+		noEvent(t, s)
+
+		// MaxSteps is accepted.
+		maxSample := motion.StepCount{Steps: motion.MaxSteps, TimestampNanos: nextTS}
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: both.Steps, StepCount: &maxSample}), "")
+		needEvent(t, s, maxSample)
+
+		// Unsubscribing steps releases its lease while leaving accelerometer intact.
+		pending = wait(both.Generation)
+		maxSample.TimestampNanos++
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: both.Steps, StepCount: &maxSample}), "")
+		stopSteps()
+		stopSteps()
+		closedEvents(t, s)
+		accelOnly := requireMotionWatch(t, needInterestReply(t, pending, "last steps unsubscribe"))
+		if accelOnly.Steps != 0 || accelOnly.Accelerometer != both.Accelerometer {
+			t.Fatalf("last steps unsubscribe altered accelerometer demand: %+v", accelOnly)
+		}
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: both.Steps, StepCount: &maxSample}), "stale")
+
+		// Re-subscribing steps issues a fresh lease and resets step baseline to 0.
+		pending = wait(accelOnly.Generation)
+		s2, stopSteps2 := events.SubscribeSteps()
+		fresh := requireMotionWatch(t, needInterestReply(t, pending, "second steps subscription"))
+		if fresh.Steps == 0 || fresh.Steps == both.Steps || fresh.Accelerometer != accelOnly.Accelerometer {
+			t.Fatalf("expected fresh steps lease alongside accelerometer: %+v", fresh)
+		}
+		freshSample := motion.StepCount{Steps: 0, TimestampNanos: maxSample.TimestampNanos + 1}
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: fresh.Steps, StepCount: &freshSample}), "")
+		needEvent(t, s2, freshSample)
+
+		// Backgrounding clears lease and discards pending samples; resuming issues fresh lease.
+		freshSample.TimestampNanos++
+		freshSample.Steps = 4
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: fresh.Steps, StepCount: &freshSample}), "")
+		send(Command{Kind: "lifecycle", Lifecycle: Background})
+		noEvent(t, s2)
+		bgWatch := requireMotionWatch(t, send(interest))
+		if bgWatch.Steps != 0 || bgWatch.Accelerometer != 0 {
+			t.Fatalf("background kept active motion leases: %+v", bgWatch)
+		}
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: fresh.Steps, StepCount: &freshSample}), "stale")
+
+		send(foreground)
+		resumed := requireMotionWatch(t, send(interest))
+		if resumed.Steps == 0 || resumed.Steps == fresh.Steps {
+			t.Fatalf("resume failed to issue fresh steps lease: %+v", resumed)
+		}
+		resumedSample := motion.StepCount{Steps: 0, TimestampNanos: freshSample.TimestampNanos + 1}
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: resumed.Steps, StepCount: &resumedSample}), "")
+		needEvent(t, s2, resumedSample)
+
+		// Connection loss (events-close) expires waiting polls and discards pending samples.
+		resumedSample.TimestampNanos++
+		resumedSample.Steps = 2
+		pending = wait(resumed.Generation)
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: resumed.Steps, StepCount: &resumedSample}), "")
+		requireMotionError(t, send(Command{Kind: "events-close"}), "")
+		needExpiredInterest(t, pending)
+		noEvent(t, s2)
+		requireMotionError(t, send(Command{Kind: "motion-sample", EventGeneration: resumed.Steps, StepCount: &resumedSample}), "expired")
+
+		// events.Close closes remaining subscriptions.
+		events.Close()
+		closedEvents(t, s2)
+		closedEvents(t, a)
+		stopSteps2()
+		stopAccel()
 	})
 }
 

@@ -1,7 +1,9 @@
 package motion
 
 import (
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -87,6 +89,65 @@ func TestPressureValidate(t *testing.T) {
 	} {
 		if err := sample.Validate(); err == nil {
 			t.Errorf("invalid pressure accepted: %+v", sample)
+		}
+	}
+}
+
+func TestStepCountValidate(t *testing.T) {
+	for _, sample := range []StepCount{
+		{Steps: 0, TimestampNanos: 1},
+		{Steps: 42, TimestampNanos: 2},
+		{Steps: MaxSteps, TimestampNanos: 3},
+	} {
+		if err := sample.Validate(); err != nil {
+			t.Fatalf("valid step count rejected (%+v): %v", sample, err)
+		}
+	}
+	for _, sample := range []StepCount{
+		{Steps: 0, TimestampNanos: 0},
+		{Steps: 10, TimestampNanos: -1},
+		{Steps: -1, TimestampNanos: 1},
+		{Steps: MaxSteps + 1, TimestampNanos: 1},
+		{Steps: math.MaxInt64, TimestampNanos: 1},
+	} {
+		if err := sample.Validate(); err == nil {
+			t.Errorf("invalid step count accepted: %+v", sample)
+		}
+	}
+}
+
+func TestStepCountJSONWireValidation(t *testing.T) {
+	valid := `{"steps":12,"timestampNanos":9007199254740993}`
+	var decoded StepCount
+	dec := json.NewDecoder(strings.NewReader(valid))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&decoded); err != nil {
+		t.Fatalf("decode valid step count: %v", err)
+	}
+	if decoded != (StepCount{Steps: 12, TimestampNanos: 9_007_199_254_740_993}) {
+		t.Fatalf("decoded = %+v", decoded)
+	}
+	if err := decoded.Validate(); err != nil {
+		t.Fatalf("validate decoded step count: %v", err)
+	}
+
+	for _, payload := range []string{
+		`{"steps":-1,"timestampNanos":1}`,
+		`{"steps":1000000001,"timestampNanos":1}`,
+		`{"steps":1.5,"timestampNanos":1}`,
+		`{"steps":"12","timestampNanos":1}`,
+		`{"steps":NaN,"timestampNanos":1}`,
+		`{"steps":Infinity,"timestampNanos":1}`,
+		`{"steps":1,"timestampNanos":0}`,
+		`{"steps":1,"timestampNanos":1,"extra":true}`,
+	} {
+		var sample StepCount
+		d := json.NewDecoder(strings.NewReader(payload))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&sample); err == nil {
+			if err := sample.Validate(); err == nil {
+				t.Errorf("invalid wire payload accepted: %s", payload)
+			}
 		}
 	}
 }

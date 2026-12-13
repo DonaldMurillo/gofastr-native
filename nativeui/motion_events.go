@@ -38,6 +38,14 @@ func (events *AppEvents) SubscribeBarometer() (<-chan motion.Pressure, func()) {
 	return subscribeMotion(events, &events.motion.pressure)
 }
 
+// SubscribeSteps receives monotonic non-negative foreground step counts observed
+// during the active lease while a supporting native Android activity is resumed
+// and focused. A slow reader receives the newest pending sample. Cancel discards
+// pending samples and closes the channel. Cancel is safe to call twice.
+func (events *AppEvents) SubscribeSteps() (<-chan motion.StepCount, func()) {
+	return subscribeMotion(events, &events.motion.steps)
+}
+
 func subscribeMotion[T comparable](events *AppEvents, stream *latestEvent[T]) (<-chan T, func()) {
 	events.mu.Lock()
 	defer events.mu.Unlock()
@@ -62,6 +70,7 @@ type motionEvents struct {
 	angularVelocity latestEvent[motion.AngularVelocity]
 	heading         latestEvent[motion.Heading]
 	pressure        latestEvent[motion.Pressure]
+	steps           latestEvent[motion.StepCount]
 }
 
 func (events *motionEvents) close() {
@@ -77,6 +86,9 @@ func (events *motionEvents) close() {
 	for ch := range events.pressure.subscribers {
 		events.pressure.cancel(ch)
 	}
+	for ch := range events.steps.subscribers {
+		events.steps.cancel(ch)
+	}
 }
 
 type motionSource struct {
@@ -84,6 +96,7 @@ type motionSource struct {
 	gyroscope     motionSensor
 	compass       motionSensor
 	barometer     motionSensor
+	steps         motionSensor
 	generation    uint64
 	changed       chan struct{}
 	waiting       bool
@@ -93,6 +106,8 @@ type motionSensor struct {
 	available bool
 	lease     uint64
 	last      int64
+	lastSteps int64
+	hasSteps  bool
 }
 
 func newMotionSource(contract Contract) *motionSource {
@@ -103,7 +118,8 @@ func newMotionSource(contract Contract) *motionSource {
 	gyroscope := contract.OperationSupport(CapabilityMotion, motion.Gyroscope) == SupportAvailable
 	compass := contract.OperationSupport(CapabilityMotion, motion.Compass) == SupportAvailable
 	barometer := contract.OperationSupport(CapabilityMotion, motion.Barometer) == SupportAvailable
-	if !accelerometer && !gyroscope && !compass && !barometer {
+	steps := contract.OperationSupport(CapabilityMotion, motion.Steps) == SupportAvailable
+	if !accelerometer && !gyroscope && !compass && !barometer && !steps {
 		return nil
 	}
 	return &motionSource{
@@ -111,6 +127,7 @@ func newMotionSource(contract Contract) *motionSource {
 		gyroscope:     motionSensor{available: gyroscope},
 		compass:       motionSensor{available: compass},
 		barometer:     motionSensor{available: barometer},
+		steps:         motionSensor{available: steps},
 		generation:    1,
 		changed:       make(chan struct{}),
 	}
@@ -127,13 +144,15 @@ func (events *motionEvents) updateDemand(source *appEventSource) {
 	g := m.gyroscope.update(foreground && len(events.angularVelocity.subscribers) > 0, next)
 	c := m.compass.update(foreground && len(events.heading.subscribers) > 0, next)
 	b := m.barometer.update(foreground && len(events.pressure.subscribers) > 0, next)
+	s := m.steps.update(foreground && len(events.steps.subscribers) > 0, next)
 	events.discard(
 		a && m.accelerometer.lease == 0,
 		g && m.gyroscope.lease == 0,
 		c && m.compass.lease == 0,
 		b && m.barometer.lease == 0,
+		s && m.steps.lease == 0,
 	)
-	if a || g || c || b {
+	if a || g || c || b || s {
 		m.generation = next
 		close(m.changed)
 		m.changed = make(chan struct{})
@@ -145,7 +164,7 @@ func (sensor *motionSensor) update(wanted bool, next uint64) bool {
 	if wanted == (sensor.lease != 0) {
 		return false
 	}
-	sensor.lease, sensor.last = 0, 0
+	sensor.lease, sensor.last, sensor.lastSteps, sensor.hasSteps = 0, 0, 0, false
 	if wanted {
 		sensor.lease = next
 	}
@@ -160,11 +179,12 @@ func (events *motionEvents) remove(source *motionSource) {
 			source.gyroscope.lease != 0,
 			source.compass.lease != 0,
 			source.barometer.lease != 0,
+			source.steps.lease != 0,
 		)
 	}
 }
 
-func (events *motionEvents) discard(acceleration, angularVelocity, heading, pressure bool) {
+func (events *motionEvents) discard(acceleration, angularVelocity, heading, pressure, steps bool) {
 	if acceleration {
 		for ch := range events.acceleration.subscribers {
 			discardPending(ch)
@@ -182,6 +202,11 @@ func (events *motionEvents) discard(acceleration, angularVelocity, heading, pres
 	}
 	if pressure {
 		for ch := range events.pressure.subscribers {
+			discardPending(ch)
+		}
+	}
+	if steps {
+		for ch := range events.steps.subscribers {
 			discardPending(ch)
 		}
 	}
@@ -235,6 +260,7 @@ func (events *AppEvents) handleMotion(ctx context.Context, command Command, repl
 		Gyroscope:     m.gyroscope.lease,
 		Compass:       m.compass.lease,
 		Barometer:     m.barometer.lease,
+		Steps:         m.steps.lease,
 	}
 	return reply
 }
@@ -246,6 +272,7 @@ func (events *motionEvents) publish(source *motionSource, command Command) *Acti
 		command.AngularVelocity != nil,
 		command.Heading != nil,
 		command.Pressure != nil,
+		command.StepCount != nil,
 	} {
 		if present {
 			count++
@@ -282,7 +309,35 @@ func (events *motionEvents) publish(source *motionSource, command Command) *Acti
 			return err
 		}
 		events.pressure.offer(sample)
+	case command.StepCount != nil:
+		sample := *command.StepCount
+		if err := source.steps.acceptSteps(command.EventGeneration, sample); err != nil {
+			return err
+		}
+		events.steps.offer(sample)
 	}
+	return nil
+}
+
+func (sensor *motionSensor) acceptSteps(lease uint64, sample motion.StepCount) *ActionError {
+	if !sensor.available {
+		return commandFailure("unsupported", "This motion sensor is unavailable.")
+	}
+	if sensor.lease == 0 || lease != sensor.lease {
+		return commandFailure("stale", "This motion observation has ended.")
+	}
+	if sample.Validate() != nil {
+		return commandFailure("invalid_request", "Invalid motion sample.")
+	}
+	if sample.TimestampNanos <= sensor.last {
+		return commandFailure("stale", "This motion sample is out of order.")
+	}
+	if sensor.hasSteps && sample.Steps < sensor.lastSteps {
+		return commandFailure("invalid_request", "Step count must not decrease within a subscription.")
+	}
+	sensor.last = sample.TimestampNanos
+	sensor.lastSteps = sample.Steps
+	sensor.hasSteps = true
 	return nil
 }
 
