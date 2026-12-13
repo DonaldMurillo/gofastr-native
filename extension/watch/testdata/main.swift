@@ -10,6 +10,7 @@ final class MemoryStore: WatchCompanionStore, @unchecked Sendable {
     private var data: [String: String] = [:]
     var failReads = false
     var failWrites = false
+    var onWrite: ((String, String) -> Void)?
 
     func read(_ key: String) throws -> String? {
         lock.lock()
@@ -21,10 +22,16 @@ final class MemoryStore: WatchCompanionStore, @unchecked Sendable {
     }
 
     func write(_ key: String, value: String) -> Bool {
+        let hook: ((String, String) -> Void)?
         lock.lock()
-        defer { lock.unlock() }
-        if failWrites { return false }
+        if failWrites {
+            lock.unlock()
+            return false
+        }
         data[key] = value
+        hook = onWrite
+        lock.unlock()
+        hook?(key, value)
         return true
     }
 }
@@ -101,6 +108,7 @@ final class FakeSessionClient: WatchSessionClient, @unchecked Sendable {
     var lastReplyHandler: (([String: Any]) -> Void)?
     var lastErrorHandler: ((Error) -> Void)?
     var onStatusRead: (() -> Void)?
+    var onUpdateApplicationContext: (([String: Any]) -> Void)?
 
     var snapshot: WatchSessionSnapshot {
         let hook: (() -> Void)?
@@ -137,11 +145,24 @@ final class FakeSessionClient: WatchSessionClient, @unchecked Sendable {
 
     func updateApplicationContext(_ context: [String: Any]) throws {
         lock.lock()
+        let hook = onUpdateApplicationContext
+        let shouldThrow = throwOnContextUpdate
+        lock.unlock()
+
+        hook?(context)
+
+        lock.lock()
         defer { lock.unlock() }
-        if throwOnContextUpdate {
+        if shouldThrow {
             throw FakeSessionError.contextFailed
         }
         contextUpdates.append(context)
+    }
+
+    func contextUpdateSnapshots() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return contextUpdates
     }
 
     func sendMessage(
@@ -1049,6 +1070,246 @@ func testFileStoreBackupExclusionAndFailClosedCorruption(tempDir: URL) {
     ioStore.failReads = false
     check(performSync(ioPolicy, .status).stateRevision == 10,
           "revision 10 preserved after transient read I/O failure")
+
+    // Bounded file read: oversized file (> maxStoreBytes) fails closed with WatchStoreError.tooLarge.
+    let boundedDir = tempDir.appendingPathComponent("bounded-store", isDirectory: true)
+    let boundedLimit = 256
+    let boundedStore = WatchFileStore(directory: boundedDir, maxStoreBytes: boundedLimit)
+    let boundedPolicy = WatchCompanionPolicy(store: boundedStore, transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    check(performSync(boundedPolicy, .updateState(revision: 7, entries: ["mode": "run"])).status == .completed,
+          "seed revision 7 in bounded store")
+
+    // Exact bound write + read succeeds; over-bound write is rejected.
+    let exactPayload = String(repeating: "x", count: boundedLimit)
+    check(boundedStore.write("exact_bound", value: exactPayload), "write at exact maxStoreBytes succeeds")
+    let exactRead = try? boundedStore.read("exact_bound")
+    check(exactRead == exactPayload, "read at exact maxStoreBytes succeeds")
+    check(!boundedStore.write("over_bound", value: String(repeating: "x", count: boundedLimit + 1)),
+          "write exceeding maxStoreBytes fails")
+
+    // Oversized state file on disk throws WatchStoreError.tooLarge and fails closed in policy.
+    let boundedStateFile = boundedDir.appendingPathComponent(WatchCompanionPolicy.keyState + ".json")
+    let oversizedBytes = Data(repeating: 0x20, count: boundedLimit + 1)
+    try! oversizedBytes.write(to: boundedStateFile, options: [.atomic])
+    var readError: WatchStoreError?
+    do {
+        _ = try boundedStore.read(WatchCompanionPolicy.keyState)
+    } catch let error as WatchStoreError {
+        readError = error
+    } catch {
+        check(false, "unexpected error type for oversized file: \(error)")
+    }
+    check(readError == .tooLarge, "oversized file read must throw WatchStoreError.tooLarge")
+    check(performSync(boundedPolicy, .status).status == .failed,
+          "oversized state file must fail closed on status")
+    check(performSync(boundedPolicy, .updateState(revision: 1, entries: [:])).status == .failed,
+          "oversized state file must fail closed on update-state(revision: 1)")
+    check((try! Data(contentsOf: boundedStateFile)).count == boundedLimit + 1,
+          "failed update-state must not overwrite oversized state file")
+}
+
+func testConcurrentPublishSerialization() {
+    let store = MemoryStore()
+    let client = FakeSessionClient()
+    client.isSupported = true
+    client.activationState = .notActivated
+    client.isPaired = false
+    client.isWatchAppInstalled = false
+    client.isReachable = false
+
+    let bridge = WatchSessionBridge(client: client)
+    let policy = WatchCompanionPolicy(store: store, transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge.attach(policy: policy)
+
+    // Seed revision 1 while session is not yet activated.
+    let upd1 = performSync(policy, .updateState(revision: 1, entries: ["v": "old"]))
+    check(upd1.status == .completed && upd1.acceptedRevision == 1 && !upd1.delivered,
+          "pre-activation revision 1 persisted with delivered=false")
+    check(client.contextUpdateSnapshots().isEmpty, "no publish before activation")
+
+    client.activationState = .activated
+    client.isPaired = true
+    client.isWatchAppInstalled = true
+    client.isReachable = true
+
+    let rev1Entered = DispatchSemaphore(value: 0)
+    let releaseRev1 = DispatchSemaphore(value: 0)
+    let rev2Persisted = DispatchSemaphore(value: 0)
+    let flushDone = DispatchSemaphore(value: 0)
+    let upd2Done = DispatchSemaphore(value: 0)
+    let hookLock = NSLock()
+    var rev1BlockedOnce = false
+    var upd2Outcome: WatchOutcome?
+
+    client.onUpdateApplicationContext = { context in
+        guard (context["revision"] as? NSNumber)?.int64Value == 1 else { return }
+        var shouldBlock = false
+        hookLock.lock()
+        if !rev1BlockedOnce {
+            rev1BlockedOnce = true
+            shouldBlock = true
+        }
+        hookLock.unlock()
+        if shouldBlock {
+            rev1Entered.signal()
+            let waited = releaseRev1.wait(timeout: .now() + .seconds(5))
+            check(waited == .success, "rev1 release semaphore must not time out")
+        }
+    }
+
+    store.onWrite = { key, value in
+        if key == WatchCompanionPolicy.keyState && value.contains(#""revision":2"#) {
+            rev2Persisted.signal()
+        }
+    }
+
+    let bg = DispatchQueue(label: "test.watch.publish.serialize", attributes: .concurrent)
+
+    // Start background flush of revision 1; block inside updateApplicationContext(rev: 1).
+    bg.async {
+        bridge.handleActivationDidComplete(state: .activated, error: nil)
+        flushDone.signal()
+    }
+    check(rev1Entered.wait(timeout: .now() + .seconds(5)) == .success,
+          "background flush must enter updateApplicationContext(revision: 1)")
+
+    // Concurrently issue update-state(revision: 2) while rev 1 publish is blocked.
+    bg.async {
+        let outcome = performSync(policy, .updateState(revision: 2, entries: ["v": "new"]))
+        hookLock.lock()
+        upd2Outcome = outcome
+        hookLock.unlock()
+        upd2Done.signal()
+    }
+
+    // Persistence must proceed immediately (lock is not held during publishState).
+    check(rev2Persisted.wait(timeout: .now() + .seconds(5)) == .success,
+          "update-state(revision: 2) must persist without waiting on publishState")
+
+    // Publication of rev 2 must stay serialized behind the in-flight rev 1 publish.
+    check(upd2Done.wait(timeout: .now() + .milliseconds(30)) == .timedOut,
+          "update-state(revision: 2) must wait for publishLock while rev 1 publish is in flight")
+
+    // Release rev 1 publish and wait for both operations to settle.
+    releaseRev1.signal()
+    check(flushDone.wait(timeout: .now() + .seconds(5)) == .success, "flush must complete")
+    check(upd2Done.wait(timeout: .now() + .seconds(5)) == .success, "update-state(revision: 2) must complete")
+
+    client.onUpdateApplicationContext = nil
+    store.onWrite = nil
+
+    hookLock.lock()
+    let settledUpd2 = upd2Outcome
+    hookLock.unlock()
+    check(settledUpd2?.status == .completed && settledUpd2?.acceptedRevision == 2 && settledUpd2?.delivered == true,
+          "concurrent update-state(revision: 2) must complete with delivered=true")
+
+    let updates = client.contextUpdateSnapshots()
+    let revisions = updates.compactMap { ($0["revision"] as? NSNumber)?.int64Value }
+    check(revisions == [1, 2],
+          "updateApplicationContext must serialize rev 1 before rev 2 (never stale 1 after 2), got \(revisions)")
+    check((updates.last?["entries"] as? [String: String])?["v"] == "new",
+          "final published watch context must carry revision 2 entries")
+
+    // Subsequent delegate callbacks do not redundantly republish revision 2.
+    bridge.handleReachabilityDidChange()
+    bridge.handleWatchStateDidChange()
+    check(client.contextUpdateSnapshots().count == 2,
+          "already-published revision 2 must not be redundantly republished")
+}
+
+func testDeactivationDuringInFlightPublishFencesEpoch() {
+    let client = FakeSessionClient()
+    client.isSupported = true
+    client.activationState = .activated
+    client.isPaired = true
+    client.isWatchAppInstalled = true
+    client.isReachable = true
+
+    let bridge = WatchSessionBridge(client: client)
+    let policy = WatchCompanionPolicy(store: MemoryStore(), transport: bridge, scheduler: FakeScheduler(), clock: FakeClock())
+    bridge.attach(policy: policy)
+
+    let upd1 = performSync(policy, .updateState(revision: 1, entries: ["v": "one"]))
+    check(upd1.status == .completed && upd1.acceptedRevision == 1 && upd1.delivered,
+          "initial revision 1 published")
+    check(client.contextUpdateSnapshots().count == 1, "one context update after revision 1")
+
+    let rev2Entered = DispatchSemaphore(value: 0)
+    let releaseRev2 = DispatchSemaphore(value: 0)
+    let upd2Done = DispatchSemaphore(value: 0)
+    let hookLock = NSLock()
+    var rev2BlockedOnce = false
+    var upd2Outcome: WatchOutcome?
+
+    client.onUpdateApplicationContext = { context in
+        guard (context["revision"] as? NSNumber)?.int64Value == 2 else { return }
+        var shouldBlock = false
+        hookLock.lock()
+        if !rev2BlockedOnce {
+            rev2BlockedOnce = true
+            shouldBlock = true
+        }
+        hookLock.unlock()
+        if shouldBlock {
+            rev2Entered.signal()
+            let waited = releaseRev2.wait(timeout: .now() + .seconds(5))
+            check(waited == .success, "rev2 release semaphore must not time out")
+        }
+    }
+
+    let bg = DispatchQueue(label: "test.watch.publish.epoch", attributes: .concurrent)
+    bg.async {
+        let outcome = performSync(policy, .updateState(revision: 2, entries: ["v": "two"]))
+        hookLock.lock()
+        upd2Outcome = outcome
+        hookLock.unlock()
+        upd2Done.signal()
+    }
+
+    // Wait until publishState(revision: 2) is in flight inside updateApplicationContext.
+    check(rev2Entered.wait(timeout: .now() + .seconds(5)) == .success,
+          "update-state(revision: 2) must enter updateApplicationContext")
+
+    // Fire handleSessionDidDeactivate() mid-publish (simulating watch switch).
+    // Must not block on publishLock because onSessionDeactivated() only touches lock.
+    client.activationState = .notActivated
+    bridge.handleSessionDidDeactivate()
+
+    // Release the in-flight publishState(revision: 2) for the old watch.
+    releaseRev2.signal()
+    check(upd2Done.wait(timeout: .now() + .seconds(5)) == .success,
+          "in-flight update-state(revision: 2) must finish after release")
+
+    client.onUpdateApplicationContext = nil
+
+    hookLock.lock()
+    let settledUpd2 = upd2Outcome
+    hookLock.unlock()
+    check(settledUpd2?.status == .completed && settledUpd2?.acceptedRevision == 2 && settledUpd2?.delivered == false,
+          "mid-publish deactivation must persist revision 2 honestly with delivered=false")
+    check(client.contextUpdateSnapshots().count == 2,
+          "old watch publish recorded before post-switch activation")
+
+    // Post-switch activation on the new watch must still flush revision 2 (not suppressed by stale publish!).
+    client.activationState = .activated
+    client.isPaired = true
+    client.isWatchAppInstalled = true
+    client.isReachable = true
+    bridge.handleActivationDidComplete(state: .activated, error: nil)
+
+    let updates = client.contextUpdateSnapshots()
+    check(updates.count == 3,
+          "post-switch handleActivationDidComplete(.activated) must flush revision 2 to the new watch, got \(updates.count) updates")
+    check((updates[2]["revision"] as? NSNumber)?.int64Value == 2,
+          "post-switch flush must publish revision 2")
+    check((updates[2]["entries"] as? [String: String])?["v"] == "two",
+          "post-switch flush must publish revision 2 entries")
+
+    // Once flushed in the new epoch, repeated callbacks do not duplicate.
+    bridge.handleReachabilityDidChange()
+    check(client.contextUpdateSnapshots().count == 3,
+          "new-epoch revision 2 is not redundantly republished")
 }
 
 func runGoWireRoundTrip(payloads: [String]) -> [String] {
@@ -1141,6 +1402,8 @@ testActivationFailureAllowsRetry()
 testPendingStateFlushOnActivationAndWatchStateChange()
 testDetachBlocksLateSessionDidDeactivate()
 testFileStoreBackupExclusionAndFailClosedCorruption(tempDir: tempDir)
+testConcurrentPublishSerialization()
+testDeactivationDuringInFlightPublishFencesEpoch()
 
 let replies = runGoWireRoundTrip(payloads: wirePayloads)
 let encoded = try! JSONEncoder().encode(replies)

@@ -15,6 +15,7 @@ enum WatchStoreError: Error, Equatable {
     case invalidKey
     case unreadable
     case corrupt
+    case tooLarge
 }
 
 protocol WatchCompanionStore: AnyObject {
@@ -411,11 +412,15 @@ final class WatchDispatchScheduler: WatchScheduler, @unchecked Sendable {
 }
 
 final class WatchFileStore: WatchCompanionStore, @unchecked Sendable {
+    static let maxStoreBytes = 2 * 1024 * 1024
+
     private let directory: URL
+    private let maxStoreBytes: Int
     private let lock = NSLock()
 
-    init(directory: URL) {
+    init(directory: URL, maxStoreBytes: Int = WatchFileStore.maxStoreBytes) {
         self.directory = directory
+        self.maxStoreBytes = max(1, min(maxStoreBytes, Int.max - 1))
     }
 
     static func defaultApplicationSupportDirectory() -> URL {
@@ -440,18 +445,37 @@ final class WatchFileStore: WatchCompanionStore, @unchecked Sendable {
         guard let url = fileURL(for: key) else {
             throw WatchStoreError.invalidKey
         }
-        let data: Data
+        let handle: FileHandle
         do {
-            data = try Data(contentsOf: url)
+            handle = try FileHandle(forReadingFrom: url)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return nil
         } catch let error as POSIXError where error.code == .ENOENT {
             return nil
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain &&
-            (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError) {
+        } catch let error as NSError where
+            (error.domain == NSCocoaErrorDomain &&
+                (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError)) ||
+            (error.domain == NSPOSIXErrorDomain && error.code == Int(POSIXError.ENOENT.rawValue)) {
             return nil
         } catch {
             throw WatchStoreError.unreadable
+        }
+        defer { try? handle.close() }
+
+        var data = Data()
+        do {
+            while data.count <= maxStoreBytes {
+                let remaining = (maxStoreBytes + 1) - data.count
+                guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else {
+                    break
+                }
+                data.append(chunk)
+            }
+        } catch {
+            throw WatchStoreError.unreadable
+        }
+        guard data.count <= maxStoreBytes else {
+            throw WatchStoreError.tooLarge
         }
         guard let text = String(data: data, encoding: .utf8) else {
             throw WatchStoreError.corrupt
@@ -463,6 +487,8 @@ final class WatchFileStore: WatchCompanionStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let url = fileURL(for: key) else { return false }
+        let data = Data(value.utf8)
+        guard data.count <= maxStoreBytes else { return false }
         do {
             try FileManager.default.createDirectory(
                 at: directory,
@@ -475,7 +501,6 @@ final class WatchFileStore: WatchCompanionStore, @unchecked Sendable {
             dirValues.isExcludedFromBackup = true
             try dirURL.setResourceValues(dirValues)
             #endif
-            let data = Data(value.utf8)
             #if os(iOS)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             #else
@@ -611,9 +636,11 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     private let transport: WatchCompanionTransport?
     private let scheduler: WatchScheduler
     private let clock: WatchClock
+    private let publishLock = NSLock()
     private let lock = NSLock()
     private var activeSend: InFlightSend?
     private var lastPublishedRevision: Int64 = 0
+    private var publishEpoch: UInt64 = 0
     private var disposed = false
 
     init(
@@ -816,6 +843,7 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     func onSessionDeactivated() {
         lock.lock()
         lastPublishedRevision = 0
+        publishEpoch &+= 1
         let pending = activeSend
         lock.unlock()
         pending?.settle(.error(.failed, "Watch session became inactive."), cancelTransport: true)
@@ -824,37 +852,68 @@ final class WatchCompanionPolicy: @unchecked Sendable {
     func markStatePublishPending() {
         lock.lock()
         lastPublishedRevision = 0
+        publishEpoch &+= 1
         lock.unlock()
     }
 
     /// Publishes the latest persisted state snapshot if it has not yet been
-    /// accepted by the active watch transport. Updates `lastPublishedRevision`
-    /// only on success so transient failures retry on subsequent state changes.
+    /// accepted by the active watch transport. Serializes publication under
+    /// `publishLock` and fences `lastPublishedRevision` with `publishEpoch`.
     func flushPendingState() {
+        _ = publishPendingStateIfNeeded()
+    }
+
+    /// Serializes `transport.publishState` calls under `publishLock` and fences
+    /// `lastPublishedRevision` against concurrent session invalidations via
+    /// `publishEpoch`. Lock order is strictly `publishLock` -> `lock`, and `lock`
+    /// is never held while calling transport methods.
+    @discardableResult
+    private func publishPendingStateIfNeeded(targetRevision: Int64? = nil) -> Bool {
+        publishLock.lock()
+        defer { publishLock.unlock() }
+
         lock.lock()
         if disposed {
             lock.unlock()
-            return
+            return false
         }
-        guard let state = try? loadStateLocked(),
-              state.revision > 0,
-              state.revision > lastPublishedRevision else {
+        guard let state = try? loadStateLocked(), state.revision > 0 else {
             lock.unlock()
-            return
+            return false
         }
+        let currentEpoch = publishEpoch
+        let alreadyPublished = lastPublishedRevision >= state.revision
+        let targetAlreadyPublished = targetRevision.map { lastPublishedRevision >= $0 } ?? alreadyPublished
         lock.unlock()
+
+        if alreadyPublished && targetRevision == nil {
+            return false
+        }
 
         let snapshot = safeStatus()
         guard snapshot.paired && snapshot.companionInstalled, let transport else {
-            return
+            return false
         }
-        if transport.publishState(revision: state.revision, entries: state.entries) {
-            lock.lock()
+
+        if alreadyPublished {
+            return snapshot.reachable && targetAlreadyPublished
+        }
+
+        let published = transport.publishState(revision: state.revision, entries: state.entries)
+        guard published else {
+            return false
+        }
+
+        var recordedInCurrentEpoch = false
+        lock.lock()
+        if publishEpoch == currentEpoch {
             if state.revision > lastPublishedRevision {
                 lastPublishedRevision = state.revision
             }
-            lock.unlock()
+            recordedInCurrentEpoch = targetRevision.map { lastPublishedRevision >= $0 } ?? true
         }
+        lock.unlock()
+        return snapshot.reachable && recordedInCurrentEpoch
     }
 
     func dispose() {
@@ -929,19 +988,7 @@ final class WatchCompanionPolicy: @unchecked Sendable {
         }
         lock.unlock()
 
-        let snapshot = safeStatus()
-        var delivered = false
-        if snapshot.paired && snapshot.companionInstalled, let transport {
-            let published = transport.publishState(revision: revision, entries: entries)
-            if published {
-                lock.lock()
-                if revision > lastPublishedRevision {
-                    lastPublishedRevision = revision
-                }
-                lock.unlock()
-            }
-            delivered = snapshot.reachable && published
-        }
+        let delivered = publishPendingStateIfNeeded(targetRevision: revision)
         return .updateStateResult(acceptedRevision: revision, delivered: delivered)
     }
 
