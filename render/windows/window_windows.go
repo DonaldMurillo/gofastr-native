@@ -131,6 +131,7 @@ type window struct {
 	ocrWorkers     sync.WaitGroup
 	cancelSpeech   context.CancelFunc
 	speechWorkers  sync.WaitGroup
+	fileWorkers    sync.WaitGroup
 	pdf            pdfViewer
 	files          *fileWindow
 	acceptingDrops bool
@@ -191,9 +192,14 @@ type window struct {
 
 	work struct {
 		sync.Mutex
-		queue  []func()
+		queue  []windowWork
 		closed bool
 	}
+}
+
+type windowWork struct {
+	apply  func()
+	cancel func()
 }
 
 // Only one Run owns the UI thread at a time. Win32 callbacks find each
@@ -666,12 +672,28 @@ func (w *window) After(delay time.Duration, run func()) func() {
 
 // post queues apply to run on the window's thread.
 func (w *window) post(apply func()) {
+	w.postWork(windowWork{apply: apply})
+}
+
+// postCancelable queues apply to run on the window's thread, or invokes
+// onCancel if the window is already closed, closing when drained, or destroyed
+// before apply executes.
+func (w *window) postCancelable(apply, onCancel func()) {
+	w.postWork(windowWork{apply: apply, cancel: onCancel})
+}
+
+func (w *window) postWork(item windowWork) {
 	w.work.Lock()
-	defer w.work.Unlock()
-	if !w.work.closed {
-		w.work.queue = append(w.work.queue, apply)
-		postMessage.Call(w.hwnd, wmWork, 0, 0)
+	if w.work.closed {
+		w.work.Unlock()
+		if item.cancel != nil {
+			item.cancel()
+		}
+		return
 	}
+	w.work.queue = append(w.work.queue, item)
+	postMessage.Call(w.hwnd, wmWork, 0, 0)
+	w.work.Unlock()
 }
 
 // runner runs backend work on a goroutine and its result on the window's
@@ -687,11 +709,15 @@ func (w *window) drain() {
 			w.work.Unlock()
 			return
 		}
-		apply := w.work.queue[0]
+		item := w.work.queue[0]
 		w.work.queue = w.work.queue[1:]
 		w.work.Unlock()
 		if !w.closing {
-			apply()
+			if item.apply != nil {
+				item.apply()
+			}
+		} else if item.cancel != nil {
+			item.cancel()
 		}
 	}
 }
@@ -1916,8 +1942,19 @@ func (w *window) destroy() {
 		w.work.Unlock()
 		return
 	}
+	pending := w.work.queue
 	w.work.closed, w.work.queue = true, nil
 	w.work.Unlock()
+	for _, item := range pending {
+		if item.cancel != nil {
+			item.cancel()
+		}
+	}
+	releaseStreamFile(w.hwnd)
+	if w.sheet != nil {
+		releaseStreamFile(w.sheet.hwnd)
+	}
+	w.fileWorkers.Wait()
 	if w.cancelPrint != nil {
 		w.cancelPrint()
 		w.printWorkers.Wait()

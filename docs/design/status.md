@@ -26,7 +26,7 @@ and the [implementation log](agent-notes.md).
 | Native Android | [Folder import](#android-folder-import) with a system tree picker, [inline replies, per-notification badge counts, and rich image attachments](#android-local-reminder-actions). |
 | Linux GTK 4 | [Attachment cards and previews](#gtk-attachment-cards-and-previews), [single-file drops](#gtk-file-drops) and [secondary windows](#gtk-secondary-windows). |
 | macOS and Linux GPU | [Screen shortcuts](desktop-renderers.md#keyboard-shortcuts-for-screen-actions). [Linux GPU](#linux-gpu-window) also imports folders with portal FileChooser version 3 or later. |
-| Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total. |
+| Win32 and Windows GPU | [Clipboard files](device-services.md#reading-and-copying-clipboard-files) in batches of up to four documents and 1 MiB total, and [persistent document bookmarks](#windows-persistent-document-bookmarks). |
 
 On Windows, private file writes retry sharing violations during atomic
 replacement. Tests hold a file open and check recovery after release,
@@ -522,6 +522,46 @@ updates, and legacy-hello downgrade in `GofastrActivity.connect`. The native
 Android renderer compiles against the Android SDK and generated Go bindings.
 Android emulator runtime checks, physical-device keyboard/IME/slider
 interaction, and TalkBack accessibility acceptance: **NOT RUN**.
+
+## Windows persistent document bookmarks
+
+Win32 (`render/windows`) and Windows GPU (`render/desktop`) advertise
+`bookmarks` alongside `stream` under `files/v1` (with selective legacy `hello`
+downgrade in `render/nativeframe` when an older runtime rejects `bookmarks`).
+macOS and Linux GPU omit `bookmarks` and continue to refuse bookmark requests
+as unsupported. Both Windows renderers share the app-private bookmark store in
+`render/internal/winhost` (`document_bookmarks.json` under the per-user app
+data directory, written atomically with hardened DACLs and sharing-violation
+retries via `internal/privatefile`).
+
+`PickBookmark` opens the native `IFileOpenDialog` picker, checks leaf name,
+UTF-8, extension, and `MaxBytes` bounds, opens the selected file with
+`FILE_FLAG_OPEN_REPARSE_POINT` (refusing symlinks, junctions, directories,
+NTFS alternate data streams, and non-disk handles), and stores an opaque random
+ID (`bm-<32 hex>`, capped at 32 entries and 256 KiB) with its canonical path
+and Windows file identity (`VolumeSerialNumber`, `FileIndexHigh`,
+`FileIndexLow`). `ListBookmarks` probes live status (`active`, `revoked`,
+`expired`) without reading file bytes. `ReopenBookmark` re-verifies canonical
+path and file identity before streaming a bounded snapshot through `filebridge`
+behind a cancellable progress dialog, excluding concurrent writers and renames
+(`FILE_SHARE_READ`), updating stored size after in-place edits, and removing
+stale entries on ACL revocation (`EffectDenied`/`revoked`) or deletion/identity
+replacement (`EffectFailed`/`expired`). `ForgetBookmark` removes entries
+atomically and reports `revoked`. Corrupt or tampered store files fail closed
+without overwriting disk state, and raw OS paths never cross the wire. See
+[persistent document bookmarks](../files-services.md#persistent-document-bookmarks).
+
+Automated Go checks (`GOWORK=off`) cover `device/files` validation, `nativeui`
+renderer and operation gating (`win32`, Windows `gpu`, and refusal on
+non-advertising renderers), `render/nativeframe` advertisement, legacy `hello`
+downgrade, and draft preservation, `render/internal/winhost` persistence,
+restart reopen, in-place updates, deleted/replaced/directory/reparse-point/
+symlink/ADS/ACL-revoked/oversized/extension-mismatch/forged-ID/corrupt-store/
+capacity/concurrency cases, `render/windows` and `render/desktop` integration,
+owner-loss rollback, progress cancellation, and zero wire path leakage,
+`cmd/gofastr-native` inspect profile parity, and `GOOS=linux` / `GOOS=darwin`
+cross-compilation. Interactive OS file picker dialog runs and Narrator
+accessibility checks are **NOT RUN**.
 
 ## Android persistent document bookmarks
 

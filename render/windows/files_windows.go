@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"runtime"
+	"sync"
 	"unsafe"
 
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/hostfiles"
@@ -62,6 +64,17 @@ func (w *fileWindow) StreamFile(id string, request nativeui.FileRequest, answer 
 // streamFile copies a selection from Open, Save As or a shell drop. A
 // non-empty path comes from a drop and bypasses the chooser.
 func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+	if isBookmarkRequest(request) {
+		if path != "" {
+			if request.ReopenBookmark != nil {
+				filebridge.Release(id)
+			}
+			answer(nativeui.FileResult{Status: nativeui.EffectFailed})
+			return
+		}
+		w.bookmarkFile(owner, id, request, answer)
+		return
+	}
 	if path != "" && request.StreamPick == nil {
 		answer(nativeui.FileResult{Status: nativeui.EffectFailed})
 		return
@@ -141,19 +154,189 @@ func (w *fileWindow) streamFile(owner uintptr, id, path string, request nativeui
 		Interrupted: dialogInterrupted, Cancelled: filebridge.Check(id) != nil,
 	}).Status(status)
 	if !ownerReleased {
-		if focus != 0 && owner == w.dialogOwner() && focused() != focus {
-			active, _, _ := getActiveFileWindow.Call()
-			child, _, _ := isChild.Call(owner, focus)
-			if active == owner && (child != 0 || focus == owner) && isVisible(focus) && isWindowEnabled(focus) {
-				setFocus.Call(focus)
-			}
-		}
+		w.restoreFileFocus(owner, focus)
 		if status != nativeui.EffectCompleted {
 			releaseStreamFile(owner)
 		}
 	}
 	if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
 		answer(nativeui.FileResult{Status: status})
+	}
+}
+
+func isBookmarkRequest(request nativeui.FileRequest) bool {
+	return request.PickBookmark != nil || request.ReopenBookmark != nil || request.ForgetBookmark != nil || request.ListBookmarks != nil
+}
+
+func (w *fileWindow) restoreFileFocus(owner, focus uintptr) {
+	if focus != 0 && owner == w.dialogOwner() && focused() != focus {
+		active, _, _ := getActiveFileWindow.Call()
+		child, _, _ := isChild.Call(owner, focus)
+		if active == owner && (child != 0 || focus == owner) && isVisible(focus) && isWindowEnabled(focus) {
+			setFocus.Call(focus)
+		}
+	}
+}
+
+func (w *fileWindow) bookmarkFile(owner uintptr, id string, request nativeui.FileRequest, answer func(nativeui.FileResult)) {
+	releaseStreamFile(owner)
+	if ok, _, _ := setWindowSubclass.Call(owner, streamOwnerCallback, 0, 0); ok == 0 {
+		if request.ReopenBookmark != nil {
+			filebridge.Release(id)
+		}
+		answer(nativeui.FileResult{Status: nativeui.EffectFailed})
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &streamTask{id: id, ctx: ctx, cancel: cancel, commit: make(chan func()), done: make(chan struct{})}
+	streamsByOwner[owner] = task
+
+	switch {
+	case request.PickBookmark != nil:
+		focus := focused()
+		pick := *request.PickBookmark
+		if pick.Validate() != nil || !winhost.CanAddBookmark(w.dataDir) {
+			releaseStreamFile(owner)
+			if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+				answer(nativeui.FileResult{Status: nativeui.EffectFailed})
+			}
+			return
+		}
+		selectedPath, status := w.pickFile(owner, request)
+		ownerReleased := streamsByOwner[owner] != task
+		if ownerReleased || ctx.Err() != nil {
+			if !ownerReleased {
+				releaseStreamFile(owner)
+				w.restoreFileFocus(owner, focus)
+			}
+			if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+				answer(nativeui.FileResult{Status: nativeui.EffectCancelled})
+			}
+			return
+		}
+		if status != nativeui.EffectCompleted {
+			releaseStreamFile(owner)
+			w.restoreFileFocus(owner, focus)
+			if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+				answer(nativeui.FileResult{Status: status})
+			}
+			return
+		}
+		dataDir := w.dataDir
+		w.fileWorkers.Add(1)
+		go func() {
+			defer w.fileWorkers.Done()
+			result := winhost.CreateBookmark(ctx, dataDir, selectedPath, pick)
+			var mu sync.Mutex
+			var createdID string
+			var settled bool
+			if result.Status == nativeui.EffectCompleted && result.Bookmark != nil {
+				createdID = result.Bookmark.ID
+			}
+			rollback := func() {
+				mu.Lock()
+				id := createdID
+				if settled || id == "" {
+					mu.Unlock()
+					return
+				}
+				settled = true
+				mu.Unlock()
+				_ = winhost.ForgetBookmark(context.Background(), dataDir, files.ForgetBookmark{BookmarkID: id})
+			}
+			if ctx.Err() != nil {
+				rollback()
+				result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+			}
+			w.postCancelable(func() {
+				ownerReleased := streamsByOwner[owner] != task
+				if !ownerReleased {
+					releaseStreamFile(owner)
+					w.restoreFileFocus(owner, focus)
+				} else {
+					rollback()
+					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
+				if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+					mu.Lock()
+					settled = true
+					mu.Unlock()
+					answer(result)
+				} else {
+					rollback()
+				}
+			}, rollback)
+		}()
+	case request.ListBookmarks != nil, request.ForgetBookmark != nil:
+		dataDir := w.dataDir
+		w.fileWorkers.Add(1)
+		go func() {
+			defer w.fileWorkers.Done()
+			var result nativeui.FileResult
+			if request.ListBookmarks != nil {
+				result = winhost.ListBookmarks(ctx, dataDir)
+			} else {
+				result = winhost.ForgetBookmark(ctx, dataDir, *request.ForgetBookmark)
+			}
+			w.post(func() {
+				ownerReleased := streamsByOwner[owner] != task
+				if !ownerReleased {
+					releaseStreamFile(owner)
+				} else {
+					result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
+				if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+					answer(result)
+				}
+			})
+		}()
+	case request.ReopenBookmark != nil:
+		defer cancel()
+		focus := focused()
+		reopen := *request.ReopenBookmark
+		dataDir := w.dataDir
+		dialogInterrupted := false
+		result := nativeui.FileResult{Status: nativeui.EffectCancelled}
+		if ctx.Err() == nil && filebridge.Check(id) == nil {
+			task.start = func() {
+				go func() {
+					defer close(task.done)
+					task.result = winhost.ReopenBookmark(ctx, id, dataDir, dataDir, reopen)
+				}()
+			}
+			task.show(owner, w.app.Name, "Opening bookmarked file")
+			if !task.dismiss {
+				dialogInterrupted = ctx.Err() == nil
+				task.stop()
+			}
+			if task.start == nil {
+				<-task.done
+				result = task.result
+			}
+		}
+		ownerReleased := streamsByOwner[owner] != task
+		switch {
+		case ownerReleased:
+			result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+		case dialogInterrupted:
+			result = nativeui.FileResult{Status: nativeui.EffectFailed}
+		case filebridge.Check(id) != nil:
+			result = nativeui.FileResult{Status: nativeui.EffectCancelled}
+		}
+		if !ownerReleased {
+			w.restoreFileFocus(owner, focus)
+			if result.Status != nativeui.EffectCompleted {
+				releaseStreamFile(owner)
+			}
+		}
+		if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+			answer(result)
+		}
+	default:
+		releaseStreamFile(owner)
+		if live, _, _ := isFileWindow.Call(w.hwnd); live != 0 && !w.closing {
+			answer(nativeui.FileResult{Status: nativeui.EffectUnsupported})
+		}
 	}
 }
 
@@ -187,6 +370,7 @@ type streamTask struct {
 	commit chan func()
 	done   chan struct{}
 	status nativeui.EffectStatus // read after done closes
+	result nativeui.FileResult   // read after done closes for bookmark reopen
 
 	start     func() // cleared when the dialog starts the worker
 	hwnd      uintptr
