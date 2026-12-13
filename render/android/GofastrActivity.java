@@ -97,6 +97,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean destroyed, started, foreground, topResumed, navigationPending;
     private boolean videoPictureInPictureAllowed, inPictureInPictureMode;
     private VideoPlayer pipOwner;
+    private Frame pipFrame;
     private final VideoPlayer.PictureInPictureHost videoPipHost = new VideoPlayer.PictureInPictureHost() {
         @Override public boolean isPictureInPictureSupported() {
             return videoPictureInPictureAllowed && !destroyed && !isFinishing();
@@ -525,51 +526,58 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return false;
     }
 
+    boolean isFrameVideoEligibleForPictureInPicture(Frame frame, VideoPlayer player) {
+        return !destroyed && !isFinishing() && videoPictureInPictureAllowed
+                && frame != null && frame == current && !frame.retired && !frame.modal
+                && (frame.screen == null || frame.screen.optJSONObject("protection") == null)
+                && player != null && frame.video == player && player.isPictureInPictureEligible();
+    }
+
     boolean shouldPreserveVideoForPictureInPicture(Frame frame) {
-        return frame != null && frame == current && !frame.retired
-                && frame.video != null && frame.video == pipOwner
+        return frame != null && frame.video != null && frame.video == pipOwner
                 && isActivityInPictureInPictureMode()
-                && (frame.screen == null || frame.screen.optJSONObject("protection") == null);
+                && isFrameVideoEligibleForPictureInPicture(frame, frame.video);
     }
 
     boolean enterVideoPictureInPicture(VideoPlayer player, int videoWidth, int videoHeight) {
-        if (player == null || player.isReleased() || destroyed || isFinishing() || !foreground || !videoPictureInPictureAllowed) {
+        if (!foreground || android.os.Build.VERSION.SDK_INT < 26) {
             return false;
         }
-        if (current == null || current.retired || current.modal || current.video != player) {
-            return false;
-        }
-        if (current.screen != null && current.screen.optJSONObject("protection") != null) {
-            return false;
-        }
-        if (android.os.Build.VERSION.SDK_INT < 26) {
+        if (!isFrameVideoEligibleForPictureInPicture(current, player)) {
             return false;
         }
         if (pipOwner != null && pipOwner != player) {
             return false;
         }
         pipOwner = player;
+        pipFrame = current;
         try {
             boolean entered = VideoPlayer.Api26.enterPictureInPicture(this, videoWidth, videoHeight);
             if (!entered && pipOwner == player && !inPictureInPictureMode) {
                 pipOwner = null;
+                pipFrame = null;
             }
             return entered;
         } catch (IllegalStateException | SecurityException | UnsupportedOperationException | IllegalArgumentException ignored) {
             if (pipOwner == player && !inPictureInPictureMode) {
                 pipOwner = null;
+                pipFrame = null;
             }
             return false;
         }
     }
 
     void clearVideoPictureInPictureOwner(VideoPlayer player) {
-        if (player != null && pipOwner == player) {
+        if (player == null) return;
+        if (pipOwner == player) {
+            Frame ownerFrame = pipFrame;
             pipOwner = null;
-            if (inPictureInPictureMode) {
-                inPictureInPictureMode = false;
-                if (bar != null) bar.setVisibility(View.VISIBLE);
-                toolbar();
+            pipFrame = null;
+            if (ownerFrame != null) {
+                ownerFrame.exitPictureInPictureLayout(player);
+            }
+            if (!player.isReleased()) {
+                player.setPictureInPictureMode(false);
             }
         }
     }
@@ -585,15 +593,37 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (bar != null) bar.setVisibility(View.GONE);
             if (tabs != null) tabs.setVisibility(View.GONE);
             VideoPlayer target = pipOwner != null ? pipOwner : (current != null ? current.video : null);
-            if (target != null && !target.isReleased() && current != null && !current.retired && current.video == target) {
+            if (isFrameVideoEligibleForPictureInPicture(current, target)) {
+                if (pipFrame != null && pipFrame != current) {
+                    pipFrame.exitPictureInPictureLayout(pipOwner);
+                }
                 pipOwner = target;
+                pipFrame = current;
+                current.enterPictureInPictureLayout(target);
                 target.setPictureInPictureMode(true);
             } else {
+                VideoPlayer previousOwner = pipOwner;
+                Frame previousFrame = pipFrame;
                 pipOwner = null;
+                pipFrame = null;
+                if (previousFrame != null) {
+                    previousFrame.exitPictureInPictureLayout(previousOwner);
+                }
+                if (previousOwner != null && !previousOwner.isReleased()) {
+                    previousOwner.setPictureInPictureMode(false);
+                }
             }
         } else {
             VideoPlayer owner = pipOwner;
+            Frame ownerFrame = pipFrame;
             pipOwner = null;
+            pipFrame = null;
+            if (ownerFrame != null) {
+                ownerFrame.exitPictureInPictureLayout(owner);
+            }
+            if (current != null && current != ownerFrame && current.pipIsolated) {
+                current.exitPictureInPictureLayout(current.video);
+            }
             if (owner != null && !owner.isReleased()) {
                 owner.setPictureInPictureMode(false);
             }
@@ -744,6 +774,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         releaseOrientation();
         inPictureInPictureMode = false;
         pipOwner = null;
+        pipFrame = null;
         if (mediaControlsEvents != null) mediaControlsEvents.close();
         if (events != null) events.close();
         dismissPresentation(presentation); services.dispose();
@@ -1148,6 +1179,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         stopWatch();
         if(current!=null && current!=frame) {
+            if (pipOwner != null && current.video == pipOwner) {
+                clearVideoPictureInPictureOwner(pipOwner);
+            } else if (current.pipIsolated) {
+                current.exitPictureInPictureLayout(current.video);
+            }
             services.brightness.invalidate();
             services.ownerLost(current);current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend(false);
             ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0);
@@ -1224,9 +1260,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONArray models=JSON.array(f.screen,"tabs");
         if(f.modal)return;
         tabs.setVisibility(inPictureInPictureMode || models.length()==0?View.GONE:View.VISIBLE);
-        if (inPictureInPictureMode) {
-            bar.setVisibility(View.GONE);
-        }
+        bar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
         tabs.setPadding(dp(12),dp(8),dp(12),dp(8));tabs.setBackgroundColor(appearance.surface());
         for(int i=0;i<models.length();i++) {
             JSONObject tab=models.optJSONObject(i);
@@ -1651,6 +1685,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         MediaContent legacy;
         Tables tableView;
         VideoPlayer video;
+        boolean pipIsolated;
+        int pipSavedScrollY;
+        int pipContentPadLeft, pipContentPadTop, pipContentPadRight, pipContentPadBottom;
+        ViewGroup.LayoutParams pipContentLayoutParams, pipMediaLayoutParams, pipVideoLayoutParams;
+        final IdentityHashMap<View, Integer> pipHiddenViews = new IdentityHashMap<>();
         SwipeRow revealedRow;
         final Grids.State gridState=new Grids.State();
         View retainedFocus;String retainedFocusTag="";int caretStart,caretEnd;boolean retainedKeyboard;
@@ -1658,7 +1697,124 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Runnable searchTask;
         void rememberFocus(){retainedFocus=scroll.findFocus();retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();scroll.getWindowVisibleDisplayFrame(visible);retainedKeyboard=scroll.getRootView().getHeight()-visible.bottom>dp(180);if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
         void restoreFocus(){if(retainedFocus!=null && retainedFocus.isAttachedToWindow() && retainedFocus.isEnabled()){retainedFocus.requestFocus();if(retainedFocus instanceof EditText){EditText input=(EditText)retainedFocus;int size=input.length();input.setSelection(Math.max(0,Math.min(caretStart,size)),Math.max(0,Math.min(caretEnd,size)));if(retainedKeyboard)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}return;}if(!retainedFocusTag.isEmpty())gridState.restoreFocus(retainedFocusTag);}
-        void status(String message) { if(status!=null){status.setText(message); status.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);} }
+        void status(String message) {
+            if (status != null) {
+                status.setText(message);
+                int next = message.isEmpty() ? View.GONE : View.VISIBLE;
+                if (pipIsolated) {
+                    pipHiddenViews.put(status, next);
+                    status.setVisibility(View.GONE);
+                } else {
+                    status.setVisibility(next);
+                }
+            }
+        }
+        void enterPictureInPictureLayout(VideoPlayer player) {
+            if (player == null || content == null || media == null) return;
+            if (!pipIsolated) {
+                pipIsolated = true;
+                pipSavedScrollY = scroll != null ? scroll.getScrollY() : 0;
+                pipContentPadLeft = content.getPaddingLeft();
+                pipContentPadTop = content.getPaddingTop();
+                pipContentPadRight = content.getPaddingRight();
+                pipContentPadBottom = content.getPaddingBottom();
+                pipContentLayoutParams = content.getLayoutParams();
+                pipMediaLayoutParams = media.getLayoutParams();
+                pipVideoLayoutParams = player.view().getLayoutParams();
+            }
+            applyPictureInPictureIsolation(player);
+        }
+        void applyPictureInPictureIsolation(VideoPlayer player) {
+            if (player == null || content == null || media == null) return;
+            content.setPadding(0, 0, 0, 0);
+            content.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            for (int i = 0; i < content.getChildCount(); i++) {
+                View child = content.getChildAt(i);
+                if (child == media) continue;
+                if (!pipHiddenViews.containsKey(child)) {
+                    pipHiddenViews.put(child, child.getVisibility());
+                }
+                child.setVisibility(View.GONE);
+            }
+            media.setVisibility(View.VISIBLE);
+            media.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            View videoView = player.view();
+            for (int i = 0; i < media.getChildCount(); i++) {
+                View child = media.getChildAt(i);
+                if (child == videoView) continue;
+                if (!pipHiddenViews.containsKey(child)) {
+                    pipHiddenViews.put(child, child.getVisibility());
+                }
+                child.setVisibility(View.GONE);
+            }
+            videoView.setVisibility(View.VISIBLE);
+            videoView.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (scroll != null) {
+                scroll.scrollTo(0, 0);
+            }
+        }
+        void restorePictureInPictureHiddenViews() {
+            for (Map.Entry<View, Integer> entry : pipHiddenViews.entrySet()) {
+                entry.getKey().setVisibility(entry.getValue());
+            }
+            pipHiddenViews.clear();
+        }
+        void exitPictureInPictureLayout(VideoPlayer player) {
+            if (!pipIsolated) return;
+            pipIsolated = false;
+            restorePictureInPictureHiddenViews();
+            if (content != null) {
+                content.setPadding(pipContentPadLeft, pipContentPadTop, pipContentPadRight, pipContentPadBottom);
+                content.setLayoutParams(pipContentLayoutParams != null
+                        ? pipContentLayoutParams
+                        : new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            if (media != null) {
+                media.setLayoutParams(pipMediaLayoutParams != null
+                        ? pipMediaLayoutParams
+                        : new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            VideoPlayer target = video != null ? video : player;
+            if (target != null) {
+                target.view().setLayoutParams(pipVideoLayoutParams != null
+                        ? pipVideoLayoutParams
+                        : new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            pipContentLayoutParams = null;
+            pipMediaLayoutParams = null;
+            pipVideoLayoutParams = null;
+            int restoreScrollY = pipSavedScrollY;
+            pipSavedScrollY = 0;
+            if (scroll != null) {
+                scroll.scrollTo(0, restoreScrollY);
+                scroll.post(() -> {
+                    if (!pipIsolated && this == current && !retired && scroll != null) {
+                        scroll.scrollTo(0, restoreScrollY);
+                    }
+                });
+            }
+        }
+        void syncPictureInPictureLayout() {
+            if (video != null && video == pipOwner && !isFrameVideoEligibleForPictureInPicture(this, video)) {
+                clearVideoPictureInPictureOwner(video);
+                return;
+            }
+            if (pipIsolated) {
+                if (this == current && video != null && video == pipOwner
+                        && isActivityInPictureInPictureMode()
+                        && isFrameVideoEligibleForPictureInPicture(this, video)) {
+                    applyPictureInPictureIsolation(video);
+                } else {
+                    exitPictureInPictureLayout(video);
+                }
+            }
+        }
         void build() {
             scroll=new ScrollView(GofastrActivity.this); scroll.setFillViewport(true); identify(scroll,"native.screen");
             content=column();content.setPadding(dp(20),dp(12),dp(20),dp(28)); scroll.addView(content);
@@ -1931,6 +2087,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             else if(rendered.hadFocusInsideList)retainedFocus=null;
         }
         void update() {
+            if (pipIsolated) restorePictureInPictureHiddenViews();
             revealedRow=null;
             if(progressControl!=null) progressControl.update(screen.optJSONObject("progress"));
             syncSliderInteractivity();
@@ -1975,6 +2132,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 richText.clear(richTextView);
             }
             reconcileComponents();
+            syncPictureInPictureLayout();
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
         }
         private boolean componentsVisible;
@@ -2033,7 +2191,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

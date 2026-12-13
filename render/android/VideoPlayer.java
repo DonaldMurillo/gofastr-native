@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -321,10 +322,14 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         return inPictureInPicture;
     }
 
-    boolean canEnterPictureInPicture() {
-        if (released || !visible || inPictureInPicture || !prepared) return false;
-        if (!allowPictureInPicture || pipHost == null || !pipHost.isPictureInPictureSupported()) return false;
+    boolean isPictureInPictureEligible() {
+        if (released || !prepared || !allowPictureInPicture) return false;
         return STATE_READY.equals(state) || STATE_PLAYING.equals(state) || STATE_PAUSED.equals(state);
+    }
+
+    boolean canEnterPictureInPicture() {
+        if (!visible || inPictureInPicture || !isPictureInPictureEligible()) return false;
+        return pipHost != null && pipHost.isPictureInPictureSupported();
     }
 
     boolean enterPictureInPicture() {
@@ -429,8 +434,11 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         this.posterLabel = nextPoster;
         this.autoPlay = nextAutoPlay;
         this.allowPictureInPicture = nextAllowPip;
-        if (!nextAllowPip && pipHost != null) {
-            pipHost.clearPictureInPictureOwner(this);
+        if (!nextAllowPip) {
+            if (pipHost != null) {
+                pipHost.clearPictureInPictureOwner(this);
+            }
+            setPictureInPictureMode(false);
         }
         applyMetadataViews();
 
@@ -543,24 +551,24 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         if (released) return;
         visible = false;
         pause();
-        if (inPictureInPicture) {
-            setPictureInPictureMode(false);
-        }
         if (pipHost != null) {
             pipHost.clearPictureInPictureOwner(this);
+        }
+        if (inPictureInPicture) {
+            setPictureInPictureMode(false);
         }
         updatePictureInPictureButton();
     }
 
     void release() {
         if (released) return;
+        if (pipHost != null) {
+            pipHost.clearPictureInPictureOwner(this);
+        }
         if (inPictureInPicture) {
             inPictureInPicture = false;
             updateChromeVisibility();
             emitEvent();
-        }
-        if (pipHost != null) {
-            pipHost.clearPictureInPictureOwner(this);
         }
         released = true;
         visible = false;
@@ -736,10 +744,10 @@ final class VideoPlayer implements SurfaceHolder.Callback {
 
     private void failConfig(String code, String message) {
         resetPlayback();
+        inPictureInPicture = false;
         if (pipHost != null) {
             pipHost.clearPictureInPictureOwner(this);
         }
-        inPictureInPicture = false;
         sourceKey = "";
         sourceUri = null;
         durationMillis = 0;
@@ -765,10 +773,10 @@ final class VideoPlayer implements SurfaceHolder.Callback {
         cancelTick();
         abandonAudioFocus();
         clearMediaPlayer();
+        inPictureInPicture = false;
         if (pipHost != null) {
             pipHost.clearPictureInPictureOwner(this);
         }
-        inPictureInPicture = false;
         playRequested = false;
         state = STATE_ERROR;
         errorCode = code;
@@ -884,7 +892,27 @@ final class VideoPlayer implements SurfaceHolder.Callback {
             seekBar.setVisibility(View.VISIBLE);
             statusView.setVisibility(statusMessage.isEmpty() ? View.GONE : View.VISIBLE);
         }
+        updateSurfaceLayoutForPictureInPicture();
         updatePictureInPictureButton();
+    }
+
+    private void updateSurfaceLayoutForPictureInPicture() {
+        int targetHeight = inPictureInPicture ? LinearLayout.LayoutParams.MATCH_PARENT : dp(220);
+        int targetGravity = inPictureInPicture ? Gravity.CENTER : Gravity.CENTER_HORIZONTAL;
+        root.setGravity(inPictureInPicture ? Gravity.CENTER : Gravity.NO_GRAVITY);
+        ViewGroup.LayoutParams current = videoSurface.getLayoutParams();
+        if (current instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) current;
+            if (lp.width == LinearLayout.LayoutParams.MATCH_PARENT
+                    && lp.height == targetHeight
+                    && lp.gravity == targetGravity) {
+                return;
+            }
+        }
+        LinearLayout.LayoutParams next = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, targetHeight);
+        next.gravity = targetGravity;
+        videoSurface.setLayoutParams(next);
     }
 
     private void updatePictureInPictureButton() {
