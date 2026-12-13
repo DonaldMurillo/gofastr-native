@@ -399,12 +399,16 @@ with selective legacy `hello` downgrade that preserves `record` when configured
 or downgrades `audio/v1` to `unavailable` when `select-route` was the only
 operation; iOS WKWebView and desktop renderers continue to omit and refuse
 `select-route`. `GofastrAudio.swift` validates `mode: "system-picker"` strictly
-(rejecting unknown modes, extra fields, and `commit: true`), presents the iOS
-system output picker via `AVKit.AVRoutePickerView` on an active, admitted,
-non-privacy-shielded foreground window, cleans up the transient view, enforces
-single-slot one-shot settlement, and reports `HandedOff: true` with an optional
-coarse, privacy-safe `AVAudioSession.sharedInstance().currentRoute` snapshot
-without activating the audio session or exposing `portName` or `uid`. Go,
+(rejecting unknown modes, extra fields, and `commit: true`), presents a native
+UIKit `"Audio output"` sheet (`MobileAudioRoutePickerController`, `.medium()`
+detent on iOS 15+) hosting a visible, VoiceOver-accessible
+`AVKit.AVRoutePickerView` and live coarse output status label on an active,
+admitted, non-privacy-shielded foreground window without a locked editor,
+settles `completed` on `"Done"` (with `HandedOff: true` and a fresh coarse,
+privacy-safe `AVAudioSession.sharedInstance().currentRoute` snapshot without
+activating the audio session or exposing `portName` or `uid`) or `cancelled` on
+`"Cancel"`, swipe-to-dismiss, backgrounding, owner departure, or privacy lock,
+and enforces single-slot one-shot settlement. Go,
 executable Swift Foundation, iOS Simulator SDK zero-warning compilation, and
 Mac Catalyst UIKit end-to-end checks against `nativeui.Runtime` pass.
 Interactive iOS Simulator and physical iPhone AirPlay/Bluetooth route-picker

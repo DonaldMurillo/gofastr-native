@@ -86,14 +86,25 @@ func TestAudioRouteSelectUIKitWiringAndSimulatorCompile(t *testing.T) {
 			"import AVKit",
 			"AVRoutePickerView",
 			"AVRoutePickerViewDelegate",
-			"routePickerViewWillBeginPresentingRoutes",
+			"UIAdaptivePresentationControllerDelegate",
+			"final class MobileAudioRoutePickerController",
 			"routePickerViewDidEndPresentingRoutes",
+			"presentationControllerDidDismiss",
+			"AVAudioSession.routeChangeNotification",
+			"UIApplication.didEnterBackgroundNotification",
+			"prioritizesVideoDevices = false",
+			`"Audio output"`,
+			`"native.audio.route.cancel"`,
+			`"native.audio.route.done"`,
+			`"native.audio.route.status"`,
+			`"native.audio.route.picker"`,
+			`"Choose audio output"`,
+			"sheetPresentationController?.detents = [.medium()]",
 			"protocol MobileAudioRoutePickerPresenter",
 			"GofastrAudioRoutePickerPresenter",
 			"GofastrAudioRouteSnapshot",
 			"precondition(Thread.isMainThread)",
 			"AVAudioSession.sharedInstance()",
-			"sendActions(for: .touchUpInside)",
 		},
 		"GofastrServiceRunner.swift": {
 			"static var microphoneRecordingAvailable: Bool",
@@ -149,22 +160,25 @@ func TestAudioRouteSelectUIKitWiringAndSimulatorCompile(t *testing.T) {
 		t.Fatal("audio route dispatch must run before the generic missing-presenter failed guard")
 	}
 
-	// Privacy and non-logging invariants in GofastrAudio.swift.
+	// Privacy, non-logging, and visible-picker invariants in GofastrAudio.swift.
 	audioSource := readSource(t, Sources, "GofastrAudio.swift")
-	for _, forbidden := range []string{"NSLog(", "print(", "os_log(", "Logger(", ".portName", ".uid"} {
+	for _, forbidden := range []string{
+		"NSLog(", "print(", "os_log(", "Logger(", ".portName", ".uid",
+		"sendActions(for: .touchUpInside)", "alpha = 0.01", "accessibilityElementsHidden = true",
+	} {
 		if strings.Contains(audioSource, forbidden) {
 			t.Errorf("GofastrAudio.swift must not contain %s", forbidden)
 		}
 	}
 	snapshotStart := strings.Index(audioSource, "enum GofastrAudioRouteSnapshot")
-	snapshotEnd := strings.Index(audioSource, "private final class MobileAudioRoutePickerAttachment")
+	snapshotEnd := strings.Index(audioSource, "final class MobileAudioRecorderController")
 	if snapshotStart < 0 || snapshotEnd <= snapshotStart {
-		t.Fatal("could not locate GofastrAudioRouteSnapshot")
+		t.Fatal("could not locate audio route selection UIKit block in GofastrAudio.swift")
 	}
 	snapshotBlock := audioSource[snapshotStart:snapshotEnd]
 	for _, forbidden := range []string{"setCategory(", "setMode(", "setActive("} {
 		if strings.Contains(snapshotBlock, forbidden) {
-			t.Errorf("GofastrAudioRouteSnapshot must not activate or reconfigure AVAudioSession: found %s", forbidden)
+			t.Errorf("audio route selection UIKit code must not activate or reconfigure AVAudioSession: found %s", forbidden)
 		}
 	}
 
@@ -601,22 +615,6 @@ final class StubAsyncRoutePresenter: MobileAudioRoutePickerPresenter {
     }
 }
 
-final class StubSyncRoutePresenter: MobileAudioRoutePickerPresenter {
-    let outcome: MobileAudioRoutePickerOutcome
-    private(set) var calls = 0
-
-    init(_ outcome: MobileAudioRoutePickerOutcome) {
-        self.outcome = outcome
-    }
-
-    func presentRoutePicker(completion: @escaping (MobileAudioRoutePickerOutcome) -> Void) {
-        calls += 1
-        completion(outcome)
-    }
-
-    func cancel() {}
-}
-
 final class AudioRouteCatalystApp: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
@@ -695,90 +693,216 @@ enum AudioRouteCatalystChecks {
         precondition(GofastrServiceRunner.capabilities()["audio/v1"] == "unavailable")
         precondition(GofastrServiceRunner.nativeCapabilities()["audio/v1"] == "available")
 
-        // 3. Real GofastrAudioRoutePickerPresenter checks (detached, inactive, missing button, active window cleanup).
+        func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            return condition()
+        }
+
+        // 3. Real GofastrAudioRoutePickerPresenter + MobileAudioRoutePickerController UIKit sheet checks.
         let detachedVC = UIViewController()
         _ = detachedVC.view
         var detachedOutcome: MobileAudioRoutePickerOutcome?
-        GofastrAudioRoutePickerPresenter(presenter: detachedVC, isForegroundActive: { true }, requireForegroundActiveScene: false, cleanupDelay: 0)
+        GofastrAudioRoutePickerPresenter(presenter: detachedVC, isForegroundActive: { true }, requireForegroundActiveScene: false, animated: false)
             .presentRoutePicker { detachedOutcome = $0 }
         if case .cancelled = detachedOutcome {} else { preconditionFailure("detached presenter should cancel: \(String(describing: detachedOutcome))") }
-        precondition(detachedVC.view.subviews.isEmpty)
+        precondition(detachedVC.presentedViewController == nil)
 
         let vc = UIViewController()
         window.rootViewController = vc
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.isHidden = false
+        window.layoutIfNeeded()
         _ = vc.view
 
-        // Inactive foreground settles cancelled with zero subviews added.
+        // Inactive foreground (e.g. backgrounded, privacy-shielded, or locked editor) settles cancelled with no sheet presented.
         var inactiveOutcome: MobileAudioRoutePickerOutcome?
-        GofastrAudioRoutePickerPresenter(presenter: vc, isForegroundActive: { false }, requireForegroundActiveScene: false, cleanupDelay: 0)
+        GofastrAudioRoutePickerPresenter(presenter: vc, isForegroundActive: { false }, requireForegroundActiveScene: false, animated: false)
             .presentRoutePicker { inactiveOutcome = $0 }
         if case .cancelled = inactiveOutcome {} else { preconditionFailure("inactive presenter should cancel") }
-        precondition(vc.view.subviews.isEmpty)
+        precondition(vc.presentedViewController == nil)
 
         // Inactive scene settles cancelled when requireForegroundActiveScene is true (production default).
         if window.windowScene?.activationState != .foregroundActive {
             var inactiveSceneOutcome: MobileAudioRoutePickerOutcome?
-            GofastrAudioRoutePickerPresenter(presenter: vc, isForegroundActive: { true }, requireForegroundActiveScene: true, cleanupDelay: 0)
+            GofastrAudioRoutePickerPresenter(presenter: vc, isForegroundActive: { true }, requireForegroundActiveScene: true, animated: false)
                 .presentRoutePicker { inactiveSceneOutcome = $0 }
             if case .cancelled = inactiveSceneOutcome {} else { preconditionFailure("inactive windowScene should cancel") }
-            precondition(vc.view.subviews.isEmpty)
+            precondition(vc.presentedViewController == nil)
         }
 
-        // Route picker view without triggerable UIButton settles unsupported and cleans up.
-        var noButtonOutcome: MobileAudioRoutePickerOutcome?
-        GofastrAudioRoutePickerPresenter(
-            presenter: vc,
-            isForegroundActive: { true },
-            requireForegroundActiveScene: false,
-            makeRoutePickerView: { UIView(frame: .zero) },
-            cleanupDelay: 0
-        ).presentRoutePicker { noButtonOutcome = $0 }
-        if case .unsupported = noButtonOutcome {} else { preconditionFailure("missing button should be unsupported") }
-        precondition(vc.view.subviews.isEmpty)
+        // Already-presenting modal refuses presentation and settles cancelled without replacing the modal.
+        let blockingModal = UIViewController()
+        vc.present(blockingModal, animated: false)
+        precondition(waitUntil { vc.presentedViewController === blockingModal }, "blocking modal did not present")
+        var blockedOutcome: MobileAudioRoutePickerOutcome?
+        GofastrAudioRoutePickerPresenter(presenter: vc, isForegroundActive: { true }, requireForegroundActiveScene: false, animated: false)
+            .presentRoutePicker { blockedOutcome = $0 }
+        if case .cancelled = blockedOutcome {} else { preconditionFailure("modal-blocked presenter should cancel") }
+        precondition(vc.presentedViewController === blockingModal)
+        blockingModal.dismiss(animated: false)
+        precondition(waitUntil { vc.presentedViewController == nil }, "blocking modal did not dismiss")
 
-        // Triggering a button alone does not confirm that the system picker opened.
-        var triggered = 0
-        var unpresentedOutcome: MobileAudioRoutePickerOutcome?
-        GofastrAudioRoutePickerPresenter(
-            presenter: vc,
-            isForegroundActive: { true },
-            requireForegroundActiveScene: false,
-            makeRoutePickerView: {
-                let container = UIView(frame: .zero)
-                container.addSubview(UIButton(type: .system))
-                return container
-            },
-            readCurrentRoute: { preconditionFailure("an unopened picker must not read a route") },
-            triggerButton: { _ in triggered += 1 },
-            cleanupDelay: 0
-        ).presentRoutePicker { unpresentedOutcome = $0 }
-        precondition(triggered == 1)
-        if case .unsupported = unpresentedOutcome {} else { preconditionFailure("unopened picker should be unsupported") }
-        precondition(vc.view.subviews.isEmpty, "transient route picker view must be cleaned up")
-
-        // The delegate must report both presentation and dismissal.
-        let picker = AVRoutePickerView(frame: .zero)
-        picker.addSubview(UIButton(type: .system))
+        // 3a. Visible native "Audio output" sheet: real AVRoutePickerView, live route-change & delegate updates, Done settlement.
+        let speakerRoute = GofastrAudioRouteSnapshot.snapshot(outputPorts: [.builtInSpeaker])!
         let stubPickerRoute = GofastrAudioRouteSnapshot.snapshot(outputPorts: [.bluetoothA2DP])!
+        let wiredRoute = GofastrAudioRouteSnapshot.snapshot(outputPorts: [.headphones])!
+        var currentStubRoute: MobileAudioRoute? = speakerRoute
         var routeReads = 0
-        var presentedOutcomes: [MobileAudioRoutePickerOutcome] = []
-        let pickerPresenter = GofastrAudioRoutePickerPresenter(
+        var doneOutcomes: [MobileAudioRoutePickerOutcome] = []
+        let donePicker = AVRoutePickerView(frame: .zero)
+        let donePresenter = GofastrAudioRoutePickerPresenter(
             presenter: vc,
             isForegroundActive: { true },
             requireForegroundActiveScene: false,
-            makeRoutePickerView: { picker },
-            readCurrentRoute: { routeReads += 1; return stubPickerRoute },
-            triggerButton: { _ in picker.delegate?.routePickerViewWillBeginPresentingRoutes?(picker) },
-            cleanupDelay: 0
+            makeRoutePickerView: { donePicker },
+            readCurrentRoute: { routeReads += 1; return currentStubRoute },
+            animated: false
         )
-        pickerPresenter.presentRoutePicker { presentedOutcomes.append($0) }
-        precondition(presentedOutcomes.isEmpty && routeReads == 0 && picker.superview === vc.view)
-        let delegate = picker.delegate
-        delegate?.routePickerViewDidEndPresentingRoutes?(picker)
-        delegate?.routePickerViewDidEndPresentingRoutes?(picker)
-        precondition(presentedOutcomes == [.handedOff(stubPickerRoute)] && routeReads == 1)
-        precondition(vc.view.subviews.isEmpty, "dismissed route picker view must be cleaned up")
+        donePresenter.presentRoutePicker { doneOutcomes.append($0) }
+        precondition(waitUntil { vc.presentedViewController != nil }, "Audio output sheet did not present")
+        guard let doneNav = vc.presentedViewController as? UINavigationController,
+              let doneSheet = doneNav.viewControllers.first as? MobileAudioRoutePickerController else {
+            preconditionFailure("expected UINavigationController wrapping MobileAudioRoutePickerController")
+        }
+        precondition(doneOutcomes.isEmpty, "sheet must wait for user interaction before settling")
+        precondition(doneSheet.title == "Audio output")
+        precondition(doneSheet.navigationItem.leftBarButtonItem?.title == "Cancel")
+        precondition(doneSheet.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "native.audio.route.cancel")
+        precondition(doneSheet.navigationItem.rightBarButtonItem?.title == "Done")
+        precondition(doneSheet.navigationItem.rightBarButtonItem?.accessibilityIdentifier == "native.audio.route.done")
+        precondition(doneSheet.statusLabel.accessibilityIdentifier == "native.audio.route.status")
+        precondition(doneSheet.statusLabel.text == "Current output: speaker")
+        precondition(doneSheet.instructionLabel.text == "Tap the route button to choose an audio output device, then tap Done.")
+        precondition(doneSheet.routePickerView === donePicker)
+        precondition(donePicker.alpha == 1.0 && !donePicker.isHidden && donePicker.isUserInteractionEnabled)
+        precondition(!donePicker.accessibilityElementsHidden)
+        precondition(donePicker.accessibilityIdentifier == "native.audio.route.picker")
+        precondition(donePicker.accessibilityLabel == "Choose audio output")
+        precondition(!donePicker.prioritizesVideoDevices)
+        precondition(donePicker.delegate === doneSheet)
+        precondition(doneNav.presentationController?.delegate === doneSheet)
+        doneSheet.view.frame = CGRect(x: 0, y: 0, width: 390, height: 420)
+        doneSheet.view.setNeedsLayout()
+        doneSheet.view.layoutIfNeeded()
+        precondition(donePicker.frame.width >= 44 && donePicker.frame.height >= 44, "route picker touch target must be >= 44x44 pt, got \(donePicker.frame)")
+
+        // willResignActive (e.g. AirPlay/Bluetooth popover opening) must NOT spuriously cancel the sheet.
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        precondition(doneOutcomes.isEmpty && vc.presentedViewController === doneNav)
+
+        // Live AVAudioSession.routeChangeNotification updates coarse output status without settling.
+        currentStubRoute = stubPickerRoute
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil)
+        precondition(waitUntil { doneSheet.statusLabel.text == "Current output: bluetooth-a2dp" }, "status label did not update on routeChangeNotification")
+        precondition(doneOutcomes.isEmpty && vc.presentedViewController === doneNav)
+
+        // AVRoutePickerViewDelegate routePickerViewDidEndPresentingRoutes refreshes coarse output status without settling.
+        currentStubRoute = wiredRoute
+        doneSheet.routePickerViewDidEndPresentingRoutes(donePicker)
+        precondition(doneSheet.statusLabel.text == "Current output: wired-headphones")
+        precondition(doneOutcomes.isEmpty && vc.presentedViewController === doneNav)
+
+        // Tapping Done reads a fresh coarse snapshot, dismisses the sheet, cleans up delegates, and settles once.
+        let readsBeforeDone = routeReads
+        doneSheet.completeSelection()
+        doneSheet.completeSelection()
+        doneSheet.cancelSelection()
+        donePresenter.cancel()
+        precondition(waitUntil { doneOutcomes.count == 1 && vc.presentedViewController == nil }, "Done did not dismiss and settle once")
+        precondition(doneOutcomes == [.handedOff(wiredRoute)] && routeReads == readsBeforeDone + 1)
+        precondition(donePicker.delegate == nil && doneNav.presentationController?.delegate == nil)
+
+        // 3b. Cancel bar button dismisses and settles once as cancelled.
+        var cancelOutcomes: [MobileAudioRoutePickerOutcome] = []
+        let cancelPicker = AVRoutePickerView(frame: .zero)
+        let cancelPresenter = GofastrAudioRoutePickerPresenter(
+            presenter: vc,
+            isForegroundActive: { true },
+            requireForegroundActiveScene: false,
+            makeRoutePickerView: { cancelPicker },
+            readCurrentRoute: { speakerRoute },
+            animated: false
+        )
+        cancelPresenter.presentRoutePicker { cancelOutcomes.append($0) }
+        precondition(waitUntil { vc.presentedViewController != nil }, "Cancel test sheet did not present")
+        let cancelNav = vc.presentedViewController as! UINavigationController
+        let cancelSheet = cancelNav.viewControllers.first as! MobileAudioRoutePickerController
+        cancelSheet.cancelSelection()
+        cancelSheet.completeSelection()
+        precondition(waitUntil { cancelOutcomes.count == 1 && vc.presentedViewController == nil }, "Cancel did not dismiss and settle once")
+        precondition(cancelOutcomes == [.cancelled("Audio route selection was cancelled.")])
+        precondition(cancelPicker.delegate == nil)
+
+        // 3c. Interactive swipe-to-dismiss settles once as cancelled.
+        var swipeOutcomes: [MobileAudioRoutePickerOutcome] = []
+        let swipePicker = AVRoutePickerView(frame: .zero)
+        let swipePresenter = GofastrAudioRoutePickerPresenter(
+            presenter: vc,
+            isForegroundActive: { true },
+            requireForegroundActiveScene: false,
+            makeRoutePickerView: { swipePicker },
+            readCurrentRoute: { speakerRoute },
+            animated: false
+        )
+        swipePresenter.presentRoutePicker { swipeOutcomes.append($0) }
+        precondition(waitUntil { vc.presentedViewController != nil }, "Swipe test sheet did not present")
+        let swipeNav = vc.presentedViewController as! UINavigationController
+        let swipeSheet = swipeNav.viewControllers.first as! MobileAudioRoutePickerController
+        let swipePresentationController = swipeNav.presentationController!
+        swipeNav.dismiss(animated: false)
+        precondition(waitUntil { vc.presentedViewController == nil }, "Swipe test sheet did not dismiss")
+        swipeSheet.presentationControllerDidDismiss(swipePresentationController)
+        swipeSheet.presentationControllerDidDismiss(swipePresentationController)
+        swipePresenter.cancel()
+        precondition(swipeOutcomes == [.cancelled("Audio route selection was cancelled.")])
+        precondition(swipePicker.delegate == nil)
+
+        // 3d. Backgrounding (didEnterBackgroundNotification) dismisses sheet, removes observers, and settles once.
+        var bgReads = 0
+        var bgOutcomes: [MobileAudioRoutePickerOutcome] = []
+        let bgPicker = AVRoutePickerView(frame: .zero)
+        let bgPresenter = GofastrAudioRoutePickerPresenter(
+            presenter: vc,
+            isForegroundActive: { true },
+            requireForegroundActiveScene: false,
+            makeRoutePickerView: { bgPicker },
+            readCurrentRoute: { bgReads += 1; return speakerRoute },
+            animated: false
+        )
+        bgPresenter.presentRoutePicker { bgOutcomes.append($0) }
+        precondition(waitUntil { vc.presentedViewController != nil }, "Background test sheet did not present")
+        let bgReadsBeforeNotification = bgReads
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        precondition(waitUntil { bgOutcomes.count == 1 && vc.presentedViewController == nil }, "Backgrounding did not dismiss and settle once")
+        precondition(bgOutcomes == [.cancelled("Audio route selection was cancelled.")])
+        precondition(bgPicker.delegate == nil)
+        // Route change after background dismissal must not fire leaked observers.
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        precondition(bgReads == bgReadsBeforeNotification, "routeChangeNotification observer leaked after dismissal")
+
+        // 3e. External cancel() (owner loss / privacy lock) dismisses sheet and settles once.
+        var lockOutcomes: [MobileAudioRoutePickerOutcome] = []
+        let lockPicker = AVRoutePickerView(frame: .zero)
+        let lockPresenter = GofastrAudioRoutePickerPresenter(
+            presenter: vc,
+            isForegroundActive: { true },
+            requireForegroundActiveScene: false,
+            makeRoutePickerView: { lockPicker },
+            readCurrentRoute: { speakerRoute },
+            animated: false
+        )
+        lockPresenter.presentRoutePicker { lockOutcomes.append($0) }
+        precondition(waitUntil { vc.presentedViewController != nil }, "Privacy-lock test sheet did not present")
+        lockPresenter.cancel()
+        lockPresenter.cancel()
+        precondition(waitUntil { lockOutcomes.count == 1 && vc.presentedViewController == nil }, "External cancel() did not dismiss and settle once")
+        precondition(lockOutcomes == [.cancelled("Audio route selection was cancelled.")])
+        precondition(lockPicker.delegate == nil)
 
         // 4. Real GofastrServiceRunner: WebView refusal, downgraded session refusal, missing-mic record refusal, single active slot.
         let webViewRunner = GofastrServiceRunner(presenter: vc, openRoute: { _ in false }, nativeServices: false, admittedAction: true, isForegroundActive: { true })
@@ -887,6 +1011,8 @@ enum AudioRouteCatalystChecks {
         let serviceObj = response["service"] as! [String: Any]
         let serviceJSON = String(decoding: try JSONSerialization.data(withJSONObject: serviceObj), as: UTF8.self)
 
+        // Exercise the real GofastrAudioRoutePickerPresenter sheet end-to-end with Go nativeui.Runtime.
+        var e2eRoute = speakerRoute
         let e2eRunner = GofastrServiceRunner(
             presenter: vc,
             openRoute: { _ in false },
@@ -894,9 +1020,25 @@ enum AudioRouteCatalystChecks {
             admittedAction: true,
             isForegroundActive: { true },
             allowAudioRouteSelection: true,
-            audioRoutePickerPresenterFactory: { _ in StubSyncRoutePresenter(.handedOff(stubPickerRoute)) }
+            audioRoutePickerPresenterFactory: { hostPresenter in
+                GofastrAudioRoutePickerPresenter(
+                    presenter: hostPresenter,
+                    isForegroundActive: { true },
+                    requireForegroundActiveScene: false,
+                    readCurrentRoute: { e2eRoute },
+                    animated: false
+                )
+            }
         )
-        let runnerResult = runRunner(e2eRunner, requestJSON: serviceJSON)
+        var runnerReplyJSON: String?
+        e2eRunner.perform(requestJSON: serviceJSON) { runnerReplyJSON = $0 }
+        precondition(waitUntil { vc.presentedViewController != nil }, "E2E Audio output sheet did not present")
+        let e2eNav = vc.presentedViewController as! UINavigationController
+        let e2eSheet = e2eNav.viewControllers.first as! MobileAudioRoutePickerController
+        e2eRoute = stubPickerRoute
+        e2eSheet.completeSelection()
+        precondition(waitUntil { runnerReplyJSON != nil && vc.presentedViewController == nil }, "E2E Audio output sheet did not settle")
+        let runnerResult = try JSONSerialization.jsonObject(with: Data(runnerReplyJSON!.utf8)) as! [String: Any]
         precondition(runnerResult["status"] as? String == "completed")
 
         let settled = try sendGo([
