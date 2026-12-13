@@ -989,6 +989,23 @@ func TestPrintInspectProfiles(t *testing.T) {
 	}
 }
 
+func TestInspectSecondaryWindowsProfiles(t *testing.T) {
+	seenWindowsGPU := false
+	for _, profile := range inspectProfiles() {
+		want := profile.Name == "appkit" || profile.Name == "gtk" || profile.Name == "win32" || profile.Name == "windows-gpu"
+		if profile.Name == "windows-gpu" {
+			seenWindowsGPU = true
+		}
+		got := profile.Caps["secondary-windows/v1"] == "available"
+		if got != want {
+			t.Errorf("%s: secondary-windows/v1 available = %v, want %v", profile.Name, got, want)
+		}
+	}
+	if !seenWindowsGPU {
+		t.Fatal("missing windows-gpu profile")
+	}
+}
+
 func TestInspectDeviceAndSpeechCapabilities(t *testing.T) {
 	for _, profile := range inspectProfiles() {
 		uikit := profile.Name == "uikit"

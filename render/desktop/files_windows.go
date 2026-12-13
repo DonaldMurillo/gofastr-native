@@ -17,7 +17,14 @@ var (
 
 func init() { multiFileSubclass = windows.NewCallback(multiFileOwnerProc) }
 
-func platformFileDialogs(context.Context) fileDialogs {
+func platformFileDialogs(ctx context.Context) fileDialogs {
+	return platformFileDialogsFor(ctx, findGPUWindow)
+}
+
+func platformFileDialogsFor(_ context.Context, owner func() uintptr) fileDialogs {
+	if owner == nil {
+		owner = findGPUWindow
+	}
 	return buildWindowsFileDialogs(
 		hostfiles.ChooserAvailable(),
 		windowSubclassAvailable(),
@@ -28,16 +35,16 @@ func platformFileDialogs(context.Context) fileDialogs {
 						status = nativeui.EffectUnsupported
 						return
 					}
-					path, status = winhost.ChooseFolder(findGPUWindow(), request)
+					path, status = winhost.ChooseFolder(owner(), request)
 					return
 				}
-				path, status = hostfiles.Choose(findGPUWindow(), request)
+				path, status = hostfiles.Choose(owner(), request)
 			})
 			return path, status
 		},
 		func(id string, request nativeui.FileRequest) (paths []string, status nativeui.EffectStatus) {
 			ebiten.RunOnMainThread(func() {
-				paths, status = chooseMultiImport(findGPUWindow(), id, request, hostfiles.ChooseMultiple)
+				paths, status = chooseMultiImport(owner(), id, request, hostfiles.ChooseMultiple)
 			})
 			return paths, status
 		},

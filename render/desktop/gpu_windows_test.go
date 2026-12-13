@@ -45,6 +45,13 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Println("DirectX painted attachment thumbnails, photo detail and two PDF pages, and restored focus")
 	}
+	if os.Getenv("GOFASTR_DESKTOP_SECONDARY_GPU_TEST") == "1" {
+		if err := testDirectXSecondaryWindows(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("DirectX multi-window rendered secondary GPU surface, kept secondary alive after primary close, and exited cleanly on last window close")
+	}
 	os.Exit(m.Run())
 }
 

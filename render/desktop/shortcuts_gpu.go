@@ -6,7 +6,7 @@ import "github.com/hajimehoshi/ebiten/v2"
 
 func (w *gpuWindow) handleScreenShortcuts(letter byte, shift bool) bool {
 	if letter == 0 || w.current.shortcut == nil || w.openMenu != "" || w.openChoice != "" ||
-		w.text.preedit != "" || !gpuKeyboard.focused() {
+		w.text.preedit != "" || !w.kb().focused() {
 		return false
 	}
 	var dialog string
@@ -23,7 +23,11 @@ func (w *gpuWindow) handleScreenShortcuts(letter byte, shift bool) bool {
 // shortcutChord resolves the layout letter once for editing and screen
 // actions. A zero letter means there is no shortcut this frame.
 func shortcutChord(primary ebiten.Key) (byte, bool) {
-	pressed := gpuKeyboard.pressed
+	return shortcutChordWith(&gpuKeyboard, primary)
+}
+
+func shortcutChordWith(kb *gpuKeyboardSource, primary ebiten.Key) (byte, bool) {
+	pressed := kb.pressed
 	other := ebiten.KeyMeta
 	if primary == ebiten.KeyMeta {
 		other = ebiten.KeyControl
@@ -32,11 +36,11 @@ func shortcutChord(primary ebiten.Key) (byte, bool) {
 		return 0, false
 	}
 	var keys [8]ebiten.Key
-	key, ok := singleShortcutKey(gpuKeyboard.appendJustPressed(keys[:0]))
+	key, ok := singleShortcutKey(kb.appendJustPressed(keys[:0]))
 	if !ok {
 		return 0, false
 	}
-	letter := gpuKeyboard.keyName(key)
+	letter := kb.keyName(key)
 	if len(letter) != 1 {
 		return 0, false
 	}
@@ -60,8 +64,10 @@ func singleShortcutKey(keys []ebiten.Key) (ebiten.Key, bool) {
 	found := false
 	for _, pressed := range keys {
 		switch pressed {
-		case ebiten.KeyControlLeft, ebiten.KeyControlRight, ebiten.KeyMetaLeft, ebiten.KeyMetaRight,
-			ebiten.KeyShiftLeft, ebiten.KeyShiftRight:
+		case ebiten.KeyControl, ebiten.KeyControlLeft, ebiten.KeyControlRight,
+			ebiten.KeyMeta, ebiten.KeyMetaLeft, ebiten.KeyMetaRight,
+			ebiten.KeyShift, ebiten.KeyShiftLeft, ebiten.KeyShiftRight,
+			ebiten.KeyAlt, ebiten.KeyAltLeft, ebiten.KeyAltRight:
 			continue
 		}
 		if found {

@@ -93,7 +93,7 @@ func (w *gpuWindow) applyNotificationAreaChoice(closeWindow bool, id string) boo
 
 func (w *gpuWindow) notificationAreaClose() {
 	if w.tray.started {
-		ebiten.RunOnMainThread(w.tray.detach)
+		runMainOrFallback(w.tray.detach)
 	}
 }
 

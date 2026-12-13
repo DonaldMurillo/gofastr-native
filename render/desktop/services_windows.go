@@ -12,9 +12,20 @@ import (
 )
 
 func platformServices(post func(func())) nativeframe.DesktopServices {
-	services := winhost.Services(func(use func(uintptr)) {
-		ebiten.RunOnMainThread(func() { use(findGPUWindow()) })
-	}, post)
+	return platformServicesFor(findGPUWindow, nil, post)
+}
+
+func platformServicesFor(owner func() uintptr, keepAwake *winhost.KeepAwakeGroup, post func(func())) nativeframe.DesktopServices {
+	if owner == nil {
+		owner = findGPUWindow
+	}
+	withOwner := func(use func(uintptr)) {
+		ebiten.RunOnMainThread(func() { use(owner()) })
+	}
+	services := winhost.Services(withOwner, post)
+	if keepAwake != nil {
+		services.KeepAwake = keepAwake.Bind(withOwner)
+	}
 	if post != nil && winhost.OCRAvailable() {
 		services.RecognizeText = func(ctx context.Context, request ocr.Request, answer func(ocr.Result, error)) {
 			go func() {
@@ -26,8 +37,15 @@ func platformServices(post func(func())) nativeframe.DesktopServices {
 	return services
 }
 
+func (w *screens) ownerWindow() uintptr {
+	if w.ownerHWND != nil {
+		return w.ownerHWND()
+	}
+	return findGPUWindow()
+}
+
 func (w *screens) platformServices(context.Context) nativeframe.DesktopServices {
-	return platformServices(w.post)
+	return platformServicesFor(w.ownerWindow, w.keepAwake, w.post)
 }
 
 func platformPDFDecoder() pdfDecoder { return winhost.DecodePDF }
@@ -44,7 +62,7 @@ func (w *screens) platformPDFPrinter(ctx context.Context) func(nativeui.PrintReq
 				status = nativeui.EffectCancelled
 				return
 			}
-			submit, status = winhost.ChoosePDFPrinter(findGPUWindow(), count)
+			submit, status = winhost.ChoosePDFPrinter(w.ownerWindow(), count)
 		})
 		return submit, status
 	})

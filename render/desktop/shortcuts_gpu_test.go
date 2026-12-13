@@ -234,12 +234,20 @@ func TestGPUShortcutKeyPress(t *testing.T) {
 	if key, ok := singleShortcutKey([]ebiten.Key{ebiten.KeyControlLeft, ebiten.KeyS, ebiten.KeyShiftRight}); !ok || key != ebiten.KeyS {
 		t.Fatalf("Ctrl+Shift+S resolved to %v, %t", key, ok)
 	}
+	if key, ok := singleShortcutKey([]ebiten.Key{ebiten.KeyControl, ebiten.KeyShift, ebiten.KeyS}); !ok || key != ebiten.KeyS {
+		t.Fatalf("generic Ctrl+Shift+S resolved to %v, %t", key, ok)
+	}
 	if key, ok := singleShortcutKey([]ebiten.Key{ebiten.KeyMetaRight, ebiten.KeyS, ebiten.KeyShiftLeft}); !ok || key != ebiten.KeyS {
 		t.Fatalf("Command+Shift+S resolved to %v, %t", key, ok)
+	}
+	if key, ok := singleShortcutKey([]ebiten.Key{ebiten.KeyControl, ebiten.KeyAlt, ebiten.KeyS}); !ok || key != ebiten.KeyS {
+		t.Fatalf("generic Ctrl+Alt+S resolved to %v, %t", key, ok)
 	}
 	for _, keys := range [][]ebiten.Key{
 		nil, // the letter is held, with no new key-down
 		{ebiten.KeyControlLeft},
+		{ebiten.KeyShift},
+		{ebiten.KeyAlt},
 		{ebiten.KeyS, ebiten.KeyTab},
 		{ebiten.KeyS, ebiten.KeyN},
 	} {

@@ -29,17 +29,35 @@ type gpuWindow struct {
 	// windowVisible reports whether the window is visible and not minimized.
 	// When nil, Update queries Ebitengine directly.
 	windowVisible func() bool
-	tip           tooltipState
-	scene         scene
-	theme         gpuTheme
-	paintTheme    gpuTheme
-	deviceScale   dpiScale
-	layoutSize    image.Point
+	// ownerHWND returns the native window handle on Windows. When nil, the
+	// primary Ebitengine window handle is looked up.
+	ownerHWND func() uintptr
+	// setTitle updates the window title. When nil, uses ebiten.SetWindowTitle.
+	setTitle func(string)
+	// onAnimate notifies a multi-window host of animation changes instead of
+	// changing Ebitengine's global FPS mode directly.
+	onAnimate func(bool)
+	// scheduleFrame wakes the GPU loop. When nil, uses ebiten.ScheduleFrame.
+	scheduleFrame func()
+	// setCursor updates the pointer cursor. When nil, uses ebiten.SetCursorShape.
+	setCursor func(ebiten.CursorShapeType)
+	// kbInput supplies per-window keyboard input. When nil, uses gpuKeyboard.
+	kbInput     *gpuKeyboardSource
+	tip         tooltipState
+	scene       scene
+	theme       gpuTheme
+	paintTheme  gpuTheme
+	deviceScale dpiScale
+	layoutSize  image.Point
 	// viewWidth is the width last given to the view's resize.
 	viewWidth       int
 	visibilityKnown bool
 	lastVisible     bool
 	firstFrame      bool
+	// visualDirty records synchronous state mutations (refresh, UIA drain,
+	// native menu or file drop actions) so secondary windows repaint even
+	// when no Win32 pointer/keyboard input arrived in the same frame.
+	visualDirty bool
 	// closing is set once the view lets the window close.
 	closing    bool
 	drag       string
@@ -190,11 +208,38 @@ func (w *gpuWindow) watch(updates <-chan struct{}, done <-chan struct{}, stopped
 // setAnimating draws every vsync while animating and otherwise only when
 // input or an update schedules a frame.
 func (w *gpuWindow) setAnimating(animate bool) {
+	if w.onAnimate != nil {
+		w.onAnimate(animate)
+		return
+	}
 	if animate {
 		ebiten.SetFPSMode(ebiten.FPSModeVsyncOn)
 	} else {
 		ebiten.SetFPSMode(ebiten.FPSModeVsyncOffMinimum)
 	}
+}
+
+func (w *gpuWindow) setWindowTitle(title string) {
+	if w.setTitle != nil {
+		w.setTitle(title)
+		return
+	}
+	ebiten.SetWindowTitle(title)
+}
+
+func (w *gpuWindow) wakeFrame() {
+	if w.scheduleFrame != nil {
+		w.scheduleFrame()
+		return
+	}
+	ebiten.ScheduleFrame()
+}
+
+func (w *gpuWindow) kb() *gpuKeyboardSource {
+	if w.kbInput != nil {
+		return w.kbInput
+	}
+	return &gpuKeyboard
 }
 
 func (w *gpuWindow) Layout(width, height int) (int, int) {
@@ -244,17 +289,19 @@ func (w *gpuWindow) refresh() {
 		w.err = err
 		return
 	}
-	if w.current.Title != next.Title {
-		ebiten.SetWindowTitle(next.Title)
+	prev := w.current
+	w.current = next
+	w.visualDirty = true
+	if prev.Title != next.Title {
+		w.setWindowTitle(next.Title)
 	}
-	if w.current.Animate != next.Animate && !w.firstFrame {
+	if prev.Animate != next.Animate && !w.firstFrame {
 		w.setAnimating(next.Animate)
 	}
-	if next.Content.kind != emptyNode || w.current.Status != next.Status {
+	if next.Content.kind != emptyNode || prev.Status != next.Status {
 		w.status = ""
 	}
-	asked := next.Focus != "" && next.Focus != w.current.Focus
-	w.current = next
+	asked := next.Focus != "" && next.Focus != prev.Focus
 	if _, exists := w.scene.states[w.drag]; !exists {
 		w.drag = ""
 	}
@@ -310,7 +357,7 @@ func (w *gpuWindow) closeRequested(asked bool) bool {
 			if later {
 				// Ask for the frame that closes the window.
 				w.dirty.Store(true)
-				ebiten.ScheduleFrame()
+				w.wakeFrame()
 			}
 		})
 		later = true
@@ -334,23 +381,34 @@ func (w *gpuWindow) syncWindowVisibility(visible bool) {
 	}
 }
 
+func (w *gpuWindow) teardownResources() error {
+	var err error
+	if w.tip.timer != nil {
+		w.tip.timer.Stop()
+		w.tip.timer = nil
+	}
+	if w.current.teardown != nil {
+		err = w.current.teardown()
+	}
+	w.notificationAreaClose()
+	w.appMenuClose()
+	w.closeFileDrops()
+	w.accessibilityClose()
+	w.previews.releaseAll()
+	return err
+}
+
 func (w *gpuWindow) Update() (err error) {
 	defer func() {
 		if err != nil {
-			if w.current.teardown != nil {
-				if teardownErr := w.current.teardown(); teardownErr != nil {
-					// Ebitengine treats Termination as a successful exit.
-					if errors.Is(err, ebiten.Termination) {
-						err = teardownErr
-					} else {
-						err = errors.Join(err, teardownErr)
-					}
+			if teardownErr := w.teardownResources(); teardownErr != nil {
+				// Ebitengine treats Termination as a successful exit.
+				if errors.Is(err, ebiten.Termination) {
+					err = teardownErr
+				} else {
+					err = errors.Join(err, teardownErr)
 				}
 			}
-			w.notificationAreaClose()
-			w.appMenuClose()
-			w.closeFileDrops()
-			w.accessibilityClose()
 		}
 	}()
 	if w.ctx.Err() != nil || w.closeRequested(ebiten.IsWindowBeingClosed()) {
@@ -393,21 +451,28 @@ func (w *gpuWindow) isWindowVisible() bool {
 }
 
 func (w *gpuWindow) pointer(point image.Point) {
+	pressed := ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft)
+	justPressed := inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft)
+	_, delta := ebiten.Wheel()
+	w.pointerInput(point, pressed, justPressed, delta)
+}
+
+func (w *gpuWindow) pointerInput(point image.Point, pressed, justPressed bool, wheelDelta float64) {
 	hit, _ := w.hit(point)
 	cursor := ebiten.CursorShapeDefault
 	drag, dragging := w.scene.find(w.drag)
 	if (dragging && drag.node.kind == splitNode) || hit.node.kind == splitNode {
 		cursor = ebiten.CursorShapeEWResize
 	}
-	if ebiten.CursorShape() != cursor {
+	if w.setCursor != nil {
+		w.setCursor(cursor)
+	} else if ebiten.CursorShape() != cursor {
 		ebiten.SetCursorShape(cursor)
 	}
-	pressed := ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft)
 	w.hover(hit, point, pressed, time.Now())
-	w.button(point, pressed, inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft))
+	w.button(point, pressed, justPressed)
 	if w.openChoice == "" && w.openMenu == "" {
-		_, delta := ebiten.Wheel()
-		w.wheel(hit, delta)
+		w.wheel(hit, wheelDelta)
 	}
 }
 
@@ -618,7 +683,7 @@ func (w *gpuWindow) click(point image.Point) {
 		if item.focusable() && point.In(item.editBox()) {
 			w.scene.focus = item.node.key
 			w.drag = item.node.key
-			item.state.edit.move(w.textPosition(item, point), ebiten.IsKeyPressed(ebiten.KeyShift))
+			item.state.edit.move(w.textPosition(item, point), w.kb().pressed(ebiten.KeyShift))
 			w.revealCaret(item)
 		}
 	case checkboxNode, switchNode:
@@ -722,13 +787,14 @@ type keyEvents struct {
 }
 
 func (w *gpuWindow) keyboard() {
-	letter, shift := shortcutChord(shortcutKey)
+	kb := w.kb()
+	letter, shift := shortcutChordWith(kb, shortcutKey)
 	if w.inputKeys(letter) || w.handleScreenShortcuts(letter, shift) {
 		return
 	}
-	just := gpuKeyboard.justPressed
+	just := kb.justPressed
 	w.handleKeys(keyEvents{
-		tab: just(ebiten.KeyTab), shift: gpuKeyboard.pressed(ebiten.KeyShift),
+		tab: just(ebiten.KeyTab), shift: kb.pressed(ebiten.KeyShift),
 		escape: just(ebiten.KeyEscape),
 		up:     just(ebiten.KeyArrowUp), down: just(ebiten.KeyArrowDown),
 		left: just(ebiten.KeyArrowLeft), right: just(ebiten.KeyArrowRight),
@@ -1026,7 +1092,7 @@ func (w *gpuWindow) copyMessage(value string) {
 }
 
 func (w *gpuWindow) copyText(value string) bool {
-	if gpuKeyboard.writeClipboard(value) {
+	if w.kb().writeClipboard(value) {
 		w.status = "Message copied"
 		return true
 	} else {
