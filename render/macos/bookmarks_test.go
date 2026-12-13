@@ -1135,8 +1135,11 @@ func checkBookmarkLegacyHelloDowngrade(in root: URL) throws {
                         expect(false, "unknown mode")
                     }
                 }
-                expect(fileOps == ["stream", "drop", "multi-import"],
-                       "selective downgrade strips ONLY bookmarks while preserving stream, drop, and multi-import (" + mode + ")")
+                let expectedOps = (mode == "generic-files-error")
+                    ? ["stream", "drop", "multi-import"]
+                    : ["stream", "drop", "multi-import", "folder-import"]
+                expect(fileOps == expectedOps,
+                       "selective downgrade strips bookmarks while preserving supported files/v1 ops (" + mode + ")")
                 expect(ops["clipboard/v1"] == ["read", "write", "read-image", "write-image", "read-files", "write-files"] &&
                        ops["open-url/v1"] == ["open"] &&
                        ops["sharing/v1"] == ["text", "files"] &&
@@ -1174,7 +1177,9 @@ func checkBookmarkLegacyHelloDowngrade(in root: URL) throws {
         awaitUI("legacy bookmark downgrade opened root for " + mode) {
             content.screen?.route == "/" && host.toolbar?.items.contains { $0.label == "List" } == true
         }
-        let expectedHellos = (mode == "omitted-bookmarks-in-contract" || mode == "contract-omitted") ? 1 : 2
+        let expectedHellos = (mode == "omitted-bookmarks-in-contract" || mode == "contract-omitted")
+            ? 1
+            : (mode == "generic-files-error" ? 3 : 2)
         expect(log.matching("hello").count == expectedHellos, "hello count for " + mode)
 
         // Negotiated bookmarks=false must refuse bookmark requests with status=unsupported.

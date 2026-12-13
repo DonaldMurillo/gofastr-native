@@ -51,6 +51,7 @@ final class MacFileStream {
     }
 
     var isCancelled: Bool { lock.withLock { state == .cancelled } }
+    var supportsMultiImport: Bool { bridge.finishMultiImport != nil }
 
     func claim() {
         lock.withLock { claimed = true }
@@ -82,6 +83,23 @@ final class MacFileStream {
     private func check() throws {
         if isCancelled { throw CocoaError(.userCancelled) }
         try bridge.check(id)
+    }
+
+    /// Checks both local stream cancellation and Go bridge liveness, mapping
+    /// any cancelled/released bridge state to `CocoaError(.userCancelled)`.
+    func checkTransferActive() throws {
+        if isCancelled { throw CocoaError(.userCancelled) }
+        do {
+            try bridge.check(id)
+        } catch {
+            throw CocoaError(.userCancelled)
+        }
+    }
+
+    func finishMultiImport() throws {
+        guard let finish = bridge.finishMultiImport else { throw MacFileAccess.Failure.unsupported }
+        try checkTransferActive()
+        try finish(id)
     }
 
     private func importFile(_ url: URL, suffixes: [String], limit: Int64) throws -> Int64 {

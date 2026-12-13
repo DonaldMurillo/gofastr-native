@@ -723,7 +723,7 @@ func checkMultiFileImports(in dir: URL) throws {
         case "hello":
             let hello = input["hello"] as? [String: Any]
             let operations = hello?["operations"] as? [String: [String]]
-            expect(operations?["files/v1"] == ["stream", "drop", "bookmarks", "multi-import"], "hello advertises multi-import alongside stream, drop, and bookmarks")
+            expect(operations?["files/v1"] == ["stream", "drop", "bookmarks", "multi-import", "folder-import"], "hello advertises multi-import and folder-import alongside stream, drop, and bookmarks")
             return reply(#""connection":"multi-fixture""#)
         case "open":
             if input["route"] as? String == "/edit" {
