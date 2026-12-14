@@ -13,21 +13,21 @@ go 1.27.4
 require (
 	github.com/DonaldMurillo/gofastr v0.100.0
 	github.com/DonaldMurillo/gofastr-native/tui v0.3.0
-	github.com/chromedp/cdproto v0.161.1
-	github.com/chromedp/chromedp v0.24.3
+	github.com/chromedp/cdproto v0.161.6
+	github.com/chromedp/chromedp v0.24.8
 	github.com/ebitengine/purego v0.11.3
 	github.com/fabiomarini/zxinggo v0.2.2
 	github.com/go-text/typesetting v0.3.5
 	github.com/godbus/dbus/v5 v5.2.4
-	github.com/hajimehoshi/ebiten/v2 v2.10.6
+	github.com/hajimehoshi/ebiten/v2 v2.10.7
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/pion/interceptor v0.1.53
-	github.com/pion/rtcp v1.2.20
+	github.com/pion/rtcp v1.2.21
 	github.com/pion/webrtc/v4 v4.2.29
-	golang.org/x/image v0.48.0
-	golang.org/x/mod v0.43.0
-	golang.org/x/sys v0.50.0
-	golang.org/x/text v0.44.0
+	golang.org/x/image v0.49.0
+	golang.org/x/mod v0.44.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/text v0.45.0
 )
 
 require (
