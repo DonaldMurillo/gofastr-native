@@ -498,9 +498,14 @@ public final class RoundTrip {
 		t.Fatalf("javac skeleton: %v\n%s", err, output)
 	}
 	request, result := roundTripInputs(t)
-	output, err := exec.Command(java, "-cp", classes, "RoundTrip", request, result).CombinedOutput()
+	cmd := exec.Command(java, "-cp", classes, "RoundTrip", request, result)
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("Java round trip: %v\n%s", err, output)
+		var stderr []byte
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			stderr = exitErr.Stderr
+		}
+		t.Fatalf("Java round trip: %v\nstdout:\n%s\nstderr:\n%s", err, output, stderr)
 	}
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 	if len(lines) != 3 {

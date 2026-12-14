@@ -32,6 +32,7 @@ test('view/v1 buttons, tap gestures, switches, and destination links dispatch th
   });
 
   const viewRoot = fixture.document.createElement('div');
+  viewRoot.style = {};
   viewRoot.setAttribute('data-gfw-view', '');
 
   const btn = fixture.document.createElement('button');
@@ -77,5 +78,214 @@ test('view/v1 buttons, tap gestures, switches, and destination links dispatch th
   await flush();
   assert.ok(fixture.navigations.some((nav) => nav[0] === '/details'), 'expected navigation to /details');
 
+  fixture.depart();
+});
+
+test('view/v1 hydrates CSP-safe data-gfw-vstyle, enforces GuardInset, fires OnHold repeat, and completes DragSource->DropTarget', async () => {
+  const actions = [];
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      actions.push({ action: cmd.action, values: { ...(cmd.values || {}) } });
+      return {
+        version: 1,
+        revision: cmd.revision,
+        response: { version: 1, announcement: 'Updated' },
+      };
+    }
+    if (cmd.kind === 'complete') {
+      return {
+        version: 1,
+        revision: cmd.revision,
+        response: { version: 1, announcement: 'Updated' },
+      };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/gestures',
+      routes: [
+        { path: '/gestures', actions: ['tap', 'hold', 'drop'] },
+      ],
+    },
+  });
+
+  const viewRoot = fixture.document.createElement('div');
+  viewRoot.style = {};
+  viewRoot.setAttribute('data-gfw-view', '');
+  viewRoot.setAttribute('data-gfw-vstyle', 'display:flex;flex-direction:column;background:linear-gradient(135deg, #111111 0%, #222222 100%);border:2.00px solid #38BDF8');
+
+  const tapBox = fixture.document.createElement('div');
+  tapBox.setAttribute('data-gfw-view-action', 'tap');
+  tapBox.setAttribute('data-gfw-guard-inset', '20');
+  tapBox.setAttribute('data-gfw-hold-action', 'hold');
+  tapBox.setAttribute('data-gfw-hold-delay', '50');
+  tapBox.setAttribute('data-gfw-hold-repeat', '50');
+  tapBox.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 });
+  viewRoot.append(tapBox);
+
+  const dragBox = fixture.document.createElement('div');
+  dragBox.setAttribute('data-gfw-draggable', 'poison');
+  dragBox.getBoundingClientRect = () => ({ left: 0, top: 120, right: 100, bottom: 180, width: 100, height: 60 });
+  viewRoot.append(dragBox);
+
+  const dropBox = fixture.document.createElement('div');
+  dropBox.setAttribute('data-gfw-droptarget', 'drop');
+  dropBox.setAttribute('data-gfw-drop-id', 'target-1');
+  dropBox.setAttribute('data-gfw-drop-values', JSON.stringify({ zone: 'alpha' }));
+  dropBox.getBoundingClientRect = () => ({ left: 0, top: 200, right: 100, bottom: 280, width: 100, height: 80 });
+  viewRoot.append(dropBox);
+
+  fixture.root.append(viewRoot);
+  fixture.mutate();
+  await flush();
+
+  // 1. CSP-safe vstyle hydration applied via CSSOM
+  assert.equal(viewRoot.style.display, 'flex');
+  assert.equal(viewRoot.style['flex-direction'], 'column');
+  assert.ok(String(viewRoot.style.background).includes('linear-gradient'));
+  assert.equal(viewRoot.style.border, '2.00px solid #38BDF8');
+
+  // 2. GuardInset ignores edge click (x=5 inside 20px inset), allows center click (x=50, y=50)
+  fixture.document.dispatchEvent({ type: 'click', target: tapBox, clientX: 5, clientY: 50, detail: 1, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.equal(actions.length, 0, 'edge click inside guardInset should be ignored');
+
+  fixture.document.dispatchEvent({ type: 'click', target: tapBox, clientX: 50, clientY: 50, detail: 1, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'tap');
+
+  // 3. OnHold repeat fires multiple times while pointer stays down (using fake timers)
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: tapBox, pointerId: 1, button: 0, clientX: 50, clientY: 50, preventDefault() {} });
+  assert.equal(fixture.tick(50), true, 'expected initial hold timer');
+  await flush();
+  await flush();
+  assert.equal(fixture.tick(50), true, 'expected repeat hold timer');
+  await flush();
+  await flush();
+  fixture.document.dispatchEvent({ type: 'pointerup', target: tapBox, pointerId: 1, clientX: 50, clientY: 50, preventDefault() {} });
+  await flush();
+  const holdCount = actions.filter((a) => a.action === 'hold').length;
+  assert.equal(holdCount, 2, `expected 2 repeated hold actions, got ${holdCount}`);
+
+  // 4. Draggable -> DropTarget dispatches drop action with dragPayload, dropTarget, count, remove
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: dragBox, pointerId: 2, button: 0, clientX: 50, clientY: 150, preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'pointermove', target: dragBox, pointerId: 2, clientX: 50, clientY: 240, preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'pointerup', target: dragBox, pointerId: 2, clientX: 50, clientY: 240, preventDefault() {} });
+  await flush();
+  await flush();
+  const dropAction = actions.find((a) => a.action === 'drop');
+  assert.ok(dropAction, 'expected drop action to fire');
+  assert.equal(dropAction.values.dragPayload, 'poison');
+  assert.equal(dropAction.values.dropTarget, 'target-1');
+  assert.equal(dropAction.values.zone, 'alpha');
+  assert.equal(dropAction.values.count, '1');
+  assert.equal(dropAction.values.remove, 'false');
+
+  fixture.depart();
+});
+
+test('slotted components inside data-gfw-view clear Loading text and mount in place without duplicating', async () => {
+  const fixture = await connected(async () => ({}), {
+    config: {
+      route: '/slot',
+      componentExtensions: ['example.slot/v1'],
+      routes: [{ path: '/slot', actions: [] }],
+    },
+    openScreen: {
+      components: [{ id: 'slot-qr', name: 'example.slot/v1', payload: '{"ok":true}' }],
+    },
+    setup({ window, root, document }) {
+      window.__gofastr_component_extension_definitions = [{
+        name: 'example.slot/v1',
+        capabilities: () => ({ 'example.slot/v1': 'available' }),
+        mount(container) {
+          const el = document.createElement('span');
+          el.textContent = 'Mounted OK';
+          container.replaceChildren(el);
+          return { update() {}, dispose() { el.remove(); } };
+        },
+      }];
+      const viewRoot = document.createElement('div');
+      viewRoot.setAttribute('data-gfw-view', '');
+      const slotHost = document.createElement('div');
+      slotHost.setAttribute('data-gfw-component', 'slot-qr');
+      slotHost.setAttribute('data-gfw-component-name', 'example.slot/v1');
+      slotHost.textContent = 'Loading component…';
+      viewRoot.append(slotHost);
+      root.append(viewRoot);
+    },
+  });
+
+  await flush();
+  await flush();
+  const hosts = fixture.root.querySelectorAll('[data-gfw-component="slot-qr"]');
+  assert.equal(hosts.length, 1, 'slotted component should not be duplicated');
+  assert.equal(hosts[0].textContent, 'Mounted OK');
+  assert.ok(!fixture.root.textContent.includes('Loading component…'), 'Loading placeholder should be cleared');
+  fixture.depart();
+});
+
+test('unsupported extension service settles cleanly as unsupported without busy race', async () => {
+  const settled = [];
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      return {
+        version: 1,
+        revision: cmd.revision,
+        serviceId: 'svc-1',
+        response: {
+          version: 1,
+          service: { id: 'nearby', extension: { name: 'gofastr.nearby/v1', payload: '{}' } },
+        },
+      };
+    }
+    if (cmd.kind === 'service-result') {
+      settled.push(cmd.serviceResult);
+      return {
+        version: 1,
+        revision: cmd.revision,
+        response: { version: 1, announcement: 'Settled unsupported' },
+      };
+    }
+    if (cmd.kind === 'complete') {
+      if (settled.length > 0) {
+        return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Settled unsupported' } };
+      }
+      return {
+        version: 1,
+        revision: cmd.revision,
+        serviceId: 'svc-1',
+        response: {
+          version: 1,
+          service: { id: 'nearby', extension: { name: 'gofastr.nearby/v1', payload: '{}' } },
+        },
+      };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/nearby',
+      routes: [{ path: '/nearby', actions: ['start'] }],
+    },
+  });
+
+  const viewRoot = fixture.document.createElement('div');
+  viewRoot.style = {};
+  viewRoot.setAttribute('data-gfw-view', '');
+  const btn = fixture.document.createElement('button');
+  btn.setAttribute('type', 'button');
+  btn.setAttribute('data-gfw-view-action', 'start');
+  viewRoot.append(btn);
+  fixture.root.append(viewRoot);
+
+  btn.click();
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(settled.length, 1, 'expected unsupported service-result to settle');
+  assert.equal(settled[0].status, 'unsupported');
   fixture.depart();
 });

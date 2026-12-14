@@ -68,6 +68,9 @@
       code.setAttribute('viewBox', '0 0 ' + total + ' ' + total);
       code.setAttribute('width', String(side));
       code.setAttribute('height', String(side));
+      code.style.width = side + 'px';
+      code.style.height = 'auto';
+      code.style.aspectRatio = '1 / 1';
       background.setAttribute('width', String(total));
       background.setAttribute('height', String(total));
       background.setAttribute('fill', content.lightHex);
