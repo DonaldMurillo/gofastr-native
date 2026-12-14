@@ -899,6 +899,7 @@ public class GofastrActivity {
         openRequest = JSON.object("kind", "open", "route", route, "values", new JSONObject(values));
     }
     void toolbar() {}
+    private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) { return false; }
     void refreshCurrent() { refresh(current); }
 ` + refresh + `
     final Appearance appearance = new Appearance();

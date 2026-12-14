@@ -308,6 +308,7 @@ class AndroidStreamShareNonFormRefresh {
     void toolbar() { toolbarCalls++; }
     void stopWatch() { stopWatchCalls++; }
     void watch(Frame f) { watchCalls++; }
+    private boolean tryRefreshView(Frame f, String route, Map<String,String> query, String instance, long revision, int generation) { return false; }
 
     static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
 
