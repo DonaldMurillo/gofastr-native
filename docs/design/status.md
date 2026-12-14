@@ -67,7 +67,9 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
 
   UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Moving items
-  by drag and drop requires touch or a pointer on all three renderers. Verification for `view-patch/v1`,
+  by drag and drop requires touch or a pointer on all three renderers. Renderers acknowledge the mounted
+  view revision on refresh. A missing or stale revision triggers a full snapshot instead of an incremental
+  patch. A WebView snap action stays tied to the screen that started the gesture. Verification for `view-patch/v1`,
   keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
   patch round-trips and iOS Simulator SDK typechecking (`render/ios`), Android SDK compilation (`javac`
   against `android-35`) and JVM unit tests (`cmd/gofastr-native`), and Node DOM + Go tests (`render/webview`).

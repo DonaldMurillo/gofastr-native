@@ -150,6 +150,7 @@ struct MobileReply: Decodable {
     let dataVersion: String?
     let changed: Bool?
     var viewPatch: MobileViewPatch? = nil
+    var viewRevision: Int? = nil
     var components: [MobileComponent]? = nil
     var componentsUpdated: Bool? = nil
     let appEvents: Bool?
@@ -843,6 +844,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var baseline: [String: String] = [:]
     private var secureStore = MobileSecureFieldStore()
     private var instance: String?
+    private var viewRevision = 0
     private var editor: MobileEditor?
     private var bufferRevision = 0
     private var pendingCheckpoint: DispatchWorkItem?
@@ -919,6 +921,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         self.host = host
         protectionReturnRoute = screen.protection?.lockRoute
         instance = reply?.instance
+        viewRevision = reply?.viewRevision ?? 0
         editor = reply?.editor
         bufferRevision = reply?.revision ?? 0
         selection = MobileListSelectionState(screen.list?.selection)
@@ -1410,11 +1413,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         viewLoading = true
         if instance != nil, host.supports("view-patch/v1") {
             let sourceInstance = instance
-            send("refresh-view") { [weak self] result in
-                guard let self, current == self.revision, self.instance == sourceInstance else { return }
+            let baseRevision = viewRevision
+            send("refresh-view", extra: ["viewRevision": baseRevision]) { [weak self] result in
+                guard let self, current == self.revision, self.instance == sourceInstance,
+                      self.viewRevision == baseRevision else { return }
                 switch result {
                 case .success(let reply) where reply.error == nil:
-                    if reply.changed == false {
+                    if reply.changed == false, reply.viewRevision == baseRevision {
                         self.viewLoading = false
                         if let dv = reply.dataVersion { self.liveVersion = dv }
                         self.liveReadRecovery.reset()
@@ -1422,9 +1427,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.startWatch()
                         return
                     }
-                    if let patch = reply.viewPatch, let viewHost = self.viewTreeHost {
+                    if let patch = reply.viewPatch, patch.baseRevision == baseRevision,
+                       let nextRevision = reply.viewRevision, nextRevision > baseRevision,
+                       let viewHost = self.viewTreeHost {
                         let nextComps = (reply.componentsUpdated == true) ? (reply.components ?? []) : nil
                         if viewHost.applyPatch(patch, components: nextComps) {
+                            self.viewRevision = nextRevision
                             self.viewLoading = false
                             if let dv = reply.dataVersion { self.liveVersion = dv }
                             self.liveReadRecovery.reset()
@@ -1434,6 +1442,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         }
                     }
                     if let model = reply.screen, let rootNode = model.view {
+                        self.viewRevision = reply.viewRevision ?? 0
                         self.viewLoading = false
                         self.liveVersion = reply.dataVersion ?? model.live?.version
                         self.screen = model
@@ -1445,6 +1454,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.startWatch()
                         return
                     }
+                case .success(let reply) where reply.error?.code == "pending":
+                    self.viewLoading = false
+                    self.startWatch()
+                    return
                 default:
                     break
                 }
@@ -1471,6 +1484,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.cancelWatch()
             self.send("close") { _ in }
             self.instance = replacement
+            self.viewRevision = reply.viewRevision ?? 0
             self.liveVersion = reply.dataVersion ?? model.live?.version
             self.screen = model
             self.liveReadRecovery.reset()
@@ -1484,6 +1498,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, current == self.revision else { return }
             self.viewLoading = false
             if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
+                self.viewRevision = 0
                 self.screen = model
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.applyTheme()

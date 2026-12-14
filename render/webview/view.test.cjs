@@ -377,12 +377,15 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
     if (cmd.kind === 'refresh-view') {
       refreshCount++;
       if (refreshCount === 1) {
+        assert.equal(cmd.viewRevision, 1);
         return {
           version: 1,
           revision: cmd.revision,
           changed: true,
           dataVersion: 'v2',
+          viewRevision: 2,
           viewPatch: {
+            baseRevision: 1,
             ops: [
               { op: 'remove', path: [], index: 0 },
               { op: 'reorder', path: [], order: [1, 0, 2] },
@@ -395,7 +398,13 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
           },
         };
       }
-      return { version: 1, revision: cmd.revision, changed: false, dataVersion: 'v2' };
+      assert.equal(cmd.viewRevision, 2);
+      if (refreshCount === 3) {
+        return { changed: true, viewRevision: 4, viewPatch: {
+          baseRevision: 3, ops: [{ op: 'set-label', path: [3], label: 'Wrong baseline' }],
+        } };
+      }
+      return { version: 1, revision: cmd.revision, changed: false, dataVersion: 'v2', viewRevision: 2 };
     }
     return {};
   }, {
@@ -404,6 +413,7 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
       routes: [{ path: '/patch', actions: ['inc', 'boost'] }],
     },
     openScreen: { view: initialView },
+    openReply: { viewRevision: 1 },
   });
 
   const helloCmd = fixture.commands.find((c) => c.kind === 'hello');
@@ -464,6 +474,13 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
   assert.equal(actions.length, 2);
   assert.equal(actions[1].action, 'boost');
   assert.equal(actions[1].values.step, '5');
+
+  btnEl.click();
+  await flush();
+  await flush();
+  assert.equal(refreshCount, 3);
+  assert.equal(btnEl.textContent, 'Boost', 'mismatched patch must leave the mounted tree alone');
+  assert.equal(fixture.navigations.length, 1, 'mismatched patch should request a full refresh');
   fixture.depart();
 });
 
@@ -539,4 +556,51 @@ test('data-gfw-motion drives pan transform, composed self/cross-node bindings, s
   assert.equal(actions[0].values.x, '-120');
 
   fixture.depart();
+});
+
+test('a detached motion settle cannot dispatch on another screen', async () => {
+  const actions = [];
+  const frames = [];
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'open') return { instance: 'replacement', screen: {} };
+    if (cmd.kind === 'action') actions.push(cmd);
+    return {};
+  }, {
+    config: { route: '/motion', routes: [{ path: '/motion', actions: ['snap'] }] },
+    beforeRuntime({ context }) {
+      context.requestAnimationFrame = callback => frames.push(callback);
+    },
+  });
+  const drawer = fixture.document.createElement('div');
+  drawer.style = {};
+  drawer.setAttribute('data-gfw-motion', JSON.stringify({
+    axis: 'x', minX: -120, maxX: 0, springDurationMs: 50,
+    snapPoints: [{ id: 'closed', x: 0 }, { id: 'open', x: -120 }],
+    onSnap: { action: 'snap' },
+  }));
+  fixture.root.append(drawer);
+  for (const [type, clientX] of [['pointerdown', 200], ['pointermove', 110], ['pointerup', 110]]) {
+    fixture.document.dispatchEvent({ type, target: drawer, pointerId: 7, button: 0, clientX, clientY: 50, preventDefault() {} });
+  }
+  assert.equal(frames.length, 1, 'snap should have scheduled an animation');
+
+  const replacement = fixture.document.createElement('div');
+  replacement.setAttribute('data-gfw-screen', '');
+  replacement.dataset.gfwConfig = fixture.root.dataset.gfwConfig;
+  const form = fixture.document.createElement('form');
+  form.setAttribute('data-gfw-form', '');
+  const status = fixture.document.createElement('div');
+  status.setAttribute('data-gfw-status', '');
+  replacement.append(form, status);
+  fixture.document.body.append(replacement);
+  fixture.depart();
+  await flush();
+  assert.equal(replacement.dataset.gfwInstance, 'replacement', 'new screen should be active');
+  fixture.context.Date = class extends Date { static now() { return Date.now() + 1000; } };
+  frames.shift()();
+  await flush();
+  assert.equal(frames.length, 0, 'the detached animation should stop');
+  assert.equal(actions.length, 0, 'a removed node must not dispatch on the replacement screen');
+  replacement.remove();
+  fixture.mutate();
 });

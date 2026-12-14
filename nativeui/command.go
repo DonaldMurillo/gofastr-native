@@ -23,6 +23,7 @@ type Command struct {
 	Action                  string                      `json:"action,omitempty"`
 	Values                  map[string]string           `json:"values,omitempty"`
 	Revision                uint64                      `json:"revision"`
+	ViewRevision            uint64                      `json:"viewRevision,omitempty"` // Last view baseline mounted by the renderer.
 	Choice                  string                      `json:"choice,omitempty"`
 	Hello                   *Hello                      `json:"hello,omitempty"`
 	Receipt                 *EffectReceipt              `json:"receipt,omitempty"`
@@ -111,6 +112,8 @@ type Reply struct {
 	// ViewPatch carries an incremental view/v1 diff for "refresh-view" when the
 	// renderer negotiated CapabilityViewPatch.
 	ViewPatch *ViewPatch `json:"viewPatch,omitempty"`
+	// ViewRevision identifies the baseline after applying a snapshot or patch.
+	ViewRevision uint64 `json:"viewRevision,omitempty"`
 	// Components carries updated extension components alongside ViewPatch when
 	// ComponentsUpdated is true.
 	Components        []extension.Component `json:"components,omitempty"`
