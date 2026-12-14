@@ -358,38 +358,50 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
     kind: 'vstack',
     id: 'root',
     children: [
+      { kind: 'text', id: 'drop0', text: 'TEMP' },
       { kind: 'text', id: 'score', text: '40' },
       { kind: 'badge', id: 'status', label: 'READY' },
-      { kind: 'button', id: 'inc-btn', label: 'Inc', action: 'inc' },
+      { kind: 'button', id: 'inc-btn', label: 'Inc', action: 'inc', values: { step: '1' } },
     ],
   };
+  const actions = [];
   let refreshCount = 0;
   const fixture = await connected(async (cmd) => {
-    if (cmd.kind === 'action' || cmd.kind === 'complete') {
+    if (cmd.kind === 'action') {
+      actions.push({ action: cmd.action, values: { ...(cmd.values || {}) } });
+      return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Updated' } };
+    }
+    if (cmd.kind === 'complete') {
       return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Updated' } };
     }
     if (cmd.kind === 'refresh-view') {
       refreshCount++;
-      return {
-        version: 1,
-        revision: cmd.revision,
-        changed: true,
-        dataVersion: 'v2',
-        viewPatch: {
-          ops: [
-            { op: 'set-text', path: [0], text: '39' },
-            { op: 'set-label', path: [1], label: 'LIVE' },
-            { op: 'reorder-children', path: [], order: [1, 0, 2] },
-            { op: 'insert-child', path: [], index: 3, node: { kind: 'text', id: 'extra', text: 'NEW' } },
-          ],
-        },
-      };
+      if (refreshCount === 1) {
+        return {
+          version: 1,
+          revision: cmd.revision,
+          changed: true,
+          dataVersion: 'v2',
+          viewPatch: {
+            ops: [
+              { op: 'remove', path: [], index: 0 },
+              { op: 'reorder', path: [], order: [1, 0, 2] },
+              { op: 'insert', path: [], index: 0, node: { kind: 'text', id: 'ins0', text: 'FIRST' } },
+              { op: 'set-label', path: [1], label: 'LIVE' },
+              { op: 'set-text', path: [2], text: '39' },
+              { op: 'set-label', path: [3], label: 'Boost' },
+              { op: 'set-gestures', path: [3], action: 'boost', values: { step: '5' } },
+            ],
+          },
+        };
+      }
+      return { version: 1, revision: cmd.revision, changed: false, dataVersion: 'v2' };
     }
     return {};
   }, {
     config: {
       route: '/patch',
-      routes: [{ path: '/patch', actions: ['inc'] }],
+      routes: [{ path: '/patch', actions: ['inc', 'boost'] }],
     },
     openScreen: { view: initialView },
   });
@@ -402,6 +414,11 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
   const stack = fixture.document.createElement('div');
   stack.setAttribute('data-gfw-vkind', 'vstack');
   stack.setAttribute('data-gfw-vid', 'root');
+
+  const drop0El = fixture.document.createElement('div');
+  drop0El.setAttribute('data-gfw-vkind', 'text');
+  drop0El.setAttribute('data-gfw-vid', 'drop0');
+  drop0El.textContent = 'TEMP';
 
   const scoreEl = fixture.document.createElement('div');
   scoreEl.setAttribute('data-gfw-vkind', 'text');
@@ -418,9 +435,10 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
   btnEl.setAttribute('data-gfw-vkind', 'button');
   btnEl.setAttribute('data-gfw-vid', 'inc-btn');
   btnEl.setAttribute('data-gfw-view-action', 'inc');
+  btnEl.setAttribute('data-gfw-view-values', JSON.stringify({ step: '1' }));
   btnEl.textContent = 'Inc';
 
-  stack.append(scoreEl, statusEl, btnEl);
+  stack.append(drop0El, scoreEl, statusEl, btnEl);
   viewRoot.append(stack);
   fixture.root.append(viewRoot);
 
@@ -430,17 +448,26 @@ test('view-patch/v1 applies incremental refresh-view patches in place without re
 
   assert.equal(refreshCount, 1, 'expected refresh-view command after action');
   assert.equal(fixture.navigations.length, 0, 'in-place patch should not trigger full-page navigation');
-  assert.equal(stack.children.length, 4, 'expected 4 children after insert');
-  assert.strictEqual(stack.children[0], statusEl, 'reordered keyed badge element should be reused in place');
-  assert.strictEqual(stack.children[1], scoreEl, 'reordered keyed score element should be reused in place');
-  assert.strictEqual(stack.children[2], btnEl, 'keyed button element should be reused in place');
+  assert.equal(stack.children.length, 4, 'expected 4 children after index-0 remove + insert');
+  assert.equal(stack.children[0].textContent, 'FIRST');
+  assert.strictEqual(stack.children[1], statusEl, 'reordered keyed badge element should be reused in place');
+  assert.strictEqual(stack.children[2], scoreEl, 'reordered keyed score element should be reused in place');
+  assert.strictEqual(stack.children[3], btnEl, 'keyed button element should be reused in place');
   assert.equal(statusEl.textContent, 'LIVE');
   assert.equal(scoreEl.textContent, '39');
-  assert.equal(stack.children[3].textContent, 'NEW');
+  assert.equal(btnEl.textContent, 'Boost');
+
+  // Clicking the retained button must now invoke the patched action and values ("boost", step="5").
+  btnEl.click();
+  await flush();
+  await flush();
+  assert.equal(actions.length, 2);
+  assert.equal(actions[1].action, 'boost');
+  assert.equal(actions[1].values.step, '5');
   fixture.depart();
 });
 
-test('data-gfw-motion drives pan transform, cross-node bindings, snap settle, and onSnap action', async () => {
+test('data-gfw-motion drives pan transform, composed self/cross-node bindings, snap settle, and onSnap action', async () => {
   const actions = [];
   const fixture = await connected(async (cmd) => {
     if (cmd.kind === 'action') {
@@ -479,6 +506,8 @@ test('data-gfw-motion drives pan transform, cross-node bindings, snap settle, an
     onSnap: { action: 'snap', values: { side: 'right' } },
     bindings: [
       { targetId: 'hdr', input: 'progress', property: 'opacity', inputMin: 0, inputMax: 1, outputMin: 0.4, outputMax: 1.0, clamp: true },
+      { input: 'press', property: 'scale', inputMin: 0, inputMax: 1, outputMin: 1.0, outputMax: 0.95, clamp: true },
+      { input: 'tx', property: 'rotationDeg', inputMin: -120, inputMax: 0, outputMin: -6, outputMax: 0, clamp: true },
     ],
   }));
 
@@ -487,21 +516,21 @@ test('data-gfw-motion drives pan transform, cross-node bindings, snap settle, an
   fixture.mutate();
   await flush();
 
-  // Initial closed snap at x=0 -> progress = (0 - (-120)) / 120 = 1.0 -> header opacity 1.000
-  assert.equal(drawer.style.transform, 'translate3d(0.00px, 0.00px, 0)');
+  // Initial closed snap at x=0 -> progress = 1.0 -> header opacity 1.000, drawer composed transform keeps translate3d + rotate + scale
+  assert.equal(drawer.style.transform, 'translate3d(0.00px, 0.00px, 0) rotate(0.0deg) scale(1.000)');
   assert.equal(header.style.opacity, '1.000');
 
-  // Pan left by 90px (beyond halfway to open=-120) -> live UI-thread binding updates header opacity
+  // Pan left by 90px -> drawer composes pan translate3d + rotationDeg + press scale into one transform
   fixture.document.dispatchEvent({ type: 'pointerdown', target: drawer, pointerId: 7, button: 0, clientX: 200, clientY: 50, preventDefault() {} });
   fixture.document.dispatchEvent({ type: 'pointermove', target: drawer, pointerId: 7, clientX: 110, clientY: 50, preventDefault() {} });
-  assert.equal(drawer.style.transform, 'translate3d(-90.00px, 0.00px, 0)');
+  assert.equal(drawer.style.transform, 'translate3d(-90.00px, 0.00px, 0) rotate(-4.5deg) scale(0.950)');
   assert.equal(header.style.opacity, '0.550');
 
-  // Release -> settles to "open" (-120) and dispatches onSnap action
+  // Release -> settles to "open" (-120), restores scale to 1.000, and dispatches onSnap action
   fixture.document.dispatchEvent({ type: 'pointerup', target: drawer, pointerId: 7, clientX: 110, clientY: 50, preventDefault() {} });
   await flush();
   await flush();
-  assert.equal(drawer.style.transform, 'translate3d(-120.00px, 0.00px, 0)');
+  assert.equal(drawer.style.transform, 'translate3d(-120.00px, 0.00px, 0) rotate(-6.0deg) scale(1.000)');
   assert.equal(header.style.opacity, '0.400');
   assert.equal(actions.length, 1);
   assert.equal(actions[0].action, 'snap');

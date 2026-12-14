@@ -1912,10 +1912,10 @@ final class ViewTree {
                     tv.setRotation((float) outVal);
                     break;
                 case "offsetX":
-                    tv.setTranslationX(dpFloat(target.motionBaseTX + outVal));
+                    tv.setTranslationX(dpFloat(target.motionBaseTX + (target == mounted ? mounted.motionTX : 0f) + outVal));
                     break;
                 case "offsetY":
-                    tv.setTranslationY(dpFloat(target.motionBaseTY + outVal));
+                    tv.setTranslationY(dpFloat(target.motionBaseTY + (target == mounted ? mounted.motionTY : 0f) + outVal));
                     break;
                 default:
                     break;
@@ -2127,24 +2127,29 @@ final class ViewTree {
                         putOrRemoveString(target, "label", op.optString("label", ""));
                         break;
                     case "set-checked":
+                        if (!op.has("checked")) return null;
                         if (op.optBoolean("checked", false)) target.put("checked", true);
                         else target.remove("checked");
                         break;
                     case "set-disabled":
+                        if (!op.has("disabled")) return null;
                         if (op.optBoolean("disabled", false)) target.put("disabled", true);
                         else target.remove("disabled");
                         break;
                     case "set-style":
-                        putOrRemoveObject(target, "style", op.optJSONObject("style"));
+                        putOrRemoveObject(target, "style", op.optBoolean("clearStyle", false) ? null : op.optJSONObject("style"));
                         break;
                     case "set-typography":
-                        putOrRemoveObject(target, "typography", op.optJSONObject("typography"));
+                        putOrRemoveObject(target, "typography", op.optBoolean("clearTypography", false) ? null : op.optJSONObject("typography"));
                         break;
                     case "set-gestures":
-                        putOrRemoveObject(target, "gestures", op.optJSONObject("gestures"));
+                        putOrRemoveString(target, "action", op.optString("action", ""));
+                        putOrRemoveObject(target, "values", op.optJSONObject("values"));
+                        putOrRemoveString(target, "destination", op.optString("destination", ""));
+                        putOrRemoveObject(target, "gestures", op.optBoolean("clearGestures", false) ? null : op.optJSONObject("gestures"));
                         break;
                     case "set-animation":
-                        putOrRemoveObject(target, "animation", op.optJSONObject("animation"));
+                        putOrRemoveObject(target, "animation", op.optBoolean("clearAnimation", false) ? null : op.optJSONObject("animation"));
                         break;
                     case "set-vector":
                         putOrRemoveString(target, "pathData", op.optString("pathData", ""));
@@ -2153,11 +2158,14 @@ final class ViewTree {
                         if (thick > 0.0) target.put("thickness", thick);
                         else target.remove("thickness");
                         break;
-                    case "set-slot":
-                        putOrRemoveString(target, "componentId", op.optString("componentId", ""));
+                    case "set-accessibility":
+                        putOrRemoveString(target, "accessibilityLabel", op.optString("accessibilityLabel", ""));
+                        putOrRemoveString(target, "accessibilityHint", op.optString("accessibilityHint", ""));
+                        putOrRemoveString(target, "accessibilityId", op.optString("accessibilityId", ""));
                         break;
-                    case "remove-child": {
+                    case "remove": {
                         JSONArray children = target.optJSONArray("children");
+                        if (!op.has("index")) return null;
                         int idx = op.optInt("index", -1);
                         if (children == null || idx < 0 || idx >= children.length()) return null;
                         JSONArray next = new JSONArray();
@@ -2168,8 +2176,9 @@ final class ViewTree {
                         else target.put("children", next);
                         break;
                     }
-                    case "insert-child": {
+                    case "insert": {
                         JSONObject node = op.optJSONObject("node");
+                        if (!op.has("index")) return null;
                         int idx = op.optInt("index", -1);
                         JSONArray children = target.optJSONArray("children");
                         int len = children == null ? 0 : children.length();
@@ -2182,23 +2191,7 @@ final class ViewTree {
                         target.put("children", next);
                         break;
                     }
-                    case "move-child": {
-                        JSONArray children = target.optJSONArray("children");
-                        int from = op.optInt("from", -1);
-                        int to = op.optInt("index", -1);
-                        if (children == null || from < 0 || from >= children.length() || to < 0 || to >= children.length()) return null;
-                        if (from != to) {
-                            List<Object> list = new ArrayList<>(children.length());
-                            for (int c = 0; c < children.length(); c++) list.add(children.get(c));
-                            Object moved = list.remove(from);
-                            list.add(to, moved);
-                            JSONArray next = new JSONArray();
-                            for (Object item : list) next.put(item);
-                            target.put("children", next);
-                        }
-                        break;
-                    }
-                    case "reorder-children": {
+                    case "reorder": {
                         JSONArray children = target.optJSONArray("children");
                         JSONArray order = op.optJSONArray("order");
                         if (children == null || order == null || order.length() != children.length()) return null;

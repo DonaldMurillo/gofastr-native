@@ -1261,7 +1261,7 @@ final class MobileViewTreeHost: UIView {
             var t = (raw - b.inputMin) / (b.inputMax - b.inputMin)
             if b.clamp == true { t = min(1.0, max(0.0, t)) }
             let val = CGFloat(b.outputMin + t * (b.outputMax - b.outputMin))
-            if let tid = b.targetId, !tid.isEmpty {
+            if let tid = b.targetId, !tid.isEmpty, tid != m.node.id {
                 var d = targetDeltas[tid] ?? TargetDelta()
                 switch b.property {
                 case "opacity": d.opacity = min(1.0, max(0.0, val))

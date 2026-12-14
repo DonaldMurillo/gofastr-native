@@ -273,6 +273,7 @@ func TestUIKitViewPatchAndMotionRoundTrip(t *testing.T) {
 	}
 
 	before := nativeui.VStack(8,
+		nativeui.TextNode("RemovedAtZero", nil).WithID("drop-zero"),
 		nativeui.TextNode("40", &nativeui.TextStyle{Size: 48, Weight: "bold", ColorHex: "#FFFFFF"}).WithID("score"),
 		nativeui.Box(
 			nativeui.TextNode("Drag me", nil).WithID("drawer-label"),
@@ -289,12 +290,14 @@ func TestUIKitViewPatchAndMotionRoundTrip(t *testing.T) {
 				{TargetID: "drawer", Input: "press", Property: "scale", InputMin: 0, InputMax: 1, OutputMin: 1.0, OutputMax: 0.96, Clamp: true},
 			},
 		}),
-		nativeui.SwitchNode("Muted", false, "toggle", nil).WithID("mute"),
+		nativeui.SwitchNode("Muted", true, "toggle", map[string]string{"item": "a"}).WithID("mute"),
 		nativeui.VectorNode("M0 0 L24 24", "#FFFFFF", 24, 2).WithID("icon"),
+		nativeui.ButtonNode("Old", "old-act", map[string]string{"k": "1"}).WithID("act-btn"),
 		nativeui.BadgeNode("READY", nil, nil).WithID("status"),
 	).WithID("root")
 
 	after := nativeui.VStack(8,
+		nativeui.TextNode("InsertedAtZero", nil).WithID("ins-zero"),
 		nativeui.BadgeNode("LIVE", nil, nil).WithID("status"),
 		nativeui.TextNode("39", &nativeui.TextStyle{Size: 48, Weight: "bold", ColorHex: "#7AE038"}).WithID("score"),
 		nativeui.Box(
@@ -312,8 +315,9 @@ func TestUIKitViewPatchAndMotionRoundTrip(t *testing.T) {
 				{TargetID: "drawer", Input: "press", Property: "scale", InputMin: 0, InputMax: 1, OutputMin: 1.0, OutputMax: 0.96, Clamp: true},
 			},
 		}),
+		nativeui.SwitchNode("Muted", false, "toggle-new", map[string]string{"item": "b"}).WithID("mute"),
 		nativeui.VectorNode("M2 2 L22 22", "#F59E0B", 24, 3).WithID("icon"),
-		nativeui.ButtonNode("Reset", "reset", nil).WithID("reset-btn"),
+		nativeui.ButtonNode("New", "new-act", map[string]string{"k": "2"}).WithID("act-btn"),
 	).WithID("root")
 
 	patch, ok := nativeui.DiffView(&before, &after)

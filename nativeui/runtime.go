@@ -567,8 +567,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					session.screen.View != nil && screen.View != nil &&
 					(session.screen.Protection == nil) == (screen.Protection == nil) &&
 					!session.privacyRevoked && !session.active && !session.presented() &&
-					session.screen.Title == screen.Title &&
-					reflect.DeepEqual(session.screen.Theme, screen.Theme)
+					screenMetadataEqualForViewPatch(session.screen, screen)
 				if canPatch {
 					patch, viewChanged := DiffView(session.screen.View, screen.View)
 					compsChanged := !reflect.DeepEqual(session.screen.Components, screen.Components)

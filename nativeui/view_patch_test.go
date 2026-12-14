@@ -2,8 +2,10 @@ package nativeui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -276,5 +278,93 @@ func TestViewMotionValidationAndActionDiscovery(t *testing.T) {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestDiffViewSerializesZeroIndexAndMetadataFallback(t *testing.T) {
+	before := VStack(4,
+		TextNode("First", nil).WithID("first"),
+		TextNode("Second", nil).WithID("second"),
+	).WithID("root")
+	after := VStack(4,
+		TextNode("InsertedZero", nil).WithID("zero"),
+		TextNode("Second", nil).WithID("second"),
+	).WithID("root")
+
+	patch, changed := DiffView(&before, &after)
+	if !changed || patch == nil {
+		t.Fatalf("expected compact patch for index-0 replace-by-key")
+	}
+	raw, err := json.Marshal(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := string(raw)
+	if !strings.Contains(wire, `"op":"remove"`) || !strings.Contains(wire, `"op":"insert"`) {
+		t.Fatalf("expected remove and insert ops in wire JSON: %s", wire)
+	}
+	if strings.Count(wire, `"index":0`) < 2 {
+		t.Fatalf("expected explicit \"index\":0 for both remove and insert at index 0, got: %s", wire)
+	}
+
+	// Verify runtime refresh-view falls back to a full Screen snapshot when screen metadata changes.
+	actionLabel := "Initial"
+	promptText := "Step 1"
+	app, err := New("/meta", Route{
+		Path: "/meta",
+		Screen: func(context.Context, Request) (Screen, error) {
+			v := VStack(4, TextNode("Static", nil).WithID("s")).WithID("root")
+			return Screen{
+				Title:   "Same Title",
+				Prompt:  promptText,
+				Actions: []Action{{ID: "act", Label: actionLabel}},
+				View:    &v,
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"act": func(context.Context, Request) (Result, error) { return Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := rt.Handle(t.Context(), Command{
+		Version: ProtocolVersion,
+		Kind:    "hello",
+		Hello: &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "uikit",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation: SupportAvailable,
+				CapabilityEditor:     SupportAvailable,
+				CapabilityDrafts:     SupportAvailable,
+				CapabilityView:       SupportAvailable,
+				CapabilityViewPatch:  SupportAvailable,
+			},
+		},
+	})
+	if hello.Error != nil {
+		t.Fatalf("hello failed: %v", hello.Error)
+	}
+	opened := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/meta"})
+	if opened.Error != nil {
+		t.Fatalf("open failed: %v", opened.Error)
+	}
+
+	// Change only Actions and Prompt (Title, Theme, View unchanged).
+	actionLabel = "Updated"
+	promptText = "Step 2"
+	refreshed := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "refresh-view", Connection: hello.Connection, Instance: opened.Instance, Revision: opened.Revision})
+	if refreshed.Error != nil {
+		t.Fatalf("refresh-view failed: %v", refreshed.Error)
+	}
+	if !refreshed.Changed || refreshed.ViewPatch != nil || refreshed.Screen == nil {
+		t.Fatalf("expected full Screen fallback when Actions/Prompt changed, got changed=%v patch=%v screen=%v", refreshed.Changed, refreshed.ViewPatch, refreshed.Screen != nil)
+	}
+	if len(refreshed.Screen.Actions) != 1 || refreshed.Screen.Actions[0].Label != "Updated" || refreshed.Screen.Prompt != "Step 2" {
+		t.Fatalf("full Screen fallback carried stale metadata: actions=%+v prompt=%q", refreshed.Screen.Actions, refreshed.Screen.Prompt)
 	}
 }
