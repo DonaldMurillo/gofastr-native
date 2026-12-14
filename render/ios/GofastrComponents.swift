@@ -1098,3 +1098,212 @@ struct MobileRichTextDocument: Equatable {
         self.runs = computed
     }
 }
+
+
+// MARK: - Composable View Tree Wire Models (view/v1)
+
+struct MobileScreenTheme: Decodable, Equatable {
+    let appearance: String?
+    let background: MobileViewFill?
+    let accentHex: String?
+    let fullBleed: Bool?
+    let sheetStyle: String?
+}
+
+struct MobileViewColorStop: Decodable, Equatable {
+    let colorHex: String
+    let location: Double
+}
+
+struct MobileViewGradient: Decodable, Equatable {
+    let kind: String
+    let angleDeg: Double?
+    let stops: [MobileViewColorStop]
+}
+
+struct MobileViewFill: Decodable, Equatable {
+    let solidHex: String?
+    let gradient: MobileViewGradient?
+}
+
+struct MobileViewBorder: Decodable, Equatable {
+    let colorHex: String?
+    let gradient: MobileViewGradient?
+    let width: Double?
+    let radius: Double?
+}
+
+struct MobileViewShadow: Decodable, Equatable {
+    let colorHex: String
+    let radius: Double?
+    let opacity: Double?
+    let dx: Double?
+    let dy: Double?
+}
+
+struct MobileViewEdgeInsets: Decodable, Equatable {
+    let top: Double?
+    let leading: Double?
+    let bottom: Double?
+    let trailing: Double?
+}
+
+struct MobileViewStyle: Decodable, Equatable {
+    let background: MobileViewFill?
+    let blur: String?
+    let border: MobileViewBorder?
+    let shadow: MobileViewShadow?
+    let padding: MobileViewEdgeInsets?
+    let flex: Double?
+    let width: Double?
+    let height: Double?
+    let minWidth: Double?
+    let minHeight: Double?
+    let maxWidth: Double?
+    let maxHeight: Double?
+    let opacity: Double?
+    let rotationDeg: Double?
+    let scale: Double?
+    let clipToBounds: Bool?
+    let multiTouch: Bool?
+}
+
+struct MobileViewTextStyle: Decodable, Equatable {
+    let size: Double?
+    let weight: String?
+    let colorHex: String?
+    let align: String?
+    let tabular: Bool?
+    let monospace: Bool?
+    let adjustsToFit: Bool?
+}
+
+struct MobileViewAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let haptic: String?
+    let guardInset: Double?
+}
+
+struct MobileViewHoldAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let delayMs: Int?
+    let repeatMs: Int?
+    let dragCancelPt: Double?
+    let haptic: String?
+}
+
+struct MobileViewDragSource: Decodable, Equatable {
+    let payload: String
+    let multiTouchRemove: Bool?
+    let swirlMultiply: Bool?
+    let swirlMax: Int?
+    let previewLabel: String?
+    let previewTintHex: String?
+}
+
+struct MobileViewDropZone: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let highlightTintHex: String?
+    let banner: String?
+}
+
+struct MobileViewGestures: Decodable, Equatable {
+    let onTap: MobileViewAction?
+    let onHold: MobileViewHoldAction?
+    let draggable: MobileViewDragSource?
+    let dropTarget: MobileViewDropZone?
+}
+
+struct MobileViewAnimation: Decodable, Equatable {
+    let kind: String
+    let durationMs: Int?
+    let damping: Double?
+    let repeatCount: Int?
+    let autoReverse: Bool?
+}
+
+struct MobileViewNode: Decodable, Equatable {
+    let id: String?
+    let kind: String
+    let spacing: Double?
+    let align: String?
+    let justify: String?
+    let axis: String?
+    let text: String?
+    let label: String?
+    let icon: String?
+    let maxLines: Int?
+    let checked: Bool?
+    let disabled: Bool?
+    let action: String?
+    let values: [String: String]?
+    let destination: String?
+    let tintHex: String?
+    let thickness: Double?
+    let componentId: String?
+    let style: MobileViewStyle?
+    let typography: MobileViewTextStyle?
+    let gestures: MobileViewGestures?
+    let animation: MobileViewAnimation?
+    let accessibilityLabel: String?
+    let accessibilityHint: String?
+    let accessibilityId: String?
+    let children: [MobileViewNode]?
+}
+
+struct MobileSwirlTracker {
+    private(set) var count: Int = 1
+    private var lastPoint: (x: Double, y: Double)?
+    private var prevVector: (x: Double, y: Double)?
+    private var accumulatedAngle: Double = 0
+    let maxCount: Int
+
+    init(maxCount: Int = 20) {
+        self.maxCount = max(1, maxCount)
+    }
+
+    var progress: Double {
+        min(1.0, abs(accumulatedAngle) / 5.4)
+    }
+
+    mutating func reset() {
+        count = 1
+        lastPoint = nil
+        prevVector = nil
+        accumulatedAngle = 0
+    }
+
+    mutating func step(x: Double, y: Double) -> Bool {
+        guard let last = lastPoint else {
+            lastPoint = (x, y)
+            return false
+        }
+        let vx = x - last.x
+        let vy = y - last.y
+        guard hypot(vx, vy) >= 7.0 else { return false }
+        lastPoint = (x, y)
+        let cur = (vx, vy)
+        defer { prevVector = cur }
+        guard let prev = prevVector else { return false }
+
+        let dTheta = atan2(prev.x * cur.1 - prev.y * cur.0, prev.x * cur.0 + prev.y * cur.1)
+        if abs(dTheta) >= 1.8 {
+            accumulatedAngle *= 0.5
+        } else if abs(dTheta) < 0.05 {
+            accumulatedAngle *= 0.82
+        } else {
+            accumulatedAngle += dTheta
+        }
+        if abs(accumulatedAngle) >= 5.4 {
+            accumulatedAngle = 0
+            if count < maxCount {
+                count += 1
+                return true
+            }
+        }
+        return false
+    }
+}

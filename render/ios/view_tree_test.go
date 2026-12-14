@@ -1,0 +1,263 @@
+package ios
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+func TestUIKitViewTreeSwiftDecodeAndSwirl(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Swift host checks require macOS")
+	}
+	swiftc, err := exec.LookPath("swiftc")
+	if err != nil {
+		t.Skip("swiftc unavailable")
+	}
+
+	def := extension.Definition{
+		Manifest: extension.Manifest{
+			Name:         "example.slot/v1",
+			API:          extension.APIVersion,
+			Kind:         extension.ComponentKind,
+			Capabilities: []string{"example.slot/v1"},
+			IOS:          extension.IOS{Factory: "ExampleSlot", Sources: []string{"ExampleSlot.swift"}},
+		},
+		Assets: fstest.MapFS{
+			extension.ManifestName: {Data: []byte(`{"name":"example.slot/v1","api":2,"kind":"component","capabilities":["example.slot/v1"],"ios":{"factory":"ExampleSlot","sources":["ExampleSlot.swift"]}}`)},
+			"ExampleSlot.swift":    {Data: []byte(`// fixture`)},
+		},
+		ValidateComponent: func(extension.Component) error { return nil },
+	}
+
+	app, err := nativeui.NewWithExtensions("/view", []extension.Definition{def},
+		nativeui.Route{
+			Path: "/view",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				root := nativeui.ZStack(
+					nativeui.VStack(8,
+						nativeui.Box(
+							nativeui.TextNode("40", &nativeui.TextStyle{Size: 56, Weight: "bold", ColorHex: "#F8FAFC", Tabular: true, Align: "center"}),
+						).WithID("tile-1").WithStyle(nativeui.ViewStyle{
+							Background: nativeui.LinearGradientFill(180,
+								nativeui.ColorStop{ColorHex: "#1E3A8A", Location: 0},
+								nativeui.ColorStop{ColorHex: "#06070B", Location: 1},
+							),
+							Blur:        "ultra-thin-dark",
+							Border:      &nativeui.BorderStyle{ColorHex: "#38BDF8", Width: 2, Radius: 20},
+							Shadow:      &nativeui.ShadowStyle{ColorHex: "#2F81F7", Radius: 12, Opacity: 0.6},
+							Padding:     nativeui.UniformPadding(12),
+							RotationDeg: 180,
+							MultiTouch:  true,
+						}).WithGestures(nativeui.ViewGestures{
+							OnTap:  &nativeui.ViewAction{Action: "tap", Values: map[string]string{"id": "1"}, Haptic: "light", GuardInset: 22},
+							OnHold: &nativeui.HoldAction{Action: "tap", Values: map[string]string{"id": "1", "delta": "5"}, DelayMs: 380, RepeatMs: 300},
+							DropTarget: &nativeui.DropZone{
+								Action:           "drop",
+								Values:           map[string]string{"id": "1"},
+								HighlightTintHex: "#7AE038",
+								Banner:           "STACK",
+							},
+						}),
+						nativeui.SlotNode("slot-a"),
+					),
+				).WithID("root").WithAnimation(nativeui.ViewAnimation{Kind: "spring", DurationMs: 220, Damping: 0.72})
+
+				return nativeui.Screen{
+					Title: "View Demo",
+					Theme: &nativeui.ScreenTheme{
+						Appearance: "dark",
+						Background: nativeui.Solid("#06070B"),
+						AccentHex:  "#F59E0B",
+						FullBleed:  true,
+						SheetStyle: "frosted-dark",
+					},
+					Components: []extension.Component{
+						{ID: "slot-a", Name: "example.slot/v1", Payload: `{"k":"v"}`},
+					},
+					View: &root,
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"tap":  func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+				"drop": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+	wire, err := app.RenderJSON(t.Context(), "/view", "{}")
+	if err != nil {
+		t.Fatalf("RenderJSON: %v", err)
+	}
+
+	dir := t.TempDir()
+	wirePath := filepath.Join(dir, "wire.json")
+	if err := os.WriteFile(wirePath, []byte(wire), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := Sources.ReadFile("GofastrComponents.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeSwift := filepath.Join(dir, "GofastrComponents.swift")
+	if err := os.WriteFile(treeSwift, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	driver := `import Foundation
+
+struct WireEnvelope: Decodable {
+    struct ScreenPayload: Decodable {
+        let title: String
+        let theme: MobileScreenTheme?
+        let view: MobileViewNode?
+    }
+    let screen: ScreenPayload
+}
+
+let raw = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+let env = try JSONDecoder().decode(WireEnvelope.self, from: raw)
+guard env.screen.theme?.fullBleed == true,
+      env.screen.theme?.appearance == "dark",
+      let root = env.screen.view,
+      root.kind == "zstack",
+      root.animation?.kind == "spring",
+      let vstack = root.children?.first,
+      let tile = vstack.children?.first,
+      tile.style?.rotationDeg == 180,
+      tile.gestures?.onTap?.guardInset == 22,
+      tile.gestures?.dropTarget?.action == "drop",
+      vstack.children?.last?.kind == "slot",
+      vstack.children?.last?.componentId == "slot-a" else {
+    fputs("decoded wire mismatch\n", stderr)
+    exit(1)
+}
+
+var swirl = MobileSwirlTracker(maxCount: 20)
+for i in 0...20 { _ = swirl.step(x: 325, y: 480 + Double(i) * 7) }
+for i in 0...192 {
+    let a = Double(i) / 64.0 * 2.0 * .pi
+    _ = swirl.step(x: 300 + cos(a) * 25, y: 620 + sin(a) * 25)
+}
+guard swirl.count == 4 else {
+    fputs("expected swirl count 4 after 3 loops, got \(swirl.count)\n", stderr)
+    exit(1)
+}
+
+var straight = MobileSwirlTracker(maxCount: 20)
+for i in 0...40 { _ = straight.step(x: 200 + Double(i) * 3, y: 460 + Double(i) * 5) }
+guard straight.count == 1 else {
+    fputs("expected straight drag count 1, got \(straight.count)\n", stderr)
+    exit(1)
+}
+print("PASS: view/v1 wire decode and swirl math")
+`
+	driverPath := filepath.Join(dir, "main.swift")
+	if err := os.WriteFile(driverPath, []byte(driver), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(dir, "viewtest")
+	if out, err := exec.Command(swiftc, "-o", binPath, treeSwift, driverPath).CombinedOutput(); err != nil {
+		t.Fatalf("swiftc compile failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(binPath, wirePath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("viewtest failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "PASS: view/v1") {
+		t.Fatalf("unexpected output: %s", out)
+	}
+}
+
+func TestUIKitViewTreeCompilesWithIOSSimulatorSDK(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("iOS simulator SDK check requires macOS")
+	}
+	sdkOut, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").CombinedOutput()
+	if err != nil {
+		t.Skipf("iphonesimulator SDK unavailable: %v", err)
+	}
+	sdk := strings.TrimSpace(string(sdkOut))
+	dir := t.TempDir()
+	entries, err := Sources.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		"--sdk", "iphonesimulator", "swiftc",
+		"-typecheck",
+		"-target", "arm64-apple-ios16.0-simulator",
+		"-sdk", sdk,
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".swift") {
+			continue
+		}
+		data, err := Sources.ReadFile(entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, entry.Name())
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, p)
+	}
+	if out, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("iOS simulator swiftc typecheck failed: %v\n%s", err, out)
+	}
+}
+
+func TestMobileServiceResultExtensionWireRoundTrip(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	var sources []string
+	for _, name := range rendererSourceFiles {
+		data, err := Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, p)
+	}
+	checks := `import Foundation
+
+@main
+struct ExtensionWireRoundTripCheck {
+    static func main() throws {
+        let payload = #"{"played":true,"style":"light"}"#
+        let original = MobileServiceResult(status: "completed", extensionResult: payload)
+        let wire = original.wire
+        guard let wireExt = wire["extension"] as? String, wireExt == payload else {
+            fputs("missing extension in wire: \(wire)\n", stderr)
+            exit(1)
+        }
+        let data = try JSONSerialization.data(withJSONObject: wire)
+        let decoded = try JSONDecoder().decode(MobileServiceResult.self, from: data)
+        guard decoded.status == "completed", decoded.extensionResult == payload else {
+            fputs("extensionResult lost on decode: \(String(describing: decoded.extensionResult))\n", stderr)
+            exit(1)
+        }
+        guard let reencoded = decoded.wire["extension"] as? String, reencoded == payload else {
+            fputs("re-encoded wire lost extension: \(decoded.wire)\n", stderr)
+            exit(1)
+        }
+        print("PASS: MobileServiceResult extension wire round-trip")
+    }
+}
+`
+	compileRunChecks(t, dir, "ExtensionWireRoundTripCheck", checks, "swift compile failed", "extension wire round-trip check failed", sources, nil)
+}

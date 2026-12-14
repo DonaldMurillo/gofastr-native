@@ -5,6 +5,21 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+- Add Go-authored `view/v1` layout trees, styled controls, animations, and compiled
+  component slots for UIKit, Android, and WebView. Gesture support varies by renderer.
+- Add `gofastr.canvas/v1` for layered vector scenes, animation, and hit regions.
+- Add `gofastr.haptics/v1` for impact, selection, and notification feedback.
+- Add `gofastr.qr/v1` for rendering Go-encoded QR codes.
+- Add an iOS Bonjour browsing and advertising adapter for `gofastr.nearby/v1`.
+- Merge extension `bonjourServices` and allowlisted `usageDescriptions` into
+  generated iOS property lists. Apps can set `--ios-bonjour-services` and
+  `--ios-local-network-usage`. Camera and microphone access remain controlled
+  by the app's own purpose strings.
+- Add `gofastr-native extension gen` for Swift and Java types from Go schemas,
+  with `--check` to detect generated-file drift.
+
 ## v0.5.0 (2026-12-13)
 
 ### Shared screens and runtime

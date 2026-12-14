@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +23,8 @@ const extensionUsage = `Usage:
   gofastr-native extension check --pkg <Go package> [--java] [--dry-run]
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
                                 [--package <go-package>] [--dry-run]
+  gofastr-native extension gen --pkg <directory> [--lang swift|java|all] [--types A,B] [--out <directory>]
+                               [--namespace <Name>] [--java-package <package>] [--skeleton] [--check] [--dry-run]
 
 check finds every extension in the package's dependency graph and checks its
 manifest, assets, adapter API version, core capabilities, Swift and Java
@@ -32,6 +36,17 @@ init creates a library package inside an existing Go module that requires
 gofastr-native. --package defaults to the --out directory name. The Swift type
 and Java class are derived from --name: acme.badge/v1 as a component becomes
 AcmeBadgeV1Component in Java package acme.badge.v1.
+
+gen reads the Go package in --pkg and writes Swift Codable structs and Java
+classes with org.json helpers for its payload structs, named after their
+json tags. It starts from --types, or from structs whose doc comment has a
+//gofastr:extgen line, or from every exported struct, and includes the
+structs they reference. --out defaults to --pkg. The Swift enum and Java class
+holding the types default to the package name plus "Wire"; the Java package
+defaults to the manifest's Android factory package. --skeleton also writes a
+service or component adapter for each factory in the manifest, only when the
+file does not exist. --check writes nothing and fails when a generated file
+is missing or out of date.
 `
 
 func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -45,6 +60,7 @@ func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 	dry := flags.Bool("dry-run", false, "print steps without commands or writes")
 	var pkg, name, directory, kind, goPackage string
 	var java bool
+	var gen extensionGenFlags
 	switch args[0] {
 	case "check":
 		flags.StringVar(&pkg, "pkg", "", "compiled Go package")
@@ -54,6 +70,15 @@ func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		flags.StringVar(&directory, "out", "", "new library directory")
 		flags.StringVar(&kind, "kind", "file", "file, component or service")
 		flags.StringVar(&goPackage, "package", "", "Go package name (default: the --out directory name)")
+	case "gen":
+		flags.StringVar(&pkg, "pkg", "", "Go package directory")
+		flags.StringVar(&gen.lang, "lang", "all", "swift, java or all")
+		flags.StringVar(&gen.types, "types", "", "comma-separated root struct names")
+		flags.StringVar(&directory, "out", "", "output directory (default: --pkg)")
+		flags.StringVar(&gen.namespace, "namespace", "", "Swift enum and Java class name (default: <Package>Wire)")
+		flags.StringVar(&gen.javaPackage, "java-package", "", "Java package (default: the manifest's Android factory package)")
+		flags.BoolVar(&gen.skeleton, "skeleton", false, "also write adapter skeletons that do not exist yet")
+		flags.BoolVar(&gen.check, "check", false, "fail when generated files are missing or out of date; write nothing")
 	default:
 		fmt.Fprintf(stderr, "unknown extension command %q\n%s", args[0], extensionUsage)
 		return 2
@@ -67,6 +92,10 @@ func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 	if flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "unexpected extension arguments:", flags.Args())
 		return 2
+	}
+	if args[0] == "gen" {
+		gen.pkg, gen.out, gen.dryRun = pkg, directory, *dry
+		return extensionGen(gen, stdout, stderr)
 	}
 	runner := &runner{ctx: ctx, out: stdout, dryRun: *dry}
 	if args[0] == "init" {
@@ -214,6 +243,12 @@ func printExtensionReport(output io.Writer, definitions []compiledExtension) {
 		}
 		for _, source := range manifest.IOS.Sources {
 			fmt.Fprintf(output, "  swift %s\n", source)
+		}
+		for _, service := range manifest.IOS.BonjourServices {
+			fmt.Fprintf(output, "  ios bonjour %s\n", service)
+		}
+		for _, key := range slices.Sorted(maps.Keys(manifest.IOS.UsageDescriptions)) {
+			fmt.Fprintf(output, "  ios usage %s\n", key)
 		}
 		for _, replaced := range manifest.Replaces {
 			fmt.Fprintf(output, "  replaces %s\n", replaced)

@@ -3,6 +3,10 @@
   "api": 2,
   "kind": "service",
   "capabilities": ["gofastr.nearby/v1"],
+  "ios": {
+    "factory": "GofastrNearbyService",
+    "sources": ["GofastrNearby.swift"]
+  },
   "android": {
     "factory": "GofastrNearby",
     "sources": ["GofastrNearby.java", "NearbyPolicy.java"],

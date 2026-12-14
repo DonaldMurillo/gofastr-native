@@ -17,6 +17,7 @@
   const collectionSelections = new Map();
   let tableState = null;
   let pendingReorderFocus = null;
+  let pendingViewFocus = null;
   let connection;
   let pendingNavigation;
   let pendingAnnouncement = '';
@@ -38,6 +39,7 @@
     const current = components.listValues(state.config, values(state.form, false, false, includeSecure), queryValues(state), state.selected, state.tableSelected);
     if (state.actionRow) current.row = state.actionRow;
     if (state.actionMove) Object.assign(current, state.actionMove);
+    if (state.actionExtra) Object.assign(current, state.actionExtra);
     return current;
   };
   const equal = (first, second) => Object.keys(first).length === Object.keys(second).length &&
@@ -227,6 +229,7 @@
   const legacyCapabilityGroups = [
     ['number-field/v1', 'secure-text-field/v1', 'slider/v1', 'progress/v1', 'rich-text/v1'],
     ['table/v1', 'grid/v1', 'sectioned-list/v1', 'list-reorder/v1'],
+    ['view/v1'],
   ];
   const sendHello = async (root, hello) => {
     const capabilities = { ...hello.capabilities };
@@ -254,7 +257,7 @@
       'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
       'number-field/v1': 'available', 'secure-text-field/v1': 'available',
       'slider/v1': 'available', 'progress/v1': 'available', 'rich-text/v1': 'available',
-      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available',
+      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available', 'view/v1': 'available',
       'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
       'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
       'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
@@ -465,6 +468,7 @@
         form.replaceWith(state.form);
         root.replaceChildren(...next.childNodes);
         root.dataset.gfwConfig = next.dataset.gfwConfig;
+        hydrateViewStyles(root);
         if (focused) Array.from(root.querySelectorAll('button, a, input, select, textarea')).find(item => focusKey(item) === focused)?.focus({ preventScroll: true });
         window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
         return state.dataVersion;
@@ -782,6 +786,54 @@
     void command(root, state, 'ack', { requestId, receipt }).catch(() => {});
   };
 
+  const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest]';
+
+  const captureViewFocus = (root, route, opener) => {
+    if (!root || !opener || !route) return null;
+    const active = document.activeElement;
+    if (active !== opener && !(typeof opener.contains === 'function' && active && opener.contains(active))) return null;
+    const all = Array.from(root.querySelectorAll(viewFocusSelector));
+    const index = all.indexOf(opener);
+    const vid = opener.dataset?.gfwVid || '';
+    const action = opener.dataset?.gfwViewAction || opener.dataset?.gfwHoldAction || opener.dataset?.gfwViewSwitch || opener.dataset?.gfwViewDest || '';
+    if (!vid && index < 0 && !action) return null;
+    return { route, vid, action, index };
+  };
+
+  const restoreViewFocus = (root, state, committed) => {
+    const pending = pendingViewFocus;
+    if (!pending) return false;
+    if (pending.route !== state.config.route) {
+      pendingViewFocus = null;
+      return false;
+    }
+    const candidates = Array.from(root.querySelectorAll(viewFocusSelector)).filter(el => !el.disabled && !el.hasAttribute?.('disabled'));
+    let target = null;
+    if (pending.vid) {
+      target = candidates.find(el => el.dataset?.gfwVid === pending.vid) || null;
+    }
+    if (!target && pending.index >= 0 && pending.index < candidates.length) {
+      const byIndex = candidates[pending.index];
+      const byIndexAction = byIndex.dataset?.gfwViewAction || byIndex.dataset?.gfwHoldAction || byIndex.dataset?.gfwViewSwitch || byIndex.dataset?.gfwViewDest || '';
+      if (!pending.action || byIndexAction === pending.action) target = byIndex;
+    }
+    if (!target && pending.action) {
+      target = candidates.find(el => (el.dataset?.gfwViewAction || el.dataset?.gfwHoldAction || el.dataset?.gfwViewSwitch || el.dataset?.gfwViewDest || '') === pending.action) || null;
+    }
+    if (committed) pendingViewFocus = null;
+    if (!target) return false;
+    target.focus?.({ preventScroll: true });
+    Promise.resolve().then(() => {
+      if (target.isConnected && document.activeElement !== target) {
+        const cur = document.activeElement;
+        if (!cur || cur === document.body || cur.tagName === 'MAIN') {
+          target.focus?.({ preventScroll: true });
+        }
+      }
+    });
+    return true;
+  };
+
   const restoreReorderFocus = (root, state) => {
     const pending = state.focusAfterReorder || (pendingReorderFocus?.route === state.config.route ? pendingReorderFocus : null);
     if (!pending) return false;
@@ -1061,6 +1113,7 @@
 
   const scan = (committed = false) => {
     for (const root of document.querySelectorAll('[data-gfw-screen]')) {
+      hydrateViewStyles(root);
       const source = root.dataset.gfwConfig;
       const form = root.querySelector('[data-gfw-form]');
       const previous = initialized.get(root);
@@ -1082,6 +1135,7 @@
       if (config.table) tableState = { route: config.route, order: state.tableOrder, selected: state.tableSelected };
       else tableState = null;
       if (pendingReorderFocus && pendingReorderFocus.route !== config.route) pendingReorderFocus = null;
+      if (pendingViewFocus && pendingViewFocus.route !== config.route) pendingViewFocus = null;
       const identity = components.collectionIdentity(config, location.href);
       const previousSelection = identity && collectionSelections.get(identity.key);
       if (identity && previousSelection?.query === identity.query) state.selected = previousSelection.selected;
@@ -1131,6 +1185,7 @@
       if (config.table && root.querySelector('[data-gfw-table-content]')) renderTable(state);
       syncSelection(state);
       restoreReorderFocus(root, state);
+      restoreViewFocus(root, state, committed === true);
       initializeTabs(state);
     }
     for (const state of activeScreens) {
@@ -1952,7 +2007,10 @@
     if (result.service) {
       if (!reply.serviceId || !services) throw new Error('The service has no issued identity or adapter. Your text is still here.');
       services.open({ root, request: result.service, serviceId: reply.serviceId, opener,
-        respond: (outcome, originalOpener) => respondService(root, state, reply.serviceId, outcome, originalOpener) });
+        respond: async (outcome, originalOpener) => {
+          for (let i = 0; i < 2 && state.busy; i++) await Promise.resolve();
+          return respondService(root, state, reply.serviceId, outcome, originalOpener);
+        } });
       syncSelection(state);
     }
     if (result.navigation) {
@@ -1979,6 +2037,10 @@
       } else navigate(root, state, state.config.route, { replace: true, force: true });
     } else if (state.config.table && !result.presentation && !result.files && !result.service) {
       state.refreshTableAfterResponse = true;
+    } else if (root.querySelector('[data-gfw-view]') && !result.presentation && !result.files && !result.service) {
+      pendingAnnouncement = message;
+      if (state.pendingViewFocus) pendingViewFocus = state.pendingViewFocus;
+      navigate(root, state, state.config.route, { replace: true, force: true });
     } else if (!result.presentation && !result.files && !result.service && (state.hasEditor || state.contentKind)) {
       state.refreshContentAfterResponse = true;
     }
@@ -2049,6 +2111,304 @@
       finish();
     }
   }, true);
+
+  const hydrateViewStyles = (scope) => {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const apply = (el) => {
+      const raw = el.getAttribute?.('data-gfw-vstyle');
+      if (!raw || el.dataset?.gfwVstyleApplied === raw) return;
+      for (const decl of raw.split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon <= 0) continue;
+        const prop = decl.slice(0, colon).trim();
+        const val = decl.slice(colon + 1).trim();
+        if (!prop || !val) continue;
+        if (typeof el.style?.setProperty === 'function') el.style.setProperty(prop, val);
+        else if (el.style) el.style[prop] = val;
+      }
+      if (el.dataset) el.dataset.gfwVstyleApplied = raw;
+    };
+    if (scope.hasAttribute?.('data-gfw-vstyle')) apply(scope);
+    for (const el of scope.querySelectorAll('[data-gfw-vstyle]')) apply(el);
+  };
+
+  const parseViewValues = (raw) => {
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  };
+
+  const dispatchViewAction = async (root, state, action, extraValues, opener) => {
+    if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
+    const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
+      state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
+    if (!route?.actions.includes(action)) {
+      status(root, 'Choose an available action.', true);
+      return;
+    }
+    state.actionExtra = extraValues || null;
+    state.pendingViewFocus = captureViewFocus(root, state.config.route, opener);
+    const requestId = crypto.randomUUID();
+    const finish = beginResponse(state);
+    status(root, 'Working…');
+    try {
+      await state.ready;
+      if (!current(state) || !root.isConnected) return;
+      clearTimeout(state.checkpointTimer);
+      const reply = await completeResponse(root, state, 'action', requestId, { action });
+      await applyResponse(root, state, requestId, reply, opener);
+    } catch (error) {
+      if (pendingViewFocus === state.pendingViewFocus) pendingViewFocus = null;
+      if (current(state)) {
+        status(root, error.message || 'Could not complete the action. Your text is still here.', true);
+      }
+    } finally {
+      state.actionExtra = null;
+      state.pendingViewFocus = null;
+      finish();
+    }
+  };
+
+  const inGuardMargin = (el, clientX, clientY, isPointer) => {
+    const inset = parseFloat(el?.dataset?.gfwGuardInset || '0');
+    if (!(inset > 0) || !isPointer || typeof el.getBoundingClientRect !== 'function') return false;
+    const rect = el.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return false;
+    const lx = clientX - rect.left;
+    const ly = clientY - rect.top;
+    return lx < inset || lx > rect.width - inset || ly < inset || ly > rect.height - inset;
+  };
+
+  let activeHold = null;
+  let lastHoldEndMs = 0;
+  let activeDrag = null;
+  let lastDragEndMs = 0;
+
+  const cancelHold = () => {
+    if (!activeHold) return;
+    clearTimeout(activeHold.timer);
+    if (activeHold.fired) lastHoldEndMs = Date.now();
+    activeHold = null;
+  };
+
+  const findDropTargetAt = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const zones = Array.from(document.querySelectorAll('[data-gfw-droptarget]'));
+    for (let i = zones.length - 1; i >= 0; i--) {
+      const el = zones[i];
+      if (typeof el.getBoundingClientRect !== 'function') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        return el;
+      }
+    }
+    return null;
+  };
+
+  document.addEventListener('pointerdown', (event) => {
+    const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
+    if (!target) return;
+    if (typeof event.button === 'number' && event.button !== 0) return;
+
+    const dragEl = target.closest('[data-gfw-draggable]');
+    if (dragEl && !dragEl.disabled && !dragEl.hasAttribute?.('disabled')) {
+      cancelHold();
+      event.preventDefault?.();
+      try { dragEl.setPointerCapture?.(event.pointerId); } catch (_) {}
+      const multiRemove = dragEl.dataset.gfwMultiRemove === 'true';
+      activeDrag = {
+        pointerId: event.pointerId,
+        el: dragEl,
+        payload: dragEl.dataset.gfwDraggable || '',
+        swirlMultiply: dragEl.dataset.gfwSwirlMultiply === 'true',
+        swirlMax: Math.max(1, parseInt(dragEl.dataset.gfwSwirlMax || '20', 10) || 20),
+        multiRemove,
+        removeMode: multiRemove && !!event.altKey,
+        count: 1,
+        hoveredId: null,
+        lastX: 0,
+        lastY: 0,
+        hasLast: false,
+        prevVx: 0,
+        prevVy: 0,
+        hasPrevVec: false,
+        accAngle: 0,
+      };
+      return;
+    }
+
+    const holdEl = target.closest('[data-gfw-hold-action]');
+    if (!holdEl || holdEl.disabled || holdEl.hasAttribute?.('disabled')) return;
+    if (inGuardMargin(holdEl, event.clientX, event.clientY, Number.isFinite(event.clientX) && Number.isFinite(event.clientY))) return;
+    cancelHold();
+    const delayMs = Math.max(50, parseInt(holdEl.dataset.gfwHoldDelay || '380', 10) || 380);
+    const repeatMs = Math.max(0, parseInt(holdEl.dataset.gfwHoldRepeat || '0', 10) || 0);
+    const cancelPt = parseFloat(holdEl.dataset.gfwHoldCancel || '20') || 20;
+    const holdState = {
+      pointerId: event.pointerId,
+      startX: Number.isFinite(event.clientX) ? event.clientX : 0,
+      startY: Number.isFinite(event.clientY) ? event.clientY : 0,
+      cancelPt,
+      action: holdEl.dataset.gfwHoldAction || '',
+      values: parseViewValues(holdEl.dataset.gfwHoldValues),
+      repeatMs,
+      fired: false,
+      timer: null,
+    };
+    const fireHold = () => {
+      if (activeHold !== holdState) return;
+      holdState.fired = true;
+      const currentRoot = document.querySelector('[data-gfw-screen]');
+      const currentState = currentRoot && initialized.get(currentRoot);
+      if (currentRoot && currentState) {
+        void dispatchViewAction(currentRoot, currentState, holdState.action, holdState.values, null);
+      }
+      if (holdState.repeatMs > 0 && activeHold === holdState) {
+        holdState.timer = setTimeout(fireHold, holdState.repeatMs);
+      }
+    };
+    activeHold = holdState;
+    holdState.timer = setTimeout(fireHold, delayMs);
+  });
+
+  document.addEventListener('pointermove', (event) => {
+    if (activeHold && (activeHold.pointerId === undefined || activeHold.pointerId === event.pointerId)) {
+      const dx = (event.clientX ?? activeHold.startX) - activeHold.startX;
+      const dy = (event.clientY ?? activeHold.startY) - activeHold.startY;
+      if (Math.hypot(dx, dy) > activeHold.cancelPt) cancelHold();
+    }
+    if (!activeDrag || (activeDrag.pointerId !== undefined && activeDrag.pointerId !== event.pointerId)) return;
+    event.preventDefault?.();
+    const x = event.clientX;
+    const y = event.clientY;
+    const hit = findDropTargetAt(x, y);
+    const hitId = hit ? (hit.dataset.gfwDropId || hit.dataset.gfwVid || hit.dataset.gfwDroptarget) : null;
+    if (hitId !== activeDrag.hoveredId) {
+      activeDrag.hoveredId = hitId;
+      activeDrag.count = 1;
+      activeDrag.accAngle = 0;
+      activeDrag.hasLast = false;
+      activeDrag.hasPrevVec = false;
+    }
+    if (activeDrag.swirlMultiply && hitId !== null && Number.isFinite(x) && Number.isFinite(y)) {
+      if (!activeDrag.hasLast) {
+        activeDrag.lastX = x;
+        activeDrag.lastY = y;
+        activeDrag.hasLast = true;
+      } else {
+        const vx = x - activeDrag.lastX;
+        const vy = y - activeDrag.lastY;
+        if (Math.hypot(vx, vy) >= 7) {
+          activeDrag.lastX = x;
+          activeDrag.lastY = y;
+          if (activeDrag.hasPrevVec) {
+            const dTheta = Math.atan2(activeDrag.prevVx * vy - activeDrag.prevVy * vx, activeDrag.prevVx * vx + activeDrag.prevVy * vy);
+            if (Math.abs(dTheta) >= 1.8) activeDrag.accAngle *= 0.5;
+            else if (Math.abs(dTheta) < 0.05) activeDrag.accAngle *= 0.82;
+            else activeDrag.accAngle += dTheta;
+            if (Math.abs(activeDrag.accAngle) >= 5.4) {
+              activeDrag.accAngle = 0;
+              if (activeDrag.count < activeDrag.swirlMax) activeDrag.count++;
+            }
+          }
+          activeDrag.prevVx = vx;
+          activeDrag.prevVy = vy;
+          activeDrag.hasPrevVec = true;
+        }
+      }
+    }
+  });
+
+  const finishPointer = (event, commit) => {
+    if (activeHold && (activeHold.pointerId === undefined || activeHold.pointerId === event.pointerId)) {
+      cancelHold();
+    }
+    if (!activeDrag || (activeDrag.pointerId !== undefined && activeDrag.pointerId !== event.pointerId)) return;
+    const drag = activeDrag;
+    activeDrag = null;
+    try { drag.el.releasePointerCapture?.(drag.pointerId); } catch (_) {}
+    lastDragEndMs = Date.now();
+    if (!commit) return;
+    const dropEl = findDropTargetAt(event.clientX, event.clientY);
+    if (!dropEl) return;
+    const root = dropEl.closest('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!root || !state) return;
+    const finalCount = Math.max(1, drag.count);
+    const vals = {
+      ...parseViewValues(dropEl.dataset.gfwDropValues),
+      dragPayload: drag.payload,
+      dropTarget: dropEl.dataset.gfwDropId || dropEl.dataset.gfwVid || '',
+      count: String(drag.removeMode ? -finalCount : finalCount),
+      remove: drag.removeMode ? 'true' : 'false',
+    };
+    void dispatchViewAction(root, state, dropEl.dataset.gfwDroptarget, vals, dropEl);
+  };
+
+  document.addEventListener('pointerup', (event) => finishPointer(event, true));
+  document.addEventListener('pointercancel', (event) => finishPointer(event, false));
+
+  document.addEventListener('click', (event) => {
+    const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
+    if (!target) return;
+    const destEl = target.closest('[data-gfw-view-dest]');
+    if (destEl) {
+      const root = destEl.closest('[data-gfw-screen]');
+      const state = root && initialized.get(root);
+      if (state) {
+        event.preventDefault();
+        navigate(root, state, destEl.dataset.gfwViewDest);
+      }
+      return;
+    }
+    if (target.closest('[data-gfw-view-switch]')) return;
+    const actionEl = target.closest('[data-gfw-view-action]');
+    if (!actionEl || actionEl.disabled || actionEl.hasAttribute?.('disabled')) return;
+    if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240) {
+      event.preventDefault();
+      return;
+    }
+    const isPointerClick = Number.isFinite(event.clientX) && Number.isFinite(event.clientY) &&
+      (event.detail !== 0 || event.clientX !== 0 || event.clientY !== 0);
+    if (inGuardMargin(actionEl, event.clientX, event.clientY, isPointerClick)) {
+      event.preventDefault();
+      return;
+    }
+    const root = actionEl.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    event.preventDefault();
+    void dispatchViewAction(root, state, actionEl.dataset.gfwViewAction, parseViewValues(actionEl.dataset.gfwViewValues), actionEl);
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
+    if (!target || target.tagName === 'BUTTON' || target.tagName === 'A' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+    const actionEl = target.closest('[data-gfw-view-action], [data-gfw-hold-action]');
+    if (!actionEl || actionEl.disabled || actionEl.hasAttribute?.('disabled')) return;
+    const root = actionEl.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    event.preventDefault();
+    const action = actionEl.dataset.gfwViewAction || actionEl.dataset.gfwHoldAction;
+    const rawVals = actionEl.dataset.gfwViewAction ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues;
+    void dispatchViewAction(root, state, action, parseViewValues(rawVals), actionEl);
+  });
+
+  document.addEventListener('change', (event) => {
+    const target = event.target;
+    if (!target || typeof target.hasAttribute !== 'function' || !target.hasAttribute('data-gfw-view-switch') || target.disabled) return;
+    const root = target.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    const extra = { ...parseViewValues(target.dataset.gfwViewValues), checked: String(!!target.checked) };
+    void dispatchViewAction(root, state, target.dataset.gfwViewSwitch, extra, target);
+  });
 
   new MutationObserver(() => scan()).observe(document.documentElement, {
     childList: true, subtree: true, attributes: true, attributeFilter: ['data-gfw-config'],
