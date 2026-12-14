@@ -359,7 +359,7 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func buildZStack(_ node: MobileViewNode) -> UIView {
-        let container = UIView()
+        let container = MobilePassthroughView()
         container.backgroundColor = .clear
         container.isMultipleTouchEnabled = node.style?.multiTouch == true
         for child in node.children ?? [] {
@@ -477,7 +477,7 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func buildBox(_ node: MobileViewNode) -> UIView {
-        let container = UIView()
+        let container = MobilePassthroughView()
         container.backgroundColor = .clear
         container.isMultipleTouchEnabled = node.style?.multiTouch == true
         let children = node.children ?? []
@@ -687,6 +687,7 @@ final class MobileViewTreeHost: UIView {
                 interactiveHoldViews.append(wrapper)
             }
             if let drag = g.draggable {
+                wrapper.hasDragRecognizer = true
                 let pan = MobileDragSourcePanRecognizer(source: drag, target: self, action: #selector(handleDragPan(_:)))
                 pan.minimumNumberOfTouches = 1
                 pan.maximumNumberOfTouches = drag.multiTouchRemove == true ? 2 : 1
@@ -1109,9 +1110,26 @@ final class MobileViewTreeHost: UIView {
 
 // MARK: - Styled + Touch-Guarded Node Container
 
+private final class MobilePassthroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
 private final class MobileInteractiveNodeView: UIView {
-    let contentHolder = UIView()
+    let contentHolder: UIView = MobilePassthroughView()
     var shouldIgnoreTap: (() -> Bool)?
+    var hasVisualBackground = false
+    var hasDragRecognizer = false
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if hit === self && !hasVisualBackground && tapAction == nil && holdAction == nil && !hasDragRecognizer {
+            return nil
+        }
+        return hit
+    }
 
     private var gradientBgLayer: CAGradientLayer?
     private var borderGradientLayer: CAGradientLayer?
@@ -1187,6 +1205,7 @@ private final class MobileInteractiveNodeView: UIView {
         }
 
         if let bg = s.background {
+            hasVisualBackground = true
             if let hex = bg.solidHex {
                 backgroundColor = MobileViewTreeHost.color(hex: hex)
             } else if let grad = bg.gradient {
