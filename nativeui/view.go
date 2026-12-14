@@ -234,6 +234,7 @@ type DragSource struct {
 	DropBanner       string `json:"dropBanner,omitempty"`
 	RemoveBanner     string `json:"removeBanner,omitempty"`
 	ExcludeTargetID  string `json:"excludeTargetId,omitempty"`
+	SnapshotSource   bool   `json:"snapshotSource,omitempty"`
 }
 
 // DropZone accepts a Draggable node and dispatches Action with Values merged

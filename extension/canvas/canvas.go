@@ -220,25 +220,26 @@ type Shape struct {
 // back. When the system asks for reduced motion, renderers show the final
 // state of a finite animation and the starting state of an endless one.
 type Animation struct {
-	Kind           string   `json:"kind"`
-	Property       string   `json:"property,omitempty"`
-	DurationMs     int      `json:"durationMs,omitempty"`
-	DelayMs        int      `json:"delayMs,omitempty"`
-	RepeatCount    int      `json:"repeatCount,omitempty"`
-	AutoReverse    bool     `json:"autoReverse,omitempty"`
-	From           float64  `json:"from,omitempty"`
-	To             float64  `json:"to,omitempty"`
-	Damping        float64  `json:"damping,omitempty"`
-	Trigger        string   `json:"trigger,omitempty"`
-	Easing         string   `json:"easing,omitempty"` // "", "linear", "ease-in-out", "ease-out", "decelerate"
-	ScalePeak      float64  `json:"scalePeak,omitempty"`
-	IdleDurationMs int      `json:"idleDurationMs,omitempty"`
-	Frames         []string `json:"frames,omitempty"`
-	StepMs         int      `json:"stepMs,omitempty"`
-	Decelerate     bool     `json:"decelerate,omitempty"`
-	EndSpring      bool     `json:"endSpring,omitempty"`
-	TickHaptic     string   `json:"tickHaptic,omitempty"`
-	EndHaptic      string   `json:"endHaptic,omitempty"`
+	Kind           string    `json:"kind"`
+	Property       string    `json:"property,omitempty"`
+	DurationMs     int       `json:"durationMs,omitempty"`
+	DelayMs        int       `json:"delayMs,omitempty"`
+	RepeatCount    int       `json:"repeatCount,omitempty"`
+	AutoReverse    bool      `json:"autoReverse,omitempty"`
+	From           float64   `json:"from,omitempty"`
+	To             float64   `json:"to,omitempty"`
+	Damping        float64   `json:"damping,omitempty"`
+	Trigger        string    `json:"trigger,omitempty"`
+	Easing         string    `json:"easing,omitempty"` // "", "linear", "ease-in-out", "ease-out", "decelerate"
+	ScalePeak      float64   `json:"scalePeak,omitempty"`
+	IdleDurationMs int       `json:"idleDurationMs,omitempty"`
+	Frames         []string  `json:"frames,omitempty"`
+	OpacityFrames  []float64 `json:"opacityFrames,omitempty"`
+	StepMs         int       `json:"stepMs,omitempty"`
+	Decelerate     bool      `json:"decelerate,omitempty"`
+	EndSpring      bool      `json:"endSpring,omitempty"`
+	TickHaptic     string    `json:"tickHaptic,omitempty"`
+	EndHaptic      string    `json:"endHaptic,omitempty"`
 }
 
 // Layer groups shapes under one transform, clip, opacity and animation.
@@ -485,6 +486,17 @@ func checkAnimation(animation Animation) error {
 	if animation.Damping != 0 && animation.Kind != AnimationSpring {
 		return errors.New("damping applies only to spring")
 	}
+	if len(animation.OpacityFrames) > 32 {
+		return errors.New("opacityFrames accepts at most 32 frames")
+	}
+	for _, op := range animation.OpacityFrames {
+		if !bounded(op, 0, 1) {
+			return errors.New("opacityFrames values must be in [0, 1]")
+		}
+	}
+	if len(animation.OpacityFrames) > 0 && animation.StepMs != 0 && (animation.StepMs < 16 || animation.StepMs > 2000) {
+		return errors.New("cycle stepMs must be 0 or in [16, 2000]")
+	}
 	switch animation.Kind {
 	case AnimationSpin, AnimationFlipY:
 		if animation.Property != "" {
@@ -526,7 +538,7 @@ func checkAnimation(animation Animation) error {
 			return errors.New("stroke fractions must be in [0, 1]")
 		}
 	case AnimationCycle:
-		if len(animation.Frames) == 0 || len(animation.Frames) > 32 {
+		if (len(animation.Frames) == 0 && len(animation.OpacityFrames) == 0) || len(animation.Frames) > 32 {
 			return errors.New("cycle requires 1 to 32 frames")
 		}
 		for _, f := range animation.Frames {
