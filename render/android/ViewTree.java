@@ -66,6 +66,7 @@ final class ViewTree {
     private final Map<String, MountedOneShotAnim> mountedOneShotAnims = new HashMap<>();
     private final Set<String> seenOneShotAnimIds = new HashSet<>();
     private final Map<String, MountedNode> mountedById = new HashMap<>();
+    private final List<MountedNode> motionNodes = new ArrayList<>();
     private MountedNode rootMounted = null;
     private JSONObject currentTree = null;
     private JSONObject currentTheme = null;
@@ -249,6 +250,7 @@ final class ViewTree {
             scrollViewsById.clear();
             dropZones.clear();
             mountedById.clear();
+            motionNodes.clear();
             seenOneShotAnimIds.clear();
 
             if (viewNode == null) {
@@ -271,6 +273,13 @@ final class ViewTree {
                             ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
                 rootMounted = nextRoot;
+                for (MountedNode mn : motionNodes) {
+                    JSONObject g = mn.node.optJSONObject("gestures");
+                    JSONObject motion = g == null ? null : g.optJSONObject("motion");
+                    if (motion != null) {
+                        applyMotionTransformAndBindings(mn, motion);
+                    }
+                }
                 for (Map.Entry<String, View> entry : scrollViewsById.entrySet()) {
                     if (previousScrollViews.get(entry.getKey()) != entry.getValue()) {
                         int[] saved = savedScrollOffsets.get(entry.getKey());
@@ -317,6 +326,7 @@ final class ViewTree {
             dropZones.clear();
             scrollViewsById.clear();
             mountedById.clear();
+            motionNodes.clear();
             rootMounted = null;
             currentTree = null;
             currentTheme = null;
@@ -430,6 +440,9 @@ final class ViewTree {
             if (drop != null) {
                 String dropId = !id.isEmpty() ? id : "drop-" + dropZones.size();
                 dropZones.add(new DropEntry(dropId, m.view, drop));
+            }
+            if (gestures.optJSONObject("motion") != null) {
+                motionNodes.add(m);
             }
         }
     }
