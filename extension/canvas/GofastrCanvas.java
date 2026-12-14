@@ -444,6 +444,10 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
             return frames[idx];
         }
 
+        String finalCycleFrame() {
+            return frames == null || frames.length == 0 ? null : frames[frames.length - 1];
+        }
+
         double cycleScale(double elapsed) {
             if (!endSpring || frameTimes == null || frameTimes.length == 0) return 1.0;
             double landAt = delayMs + frameTimes[frameTimes.length - 1];
@@ -769,7 +773,7 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 boolean spring = motion != null && "spring".equals(motion.kind);
                 boolean cycle = motion != null && "cycle".equals(motion.kind);
                 if (motion != null && !spring && !cycle) value = still ? motion.still() : motion.value(elapsed, live);
-                String cycleText = cycle && !still ? motion.cycleFrame(elapsed, live) : null;
+                String cycleText = !cycle ? null : still ? motion.finalCycleFrame() : motion.cycleFrame(elapsed, live);
                 Rest rest = layer.rest;
                 double remaining = spring && !still ? motion.spring(elapsed, live) : 0;
                 if (spring && layer.springFrom != null) rest = layer.springFrom.toward(layer.rest, remaining);

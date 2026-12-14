@@ -414,13 +414,11 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
                 continue
             }
             let start: CFTimeInterval
-            let isReplay = (starts[layer.id]?.0 != animation)
             if let prior = starts[layer.id], prior.0 == animation { start = prior.1 } else { start = now }
             nextStarts[layer.id] = (animation, start)
             if animation.kind == "cycle" {
-                if !reduceMotion && isReplay {
-                    runCycle(animation, on: animated, texts: textLayers, fit: fit, scale: scale)
-                }
+                runCycle(animation, on: animated, texts: textLayers, fit: fit,
+                         elapsedMs: (now - start) * 1000, reduceMotion: reduceMotion)
                 continue
             }
             run(animation, on: animated, strokes: strokes, begin: start, reduceMotion: reduceMotion)
@@ -605,8 +603,35 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         }
     }
 
-    private func runCycle(_ animation: Scene.Animation, on layer: CALayer, texts: [(GofastrCanvasTextLayer, Scene.Shape)], fit: CGAffineTransform, scale: CGFloat) {
-        guard let frames = animation.frames, !frames.isEmpty, !texts.isEmpty else { return }
+    private func runCycle(_ animation: Scene.Animation, on layer: CALayer, texts: [(GofastrCanvasTextLayer, Scene.Shape)],
+                          fit: CGAffineTransform, elapsedMs: Double, reduceMotion: Bool) {
+        guard let frames = animation.frames, let first = frames.first, let final = frames.last, !texts.isEmpty else { return }
+        let originals = texts.map { ($0.0, $0.1, $0.0.text) }
+        func display(_ frameText: String) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (textLayer, shape, original) in originals {
+                guard original.length > 0 else { continue }
+                let attrs = original.attributes(at: 0, effectiveRange: nil)
+                let next = NSAttributedString(string: frameText, attributes: attrs)
+                let measured = next.size()
+                let anchor = CGPoint(x: shape.x ?? 0, y: shape.y ?? 0).applying(fit)
+                let x: CGFloat
+                switch shape.align {
+                case "center": x = anchor.x - measured.width / 2
+                case "right": x = anchor.x - measured.width
+                default: x = anchor.x
+                }
+                textLayer.text = next
+                textLayer.frame = CGRect(x: x, y: anchor.y - measured.height / 2, width: ceil(measured.width) + 1, height: ceil(measured.height))
+                textLayer.setNeedsDisplay()
+            }
+            CATransaction.commit()
+        }
+        if reduceMotion {
+            display(final)
+            return
+        }
         let baseStepMs = Double(animation.stepMs ?? 72)
         let delayMs = Double(animation.delayMs ?? 0)
         let decelerate = animation.decelerate == true
@@ -615,6 +640,7 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         let endHaptic = animation.endHaptic
 
         var cumulativeMs = delayMs
+        var currentFrame = first
         let total = frames.count
         for (idx, frameText) in frames.enumerated() {
             let isLast = (idx == total - 1)
@@ -622,30 +648,14 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             let stepDur = decelerate ? baseStepMs * (0.72 + progress * progress * 1.95) : baseStepMs
             let fireAt = cumulativeMs
             cumulativeMs += stepDur
+            if fireAt < elapsedMs {
+                currentFrame = frameText
+                continue
+            }
 
             let item = DispatchWorkItem { [weak self, weak layer] in
                 guard let self, !self.disposed, let layer else { return }
-                for (textLayer, shape) in texts {
-                    let existing = textLayer.text
-                    if existing.length > 0 {
-                        let attrs = existing.attributes(at: 0, effectiveRange: nil)
-                        let nextStr = NSAttributedString(string: frameText, attributes: attrs)
-                        let measured = nextStr.size()
-                        let anchor = CGPoint(x: shape.x ?? 0, y: shape.y ?? 0).applying(fit)
-                        let x: CGFloat
-                        switch shape.align {
-                        case "center": x = anchor.x - measured.width / 2
-                        case "right": x = anchor.x - measured.width
-                        default: x = anchor.x
-                        }
-                        CATransaction.begin()
-                        CATransaction.setDisableActions(true)
-                        textLayer.text = nextStr
-                        textLayer.frame = CGRect(x: x, y: anchor.y - measured.height / 2, width: ceil(measured.width) + 1, height: ceil(measured.height))
-                        textLayer.setNeedsDisplay()
-                        CATransaction.commit()
-                    }
-                }
+                display(frameText)
                 if isLast {
                     if endSpring {
                         let pop = CASpringAnimation(keyPath: "transform.scale")
@@ -666,8 +676,9 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
                 }
             }
             cycleWorkItems.append(item)
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(fireAt)), execute: item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(fireAt - elapsedMs)), execute: item)
         }
+        display(currentFrame)
     }
 
     private static func fireCanvasHaptic(_ style: String, intensity: CGFloat) {

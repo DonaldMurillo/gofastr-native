@@ -421,7 +421,8 @@
         const spring = motion?.kind === 'spring';
         const cycle = motion?.kind === 'cycle';
         const value = motion && !spring && !cycle ? (still ? stillValue(motion) : valueAt(motion, elapsed, state)) : 0;
-        const cyc = cycle && !still ? cycleAt(motion, elapsed, state) : { text: null, scale: 1 };
+        const cyc = !cycle ? { text: null, scale: 1 }
+          : still ? { text: motion.frames?.[motion.frames.length - 1] ?? null, scale: 1 } : cycleAt(motion, elapsed, state);
         const remaining = spring && !still ? springRemaining(motion, elapsed, state) : 0;
         let rest = restOf(layer);
         if (spring && layerState.springFrom) rest = toward(layerState.springFrom, rest, remaining);
