@@ -103,11 +103,16 @@ and canonical draft-key migration stores the new key first. See
 [reliability guarantees and fault coverage](design/mobile-reliability.md).
 
 The default runtime retains at most 128 connections/screens and expires idle
-sessions after 30 minutes. Each screen stops accepting new actions at 64
-records. One additional record is reserved for the last file or presentation
-result, including cancellation. Once used, the screen must be reopened before
-another task can start. Services require room for their result within the 64
-records before admission. JSON commands are capped at 8 MiB.
+sessions after 30 minutes. Each screen bounds its action receipt ledger to 64
+records (plus one reserved slot for the last file or presentation result,
+including cancellation). Already-settled plain actions without editor commits or
+foreground tasks are reclaimed in FIFO order to keep the recent window bounded,
+so long-lived interactive screens (including `view-patch/v1` screens) can
+dispatch arbitrarily many actions without reopening. Unsettled, editor-commit,
+and foreground-task receipts are not evicted; once those fill the cap, the
+screen must be reopened before another task can start. Services require room for
+their result within the 64 records before admission. JSON commands are capped at
+8 MiB.
 Request deduplication is in-memory and bounded: it is **not exactly-once writes
 across crashes**. A recovered pending save remains uncertain. Inspect saved
 data rather than automatically resubmitting it. There is no built-in conflict

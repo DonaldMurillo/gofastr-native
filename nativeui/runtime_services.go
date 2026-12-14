@@ -412,6 +412,9 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 			return
 		}
 	}
+	if !session.active && !session.uncertain && len(session.actions) >= maxActionReceipts {
+		session.reclaimSettledActions(maxActionReceipts/2, command.RequestID)
+	}
 	if session.active || session.uncertain || len(session.actions) >= maxActionReceipts || !runtime.ownsDraft(session) {
 		if definition.Passkey != nil {
 			record.response.Service = nil
@@ -656,7 +659,8 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
 		sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
-	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
+	session.recordAction(command.RequestID, record)
+	session.active, pending.resolved = true, true
 	if withholdStreamShare(&pending.definition) {
 		sharebridge.Release(pending.id)
 	}

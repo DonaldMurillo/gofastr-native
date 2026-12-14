@@ -63,6 +63,9 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		return
 	}
 	if len(session.actions) >= maxForegroundReceipts {
+		session.reclaimSettledActions(maxActionReceipts/2, "")
+	}
+	if len(session.actions) >= maxForegroundReceipts {
 		reply.Response.Files = nil
 		reply.Error = commandFailure("pending", "Reopen this screen before starting another file task.")
 		return
@@ -427,7 +430,8 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
 		sourceAction: pending.action, inputValues: maps.Clone(values), effectIDs: make(map[string]string), resolves: pending.id}
-	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
+	session.recordAction(command.RequestID, record)
+	session.active, pending.resolved = true, true
 	if pending.definition.StreamExport != nil {
 		pending.exportResult = exportResult{requestID: command.RequestID, status: outcome.Status}
 	}
