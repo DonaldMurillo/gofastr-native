@@ -956,7 +956,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if host.active {
             componentViews?.activate(screen.components ?? [])
             viewTreeHost?.activate(screen.view, components: screen.components ?? [])
-            if appeared && screen.view != nil && renderedMutationRevision != host.mutationRevision { refreshViewTree() }
+            if appeared && screen.view != nil && (readFailed || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
@@ -1396,23 +1396,36 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func refreshViewTree() {
-        guard host.active, UIApplication.shared.applicationState == .active, !busy, !host.foreground.isActive, screen.view != nil else { return }
+        guard host.active, UIApplication.shared.applicationState == .active, !privacyRevoked, !busy,
+              !hasUncertainEditor, !host.foreground.isActive, screen.view != nil else { return }
+        cancelWatch()
+        readFailed = false
         revision += 1
         let current = revision
-        if openReadOnlyRefresh(keeping: \.view, completion: { [weak self] result in
+        let query = values
+        if openReadOnlyRefresh(keeping: \.view, values: query, completion: { [weak self] result in
             guard let self else { return }
-            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let rootNode = model.view else {
+            if case .success(let reply) = result, let error = reply.error {
+                self.liveContentReadFailed(error.message)
                 return
             }
+            guard case .success(let reply) = result, let replacement = reply.instance,
+                  let model = reply.screen, let rootNode = model.view else {
+                self.liveContentReadFailed("The view could not be refreshed.")
+                return
+            }
+            self.cancelWatch()
             self.send("close") { _ in }
-            self.instance = reply.instance
+            self.instance = replacement
+            self.liveVersion = reply.dataVersion ?? model.live?.version
             self.screen = model
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyTheme()
             self.applyChrome()
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+            self.startWatch()
         }) { return }
-        host.render(screen.route, values: [:]) { [weak self] result in
+        host.render(screen.route, values: query) { [weak self] result in
             guard let self, current == self.revision else { return }
             if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
                 self.screen = model
@@ -1617,7 +1630,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     @objc private func refresh() {
         liveReadRecovery.reset()
-        reloadList()
+        reloadLiveContent()
+    }
+
+    private func reloadLiveContent() {
+        if screen.list != nil { reloadList() }
+        else { refreshViewTree() }
     }
 
     private func reloadList() {
@@ -1733,6 +1751,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         UIAccessibility.post(notification: .announcement, argument: message)
     }
 
+    private func liveContentReadFailed(_ message: String) {
+        if screen.list != nil {
+            listReadFailed(message)
+        } else {
+            readFailed = true
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
+    }
+
     private func cancelListRead() {
         guard screen.list != nil, !busy, !host.foreground.isActive else { return }
         pendingSearch?.cancel()
@@ -1787,7 +1814,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let reply):
                 if let error = reply.error {
                     if self.liveReadRecovery.recover(error.code) {
-                        if self.screen.list != nil { self.reloadList() } else { self.refresh() }
+                        self.reloadLiveContent()
                         return
                     }
                     if self.liveReadRecovery.retry(error.code) {
@@ -1797,7 +1824,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         }
                         return
                     }
-                    self.listReadFailed(error.code == "stale" || error.code == "expired" ? "This list changed. Retry to load current items." : error.message)
+                    let message = self.screen.list != nil && (error.code == "stale" || error.code == "expired")
+                        ? "This list changed. Retry to load current items." : error.message
+                    self.liveContentReadFailed(message)
                     return
                 }
                 self.liveReadRecovery.reset()
@@ -2324,7 +2353,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.activate(screen.components ?? [])
         viewTreeHost?.activate(screen.view, components: screen.components ?? [])
         liveReadRecovery.reset()
-        if screen.view != nil && renderedMutationRevision != host.mutationRevision { refreshViewTree() }
+        if screen.view != nil && (readFailed || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
         else if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
         else if screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
         else if screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }

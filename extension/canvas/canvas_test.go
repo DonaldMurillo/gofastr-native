@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -357,7 +358,13 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	snapshot := func(component extension.Component) map[string]any {
 		return map[string]any{"payload": component.Payload, "destinations": component.Destinations}
 	}
-	fixture, err := json.Marshal(map[string]any{"first": snapshot(first), "second": snapshot(second)})
+	cycle := canvas.Cycle([]string{"First frame", "", "Final frame"}, 72, true, true)
+	reduced, err := canvas.Block("still", canvas.NewScene(100, 100).WithLabel("Result").
+		AddLayer(canvas.NewLayer("text", canvas.Text("Original text", 10, 20, 12).Filled("#FFFFFF")).Animated(cycle)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := json.Marshal(map[string]any{"first": snapshot(first), "second": snapshot(second), "reduced": snapshot(reduced)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +387,8 @@ func TestWebViewAdapterRuns(t *testing.T) {
 		Aspect         string         `json:"aspect"`
 		Detached       bool           `json:"detached"`
 		Backing        []int          `json:"backing"`
+		ReducedText    []string       `json:"reducedText"`
+		ReducedFrames  int            `json:"reducedFrames"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
 		t.Fatalf("decode %s: %v", output, err)
@@ -404,6 +413,9 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	}
 	if result.Aspect != "200 / 200" || !result.Detached || !reflect.DeepEqual(result.Backing, []int{960, 720}) {
 		t.Errorf("layout = %q, detached = %v, backing = %v", result.Aspect, result.Detached, result.Backing)
+	}
+	if len(result.ReducedText) == 0 || slices.ContainsFunc(result.ReducedText, func(s string) bool { return s != "Final frame" }) || result.ReducedFrames > 1 {
+		t.Errorf("reduced motion drew %q with %d frames, want only the final frame", result.ReducedText, result.ReducedFrames)
 	}
 }
 

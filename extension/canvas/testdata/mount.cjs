@@ -4,9 +4,11 @@
 const fs = require('node:fs');
 const vm = require('node:vm');
 const [script, fixture] = process.argv.slice(2);
-const { first, second } = JSON.parse(fs.readFileSync(fixture, 'utf8'));
+const { first, second, reduced } = JSON.parse(fs.readFileSync(fixture, 'utf8'));
 
 const calls = {};
+const reducedText = [];
+let reducedMotion = false;
 const record = name => { calls[name] = (calls[name] || 0) + 1; };
 const context2d = new Proxy({}, {
   get(target, key) {
@@ -14,6 +16,7 @@ const context2d = new Proxy({}, {
     if (key === 'createLinearGradient' || key === 'createRadialGradient') return () => { record(key); return { addColorStop() {} }; };
     return (...args) => {
       record(key);
+      if (reducedMotion && key === 'fillText') reducedText.push(args[0]);
       for (const value of args) if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('non-finite argument to ' + String(key));
     };
   },
@@ -46,7 +49,7 @@ let clock = 0, frames = [];
 const listeners = { addEventListener() {}, removeEventListener() {} };
 const window = {
   ...listeners, devicePixelRatio: 3,
-  matchMedia: () => ({ matches: false, ...listeners }),
+  matchMedia: () => ({ matches: reducedMotion, ...listeners }),
   requestAnimationFrame: callback => { frames.push(callback); return frames.length; },
   cancelAnimationFrame() {},
 };
@@ -86,8 +89,13 @@ instance.update(second);
 const ranSecond = run(240);
 const stillAnimating = frames.length > 0;
 instance.dispose();
+frames = [];
+reducedMotion = true;
+const still = definition.mount(element('div'), reduced, { open() {} });
+const reducedFrames = run(10);
+still.dispose();
 console.log(JSON.stringify({
-  capability, calls, opened, ranFirst, ranSecond, stillAnimating,
+  capability, calls, opened, ranFirst, ranSecond, stillAnimating, reducedText, reducedFrames,
   buttons: buttons.map(button => button.attributes['aria-label']),
   aspect: stage.style.aspectRatio, detached: container.children.length === 0,
   backing: [stage.children[0]?.width, stage.children[0]?.height],
