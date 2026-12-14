@@ -114,6 +114,15 @@ factory catalog is generated; the existing binding/bootstrap calls its installer
 No screen logic is generated into an app-owned template. Dry runs do not read
 unavailable assets or write generated files.
 
+An iOS manifest can declare `bonjourServices` and `usageDescriptions`.
+The CLI merges DNS-SD service types with `--ios-bonjour-services`, retaining
+the app's spelling on duplicates. Allowed purpose keys cover Bluetooth,
+camera, local network, microphone, and motion. Camera and microphone require
+the app's own purpose text. For the other keys, app text such as
+`--ios-local-network-usage` takes precedence. If multiple extensions supply a
+key, the first extension by name wins. The build reports additions and
+conflicting declarations.
+
 Factories implement the source-level `MobileFileExtensionFactory` contract in
 `render/ios/GofastrExtensions.swift`: identity, availability facts, request
 validation, and task creation. They return `MobileForegroundTask` using the
