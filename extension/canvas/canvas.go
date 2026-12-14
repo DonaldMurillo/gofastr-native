@@ -191,7 +191,7 @@ type Shape struct {
 	StrokeWidth float64   `json:"strokeWidth,omitempty"`
 	LineCap     string    `json:"lineCap,omitempty"`  // butt, round, square
 	LineJoin    string    `json:"lineJoin,omitempty"` // miter, round, bevel
-	LineDash    []float64 `json:"lineDash,omitempty"`
+	LineDash    []float64 `json:"lineDash,omitempty"` // Alternating dash and gap lengths, up to four pairs.
 	StrokeStart *float64  `json:"strokeStart,omitempty"`
 	StrokeEnd   *float64  `json:"strokeEnd,omitempty"`
 	Shadow      *Shadow   `json:"shadow,omitempty"`
@@ -662,6 +662,9 @@ func checkShape(shape Shape) error {
 	}
 	if len(shape.LineDash) > 8 {
 		return errors.New("lineDash allows at most 8 segments")
+	}
+	if len(shape.LineDash)%2 != 0 {
+		return errors.New("lineDash requires dash and gap pairs")
 	}
 	for _, seg := range shape.LineDash {
 		if !positive(seg, MaxCoordinate) {

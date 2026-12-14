@@ -44,19 +44,37 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   and WebView (`render/webview/view.go`) support Go-authored composable layout
   stacks (`vstack`, `hstack`, `zstack`, `scroll`, `box`, `spacer`), visual
   styling tokens (solid/linear/radial gradients, blur, borders, shadows,
-  padding, flex sizing, rotation/scale transforms, typography), declarative
-  node animations (`spring`, `ease-out`,
-  `pulse`, `spin`, `flip-y`), and compiled component slots (`ViewSlot`). UIKit
-  implements `ScreenTheme` and full-bleed screens. UIKit and Android implement
-  guarded taps and hold gestures. WebView dispatches buttons and switches
-  and implements pointer-based guarded taps, hold, and drag and drop.
-  UIKit, Android, and WebView require a pointer or touch gesture for drag and
-  drop. There is no alternate keyboard or screen-reader action for moving items.
+  padding, flex sizing, rotation/scale transforms, typography), compiled
+  component slots (`ViewSlot`), `OffsetX`/`OffsetY`, and ZStack edge and corner
+  alignment. The tree limit is 1024 nodes. `ViewVector` uses a 24×24 viewBox
+  and accepts absolute SVG `M`, `L`, `Q`, `C`, and `Z` with decimal
+  coordinates between −1024 and 1024. Vector-only tap, hold, and drag nodes
+  require an `AccessibilityLabel`.
+
+  | Feature | UIKit | Android | WebView |
+  | --- | --- | --- | --- |
+  | Node animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y` | Same | Same |
+  | `DelayMs` for `ease-out` and `fade-out` | Applied. With Reduce Motion, `fade-out` hides the view after the delay without a transition. | Applied with system animations enabled | Applied. With reduced motion, `fade-out` starts hidden. |
+  | `GuardInset`, tap, hold, and drag and drop | Touch | Touch | Pointer |
+  | `GuardInsets`, concurrent holds on separate touches | Supported | Ignored | Ignored |
+  | `FlashHex` press wash | Supported | Supported | Supported |
+  | `DropBanner`, `RemoveBanner`, `ExcludeTargetID` | Supported | Ignored | Ignored |
+  | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | Ignored | Ignored |
+  | `ShowsIndicator` | Supported | Supported | Browser scrollbar behavior |
+  | Nested scroll offsets | Restored on view tree refresh | Restored on view tree refresh | Restored on same-route replacement |
+  | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, and color. Encode transparency in the color. |
+
+  UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Moving items
+  by drag and drop requires touch or a pointer on all three renderers.
 - **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
   Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
   `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,
-  native frame-clock animations (`spin`, `flip-y`, `pulse`, `spring`,
-  `stroke`), and accessible hit regions across UIKit, Android, and WebView.
+  dashed strokes (`LineDash` accepts up to four dash/gap pairs), native frame-clock animations (`spin`,
+  `flip-y`, `pulse`, `spring`, `stroke`, and text or opacity `cycle`),
+  and accessible hit regions across UIKit, Android, and WebView. Canvas
+  animations support delay and easing, with optional peak scale for rotation
+  and optional idle rotation after a finite spin. Reduced motion displays the
+  final cycle frame.
 - **Reusable platform extensions**:
   - `extension/haptics` (`gofastr.haptics/v1`): typed impact/selection/notification
     haptics on UIKit, Android, and WebView.
