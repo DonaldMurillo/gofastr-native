@@ -258,6 +258,9 @@ final class ViewTree {
             case "divider":
                 inner = buildDivider(node);
                 break;
+            case "vector":
+                inner = buildVector(node);
+                break;
             case "slot":
                 inner = buildSlot(node);
                 break;
@@ -305,7 +308,20 @@ final class ViewTree {
 
     private View buildZStack(JSONObject node) {
         FrameLayout frame = new FrameLayout(context);
-        int gravity = "center".equals(node.optString("align")) ? Gravity.CENTER : Gravity.FILL;
+        int gravity = Gravity.FILL;
+        String align = node.optString("align", "");
+        switch (align) {
+            case "center": gravity = Gravity.CENTER; break;
+            case "leading": gravity = Gravity.START | Gravity.CENTER_VERTICAL; break;
+            case "trailing": gravity = Gravity.END | Gravity.CENTER_VERTICAL; break;
+            case "top": gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL; break;
+            case "bottom": gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL; break;
+            case "top-leading": gravity = Gravity.TOP | Gravity.START; break;
+            case "top-trailing": gravity = Gravity.TOP | Gravity.END; break;
+            case "bottom-leading": gravity = Gravity.BOTTOM | Gravity.START; break;
+            case "bottom-trailing": gravity = Gravity.BOTTOM | Gravity.END; break;
+            default: gravity = Gravity.FILL; break;
+        }
         JSONArray children = node.optJSONArray("children");
         if (children != null) {
             for (int i = 0; i < children.length(); i++) {
@@ -432,6 +448,100 @@ final class ViewTree {
         return div;
     }
 
+    private View buildVector(JSONObject node) {
+        final String pathData = node.optString("pathData", "");
+        final int color = parseHexColor(node.optString("tintHex", "#F8FAFC"), Color.WHITE);
+        final float strokeW = (float) node.optDouble("thickness", 0);
+        final android.graphics.Path raw = parseSvgPath(pathData);
+        final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(color);
+        if (strokeW > 0f) {
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+        } else {
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+        }
+        return new View(context) {
+            private final android.graphics.Matrix matrix = new android.graphics.Matrix();
+            private final android.graphics.Path scaled = new android.graphics.Path();
+            @Override
+            protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                int w = getWidth(), h = getHeight();
+                if (w <= 0 || h <= 0) return;
+                float s = Math.min(w / 24f, h / 24f);
+                matrix.reset();
+                matrix.setScale(s, s);
+                matrix.postTranslate((w - 24f * s) * 0.5f, (h - 24f * s) * 0.5f);
+                raw.transform(matrix, scaled);
+                if (strokeW > 0f) paint.setStrokeWidth(strokeW * s);
+                canvas.drawPath(scaled, paint);
+            }
+        };
+    }
+
+    private static android.graphics.Path parseSvgPath(String data) {
+        android.graphics.Path path = new android.graphics.Path();
+        if (data == null || data.isEmpty()) return path;
+        java.util.List<String> tokens = new java.util.ArrayList<>();
+        StringBuilder buf = new StringBuilder();
+        for (int i = 0; i < data.length(); i++) {
+            char ch = data.charAt(i);
+            if ("MLQCZmlqcz".indexOf(ch) >= 0) {
+                if (buf.length() > 0) { tokens.add(buf.toString()); buf.setLength(0); }
+                tokens.add(String.valueOf(ch));
+            } else if (ch == ',' || ch == ' ' || ch == '\t' || ch == '\n') {
+                if (buf.length() > 0) { tokens.add(buf.toString()); buf.setLength(0); }
+            } else if (ch == '-' && buf.length() > 0) {
+                tokens.add(buf.toString());
+                buf.setLength(0);
+                buf.append('-');
+            } else {
+                buf.append(ch);
+            }
+        }
+        if (buf.length() > 0) tokens.add(buf.toString());
+        int idx = 0;
+        char cmd = 'M';
+        float cx = 0f, cy = 0f;
+        while (idx < tokens.size()) {
+            String tok = tokens.get(idx);
+            if (tok.length() == 1 && "MLQCZmlqcz".indexOf(tok.charAt(0)) >= 0) {
+                cmd = tok.charAt(0);
+                idx++;
+                if (cmd == 'Z' || cmd == 'z') { path.close(); continue; }
+            }
+            try {
+                if (cmd == 'M' || cmd == 'm') {
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'm') { cx += x; cy += y; cmd = 'l'; } else { cx = x; cy = y; cmd = 'L'; }
+                    path.moveTo(cx, cy);
+                } else if (cmd == 'L' || cmd == 'l') {
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'l') { cx += x; cy += y; } else { cx = x; cy = y; }
+                    path.lineTo(cx, cy);
+                } else if (cmd == 'Q' || cmd == 'q') {
+                    float x1 = Float.parseFloat(tokens.get(idx++)), y1 = Float.parseFloat(tokens.get(idx++));
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'q') { path.quadTo(cx + x1, cy + y1, cx + x, cy + y); cx += x; cy += y; }
+                    else { path.quadTo(x1, y1, x, y); cx = x; cy = y; }
+                } else if (cmd == 'C' || cmd == 'c') {
+                    float x1 = Float.parseFloat(tokens.get(idx++)), y1 = Float.parseFloat(tokens.get(idx++));
+                    float x2 = Float.parseFloat(tokens.get(idx++)), y2 = Float.parseFloat(tokens.get(idx++));
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'c') { path.cubicTo(cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y); cx += x; cy += y; }
+                    else { path.cubicTo(x1, y1, x2, y2, x, y); cx = x; cy = y; }
+                } else {
+                    idx++;
+                }
+            } catch (Exception e) {
+                break;
+            }
+        }
+        return path;
+    }
+
     private View buildSlot(JSONObject node) {
         FrameLayout holder = new FrameLayout(context);
         String componentId = node.optString("componentId", "");
@@ -478,6 +588,10 @@ final class ViewTree {
                 view.setScaleX((float) sc);
                 view.setScaleY((float) sc);
             }
+            double ox = style.optDouble("offsetX", 0);
+            double oy = style.optDouble("offsetY", 0);
+            if (Math.abs(ox) > 0.01) view.setTranslationX(dpFloat(ox));
+            if (Math.abs(oy) > 0.01) view.setTranslationY(dpFloat(oy));
             if (style.optDouble("minWidth", 0) > 0) {
                 view.setMinimumWidth(dp(style.optDouble("minWidth", 0)));
             }

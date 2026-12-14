@@ -1764,11 +1764,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func startWatch() {
         guard liveVisible, host.active, UIApplication.shared.applicationState == .active, !watchPaused, !readFailed,
               !busy, !listLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
-              screen.form == nil, let list = screen.list, screen.live != nil,
+              screen.form == nil, (screen.list != nil || screen.view != nil), screen.live != nil,
               let instance, let version = liveVersion, !version.isEmpty, watchOperation == nil else { return }
         let token = watchGeneration.begin()
         let currentRevision = revision
-        let query = list.queryValues(values)
+        let query = screen.list?.queryValues(values) ?? [:]
         watchOperation = host.command(["kind": "watch", "instance": instance, "revision": bufferRevision,
                                        "values": query, "dataVersion": version]) { [weak self] result in
             guard let self, self.watchGeneration.accepts(token), self.instance == instance,
@@ -1776,11 +1776,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.watchOperation = nil
             switch result {
             case .failure:
-                self.listReadFailed("Live updates are unavailable. Retry to refresh the current query.")
+                if self.screen.list != nil {
+                    self.listReadFailed("Live updates are unavailable. Retry to refresh the current query.")
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
+                        guard let self, self.watchGeneration.accepts(token) else { return }
+                        self.startWatch()
+                    }
+                }
             case .success(let reply):
                 if let error = reply.error {
                     if self.liveReadRecovery.recover(error.code) {
-                        self.reloadList()
+                        if self.screen.list != nil { self.reloadList() } else { self.refresh() }
                         return
                     }
                     if self.liveReadRecovery.retry(error.code) {

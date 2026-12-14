@@ -88,8 +88,25 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 		}
 	case nativeui.ViewZStack:
 		styles = append(styles, "display:grid")
-		if node.Align == "center" {
+		switch node.Align {
+		case "center":
 			styles = append(styles, "place-items:center")
+		case "leading":
+			styles = append(styles, "align-items:center", "justify-items:start")
+		case "trailing":
+			styles = append(styles, "align-items:center", "justify-items:end")
+		case "top":
+			styles = append(styles, "align-items:start", "justify-items:center")
+		case "bottom":
+			styles = append(styles, "align-items:end", "justify-items:center")
+		case "top-leading":
+			styles = append(styles, "align-items:start", "justify-items:start")
+		case "top-trailing":
+			styles = append(styles, "align-items:start", "justify-items:end")
+		case "bottom-leading":
+			styles = append(styles, "align-items:end", "justify-items:start")
+		case "bottom-trailing":
+			styles = append(styles, "align-items:end", "justify-items:end")
 		}
 	case nativeui.ViewScroll:
 		if node.Axis == "horizontal" {
@@ -232,6 +249,27 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			}
 		}
 		return render.Tag("label", attrs, render.Tag("span", nil, render.Text(node.Label)), render.Tag("input", inputAttrs))
+	case nativeui.ViewVector:
+		tint := node.TintHex
+		if tint == "" {
+			tint = "#F8FAFC"
+		}
+		pathAttrs := map[string]string{"d": node.PathData}
+		if node.Thickness > 0 {
+			pathAttrs["fill"] = "none"
+			pathAttrs["stroke"] = tint
+			pathAttrs["stroke-width"] = fmt.Sprintf("%.2f", node.Thickness)
+			pathAttrs["stroke-linecap"] = "round"
+			pathAttrs["stroke-linejoin"] = "round"
+		} else {
+			pathAttrs["fill"] = tint
+		}
+		svgAttrs := map[string]string{
+			"viewBox":     "0 0 24 24",
+			"aria-hidden": "true",
+			"style":       "width:100%;height:100%;display:block",
+		}
+		return render.Tag("div", attrs, render.Tag("svg", svgAttrs, render.Tag("path", pathAttrs)))
 	case nativeui.ViewSlot:
 		if comp, ok := comps[node.ComponentID]; ok {
 			slotted[comp.ID] = true
@@ -303,6 +341,9 @@ func cssViewStyle(s nativeui.ViewStyle) []string {
 		out = append(out, fmt.Sprintf("opacity:%.3f", *s.Opacity))
 	}
 	var transforms []string
+	if s.OffsetX != 0 || s.OffsetY != 0 {
+		transforms = append(transforms, fmt.Sprintf("translate(%.2fpx,%.2fpx)", s.OffsetX, s.OffsetY))
+	}
 	if s.RotationDeg != 0 {
 		transforms = append(transforms, fmt.Sprintf("rotate(%.2fdeg)", s.RotationDeg))
 	}
@@ -353,6 +394,9 @@ func cssTextStyle(t nativeui.TextStyle) []string {
 	}
 	if t.Monospace {
 		out = append(out, "font-family:ui-monospace,SFMono-Regular,Menlo,monospace")
+	}
+	if t.Shadow != nil {
+		out = append(out, fmt.Sprintf("text-shadow:%.1fpx %.1fpx %.1fpx %s", t.Shadow.DX, t.Shadow.DY, t.Shadow.Radius, t.Shadow.ColorHex))
 	}
 	return out
 }

@@ -407,6 +407,37 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	}
 }
 
+func TestDashedAndCycleAnimationsValidate(t *testing.T) {
+	spin := &canvas.Animation{
+		Kind:           canvas.AnimationSpin,
+		From:           0,
+		To:             720,
+		DurationMs:     860,
+		Easing:         "decelerate",
+		ScalePeak:      1.18,
+		IdleDurationMs: 28000,
+		Trigger:        "roll-1",
+	}
+	cyc := canvas.Cycle([]string{"4", "17", "9", "20"}, 78, true, true)
+	cyc.Trigger = "roll-1"
+	cyc.TickHaptic = "light"
+	cyc.EndHaptic = "success"
+
+	scene := canvas.NewScene(200, 200).
+		WithLabel("Animated die").
+		AddLayer(canvas.NewLayer("ring", canvas.Circle(100, 100, 70).Stroked("#F59E0B", 4).Dashed(5, 5)).Animated(spin)).
+		AddLayer(canvas.NewLayer("val", canvas.Text("20", 100, 100, 48).Weighted("heavy").Aligned("center").Filled("#FFFFFF")).Animated(cyc))
+
+	if _, err := canvas.Block("die", scene, nil); err != nil {
+		t.Fatalf("Block dashed+cycle: %v", err)
+	}
+
+	badDash := canvas.NewScene(100, 100).WithLabel("Bad").AddLayer(canvas.NewLayer("l", canvas.Circle(50, 50, 20).Stroked("#FFFFFF", 2).Dashed(-1, 5)))
+	if _, err := canvas.Block("bad", badDash, nil); err == nil {
+		t.Fatalf("expected error for negative dash segment")
+	}
+}
+
 func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
 	javac, err := exec.LookPath("javac")
 	if err != nil {

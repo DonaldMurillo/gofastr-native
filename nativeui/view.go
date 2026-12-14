@@ -16,10 +16,11 @@ import (
 const CapabilityView Capability = "view/v1"
 
 const (
-	maxViewNodes       = 512
+	maxViewNodes       = 1024
 	maxViewDepth       = 24
 	maxGradientStops   = 8
 	maxActionValueKeys = 16
+	maxVectorPathBytes = 1024
 )
 
 // ScreenTheme configures screen-level appearance, full-bleed presentation, and
@@ -52,6 +53,7 @@ const (
 	ViewBadge   ViewKind = "badge"
 	ViewSwitch  ViewKind = "switch"
 	ViewDivider ViewKind = "divider"
+	ViewVector  ViewKind = "vector"
 	ViewSlot    ViewKind = "slot"
 )
 
@@ -63,7 +65,9 @@ type View struct {
 
 	// Layout options (stacks and scroll containers).
 	Spacing float64 `json:"spacing,omitempty"`
-	// Align controls cross-axis alignment: "", "leading", "center", "trailing", "fill".
+	// Align controls cross-axis alignment: "", "leading", "center", "trailing", "fill",
+	// plus ZStack corner/edge alignments: "top", "bottom", "top-leading", "top-trailing",
+	// "bottom-leading", "bottom-trailing".
 	Align string `json:"align,omitempty"`
 	// Justify controls main-axis distribution: "", "start", "center", "end", "space-between", "equal".
 	Justify string `json:"justify,omitempty"`
@@ -82,6 +86,8 @@ type View struct {
 	Destination string            `json:"destination,omitempty"`
 	TintHex     string            `json:"tintHex,omitempty"`
 	Thickness   float64           `json:"thickness,omitempty"`
+	// PathData holds a bounded 24x24 viewBox SVG path (M/L/Q/C/Z) for ViewVector nodes.
+	PathData string `json:"pathData,omitempty"`
 
 	// ComponentID binds a ViewSlot node to an entry in Screen.Components by ID.
 	ComponentID string `json:"componentId,omitempty"`
@@ -147,22 +153,26 @@ type EdgeInsets struct {
 type ViewStyle struct {
 	Background *Fill `json:"background,omitempty"`
 	// Blur selects "", "dark", "ultra-thin-dark", "light", or "system".
-	Blur         string       `json:"blur,omitempty"`
-	Border       *BorderStyle `json:"border,omitempty"`
-	Shadow       *ShadowStyle `json:"shadow,omitempty"`
-	Padding      *EdgeInsets  `json:"padding,omitempty"`
-	Flex         float64      `json:"flex,omitempty"`
-	Width        float64      `json:"width,omitempty"`
-	Height       float64      `json:"height,omitempty"`
-	MinWidth     float64      `json:"minWidth,omitempty"`
-	MinHeight    float64      `json:"minHeight,omitempty"`
-	MaxWidth     float64      `json:"maxWidth,omitempty"`
-	MaxHeight    float64      `json:"maxHeight,omitempty"`
-	Opacity      *float64     `json:"opacity,omitempty"`
-	RotationDeg  float64      `json:"rotationDeg,omitempty"`
-	Scale        float64      `json:"scale,omitempty"`
-	ClipToBounds bool         `json:"clipToBounds,omitempty"`
-	MultiTouch   bool         `json:"multiTouch,omitempty"`
+	Blur           string       `json:"blur,omitempty"`
+	Border         *BorderStyle `json:"border,omitempty"`
+	Shadow         *ShadowStyle `json:"shadow,omitempty"`
+	Padding        *EdgeInsets  `json:"padding,omitempty"`
+	Flex           float64      `json:"flex,omitempty"`
+	Width          float64      `json:"width,omitempty"`
+	Height         float64      `json:"height,omitempty"`
+	MinWidth       float64      `json:"minWidth,omitempty"`
+	MinHeight      float64      `json:"minHeight,omitempty"`
+	MaxWidth       float64      `json:"maxWidth,omitempty"`
+	MaxHeight      float64      `json:"maxHeight,omitempty"`
+	Opacity        *float64     `json:"opacity,omitempty"`
+	RotationDeg    float64      `json:"rotationDeg,omitempty"`
+	Scale          float64      `json:"scale,omitempty"`
+	OffsetX        float64      `json:"offsetX,omitempty"`
+	OffsetY        float64      `json:"offsetY,omitempty"`
+	SafeArea       bool         `json:"safeArea,omitempty"`
+	ShowsIndicator bool         `json:"showsIndicator,omitempty"`
+	ClipToBounds   bool         `json:"clipToBounds,omitempty"`
+	MultiTouch     bool         `json:"multiTouch,omitempty"`
 }
 
 // TextStyle controls typography for ViewText, ViewButton, and ViewBadge nodes.
@@ -172,10 +182,11 @@ type TextStyle struct {
 	Weight   string `json:"weight,omitempty"`
 	ColorHex string `json:"colorHex,omitempty"`
 	// Align selects "", "leading", "center", "trailing".
-	Align        string `json:"align,omitempty"`
-	Tabular      bool   `json:"tabular,omitempty"`
-	Monospace    bool   `json:"monospace,omitempty"`
-	AdjustsToFit bool   `json:"adjustsToFit,omitempty"`
+	Align        string       `json:"align,omitempty"`
+	Tabular      bool         `json:"tabular,omitempty"`
+	Monospace    bool         `json:"monospace,omitempty"`
+	AdjustsToFit bool         `json:"adjustsToFit,omitempty"`
+	Shadow       *ShadowStyle `json:"shadow,omitempty"`
 }
 
 // ViewGestures attaches direct-manipulation gestures directly to a Go View node.
@@ -192,9 +203,13 @@ type ViewAction struct {
 	Values map[string]string `json:"values,omitempty"`
 	// Haptic selects optional feedback: "", "light", "medium", "heavy", "rigid", "selection", "success", "warning", "error".
 	Haptic string `json:"haptic,omitempty"`
-	// GuardInset ignores taps within this many logical points of the node's edges
-	// so fingers reaching for adjacent controls do not misfire.
+	// GuardInset ignores taps within this many logical points of all four edges.
 	GuardInset float64 `json:"guardInset,omitempty"`
+	// GuardInsets ignores taps within per-edge logical points so adjacent controls
+	// can stay seamless while guarding neighboring toolbars.
+	GuardInsets *EdgeInsets `json:"guardInsets,omitempty"`
+	// FlashHex triggers an immediate translucent touch-down wash fading out over 220ms.
+	FlashHex string `json:"flashHex,omitempty"`
 }
 
 // HoldAction dispatches a registered route action on press-and-hold with optional
@@ -216,6 +231,9 @@ type DragSource struct {
 	SwirlMax         int    `json:"swirlMax,omitempty"`
 	PreviewLabel     string `json:"previewLabel,omitempty"`
 	PreviewTintHex   string `json:"previewTintHex,omitempty"`
+	DropBanner       string `json:"dropBanner,omitempty"`
+	RemoveBanner     string `json:"removeBanner,omitempty"`
+	ExcludeTargetID  string `json:"excludeTargetId,omitempty"`
 }
 
 // DropZone accepts a Draggable node and dispatches Action with Values merged
@@ -229,9 +247,10 @@ type DropZone struct {
 
 // ViewAnimation declares a native transition or continuous animation on a View node.
 type ViewAnimation struct {
-	// Kind selects "spring", "ease-out", "pulse", "spin", or "flip-y".
+	// Kind selects "spring", "ease-out", "fade-out", "pulse", "spin", or "flip-y".
 	Kind        string  `json:"kind"`
 	DurationMs  int     `json:"durationMs,omitempty"`
+	DelayMs     int     `json:"delayMs,omitempty"`
 	Damping     float64 `json:"damping,omitempty"`
 	RepeatCount int     `json:"repeatCount,omitempty"` // 0 = once, -1 = infinite
 	AutoReverse bool    `json:"autoReverse,omitempty"`
@@ -295,6 +314,21 @@ func SwitchNode(label string, checked bool, action string, values map[string]str
 // DividerNode constructs a hairline divider leaf.
 func DividerNode(colorHex string, thickness float64) View {
 	return View{Kind: ViewDivider, TintHex: colorHex, Thickness: thickness}
+}
+
+// VectorNode constructs a crisp 24x24 viewBox monochrome vector icon leaf.
+// When strokeWidth is 0 the path is filled with colorHex; otherwise it is stroked.
+func VectorNode(pathData, colorHex string, strokeWidth float64, size float64) View {
+	v := View{
+		Kind:      ViewVector,
+		PathData:  pathData,
+		TintHex:   colorHex,
+		Thickness: strokeWidth,
+	}
+	if size > 0 {
+		v.Style = &ViewStyle{Width: size, Height: size}
+	}
+	return v
 }
 
 // SlotNode mounts a registered extension.Component from Screen.Components by ID
@@ -442,6 +476,16 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 			if node.Thickness < 0 || node.Thickness > 32 || math.IsNaN(node.Thickness) || math.IsInf(node.Thickness, 0) {
 				return errors.New("nativeui: invalid divider thickness")
 			}
+		case ViewVector:
+			if len(node.Children) != 0 {
+				return errors.New("nativeui: vector node cannot have children")
+			}
+			if err := validateVectorPath(node.PathData); err != nil {
+				return err
+			}
+			if node.Thickness < 0 || node.Thickness > 12 || math.IsNaN(node.Thickness) || math.IsInf(node.Thickness, 0) {
+				return errors.New("nativeui: invalid vector thickness")
+			}
 		case ViewSlot:
 			if len(node.Children) != 0 {
 				return errors.New("nativeui: slot node cannot have children; wrap in zstack for overlays")
@@ -453,7 +497,10 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 			return fmt.Errorf("nativeui: unsupported view kind %q", node.Kind)
 		}
 
-		if node.Align != "" && node.Align != "leading" && node.Align != "center" && node.Align != "trailing" && node.Align != "fill" {
+		switch node.Align {
+		case "", "leading", "center", "trailing", "fill",
+			"top", "bottom", "top-leading", "top-trailing", "bottom-leading", "bottom-trailing":
+		default:
 			return fmt.Errorf("nativeui: unsupported view align %q", node.Align)
 		}
 		if node.Justify != "" && node.Justify != "start" && node.Justify != "center" && node.Justify != "end" && node.Justify != "space-between" && node.Justify != "equal" {
@@ -557,6 +604,9 @@ func validateViewStyle(s ViewStyle) error {
 	if s.Scale != 0 && !validRange(s.Scale, 0.05, 10) {
 		return errors.New("nativeui: invalid view scale")
 	}
+	if !validRange(s.OffsetX, -2048, 2048) || !validRange(s.OffsetY, -2048, 2048) {
+		return errors.New("nativeui: invalid view offset")
+	}
 	return nil
 }
 
@@ -577,6 +627,31 @@ func validateTextStyle(t TextStyle) error {
 	default:
 		return fmt.Errorf("nativeui: unsupported text align %q", t.Align)
 	}
+	if t.Shadow != nil {
+		if !validHexColor(t.Shadow.ColorHex) {
+			return fmt.Errorf("nativeui: invalid text shadow colorHex %q", t.Shadow.ColorHex)
+		}
+		if !validNonNeg(t.Shadow.Radius, 64) || !validUnit(t.Shadow.Opacity) ||
+			!validRange(t.Shadow.DX, -64, 64) || !validRange(t.Shadow.DY, -64, 64) {
+			return errors.New("nativeui: invalid text shadow parameters")
+		}
+	}
+	return nil
+}
+
+func validateVectorPath(path string) error {
+	if len(path) == 0 || len(path) > maxVectorPathBytes {
+		return errors.New("nativeui: vector pathData must be 1..1024 bytes")
+	}
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		ok := (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ',' || c == ' ' ||
+			c == 'M' || c == 'L' || c == 'Q' || c == 'C' || c == 'Z' ||
+			c == 'm' || c == 'l' || c == 'q' || c == 'c' || c == 'z'
+		if !ok {
+			return fmt.Errorf("nativeui: unsupported character %q in vector pathData", c)
+		}
+	}
 	return nil
 }
 
@@ -593,6 +668,15 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		}
 		if !validNonNeg(g.OnTap.GuardInset, 128) {
 			return errors.New("nativeui: invalid onTap guardInset")
+		}
+		if gi := g.OnTap.GuardInsets; gi != nil {
+			if !validNonNeg(gi.Top, 128) || !validNonNeg(gi.Leading, 128) ||
+				!validNonNeg(gi.Bottom, 128) || !validNonNeg(gi.Trailing, 128) {
+				return errors.New("nativeui: invalid onTap guardInsets")
+			}
+		}
+		if g.OnTap.FlashHex != "" && !validHexColor(g.OnTap.FlashHex) {
+			return fmt.Errorf("nativeui: invalid onTap flashHex %q", g.OnTap.FlashHex)
 		}
 	}
 	if g.OnHold != nil {
@@ -622,6 +706,15 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		if g.Draggable.PreviewTintHex != "" && !validHexColor(g.Draggable.PreviewTintHex) {
 			return fmt.Errorf("nativeui: invalid draggable previewTintHex %q", g.Draggable.PreviewTintHex)
 		}
+		if g.Draggable.DropBanner != "" && !uitext.Plain(g.Draggable.DropBanner, 64) {
+			return errors.New("nativeui: invalid draggable dropBanner")
+		}
+		if g.Draggable.RemoveBanner != "" && !uitext.Plain(g.Draggable.RemoveBanner, 64) {
+			return errors.New("nativeui: invalid draggable removeBanner")
+		}
+		if g.Draggable.ExcludeTargetID != "" && !behavior.SafeToken(g.Draggable.ExcludeTargetID) {
+			return errors.New("nativeui: invalid draggable excludeTargetId")
+		}
 	}
 	if g.DropTarget != nil {
 		if !behavior.SafeToken(g.DropTarget.Action) || actions[g.DropTarget.Action] == nil {
@@ -639,12 +732,15 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 
 func validateViewAnimation(a ViewAnimation) error {
 	switch a.Kind {
-	case "spring", "ease-out", "pulse", "spin", "flip-y":
+	case "spring", "ease-out", "fade-out", "pulse", "spin", "flip-y":
 	default:
 		return fmt.Errorf("nativeui: unsupported animation kind %q", a.Kind)
 	}
 	if a.DurationMs < 0 || a.DurationMs > 30000 {
 		return errors.New("nativeui: animation durationMs must be 0..30000")
+	}
+	if a.DelayMs < 0 || a.DelayMs > 30000 {
+		return errors.New("nativeui: animation delayMs must be 0..30000")
 	}
 	if a.Damping != 0 && !validRange(a.Damping, 0.1, 1.0) {
 		return errors.New("nativeui: animation damping must be 0.1..1.0")
