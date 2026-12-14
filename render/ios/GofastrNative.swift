@@ -894,7 +894,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let action: String
         let extraValues: [String: String]
     }
-    private static let maxQueuedViewActions = 16
+    private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
     private var actionValues: [String: String] = [:]
     private var operationUnconfirmed = false

@@ -1546,7 +1546,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean canAct(Frame f) {
         return f==current && !f.busy && !f.uncertain && !navigationPending && presentation==null && !services.busy();
     }
-    private static final int MAX_QUEUED_VIEW_ACTIONS = 16;
+    private static final int MAX_QUEUED_VIEW_ACTIONS = 128;
     private static final class QueuedViewAction {
         final String action;
         final Map<String, String> extra;
@@ -1560,6 +1560,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 && !f.retired && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
             if (f.queuedViewActions.size() < MAX_QUEUED_VIEW_ACTIONS) {
                 f.queuedViewActions.addLast(new QueuedViewAction(action, extra));
+            } else {
+                Log.w("gofastr-native", "Dropped view action " + action + ": action queue full (" + MAX_QUEUED_VIEW_ACTIONS + ")");
             }
             return;
         }
