@@ -289,3 +289,66 @@ test('unsupported extension service settles cleanly as unsupported without busy 
   assert.equal(settled[0].status, 'unsupported');
   fixture.depart();
 });
+
+test('keyboard Enter/Space on view/v1 card preserves focus across same-route refresh', async () => {
+  const actions = [];
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      actions.push(cmd.action);
+      return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Tapped' } };
+    }
+    if (cmd.kind === 'complete') {
+      return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Tapped' } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/cards',
+      routes: [{ path: '/cards', actions: ['tap'] }],
+    },
+  });
+
+  const makeCard = (label) => {
+    const viewRoot = fixture.document.createElement('div');
+    viewRoot.setAttribute('data-gfw-view', '');
+    const card = fixture.document.createElement('div');
+    card.setAttribute('role', 'button');
+    card.setAttribute('tabindex', '0');
+    card.setAttribute('data-gfw-vid', 'tap-card');
+    card.setAttribute('data-gfw-view-action', 'tap');
+    card.textContent = label;
+    viewRoot.append(card);
+    return { viewRoot, card };
+  };
+
+  const first = makeCard('Taps: 0');
+  fixture.root.append(first.viewRoot);
+  first.card.focus();
+  assert.equal(fixture.document.activeElement, first.card);
+
+  // Press Enter on focused card -> triggers action + same-route refresh
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Enter', target: first.card, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.equal(actions.length, 1);
+
+  // Simulate SPA swap replacing the view tree and moving focus to <main> before gofastr:navigate
+  const main = fixture.document.createElement('main');
+  fixture.document.body.append(main);
+  first.viewRoot.remove();
+  const second = makeCard('Taps: 1');
+  fixture.root.append(second.viewRoot);
+  main.focus();
+  assert.equal(fixture.document.activeElement, main);
+
+  fixture.window.dispatchEvent({ type: 'gofastr:navigate', detail: { prevPath: '/cards' } });
+  await flush();
+  assert.equal(fixture.document.activeElement, second.card, 'expected focus to restore onto refreshed tap card');
+
+  // Press Space on the restored focused card -> activates again
+  fixture.document.dispatchEvent({ type: 'keydown', key: ' ', target: fixture.document.activeElement, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.equal(actions.length, 2, 'expected Space to activate restored card a second time');
+  fixture.depart();
+});

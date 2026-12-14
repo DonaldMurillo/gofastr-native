@@ -17,6 +17,7 @@
   const collectionSelections = new Map();
   let tableState = null;
   let pendingReorderFocus = null;
+  let pendingViewFocus = null;
   let connection;
   let pendingNavigation;
   let pendingAnnouncement = '';
@@ -785,6 +786,54 @@
     void command(root, state, 'ack', { requestId, receipt }).catch(() => {});
   };
 
+  const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest]';
+
+  const captureViewFocus = (root, route, opener) => {
+    if (!root || !opener || !route) return null;
+    const active = document.activeElement;
+    if (active !== opener && !(typeof opener.contains === 'function' && active && opener.contains(active))) return null;
+    const all = Array.from(root.querySelectorAll(viewFocusSelector));
+    const index = all.indexOf(opener);
+    const vid = opener.dataset?.gfwVid || '';
+    const action = opener.dataset?.gfwViewAction || opener.dataset?.gfwHoldAction || opener.dataset?.gfwViewSwitch || opener.dataset?.gfwViewDest || '';
+    if (!vid && index < 0 && !action) return null;
+    return { route, vid, action, index };
+  };
+
+  const restoreViewFocus = (root, state, committed) => {
+    const pending = pendingViewFocus;
+    if (!pending) return false;
+    if (pending.route !== state.config.route) {
+      pendingViewFocus = null;
+      return false;
+    }
+    const candidates = Array.from(root.querySelectorAll(viewFocusSelector)).filter(el => !el.disabled && !el.hasAttribute?.('disabled'));
+    let target = null;
+    if (pending.vid) {
+      target = candidates.find(el => el.dataset?.gfwVid === pending.vid) || null;
+    }
+    if (!target && pending.index >= 0 && pending.index < candidates.length) {
+      const byIndex = candidates[pending.index];
+      const byIndexAction = byIndex.dataset?.gfwViewAction || byIndex.dataset?.gfwHoldAction || byIndex.dataset?.gfwViewSwitch || byIndex.dataset?.gfwViewDest || '';
+      if (!pending.action || byIndexAction === pending.action) target = byIndex;
+    }
+    if (!target && pending.action) {
+      target = candidates.find(el => (el.dataset?.gfwViewAction || el.dataset?.gfwHoldAction || el.dataset?.gfwViewSwitch || el.dataset?.gfwViewDest || '') === pending.action) || null;
+    }
+    if (committed) pendingViewFocus = null;
+    if (!target) return false;
+    target.focus?.({ preventScroll: true });
+    Promise.resolve().then(() => {
+      if (target.isConnected && document.activeElement !== target) {
+        const cur = document.activeElement;
+        if (!cur || cur === document.body || cur.tagName === 'MAIN') {
+          target.focus?.({ preventScroll: true });
+        }
+      }
+    });
+    return true;
+  };
+
   const restoreReorderFocus = (root, state) => {
     const pending = state.focusAfterReorder || (pendingReorderFocus?.route === state.config.route ? pendingReorderFocus : null);
     if (!pending) return false;
@@ -1086,6 +1135,7 @@
       if (config.table) tableState = { route: config.route, order: state.tableOrder, selected: state.tableSelected };
       else tableState = null;
       if (pendingReorderFocus && pendingReorderFocus.route !== config.route) pendingReorderFocus = null;
+      if (pendingViewFocus && pendingViewFocus.route !== config.route) pendingViewFocus = null;
       const identity = components.collectionIdentity(config, location.href);
       const previousSelection = identity && collectionSelections.get(identity.key);
       if (identity && previousSelection?.query === identity.query) state.selected = previousSelection.selected;
@@ -1135,6 +1185,7 @@
       if (config.table && root.querySelector('[data-gfw-table-content]')) renderTable(state);
       syncSelection(state);
       restoreReorderFocus(root, state);
+      restoreViewFocus(root, state, committed === true);
       initializeTabs(state);
     }
     for (const state of activeScreens) {
@@ -1988,6 +2039,7 @@
       state.refreshTableAfterResponse = true;
     } else if (root.querySelector('[data-gfw-view]') && !result.presentation && !result.files && !result.service) {
       pendingAnnouncement = message;
+      if (state.pendingViewFocus) pendingViewFocus = state.pendingViewFocus;
       navigate(root, state, state.config.route, { replace: true, force: true });
     } else if (!result.presentation && !result.files && !result.service && (state.hasEditor || state.contentKind)) {
       state.refreshContentAfterResponse = true;
@@ -2099,6 +2151,7 @@
       return;
     }
     state.actionExtra = extraValues || null;
+    state.pendingViewFocus = captureViewFocus(root, state.config.route, opener);
     const requestId = crypto.randomUUID();
     const finish = beginResponse(state);
     status(root, 'Working…');
@@ -2109,11 +2162,13 @@
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);
     } catch (error) {
+      if (pendingViewFocus === state.pendingViewFocus) pendingViewFocus = null;
       if (current(state)) {
         status(root, error.message || 'Could not complete the action. Your text is still here.', true);
       }
     } finally {
       state.actionExtra = null;
+      state.pendingViewFocus = null;
       finish();
     }
   };
