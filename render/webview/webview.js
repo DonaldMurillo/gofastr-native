@@ -790,42 +790,82 @@
   };
 
   let pendingViewScrolls = null;
+  let pendingViewFaded = null;
+
+  document.addEventListener('animationend', (event) => {
+    const el = event.target;
+    if (el?.classList?.contains?.('gfw-anim-fade-out')) {
+      el.dataset.gfwFadeDone = '1';
+    }
+  });
 
   const captureViewScrolls = (root, route) => {
     if (!root || !route || typeof root.querySelectorAll !== 'function') return;
     const nodes = Array.from(root.querySelectorAll('[data-gfw-scroll-id], .gfw-v-scroll'));
-    if (!nodes.length) return;
-    const entries = nodes.map((el, index) => ({
-      id: el.getAttribute?.('data-gfw-scroll-id') || el.dataset?.gfwVid || '',
-      index,
-      left: el.scrollLeft || 0,
-      top: el.scrollTop || 0,
-    }));
-    pendingViewScrolls = { route, entries };
+    if (nodes.length) {
+      const entries = nodes.map((el, index) => ({
+        id: el.getAttribute?.('data-gfw-scroll-id') || el.dataset?.gfwVid || '',
+        index,
+        left: el.scrollLeft || 0,
+        top: el.scrollTop || 0,
+      }));
+      pendingViewScrolls = { route, entries };
+    }
+    const fades = Array.from(root.querySelectorAll('.gfw-anim-fade-out'));
+    if (fades.length) {
+      const keys = new Set();
+      fades.forEach((el, index) => {
+        const done = el.dataset?.gfwFadeDone === '1' ||
+          el.style?.opacity === '0' ||
+          (typeof window.getComputedStyle === 'function' && parseFloat(window.getComputedStyle(el).opacity) <= 0.01);
+        if (done) {
+          keys.add(el.dataset?.gfwVid || ('__idx:' + index));
+        }
+      });
+      pendingViewFaded = keys.size ? { route, keys } : null;
+    } else {
+      pendingViewFaded = null;
+    }
   };
 
   const restoreViewScrolls = (root, state) => {
     const pending = pendingViewScrolls;
-    if (!pending) return;
-    if (pending.route !== state.config.route) {
+    if (pending) {
+      if (pending.route === state.config.route) {
+        const nodes = Array.from(root.querySelectorAll('[data-gfw-scroll-id], .gfw-v-scroll'));
+        for (const saved of pending.entries) {
+          let target = null;
+          if (saved.id) {
+            target = nodes.find(el => (el.getAttribute?.('data-gfw-scroll-id') || el.dataset?.gfwVid || '') === saved.id) || null;
+          }
+          if (!target && saved.index >= 0 && saved.index < nodes.length) {
+            target = nodes[saved.index];
+          }
+          if (target) {
+            target.scrollLeft = saved.left;
+            target.scrollTop = saved.top;
+          }
+        }
+      }
       pendingViewScrolls = null;
-      return;
     }
-    const nodes = Array.from(root.querySelectorAll('[data-gfw-scroll-id], .gfw-v-scroll'));
-    for (const saved of pending.entries) {
-      let target = null;
-      if (saved.id) {
-        target = nodes.find(el => (el.getAttribute?.('data-gfw-scroll-id') || el.dataset?.gfwVid || '') === saved.id) || null;
+    const faded = pendingViewFaded;
+    if (faded) {
+      if (faded.route === state.config.route && typeof root.querySelectorAll === 'function') {
+        const fades = Array.from(root.querySelectorAll('.gfw-anim-fade-out'));
+        fades.forEach((el, index) => {
+          const key = el.dataset?.gfwVid || ('__idx:' + index);
+          if (faded.keys.has(key)) {
+            el.dataset.gfwFadeDone = '1';
+            if (el.style) {
+              el.style.animation = 'none';
+              el.style.opacity = '0';
+            }
+          }
+        });
       }
-      if (!target && saved.index >= 0 && saved.index < nodes.length) {
-        target = nodes[saved.index];
-      }
-      if (target) {
-        target.scrollLeft = saved.left;
-        target.scrollTop = saved.top;
-      }
+      pendingViewFaded = null;
     }
-    pendingViewScrolls = null;
   };
 
   const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest]';
