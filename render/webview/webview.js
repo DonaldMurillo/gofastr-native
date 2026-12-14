@@ -230,7 +230,7 @@
   const legacyCapabilityGroups = [
     ['number-field/v1', 'secure-text-field/v1', 'slider/v1', 'progress/v1', 'rich-text/v1'],
     ['table/v1', 'grid/v1', 'sectioned-list/v1', 'list-reorder/v1'],
-    ['view/v1'],
+    ['view/v1', 'view-patch/v1'],
   ];
   const sendHello = async (root, hello) => {
     const capabilities = { ...hello.capabilities };
@@ -258,7 +258,7 @@
       'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
       'number-field/v1': 'available', 'secure-text-field/v1': 'available',
       'slider/v1': 'available', 'progress/v1': 'available', 'rich-text/v1': 'available',
-      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available', 'view/v1': 'available',
+      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available', 'view/v1': 'available', 'view-patch/v1': 'available',
       'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
       'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
       'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
@@ -362,6 +362,7 @@
     state.contentKind = screenContentKind(reply.screen);
     state.screenShell = screenShell(reply.screen);
     state.hasEditor = !!reply.screen?.form;
+    state.viewModel = reply.screen?.view || null;
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
     if (live && reply.screen?.list && !state.hasEditor) {
@@ -431,6 +432,11 @@
           navigate(root, state, options.route || state.config.route, { replace: options.replace !== false, force: true });
           return state.dataVersion;
         }
+        if (state.viewModel && root.querySelector('[data-gfw-view]') && !state.hasEditor && !state.config.list && !state.config.table) {
+          const patched = await refreshViewPatch(root, state, signal);
+          if (patched) return state.dataVersion;
+          if (signal.aborted || !current(state) || !root.isConnected) return state.dataVersion;
+        }
         const answer = await fetch(route, { signal, credentials: 'same-origin', headers: { Accept: 'text/html' } });
         if (!answer.ok) throw new Error('The screen could not be read again.');
         // The answer is this origin's own server-rendered screen. Under the
@@ -464,6 +470,15 @@
           rendering?.renderRichText(existingRichText, config.richText);
           nextRichText.replaceWith(existingRichText);
         }
+        const existingView = root.querySelector('[data-gfw-view]');
+        const nextView = next.querySelector('[data-gfw-view]');
+        if (existingView && nextView) {
+          reconcileViewDOM(existingView, nextView);
+          if (nextView.parentElement) {
+            nextView.parentElement.insertBefore(existingView, nextView);
+            nextView.remove();
+          }
+        }
         for (const name of state.form.getAttributeNames()) if (!form.hasAttribute(name)) state.form.removeAttribute(name);
         for (const name of form.getAttributeNames()) state.form.setAttribute(name, form.getAttribute(name));
         state.form.replaceChildren(...form.childNodes);
@@ -471,9 +486,12 @@
         root.replaceChildren(...next.childNodes);
         root.dataset.gfwConfig = next.dataset.gfwConfig;
         hydrateViewStyles(root);
-        if (focused) Array.from(root.querySelectorAll('button, a, input, select, textarea')).find(item => focusKey(item) === focused)?.focus({ preventScroll: true });
+        hydrateViewMotion(root);
+        if (focused && (!existingView || !existingView.contains(document.activeElement))) {
+          Array.from(root.querySelectorAll('button, a, input, select, textarea')).find(item => focusKey(item) === focused)?.focus({ preventScroll: true });
+        }
         window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
-        restoreViewScrolls(root, state);
+        if (!existingView) restoreViewScrolls(root, state);
         return state.dataVersion;
       },
     });
@@ -1219,6 +1237,7 @@
   const scan = (committed = false) => {
     for (const root of document.querySelectorAll('[data-gfw-screen]')) {
       hydrateViewStyles(root);
+      hydrateViewMotion(root);
       const source = root.dataset.gfwConfig;
       const form = root.querySelector('[data-gfw-form]');
       const previous = initialized.get(root);
@@ -2144,6 +2163,10 @@
     } else if (state.config.table && !result.presentation && !result.files && !result.service) {
       state.refreshTableAfterResponse = true;
     } else if (root.querySelector('[data-gfw-view]') && !result.presentation && !result.files && !result.service) {
+      if (state.viewModel) {
+        const patched = await refreshViewPatch(root, state);
+        if (patched) return;
+      }
       pendingAnnouncement = message;
       if (state.pendingViewFocus) pendingViewFocus = state.pendingViewFocus;
       navigate(root, state, state.config.route, { replace: true, force: true });
@@ -2223,6 +2246,7 @@
     const apply = (el) => {
       const raw = el.getAttribute?.('data-gfw-vstyle');
       if (!raw || el.dataset?.gfwVstyleApplied === raw) return;
+      el.style ||= {};
       for (const decl of raw.split(';')) {
         const colon = decl.indexOf(':');
         if (colon <= 0) continue;
@@ -2236,6 +2260,712 @@
     };
     if (scope.hasAttribute?.('data-gfw-vstyle')) apply(scope);
     for (const el of scope.querySelectorAll('[data-gfw-vstyle]')) apply(el);
+  };
+
+  // --- Keyed View-Tree Patching & In-Place DOM Reconciliation (view-patch/v1) ---
+
+  const cloneJSON = (val) => val == null ? val : JSON.parse(JSON.stringify(val));
+
+  const resolveViewPath = (root, path, depth) => {
+    let cur = root;
+    for (let i = 0; i < depth; i++) {
+      const idx = path[i];
+      if (!Array.isArray(cur?.children) || idx < 0 || idx >= cur.children.length) return null;
+      cur = cur.children[idx];
+    }
+    return cur;
+  };
+
+  const applyViewPatch = (base, patch) => {
+    if (!base || !patch || typeof patch !== 'object') return null;
+    if (patch.replaceRoot) return cloneJSON(patch.replaceRoot);
+    let next = cloneJSON(base);
+    const ops = Array.isArray(patch.ops) ? patch.ops : [];
+    for (const op of ops) {
+      if (!op || typeof op !== 'object') return null;
+      const path = Array.isArray(op.path) ? op.path : [];
+      if (op.op === 'replace') {
+        if (!op.node) return null;
+        if (path.length === 0) {
+          next = cloneJSON(op.node);
+          continue;
+        }
+        const parent = resolveViewPath(next, path, path.length - 1);
+        const idx = path[path.length - 1];
+        if (!Array.isArray(parent?.children) || idx < 0 || idx >= parent.children.length) return null;
+        parent.children[idx] = cloneJSON(op.node);
+        continue;
+      }
+      const target = resolveViewPath(next, path, path.length);
+      if (!target) return null;
+      switch (op.op) {
+        case 'set-text':
+          if (op.text) target.text = op.text; else delete target.text;
+          break;
+        case 'set-label':
+          if (op.label) target.label = op.label; else delete target.label;
+          break;
+        case 'set-checked':
+          if (op.checked) target.checked = true; else delete target.checked;
+          break;
+        case 'set-disabled':
+          if (op.disabled) target.disabled = true; else delete target.disabled;
+          break;
+        case 'set-style':
+          if (op.style) target.style = cloneJSON(op.style); else delete target.style;
+          break;
+        case 'set-typography':
+          if (op.typography) target.typography = cloneJSON(op.typography); else delete target.typography;
+          break;
+        case 'set-gestures':
+          if (op.gestures) target.gestures = cloneJSON(op.gestures); else delete target.gestures;
+          break;
+        case 'set-animation':
+          if (op.animation) target.animation = cloneJSON(op.animation); else delete target.animation;
+          break;
+        case 'set-vector':
+          if (op.pathData) target.pathData = op.pathData; else delete target.pathData;
+          if (op.tintHex) target.tintHex = op.tintHex; else delete target.tintHex;
+          if (op.thickness > 0) target.thickness = op.thickness; else delete target.thickness;
+          break;
+        case 'set-slot':
+          if (op.componentId) target.componentId = op.componentId; else delete target.componentId;
+          break;
+        case 'remove-child':
+          if (!Array.isArray(target.children) || op.index < 0 || op.index >= target.children.length) return null;
+          target.children.splice(op.index, 1);
+          if (target.children.length === 0) delete target.children;
+          break;
+        case 'insert-child': {
+          if (!op.node) return null;
+          const kids = Array.isArray(target.children) ? target.children : [];
+          if (op.index < 0 || op.index > kids.length) return null;
+          kids.splice(op.index, 0, cloneJSON(op.node));
+          target.children = kids;
+          break;
+        }
+        case 'move-child': {
+          const kids = target.children;
+          if (!Array.isArray(kids) || op.from < 0 || op.from >= kids.length || op.index < 0 || op.index >= kids.length) return null;
+          if (op.from !== op.index) {
+            const [moved] = kids.splice(op.from, 1);
+            kids.splice(op.index, 0, moved);
+          }
+          break;
+        }
+        case 'reorder-children': {
+          const kids = target.children;
+          const order = op.order;
+          if (!Array.isArray(kids) || !Array.isArray(order) || order.length !== kids.length) return null;
+          const seen = new Set();
+          const reordered = [];
+          for (const src of order) {
+            if (!Number.isInteger(src) || src < 0 || src >= kids.length || seen.has(src)) return null;
+            seen.add(src);
+            reordered.push(kids[src]);
+          }
+          target.children = reordered;
+          break;
+        }
+        default:
+          return null;
+      }
+    }
+    return next;
+  };
+
+  const cssFillFromModel = (f) => {
+    if (!f) return '';
+    if (f.solidHex) return f.solidHex;
+    if (f.gradient && Array.isArray(f.gradient.stops) && f.gradient.stops.length >= 2) {
+      const stops = f.gradient.stops.map(s => `${s.colorHex} ${(Number(s.location || 0) * 100).toFixed(1)}%`).join(', ');
+      if (f.gradient.kind === 'radial') return `radial-gradient(circle, ${stops})`;
+      return `linear-gradient(${Number(f.gradient.angleDeg || 0).toFixed(1)}deg, ${stops})`;
+    }
+    return '';
+  };
+
+  const cssAlignFromModel = (a) => (a === 'leading' ? 'flex-start' : a === 'trailing' ? 'flex-end' : a === 'center' ? 'center' : a === 'stretch' ? 'stretch' : '');
+  const cssJustifyFromModel = (j) => (j === 'start' ? 'flex-start' : j === 'center' ? 'center' : j === 'end' ? 'flex-end' : j === 'space-between' ? 'space-between' : '');
+
+  const buildViewElement = (doc, node, compsById) => {
+    const kind = node.kind || 'box';
+    const classes = ['gfw-v', `gfw-v-${kind}`];
+    const attrs = { 'data-gfw-vkind': kind };
+    if (node.id) attrs['data-gfw-vid'] = node.id;
+    if (node.accessibilityLabel) attrs['aria-label'] = node.accessibilityLabel;
+    if (node.accessibilityId) attrs['data-testid'] = node.accessibilityId;
+    if (node.animation?.kind) classes.push(`gfw-anim-${node.animation.kind}`);
+
+    const styles = [];
+    if (node.animation) {
+      if (node.animation.durationMs > 0) styles.push(`animation-duration:${node.animation.durationMs}ms`);
+      if (node.animation.delayMs > 0) styles.push(`animation-delay:${node.animation.delayMs}ms`);
+    }
+    if (kind === 'vstack' || kind === 'hstack') {
+      styles.push('display:flex', `flex-direction:${kind === 'vstack' ? 'column' : 'row'}`);
+      if (node.spacing > 0) styles.push(`gap:${Number(node.spacing).toFixed(2)}px`);
+      const a = cssAlignFromModel(node.align);
+      if (a) styles.push(`align-items:${a}`);
+      const j = cssJustifyFromModel(node.justify);
+      if (j) styles.push(`justify-content:${j}`);
+    } else if (kind === 'zstack') {
+      styles.push('display:grid');
+      const alignMap = {
+        center: ['place-items:center'],
+        leading: ['align-items:center', 'justify-items:start'],
+        trailing: ['align-items:center', 'justify-items:end'],
+        top: ['align-items:start', 'justify-items:center'],
+        bottom: ['align-items:end', 'justify-items:center'],
+        'top-leading': ['align-items:start', 'justify-items:start'],
+        'top-trailing': ['align-items:start', 'justify-items:end'],
+        'bottom-leading': ['align-items:end', 'justify-items:start'],
+        'bottom-trailing': ['align-items:end', 'justify-items:end'],
+      };
+      if (alignMap[node.align]) styles.push(...alignMap[node.align]);
+    } else if (kind === 'scroll') {
+      attrs['data-gfw-scroll-id'] = node.id || '';
+      if (node.axis === 'horizontal') styles.push('display:flex', 'flex-direction:row', 'overflow-x:auto');
+      else styles.push('display:flex', 'flex-direction:column', 'overflow-y:auto');
+      if (node.spacing > 0) styles.push(`gap:${Number(node.spacing).toFixed(2)}px`);
+    } else if (kind === 'divider') {
+      const t = node.thickness > 0 ? node.thickness : 1;
+      styles.push(`height:${Number(t).toFixed(2)}px`, `background:${node.tintHex || 'rgba(255,255,255,0.16)'}`, 'width:100%');
+    }
+
+    if (node.style) {
+      const s = node.style;
+      const bg = cssFillFromModel(s.background);
+      if (bg) styles.push(`background:${bg}`);
+      if (s.blur) styles.push('backdrop-filter:blur(16px)', '-webkit-backdrop-filter:blur(16px)');
+      if (s.border) {
+        if (s.border.radius > 0) styles.push(`border-radius:${Number(s.border.radius).toFixed(2)}px`);
+        const bc = s.border.colorHex || s.border.gradient?.stops?.[0]?.colorHex || '';
+        if (s.border.width > 0 && bc) styles.push(`border:${Number(s.border.width).toFixed(2)}px solid ${bc}`);
+      }
+      if (s.shadow) styles.push(`box-shadow:${Number(s.shadow.dx || 0).toFixed(1)}px ${Number(s.shadow.dy || 0).toFixed(1)}px ${Number(s.shadow.radius || 0).toFixed(1)}px ${s.shadow.colorHex || '#000'}`);
+      if (s.padding) styles.push(`padding:${Number(s.padding.top || 0).toFixed(2)}px ${Number(s.padding.trailing || 0).toFixed(2)}px ${Number(s.padding.bottom || 0).toFixed(2)}px ${Number(s.padding.leading || 0).toFixed(2)}px`);
+      if (s.flex > 0) styles.push(`flex:${Number(s.flex).toFixed(2)}`);
+      if (s.width > 0) styles.push(`width:${Number(s.width).toFixed(2)}px`);
+      if (s.height > 0) styles.push(`height:${Number(s.height).toFixed(2)}px`);
+      if (s.minWidth > 0) styles.push(`min-width:${Number(s.minWidth).toFixed(2)}px`);
+      if (s.minHeight > 0) styles.push(`min-height:${Number(s.minHeight).toFixed(2)}px`);
+      if (s.maxWidth > 0) styles.push(`max-width:${Number(s.maxWidth).toFixed(2)}px`);
+      if (s.maxHeight > 0) styles.push(`max-height:${Number(s.maxHeight).toFixed(2)}px`);
+      if (s.opacity != null) styles.push(`opacity:${Number(s.opacity).toFixed(3)}`);
+      const xforms = [];
+      if (s.offsetX || s.offsetY) xforms.push(`translate(${Number(s.offsetX || 0).toFixed(2)}px, ${Number(s.offsetY || 0).toFixed(2)}px)`);
+      if (s.rotationDeg) xforms.push(`rotate(${Number(s.rotationDeg).toFixed(1)}deg)`);
+      if (s.scale > 0 && s.scale !== 1) xforms.push(`scale(${Number(s.scale).toFixed(3)})`);
+      if (xforms.length) styles.push(`transform:${xforms.join(' ')}`);
+      if (s.clipToBounds) styles.push('overflow:hidden');
+      if (s.ignoreHitTest) styles.push('pointer-events:none');
+    }
+
+    if (node.typography) {
+      const t = node.typography;
+      if (t.size > 0) styles.push(`font-size:${Number(t.size).toFixed(1)}px`);
+      const wMap = { bold: '700', heavy: '800', semibold: '600', medium: '500', regular: '400' };
+      if (wMap[t.weight]) styles.push(`font-weight:${wMap[t.weight]}`);
+      if (t.colorHex) styles.push(`color:${t.colorHex}`);
+      if (t.tabular) styles.push('font-variant-numeric:tabular-nums');
+      if (t.monospace) styles.push('font-family:ui-monospace,SFMono-Regular,Menlo,monospace');
+      if (t.tracking) styles.push(`letter-spacing:${Number(t.tracking).toFixed(2)}px`);
+      if (t.align === 'center' || t.align === 'leading' || t.align === 'trailing') {
+        styles.push(`text-align:${t.align === 'leading' ? 'left' : t.align === 'trailing' ? 'right' : 'center'}`);
+      }
+    }
+
+    if (node.gestures) {
+      const g = node.gestures;
+      if ((g.onTap || g.onHold) && kind !== 'button' && kind !== 'switch') {
+        attrs.role = 'button';
+        attrs.tabindex = '0';
+      }
+      if (g.onTap) {
+        attrs['data-gfw-view-action'] = g.onTap.action;
+        if (g.onTap.values && Object.keys(g.onTap.values).length) attrs['data-gfw-view-values'] = JSON.stringify(g.onTap.values);
+        if (g.onTap.guardInset > 0) attrs['data-gfw-guard-inset'] = Number(g.onTap.guardInset).toFixed(2);
+        if (g.onTap.guardInsets) {
+          const gi = g.onTap.guardInsets;
+          attrs['data-gfw-guard-insets'] = `${Number(gi.top || 0).toFixed(2)},${Number(gi.leading || 0).toFixed(2)},${Number(gi.bottom || 0).toFixed(2)},${Number(gi.trailing || 0).toFixed(2)}`;
+        }
+        if (g.onTap.flashHex) {
+          attrs['data-gfw-flash-hex'] = g.onTap.flashHex;
+          styles.push('position:relative');
+        }
+        styles.push('cursor:pointer');
+      }
+      if (g.onHold) {
+        attrs['data-gfw-hold-action'] = g.onHold.action;
+        if (g.onHold.values && Object.keys(g.onHold.values).length) attrs['data-gfw-hold-values'] = JSON.stringify(g.onHold.values);
+        attrs['data-gfw-hold-delay'] = String(g.onHold.delayMs > 0 ? g.onHold.delayMs : 380);
+        if (g.onHold.repeatMs > 0) attrs['data-gfw-hold-repeat'] = String(g.onHold.repeatMs);
+        attrs['data-gfw-hold-cancel'] = Number(g.onHold.dragCancelPt > 0 ? g.onHold.dragCancelPt : 20).toFixed(2);
+        styles.push('cursor:pointer');
+      }
+      if (g.draggable) {
+        attrs['data-gfw-draggable'] = g.draggable.payload || '';
+        if (g.draggable.swirlMultiply) {
+          attrs['data-gfw-swirl-multiply'] = 'true';
+          attrs['data-gfw-swirl-max'] = String(g.draggable.swirlMax > 0 ? g.draggable.swirlMax : 20);
+        }
+        if (g.draggable.multiTouchRemove) attrs['data-gfw-multi-remove'] = 'true';
+      }
+      if (g.dropTarget) {
+        attrs['data-gfw-droptarget'] = g.dropTarget.action || '';
+        if (node.id) attrs['data-gfw-drop-id'] = node.id;
+        if (g.dropTarget.values && Object.keys(g.dropTarget.values).length) attrs['data-gfw-drop-values'] = JSON.stringify(g.dropTarget.values);
+      }
+      if (g.motion) {
+        attrs['data-gfw-motion'] = JSON.stringify(g.motion);
+        if (g.motion.axis === 'x') styles.push('touch-action:pan-y', 'cursor:grab');
+        else if (g.motion.axis === 'y') styles.push('touch-action:pan-x', 'cursor:grab');
+        else if (g.motion.axis === 'both') styles.push('touch-action:none', 'cursor:grab');
+        else if (g.motion.axis === 'press') styles.push('cursor:pointer');
+      }
+    }
+
+    attrs.class = classes.join(' ');
+    if (styles.length) attrs['data-gfw-vstyle'] = styles.join(';');
+
+    const applyAttrs = (el, map) => {
+      for (const [k, v] of Object.entries(map)) el.setAttribute(k, v);
+      return el;
+    };
+
+    if (kind === 'text') {
+      const el = applyAttrs(doc.createElement('div'), attrs);
+      el.textContent = node.text || '';
+      return el;
+    }
+    if (kind === 'badge') {
+      const el = applyAttrs(doc.createElement('span'), attrs);
+      el.textContent = node.label || '';
+      return el;
+    }
+    if (kind === 'divider' || kind === 'spacer') {
+      return applyAttrs(doc.createElement('div'), attrs);
+    }
+    if (kind === 'button') {
+      if (node.destination) {
+        attrs.href = node.destination;
+        attrs['data-gfw-view-dest'] = node.destination;
+        const a = applyAttrs(doc.createElement('a'), attrs);
+        a.textContent = node.label || '';
+        return a;
+      }
+      attrs.type = 'button';
+      if (node.action) {
+        attrs['data-gfw-view-action'] = node.action;
+        if (node.values && Object.keys(node.values).length) attrs['data-gfw-view-values'] = JSON.stringify(node.values);
+      }
+      if (node.disabled) attrs.disabled = '';
+      const btn = applyAttrs(doc.createElement('button'), attrs);
+      btn.textContent = node.label || '';
+      return btn;
+    }
+    if (kind === 'switch') {
+      const lbl = applyAttrs(doc.createElement('label'), attrs);
+      const span = doc.createElement('span');
+      span.textContent = node.label || '';
+      const input = doc.createElement('input');
+      input.setAttribute('type', 'checkbox');
+      if (node.checked) {
+        input.setAttribute('checked', '');
+        input.checked = true;
+      }
+      if (node.disabled) input.setAttribute('disabled', '');
+      if (node.action) {
+        input.setAttribute('data-gfw-view-switch', node.action);
+        if (node.values && Object.keys(node.values).length) input.setAttribute('data-gfw-view-values', JSON.stringify(node.values));
+      }
+      lbl.append(span, input);
+      return lbl;
+    }
+    if (kind === 'vector') {
+      const el = applyAttrs(doc.createElement('div'), attrs);
+      const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', node.pathData || '');
+      const tint = node.tintHex || '#F8FAFC';
+      if (node.thickness > 0) {
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', tint);
+        path.setAttribute('stroke-width', Number(node.thickness).toFixed(2));
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+      } else {
+        path.setAttribute('fill', tint);
+      }
+      svg.append(path);
+      el.append(svg);
+      return el;
+    }
+    if (kind === 'slot') {
+      const el = applyAttrs(doc.createElement('div'), attrs);
+      const comp = compsById?.[node.componentId];
+      if (comp) {
+        const host = doc.createElement('div');
+        host.setAttribute('data-gfw-component', comp.id);
+        host.setAttribute('data-gfw-component-name', comp.name);
+        host.textContent = 'Loading component…';
+        el.append(host);
+      }
+      return el;
+    }
+    const el = applyAttrs(doc.createElement('div'), attrs);
+    for (const child of (node.children || [])) {
+      el.append(buildViewElement(doc, child, compsById));
+    }
+    return el;
+  };
+
+  const viewNodeKey = (el) => el?.getAttribute?.('data-gfw-vid') || el?.dataset?.gfwVid || '';
+
+  const canReconcileViewEl = (cur, next) => {
+    if (!cur || !next || cur.nodeType !== 1 || next.nodeType !== 1) return false;
+    if (cur.tagName !== next.tagName) return false;
+    if ((cur.getAttribute?.('data-gfw-vkind') || '') !== (next.getAttribute?.('data-gfw-vkind') || '')) return false;
+    if (viewNodeKey(cur) !== viewNodeKey(next)) return false;
+    return true;
+  };
+
+  const clearInlineVstyle = (el, prevRaw) => {
+    if (!prevRaw || !el?.style) return;
+    for (const decl of prevRaw.split(';')) {
+      const colon = decl.indexOf(':');
+      if (colon <= 0) continue;
+      const prop = decl.slice(0, colon).trim();
+      if (!prop) continue;
+      if (typeof el.style.removeProperty === 'function') el.style.removeProperty(prop);
+      else delete el.style[prop];
+    }
+  };
+
+  const syncElementAttributes = (cur, next) => {
+    const prevVstyle = cur.getAttribute?.('data-gfw-vstyle') || '';
+    const nextVstyle = next.getAttribute?.('data-gfw-vstyle') || '';
+    const curNames = cur.getAttributeNames ? cur.getAttributeNames() : [];
+    const nextNames = next.getAttributeNames ? next.getAttributeNames() : [];
+    for (const name of curNames) {
+      if (name === 'style' || name === 'data-gfw-vstyle-applied') continue;
+      if (!next.hasAttribute?.(name)) {
+        cur.removeAttribute?.(name);
+        if (name.startsWith('data-') && cur.dataset) {
+          delete cur.dataset[name.slice(5).replace(/-([a-z])/g, (_, l) => l.toUpperCase())];
+        }
+      }
+    }
+    for (const name of nextNames) {
+      if (name === 'style' || name === 'data-gfw-vstyle-applied') continue;
+      const val = next.getAttribute(name);
+      if (cur.getAttribute?.(name) !== val) cur.setAttribute?.(name, val);
+    }
+    if (cur.tagName === 'INPUT' && cur.getAttribute?.('type') === 'checkbox') {
+      const nextChecked = next.hasAttribute?.('checked') || !!next.checked;
+      if (cur.checked !== nextChecked) cur.checked = nextChecked;
+      cur.disabled = next.hasAttribute?.('disabled') || !!next.disabled;
+    }
+    if (prevVstyle !== nextVstyle) {
+      clearInlineVstyle(cur, prevVstyle);
+      if (cur.dataset) delete cur.dataset.gfwVstyleApplied;
+    }
+  };
+
+  const reconcileViewElement = (cur, next) => {
+    if (!canReconcileViewEl(cur, next)) {
+      if (cur.parentElement) {
+        cur.parentElement.insertBefore(next, cur);
+        cur.remove();
+      }
+      return next;
+    }
+    // Preserve mounted component slot hosts in place so adapters/canvases never reset.
+    if (cur.hasAttribute?.('data-gfw-component') && next.hasAttribute?.('data-gfw-component')) {
+      if (cur.getAttribute('data-gfw-component') === next.getAttribute('data-gfw-component') &&
+          cur.getAttribute('data-gfw-component-name') === next.getAttribute('data-gfw-component-name')) {
+        return cur;
+      }
+    }
+    syncElementAttributes(cur, next);
+
+    const curElems = Array.from(cur.children || []);
+    const nextElems = Array.from(next.children || []);
+    if (curElems.length === 0 && nextElems.length === 0) {
+      const nextText = next.textContent ?? '';
+      if ((cur.textContent ?? '') !== nextText) cur.textContent = nextText;
+      return cur;
+    }
+
+    const keyed = new Map();
+    const unkeyed = [];
+    for (const child of curElems) {
+      const k = viewNodeKey(child);
+      if (k) keyed.set(k, child);
+      else unkeyed.push(child);
+    }
+    let unkeyedIdx = 0;
+    const matched = [];
+    const retained = new Set();
+    for (const nextChild of nextElems) {
+      const k = viewNodeKey(nextChild);
+      let existing = null;
+      if (k && keyed.has(k)) {
+        existing = keyed.get(k);
+        keyed.delete(k);
+      } else if (!k && unkeyedIdx < unkeyed.length) {
+        existing = unkeyed[unkeyedIdx++];
+      }
+      if (existing && canReconcileViewEl(existing, nextChild)) {
+        const reconciled = reconcileViewElement(existing, nextChild);
+        matched.push(reconciled);
+        retained.add(reconciled);
+      } else {
+        matched.push(nextChild);
+      }
+    }
+    for (const oldChild of curElems) {
+      if (!retained.has(oldChild)) oldChild.remove();
+    }
+    for (let i = 0; i < matched.length; i++) {
+      const desired = matched[i];
+      const currentAt = cur.children[i];
+      if (currentAt !== desired) {
+        cur.insertBefore(desired, currentAt || null);
+      }
+    }
+    return cur;
+  };
+
+  const reconcileViewDOM = (curRoot, nextRoot) => {
+    if (!curRoot || !nextRoot) return;
+    syncElementAttributes(curRoot, nextRoot);
+    const curChild = curRoot.children?.[0];
+    const nextChild = nextRoot.children?.[0];
+    if (curChild && nextChild) {
+      reconcileViewElement(curChild, nextChild);
+    } else if (nextChild) {
+      curRoot.replaceChildren(nextChild);
+    } else {
+      curRoot.replaceChildren();
+    }
+  };
+
+  const refreshViewPatch = async (root, state, signal) => {
+    const viewRoot = root.querySelector('[data-gfw-view]');
+    if (!viewRoot || !state.viewModel || !state.instance) return false;
+    let reply;
+    try {
+      reply = await command(root, state, 'refresh-view', {}, signal ? { signal } : {});
+    } catch (_) {
+      return false;
+    }
+    if (!reply || reply.error || !root.isConnected || !current(state)) return false;
+    if (reply.changed === false) {
+      if (reply.dataVersion) state.dataVersion = reply.dataVersion;
+      return true;
+    }
+    let nextModel = null;
+    if (reply.viewPatch) {
+      nextModel = applyViewPatch(state.viewModel, reply.viewPatch);
+    } else if (reply.screen?.view) {
+      nextModel = reply.screen.view;
+    }
+    if (!nextModel) return false;
+    const comps = reply.componentsUpdated ? (reply.components || []) : (reply.screen?.components || state.config.components || []);
+    const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
+    const nextEl = buildViewElement(document, nextModel, compsById);
+    const curChild = viewRoot.children?.[0];
+    if (curChild) reconcileViewElement(curChild, nextEl);
+    else viewRoot.replaceChildren(nextEl);
+    state.viewModel = nextModel;
+    if (reply.dataVersion) state.dataVersion = reply.dataVersion;
+    if (reply.componentsUpdated || reply.screen?.components) {
+      state.config.components = comps;
+      showComponents(root, state, comps);
+    }
+    hydrateViewStyles(viewRoot);
+    hydrateViewMotion(viewRoot);
+    return true;
+  };
+
+  // --- Pointer-Driven UI-Thread ViewMotion (data-gfw-motion) ---
+
+  const motionStates = new WeakMap();
+  let activeMotion = null;
+  let lastMotionDragEndMs = 0;
+
+  const parseViewMotion = (el) => {
+    const raw = el?.getAttribute?.('data-gfw-motion');
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const applyRubberBand = (val, min, max, rubber) => {
+    if (val < min) {
+      if (!rubber) return min;
+      const over = min - val;
+      return min - (1 - 1 / (1 + over / 120)) * 72;
+    }
+    if (val > max) {
+      if (!rubber) return max;
+      const over = val - max;
+      return max + (1 - 1 / (1 + over / 120)) * 72;
+    }
+    return val;
+  };
+
+  const evaluateMotionBinding = (inputVal, inMin, inMax, outMin, outMax, clamp) => {
+    const span = inMax - inMin;
+    let t = Math.abs(span) > 1e-9 ? (inputVal - inMin) / span : 0;
+    if (clamp) t = Math.max(0, Math.min(1, t));
+    return outMin + (outMax - outMin) * t;
+  };
+
+  const applyMotionTransformAndBindings = (el, motion, tx, ty, pressed) => {
+    el.style ||= {};
+    const setProp = (target, prop, val) => {
+      target.style ||= {};
+      if (typeof target.style.setProperty === 'function') target.style.setProperty(prop, val);
+      else target.style[prop] = val;
+    };
+    const xform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0)`;
+    setProp(el, 'transform', xform);
+
+    const bindings = Array.isArray(motion.bindings) ? motion.bindings : [];
+    if (!bindings.length) return;
+    const minX = Number(motion.minX || 0), maxX = Number(motion.maxX || 0);
+    const minY = Number(motion.minY || 0), maxY = Number(motion.maxY || 0);
+    let progress = 0;
+    if (motion.axis === 'y') {
+      const span = maxY - minY;
+      progress = Math.abs(span) > 1e-6 ? (ty - minY) / span : 0;
+    } else if (motion.axis === 'press') {
+      progress = pressed ? 1 : 0;
+    } else {
+      const span = maxX - minX;
+      progress = Math.abs(span) > 1e-6 ? (tx - minX) / span : 0;
+    }
+    const screen = el.closest?.('[data-gfw-screen]') || document;
+    for (const b of bindings) {
+      const target = b.targetId ? screen.querySelector?.(`[data-gfw-vid="${b.targetId}"]`) : el;
+      if (!target) continue;
+      let inputVal = tx;
+      if (b.input === 'ty') inputVal = ty;
+      else if (b.input === 'progress') inputVal = progress;
+      else if (b.input === 'press') inputVal = pressed ? 1 : 0;
+      const out = evaluateMotionBinding(
+        inputVal,
+        Number(b.inputMin || 0),
+        Number(b.inputMax ?? 1),
+        Number(b.outputMin || 0),
+        Number(b.outputMax ?? 1),
+        !!b.clamp
+      );
+      if (b.property === 'opacity') setProp(target, 'opacity', String(Math.max(0, Math.min(1, out)).toFixed(3)));
+      else if (b.property === 'scale') setProp(target, 'transform', `scale(${Math.max(0.05, out).toFixed(3)})`);
+      else if (b.property === 'rotationDeg') setProp(target, 'transform', `rotate(${out.toFixed(1)}deg)`);
+      else if (b.property === 'offsetX') setProp(target, 'transform', `translate3d(${out.toFixed(2)}px, 0, 0)`);
+      else if (b.property === 'offsetY') setProp(target, 'transform', `translate3d(0, ${out.toFixed(2)}px, 0)`);
+    }
+  };
+
+  const hydrateViewMotion = (scope) => {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const init = (el) => {
+      const motion = parseViewMotion(el);
+      if (!motion) return;
+      let st = motionStates.get(el);
+      if (!st) {
+        st = { tx: 0, ty: 0, pressed: false, rafId: 0 };
+        if (motion.initialSnapId && Array.isArray(motion.snapPoints)) {
+          const sp = motion.snapPoints.find(s => s.id === motion.initialSnapId);
+          if (sp) {
+            st.tx = Number(sp.x || 0);
+            st.ty = Number(sp.y || 0);
+          }
+        }
+        motionStates.set(el, st);
+      }
+      applyMotionTransformAndBindings(el, motion, st.tx, st.ty, st.pressed);
+    };
+    if (scope.hasAttribute?.('data-gfw-motion')) init(scope);
+    for (const el of scope.querySelectorAll('[data-gfw-motion]')) init(el);
+  };
+
+  const settleViewMotion = (el, motion, st, vx, vy) => {
+    const minX = Number(motion.minX || 0), maxX = Number(motion.maxX || 0);
+    const minY = Number(motion.minY || 0), maxY = Number(motion.maxY || 0);
+    let targetX = Math.max(minX, Math.min(maxX, st.tx));
+    let targetY = Math.max(minY, Math.min(maxY, st.ty));
+    let snapId = '';
+    if (Array.isArray(motion.snapPoints) && motion.snapPoints.length) {
+      const projX = (motion.axis === 'x' || motion.axis === 'both') ? st.tx + vx * 0.14 : st.tx;
+      const projY = (motion.axis === 'y' || motion.axis === 'both') ? st.ty + vy * 0.14 : st.ty;
+      let best = motion.snapPoints[0];
+      let bestD = Infinity;
+      for (const sp of motion.snapPoints) {
+        const dx = projX - Number(sp.x || 0);
+        const dy = projY - Number(sp.y || 0);
+        const d = dx * dx + dy * dy;
+        if (d < bestD) { bestD = d; best = sp; }
+      }
+      snapId = best.id || '';
+      targetX = Number(best.x || 0);
+      targetY = Number(best.y || 0);
+    }
+    const dispatchSnap = () => {
+      if (!snapId || !motion.onSnap?.action) return;
+      const screen = el.closest?.('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]');
+      const state = screen && initialized.get(screen);
+      if (!screen || !state) return;
+      const vals = { ...(motion.onSnap.values || {}), snapId, x: String(Math.round(targetX)), y: String(Math.round(targetY)) };
+      void dispatchViewAction(screen, state, motion.onSnap.action, vals, el);
+    };
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion || typeof requestAnimationFrame !== 'function' || (Math.abs(targetX - st.tx) < 0.25 && Math.abs(targetY - st.ty) < 0.25)) {
+      st.tx = targetX;
+      st.ty = targetY;
+      applyMotionTransformAndBindings(el, motion, st.tx, st.ty, false);
+      dispatchSnap();
+      return;
+    }
+    const fromX = st.tx, fromY = st.ty;
+    const dur = Math.max(50, Number(motion.springDurationMs || 280));
+    const zeta = Math.max(0.15, Math.min(1.0, Number(motion.springDamping || 0.78)));
+    const omega = 10.0;
+    const start = Date.now();
+    const step = () => {
+      const t = Math.min(1, (Date.now() - start) / dur);
+      let ease = t;
+      if (t > 0 && t < 1) {
+        if (zeta >= 0.999) ease = 1 - Math.exp(-omega * t) * (1 + omega * t);
+        else {
+          const wd = omega * Math.sqrt(1 - zeta * zeta);
+          ease = 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+        }
+      }
+      st.tx = fromX + (targetX - fromX) * ease;
+      st.ty = fromY + (targetY - fromY) * ease;
+      applyMotionTransformAndBindings(el, motion, st.tx, st.ty, false);
+      if (t < 1) st.rafId = requestAnimationFrame(step);
+      else {
+        st.rafId = 0;
+        st.tx = targetX;
+        st.ty = targetY;
+        applyMotionTransformAndBindings(el, motion, st.tx, st.ty, false);
+        dispatchSnap();
+      }
+    };
+    st.rafId = requestAnimationFrame(step);
   };
 
   const parseViewValues = (raw) => {
@@ -2370,6 +3100,42 @@
       return;
     }
 
+    const motionEl = target.closest('[data-gfw-motion]');
+    if (motionEl && !motionEl.disabled && !motionEl.hasAttribute?.('disabled')) {
+      const motion = parseViewMotion(motionEl);
+      if (motion) {
+        let st = motionStates.get(motionEl);
+        if (!st) {
+          st = { tx: 0, ty: 0, pressed: false, rafId: 0 };
+          motionStates.set(motionEl, st);
+        }
+        if (st.rafId && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(st.rafId);
+          st.rafId = 0;
+        }
+        st.pressed = true;
+        applyMotionTransformAndBindings(motionEl, motion, st.tx, st.ty, true);
+        try { motionEl.setPointerCapture?.(event.pointerId); } catch (_) {}
+        const now = Date.now();
+        activeMotion = {
+          pointerId: event.pointerId,
+          el: motionEl,
+          motion,
+          st,
+          startX: Number.isFinite(event.clientX) ? event.clientX : 0,
+          startY: Number.isFinite(event.clientY) ? event.clientY : 0,
+          startTX: st.tx,
+          startTY: st.ty,
+          lastX: Number.isFinite(event.clientX) ? event.clientX : 0,
+          lastY: Number.isFinite(event.clientY) ? event.clientY : 0,
+          lastT: now,
+          vx: 0,
+          vy: 0,
+          dragging: false,
+        };
+      }
+    }
+
     const holdEl = target.closest('[data-gfw-hold-action]');
     if (!holdEl || holdEl.disabled || holdEl.hasAttribute?.('disabled')) return;
     if (inGuardMargin(holdEl, event.clientX, event.clientY, Number.isFinite(event.clientX) && Number.isFinite(event.clientY))) return;
@@ -2409,6 +3175,40 @@
       const dx = (event.clientX ?? activeHold.startX) - activeHold.startX;
       const dy = (event.clientY ?? activeHold.startY) - activeHold.startY;
       if (Math.hypot(dx, dy) > activeHold.cancelPt) cancelHold();
+    }
+    if (activeMotion && (activeMotion.pointerId === undefined || activeMotion.pointerId === event.pointerId)) {
+      const m = activeMotion;
+      if (m.motion.axis !== 'press') {
+        const cx = Number.isFinite(event.clientX) ? event.clientX : m.lastX;
+        const cy = Number.isFinite(event.clientY) ? event.clientY : m.lastY;
+        const dx = cx - m.startX;
+        const dy = cy - m.startY;
+        const allowX = m.motion.axis === 'x' || m.motion.axis === 'both';
+        const allowY = m.motion.axis === 'y' || m.motion.axis === 'both';
+        if (!m.dragging) {
+          const primary = (allowX && allowY) ? Math.hypot(dx, dy) : (allowX ? Math.abs(dx) : Math.abs(dy));
+          if (primary >= 4) {
+            m.dragging = true;
+            cancelHold();
+          }
+        }
+        if (m.dragging) {
+          event.preventDefault?.();
+          const now = Date.now();
+          const dt = Math.max(0.004, (now - m.lastT) / 1000);
+          m.vx = (cx - m.lastX) / dt;
+          m.vy = (cy - m.lastY) / dt;
+          m.lastX = cx;
+          m.lastY = cy;
+          m.lastT = now;
+          const minX = Number(m.motion.minX || 0), maxX = Number(m.motion.maxX || 0);
+          const minY = Number(m.motion.minY || 0), maxY = Number(m.motion.maxY || 0);
+          if (allowX) m.st.tx = applyRubberBand(m.startTX + dx, minX, maxX, !!m.motion.rubberBand);
+          if (allowY) m.st.ty = applyRubberBand(m.startTY + dy, minY, maxY, !!m.motion.rubberBand);
+          applyMotionTransformAndBindings(m.el, m.motion, m.st.tx, m.st.ty, true);
+        }
+      }
+      return;
     }
     if (!activeDrag || (activeDrag.pointerId !== undefined && activeDrag.pointerId !== event.pointerId)) return;
     event.preventDefault?.();
@@ -2456,6 +3256,21 @@
     if (activeHold && (activeHold.pointerId === undefined || activeHold.pointerId === event.pointerId)) {
       cancelHold();
     }
+    if (activeMotion && (activeMotion.pointerId === undefined || activeMotion.pointerId === event.pointerId)) {
+      const m = activeMotion;
+      activeMotion = null;
+      try { m.el.releasePointerCapture?.(m.pointerId); } catch (_) {}
+      m.st.pressed = false;
+      if (m.motion.axis === 'press') {
+        applyMotionTransformAndBindings(m.el, m.motion, m.st.tx, m.st.ty, false);
+      } else if (m.dragging) {
+        lastMotionDragEndMs = Date.now();
+        settleViewMotion(m.el, m.motion, m.st, commit ? m.vx : 0, commit ? m.vy : 0);
+      } else {
+        applyMotionTransformAndBindings(m.el, m.motion, m.st.tx, m.st.ty, false);
+      }
+      return;
+    }
     if (!activeDrag || (activeDrag.pointerId !== undefined && activeDrag.pointerId !== event.pointerId)) return;
     const drag = activeDrag;
     activeDrag = null;
@@ -2497,7 +3312,7 @@
     if (target.closest('[data-gfw-view-switch]')) return;
     const actionEl = target.closest('[data-gfw-view-action]');
     if (!actionEl || actionEl.disabled || actionEl.hasAttribute?.('disabled')) return;
-    if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240) {
+    if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240 || Date.now() - lastMotionDragEndMs < 240) {
       event.preventDefault();
       return;
     }

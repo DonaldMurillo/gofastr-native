@@ -172,3 +172,54 @@ func TestWebViewExtendedPrimitivesOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestWebViewMotionMarkup(t *testing.T) {
+	app, err := nativeui.New("/motion", nativeui.Route{
+		Path: "/motion",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			root := nativeui.VStack(8,
+				nativeui.TextNode("Header", nil).WithID("hdr"),
+				nativeui.Box(nativeui.TextNode("Slide", nil)).WithID("drawer").WithMotion(nativeui.ViewMotion{
+					Axis:          "x",
+					MinX:          -120,
+					MaxX:          0,
+					RubberBand:    true,
+					SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -120}},
+					InitialSnapID: "closed",
+					OnSnap:        &nativeui.ViewAction{Action: "snap", Values: map[string]string{"side": "right"}},
+					Bindings: []nativeui.MotionBinding{
+						{TargetID: "hdr", Input: "progress", Property: "opacity", InputMin: 0, InputMax: 1, OutputMin: 1, OutputMax: 0.3, Clamp: true},
+					},
+				}),
+			).WithID("root")
+			return nativeui.Screen{Title: "Motion", View: &root}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"snap": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	renderer.UIHost().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/motion", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`data-gfw-vkind="vstack"`,
+		`data-gfw-vkind="box"`,
+		`data-gfw-motion=`,
+		`touch-action:pan-y;cursor:grab`,
+		`drawer`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected HTML to contain %q\nbody=%s", want, body)
+		}
+	}
+}

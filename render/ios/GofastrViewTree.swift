@@ -14,13 +14,49 @@ final class MobileViewTreeHost: UIView {
     private var active = true
     private var currentTree: MobileViewNode?
     private var currentComponents: [String: MobileComponent] = [:]
+    private var lastPatchedTree: MobileViewNode?
+    private var lastPatchedComponents: [MobileComponent]?
     private var rootRenderedView: UIView?
+    private var rootMounted: MountedNode?
+    private var mountedByID: [String: MountedNode] = [:]
     private var slotHostsByID: [String: MobileComponentViews] = [:]
     private var mountedSlotIDs = Set<String>()
     private var dropZones: [(id: String, view: UIView, zone: MobileViewDropZone, highlightView: UIView, bannerLabel: UILabel)] = []
     private var interactiveHoldViews: [MobileInteractiveNodeView] = []
     private var scrollViewsByID: [String: UIScrollView] = [:]
     private var savedScrollOffsets: [String: CGPoint] = [:]
+
+    fileprivate final class MountedNode {
+        var node: MobileViewNode
+        let key: String?
+        let rootView: UIView
+        let innerView: UIView
+        var stackHost: UIStackView?
+        var zStackHost: UIView?
+        var children: [MountedNode] = []
+        var buttonAction: (() -> Void)?
+        var switchAction: ((Bool) -> Void)?
+        var dividerHeight: NSLayoutConstraint?
+        var sizeConstraints: [NSLayoutConstraint] = []
+        var flexConstraints: [NSLayoutConstraint] = []
+        var paddingConstraints: [NSLayoutConstraint] = []
+        var dropHighlight: UIView?
+        var dropBanner: UILabel?
+        var dragRecognizer: MobileDragSourcePanRecognizer?
+        var motionRecognizer: MobileMotionPanRecognizer?
+        var motionTX: CGFloat = 0
+        var motionTY: CGFloat = 0
+        var motionBaseTX: CGFloat = 0
+        var motionBaseTY: CGFloat = 0
+        var motionPressActive: Bool = false
+
+        init(node: MobileViewNode, rootView: UIView, innerView: UIView) {
+            self.node = node
+            self.key = node.id
+            self.rootView = rootView
+            self.innerView = innerView
+        }
+    }
     private struct MountedOneShotAnim {
         let kind: String
         let startedAt: CFTimeInterval
@@ -104,19 +140,28 @@ final class MobileViewTreeHost: UIView {
 
     func activate(_ tree: MobileViewNode?, components: [MobileComponent]) {
         active = true
+        let effectiveTree = lastPatchedTree ?? tree
+        let effectiveComponents = lastPatchedComponents ?? components
         for (compID, host) in slotHostsByID {
-            if let comp = components.first(where: { $0.id == compID }) {
+            if let comp = effectiveComponents.first(where: { $0.id == compID }) {
                 host.activate([comp])
             }
         }
-        reconcile(tree, components: components)
+        reconcileInternal(effectiveTree, components: effectiveComponents)
     }
 
     func reconcile(_ tree: MobileViewNode?, components: [MobileComponent]) {
+        lastPatchedTree = nil
+        lastPatchedComponents = nil
+        reconcileInternal(tree, components: components)
+    }
+
+    private func reconcileInternal(_ tree: MobileViewNode?, components: [MobileComponent]) {
         guard active else { return }
         let compMap = Dictionary(uniqueKeysWithValues: components.map { ($0.id, $0) })
+        let compsChanged = compMap != currentComponents
         if tree == currentTree && rootRenderedView != nil {
-            guard compMap != currentComponents else { return }
+            guard compsChanged else { return }
             currentComponents = compMap
             for (compID, host) in slotHostsByID {
                 if let comp = compMap[compID] {
@@ -127,42 +172,68 @@ final class MobileViewTreeHost: UIView {
             }
             return
         }
-        currentTree = tree
         currentComponents = compMap
+        reconcileTree(tree, componentsChanged: compsChanged)
+    }
 
-        // Preserve scroll offsets by node ID before rebuilding the layout tree.
+    func applyPatch(_ patch: MobileViewPatch, components: [MobileComponent]?) -> Bool {
+        guard active, let base = currentTree, let nextTree = base.applying(patch) else {
+            return false
+        }
+        var compsChanged = false
+        if let components {
+            let compMap = Dictionary(uniqueKeysWithValues: components.map { ($0.id, $0) })
+            compsChanged = compMap != currentComponents
+            currentComponents = compMap
+            lastPatchedComponents = components
+        }
+        lastPatchedTree = nextTree
+        reconcileTree(nextTree, componentsChanged: compsChanged)
+        return true
+    }
+
+    private func reconcileTree(_ tree: MobileViewNode?, componentsChanged: Bool) {
+        currentTree = tree
+
+        // Preserve scroll offsets by node ID for any scroll view that gets replaced structurally.
         for (scrollID, sv) in scrollViewsByID {
             savedScrollOffsets[scrollID] = sv.contentOffset
         }
+        let previousScrollViews = scrollViewsByID
         scrollViewsByID.removeAll()
-
-        // Detach retained slot hosts before replacing the surrounding layout tree
-        // so keyed compiled components keep their state and receive update(payload:emit:).
-        for host in slotHostsByID.values {
-            host.removeFromSuperview()
-        }
         mountedSlotIDs.removeAll()
         seenOneShotAnimIDs.removeAll()
-        interactiveHoldViews.forEach { $0.cancelPendingTouch() }
+        mountedByID.removeAll()
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
-        rootRenderedView?.removeFromSuperview()
-        rootRenderedView = nil
 
         if let tree {
-            let built = buildView(tree)
-            built.translatesAutoresizingMaskIntoConstraints = false
-            insertSubview(built, belowSubview: dragPuck)
-            NSLayoutConstraint.activate([
-                built.topAnchor.constraint(equalTo: topAnchor),
-                built.leadingAnchor.constraint(equalTo: leadingAnchor),
-                built.trailingAnchor.constraint(equalTo: trailingAnchor),
-                built.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-            rootRenderedView = built
-            if !scrollViewsByID.isEmpty {
+            let oldRoot = rootMounted
+            let nextRoot = reconcileNode(existing: oldRoot, next: tree, componentsChanged: componentsChanged)
+            if oldRoot == nil || nextRoot.rootView !== oldRoot?.rootView {
+                oldRoot?.rootView.removeFromSuperview()
+                nextRoot.rootView.translatesAutoresizingMaskIntoConstraints = false
+                insertSubview(nextRoot.rootView, belowSubview: dragPuck)
+                NSLayoutConstraint.activate([
+                    nextRoot.rootView.topAnchor.constraint(equalTo: topAnchor),
+                    nextRoot.rootView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    nextRoot.rootView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    nextRoot.rootView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                ])
+            }
+            rootMounted = nextRoot
+            rootRenderedView = nextRoot.rootView
+            // Restore saved offsets only for newly allocated scroll views; retained scroll views keep live momentum.
+            var restoredAny = false
+            for (scrollID, sv) in scrollViewsByID where previousScrollViews[scrollID] !== sv {
+                if savedScrollOffsets[scrollID] != nil {
+                    restoredAny = true
+                    break
+                }
+            }
+            if restoredAny {
                 layoutIfNeeded()
-                for (scrollID, sv) in scrollViewsByID {
+                for (scrollID, sv) in scrollViewsByID where previousScrollViews[scrollID] !== sv {
                     if let saved = savedScrollOffsets[scrollID] {
                         let maxY = max(0, sv.contentSize.height - sv.bounds.height)
                         let maxX = max(0, sv.contentSize.width - sv.bounds.width)
@@ -170,6 +241,10 @@ final class MobileViewTreeHost: UIView {
                     }
                 }
             }
+        } else {
+            rootMounted?.rootView.removeFromSuperview()
+            rootMounted = nil
+            rootRenderedView = nil
         }
 
         // Dispose only component slots no longer mounted in the updated view tree.
@@ -192,8 +267,11 @@ final class MobileViewTreeHost: UIView {
         savedScrollOffsets.removeAll()
         mountedOneShotAnims.removeAll()
         seenOneShotAnimIDs.removeAll()
+        mountedByID.removeAll()
         dropZones.removeAll()
         disposeSlots()
+        rootMounted?.rootView.removeFromSuperview()
+        rootMounted = nil
         rootRenderedView?.removeFromSuperview()
         rootRenderedView = nil
         currentTree = nil
@@ -292,157 +370,455 @@ final class MobileViewTreeHost: UIView {
         mountedSlotIDs.removeAll()
     }
 
-    // MARK: - Node Builders
+    // MARK: - Keyed In-Place Reconciliation & Node Builders
 
-    private func buildView(_ node: MobileViewNode) -> UIView {
-        let view: UIView
+    private static func canPatchInPlace(_ prev: MobileViewNode, _ next: MobileViewNode) -> Bool {
+        if prev.kind != next.kind || prev.id != next.id { return false }
+        if prev.axis != next.axis || prev.spacing != next.spacing ||
+            prev.align != next.align || prev.justify != next.justify ||
+            prev.icon != next.icon || prev.componentId != next.componentId {
+            return false
+        }
+        let prevWrap = prev.style != nil || prev.gestures != nil
+        let nextWrap = next.style != nil || next.gestures != nil
+        if prevWrap != nextWrap { return false }
+        let prevSafe = prev.style?.safeArea == true
+        let nextSafe = next.style?.safeArea == true
+        if prevSafe != nextSafe { return false }
+        let prevSideways = abs(sin((prev.style?.rotationDeg ?? 0) * .pi / 180.0)) > 0.5
+        let nextSideways = abs(sin((next.style?.rotationDeg ?? 0) * .pi / 180.0)) > 0.5
+        if prevSideways != nextSideways { return false }
+        let prevBoxMulti = (prev.kind == "box" || prev.kind == "") && (prev.children?.count ?? 0) > 1
+        let nextBoxMulti = (next.kind == "box" || next.kind == "") && (next.children?.count ?? 0) > 1
+        if prevBoxMulti != nextBoxMulti { return false }
+        let prevScrollMaxH = prev.kind == "scroll" && (prev.style?.maxHeight ?? 0) > 0
+        let nextScrollMaxH = next.kind == "scroll" && (next.style?.maxHeight ?? 0) > 0
+        if prevScrollMaxH != nextScrollMaxH { return false }
+        return true
+    }
+
+    private func registerMounted(_ m: MountedNode, componentsChanged: Bool) {
+        let node = m.node
+        if let id = node.id, !id.isEmpty {
+            mountedByID[id] = m
+            if let sv = m.innerView as? UIScrollView {
+                scrollViewsByID[id] = sv
+            }
+            if let anim = node.animation,
+               anim.kind == "spring" || anim.kind == "ease-out" || anim.kind == "fade-out" {
+                seenOneShotAnimIDs.insert(id)
+            }
+        }
+        if node.kind == "slot", let compID = node.componentId, !compID.isEmpty {
+            mountedSlotIDs.insert(compID)
+            if componentsChanged, let host = slotHostsByID[compID] {
+                if let comp = currentComponents[compID] {
+                    host.activate([comp])
+                } else {
+                    host.reconcile([])
+                }
+            }
+        }
+        if let wrapper = m.rootView as? MobileInteractiveNodeView {
+            if node.gestures?.onTap != nil || node.gestures?.onHold != nil {
+                interactiveHoldViews.append(wrapper)
+            }
+            if let drop = node.gestures?.dropTarget, let hl = m.dropHighlight, let banner = m.dropBanner {
+                dropZones.append((id: node.id ?? ObjectIdentifier(wrapper).debugDescription, view: wrapper, zone: drop, highlightView: hl, bannerLabel: banner))
+            }
+        }
+    }
+
+    private func registerSubtree(_ m: MountedNode, componentsChanged: Bool) {
+        registerMounted(m, componentsChanged: componentsChanged)
+        for child in m.children {
+            registerSubtree(child, componentsChanged: componentsChanged)
+        }
+    }
+
+    private func reconcileNode(existing: MountedNode?, next: MobileViewNode, componentsChanged: Bool) -> MountedNode {
+        if let existing, existing.node == next {
+            registerSubtree(existing, componentsChanged: componentsChanged)
+            return existing
+        }
+        if let existing, Self.canPatchInPlace(existing.node, next) {
+            let prev = existing.node
+            existing.node = next
+            updateLeafInPlace(existing, prev: prev, next: next, componentsChanged: componentsChanged)
+            if let wrapper = existing.rootView as? MobileInteractiveNodeView {
+                updateWrapperInPlace(existing, wrapper: wrapper, prev: prev, next: next)
+            }
+            if prev.accessibilityLabel != next.accessibilityLabel ||
+                prev.accessibilityHint != next.accessibilityHint ||
+                prev.accessibilityId != next.accessibilityId ||
+                prev.text != next.text || prev.label != next.label {
+                applyAccessibility(existing.rootView, node: next)
+            }
+            if prev.animation != next.animation, let anim = next.animation {
+                applyAnimation(anim, to: existing.rootView, nodeID: next.id)
+            }
+            registerMounted(existing, componentsChanged: false)
+            return existing
+        }
+        return buildMountedNode(next)
+    }
+
+    private func buildMountedNode(_ node: MobileViewNode) -> MountedNode {
+        let inner: UIView
+        var stackHost: UIStackView?
+        var zStackHost: UIView?
+        var dividerHeight: NSLayoutConstraint?
+        var children: [MountedNode] = []
+        var buttonAction: (() -> Void)?
+        var switchAction: ((Bool) -> Void)?
+
         switch node.kind {
         case "vstack":
-            view = buildStack(node, axis: .vertical)
+            let (stack, kids) = buildStackMounted(node, axis: .vertical)
+            inner = stack; stackHost = stack; children = kids
         case "hstack":
-            view = buildStack(node, axis: .horizontal)
+            let (stack, kids) = buildStackMounted(node, axis: .horizontal)
+            inner = stack; stackHost = stack; children = kids
         case "zstack":
-            view = buildZStack(node)
+            let (container, kids) = buildZStackMounted(node)
+            inner = container; zStackHost = container; children = kids
         case "scroll":
-            view = buildScroll(node)
+            let (scroll, stack, kids) = buildScrollMounted(node)
+            inner = scroll; stackHost = stack; children = kids
         case "spacer":
             let spacer = UIView()
             spacer.backgroundColor = .clear
             spacer.isUserInteractionEnabled = false
             spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
             spacer.setContentHuggingPriority(.defaultLow, for: .vertical)
-            view = spacer
+            inner = spacer
         case "text":
-            view = buildText(node)
+            inner = buildText(node)
         case "button":
-            view = buildButton(node)
+            let (btn, act) = buildButtonMounted(node)
+            inner = btn; buttonAction = act
         case "badge":
-            view = buildBadge(node)
+            inner = buildBadge(node)
         case "switch":
-            view = buildSwitch(node)
+            let (row, act) = buildSwitchMounted(node)
+            inner = row; switchAction = act
         case "divider":
             let div = UIView()
             div.backgroundColor = Self.color(hex: node.tintHex ?? "#FFFFFF24")
-            let t = CGFloat(node.thickness ?? 1.0)
-            div.heightAnchor.constraint(equalToConstant: max(0.5, t)).isActive = true
-            view = div
+            let h = div.heightAnchor.constraint(equalToConstant: max(0.5, CGFloat(node.thickness ?? 1.0)))
+            h.isActive = true
+            dividerHeight = h
+            inner = div
         case "vector":
-            view = buildVector(node)
+            inner = buildVector(node)
         case "slot":
-            view = buildSlot(node)
+            inner = buildSlot(node)
         default: // "box"
-            view = buildBox(node)
+            let (container, stack, zHost, kids) = buildBoxMounted(node)
+            inner = container; stackHost = stack; zStackHost = zHost; children = kids
         }
 
-        let styled = wrapStyled(view, node: node)
-        applyAccessibility(styled, node: node)
-        if let anim = node.animation {
-            applyAnimation(anim, to: styled, nodeID: node.id)
+        let needsWrapper = node.style != nil || node.gestures != nil
+        let rootView: UIView = needsWrapper ? MobileInteractiveNodeView() : inner
+        let mounted = MountedNode(node: node, rootView: rootView, innerView: inner)
+        mounted.stackHost = stackHost
+        mounted.zStackHost = zStackHost
+        mounted.children = children
+        mounted.dividerHeight = dividerHeight
+        mounted.buttonAction = buttonAction
+        mounted.switchAction = switchAction
+
+        if let btn = inner as? UIButton {
+            btn.addAction(UIAction { [weak mounted] _ in
+                mounted?.buttonAction?()
+            }, for: .touchUpInside)
+        } else if node.kind == "switch", let row = inner as? UIStackView,
+                  let toggle = row.arrangedSubviews.last as? UISwitch {
+            toggle.addAction(UIAction { [weak mounted] action in
+                guard let sw = action.sender as? UISwitch else { return }
+                mounted?.switchAction?(sw.isOn)
+            }, for: .valueChanged)
         }
-        return styled
+        if let stack = stackHost, node.kind == "vstack" || node.kind == "hstack" {
+            updateFlexConstraints(mounted, stack: stack, axis: node.kind == "vstack" ? .vertical : .horizontal)
+        }
+        if let wrapper = rootView as? MobileInteractiveNodeView {
+            setupWrapper(mounted, wrapper: wrapper, inner: inner, node: node)
+        }
+        applyAccessibility(rootView, node: node)
+        if let anim = node.animation {
+            applyAnimation(anim, to: rootView, nodeID: node.id)
+        }
+        registerMounted(mounted, componentsChanged: false)
+        return mounted
     }
 
-    private func buildStack(_ node: MobileViewNode, axis: NSLayoutConstraint.Axis) -> UIView {
+    private func updateLeafInPlace(_ m: MountedNode, prev: MobileViewNode, next: MobileViewNode, componentsChanged: Bool) {
+        switch next.kind {
+        case "vstack", "hstack":
+            if let stack = m.stackHost {
+                stack.isMultipleTouchEnabled = next.style?.multiTouch == true
+                reconcileStackChildren(m, stack: stack, nextChildren: next.children ?? [], componentsChanged: componentsChanged)
+                updateFlexConstraints(m, stack: stack, axis: next.kind == "vstack" ? .vertical : .horizontal)
+            }
+        case "scroll":
+            if let sv = m.innerView as? UIScrollView, let stack = m.stackHost {
+                let showInd = next.style?.showsIndicator == true
+                sv.showsVerticalScrollIndicator = showInd && next.axis != "horizontal"
+                sv.showsHorizontalScrollIndicator = showInd && next.axis == "horizontal"
+                reconcileStackChildren(m, stack: stack, nextChildren: next.children ?? [], componentsChanged: componentsChanged)
+            }
+        case "zstack":
+            if let container = m.zStackHost {
+                container.isMultipleTouchEnabled = next.style?.multiTouch == true
+                reconcileZStackChildren(m, container: container, align: next.align, nextChildren: next.children ?? [], componentsChanged: componentsChanged)
+            }
+        case "text":
+            if let lbl = m.innerView as? UILabel {
+                if prev.text != next.text { lbl.text = next.text ?? "" }
+                if prev.maxLines != next.maxLines { lbl.numberOfLines = next.maxLines ?? 0 }
+                if prev.typography != next.typography { applyTypography(next.typography, to: lbl) }
+            }
+        case "badge":
+            if let lbl = m.innerView as? UILabel {
+                if prev.label != next.label { lbl.text = next.label ?? "" }
+                if prev.typography != next.typography {
+                    applyTypography(next.typography ?? MobileViewTextStyle(size: 11, weight: "heavy", colorHex: "#F8FAFC", align: "center", tabular: true, monospace: false, adjustsToFit: false, shadow: nil), to: lbl)
+                }
+            }
+        case "button":
+            if let btn = m.innerView as? UIButton {
+                if prev.label != next.label { btn.setTitle(next.label ?? "", for: .normal) }
+                if prev.disabled != next.disabled { btn.isEnabled = next.disabled != true }
+                if prev.typography != next.typography {
+                    if let lbl = btn.titleLabel { applyTypography(next.typography, to: lbl) }
+                    if let hex = next.typography?.colorHex { btn.setTitleColor(Self.color(hex: hex), for: .normal) }
+                }
+                m.buttonAction = makeButtonAction(next)
+            }
+        case "switch":
+            if let row = m.innerView as? UIStackView,
+               let lbl = row.arrangedSubviews.first as? UILabel,
+               let toggle = row.arrangedSubviews.last as? UISwitch {
+                if prev.label != next.label { lbl.text = next.label ?? "" }
+                if prev.typography != next.typography { applyTypography(next.typography, to: lbl) }
+                if prev.checked != next.checked && toggle.isOn != (next.checked == true) {
+                    toggle.setOn(next.checked == true, animated: true)
+                }
+                if prev.disabled != next.disabled { toggle.isEnabled = next.disabled != true }
+                if prev.tintHex != next.tintHex, let hex = next.tintHex { toggle.onTintColor = Self.color(hex: hex) }
+                toggle.accessibilityLabel = next.accessibilityLabel ?? lbl.text
+                toggle.accessibilityHint = next.accessibilityHint
+                m.switchAction = makeSwitchAction(next)
+            }
+        case "divider":
+            if prev.tintHex != next.tintHex {
+                m.innerView.backgroundColor = Self.color(hex: next.tintHex ?? "#FFFFFF24")
+            }
+            if prev.thickness != next.thickness {
+                m.dividerHeight?.constant = max(0.5, CGFloat(next.thickness ?? 1.0))
+            }
+        case "vector":
+            if let vec = m.innerView as? MobileVectorIconView,
+               (prev.pathData != next.pathData || prev.tintHex != next.tintHex || prev.thickness != next.thickness) {
+                vec.update(pathData: next.pathData ?? "", color: Self.color(hex: next.tintHex ?? "#F8FAFC"), strokeWidth: CGFloat(next.thickness ?? 0))
+            }
+        case "slot":
+            if let compID = next.componentId, !compID.isEmpty, let host = slotHostsByID[compID] {
+                mountedSlotIDs.insert(compID)
+                if componentsChanged {
+                    if let comp = currentComponents[compID] { host.activate([comp]) } else { host.reconcile([]) }
+                }
+            }
+        case "spacer":
+            break
+        default: // "box"
+            if let stack = m.stackHost {
+                reconcileStackChildren(m, stack: stack, nextChildren: next.children ?? [], componentsChanged: componentsChanged)
+            } else if let container = m.zStackHost {
+                reconcileZStackChildren(m, container: container, align: "fill", nextChildren: next.children ?? [], componentsChanged: componentsChanged)
+            }
+        }
+    }
+
+    private func matchChildren(existing: [MountedNode], next: [MobileViewNode], componentsChanged: Bool) -> [MountedNode] {
+        var keyedPool: [String: MountedNode] = [:]
+        for item in existing {
+            if let k = item.key, !k.isEmpty { keyedPool[k] = item }
+        }
+        var used = Set<ObjectIdentifier>()
+        var result: [MountedNode] = []
+        result.reserveCapacity(next.count)
+        for (idx, childNode) in next.enumerated() {
+            var candidate: MountedNode?
+            if let k = childNode.id, !k.isEmpty, let matched = keyedPool[k], !used.contains(ObjectIdentifier(matched)) {
+                candidate = matched
+            } else if idx < existing.count {
+                let pos = existing[idx]
+                if (pos.key == nil || pos.key?.isEmpty == true) && !used.contains(ObjectIdentifier(pos)) {
+                    candidate = pos
+                }
+            }
+            let mounted = reconcileNode(existing: candidate, next: childNode, componentsChanged: componentsChanged)
+            if let candidate, mounted === candidate {
+                used.insert(ObjectIdentifier(candidate))
+            }
+            result.append(mounted)
+        }
+        for old in existing where !used.contains(ObjectIdentifier(old)) {
+            old.rootView.removeFromSuperview()
+        }
+        return result
+    }
+
+    private func reconcileStackChildren(_ m: MountedNode, stack: UIStackView, nextChildren: [MobileViewNode], componentsChanged: Bool) {
+        let nextMounted = matchChildren(existing: m.children, next: nextChildren, componentsChanged: componentsChanged)
+        let keepSet = Set(nextMounted.map { ObjectIdentifier($0.rootView) })
+        for v in stack.arrangedSubviews where !keepSet.contains(ObjectIdentifier(v)) {
+            stack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        for (idx, child) in nextMounted.enumerated() {
+            if idx < stack.arrangedSubviews.count && stack.arrangedSubviews[idx] === child.rootView {
+                continue
+            }
+            stack.insertArrangedSubview(child.rootView, at: min(idx, stack.arrangedSubviews.count))
+        }
+        m.children = nextMounted
+    }
+
+    private func reconcileZStackChildren(_ m: MountedNode, container: UIView, align: String?, nextChildren: [MobileViewNode], componentsChanged: Bool) {
+        let prevSet = Set(m.children.map { ObjectIdentifier($0.rootView) })
+        let nextMounted = matchChildren(existing: m.children, next: nextChildren, componentsChanged: componentsChanged)
+        for (idx, child) in nextMounted.enumerated() {
+            let v = child.rootView
+            let isNew = !prevSet.contains(ObjectIdentifier(v)) || v.superview !== container
+            if isNew {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                container.insertSubview(v, at: min(idx, container.subviews.count))
+                applyZStackConstraints(v, in: container, align: align)
+            } else if idx < container.subviews.count && container.subviews[idx] !== v {
+                container.insertSubview(v, at: min(idx, container.subviews.count - 1))
+            }
+        }
+        m.children = nextMounted
+    }
+
+    private func updateFlexConstraints(_ m: MountedNode, stack: UIStackView, axis: NSLayoutConstraint.Axis) {
+        NSLayoutConstraint.deactivate(m.flexConstraints)
+        m.flexConstraints.removeAll()
+        guard stack.distribution != .fillEqually else { return }
+        var flexViews: [(UIView, CGFloat)] = []
+        for child in m.children {
+            if let flex = child.node.style?.flex, flex > 0 {
+                flexViews.append((child.rootView, CGFloat(flex)))
+            }
+        }
+        guard flexViews.count > 1 else { return }
+        let first = flexViews[0]
+        for next in flexViews.dropFirst() {
+            let ratio = next.1 / first.1
+            let c = (axis == .vertical)
+                ? next.0.heightAnchor.constraint(equalTo: first.0.heightAnchor, multiplier: ratio)
+                : next.0.widthAnchor.constraint(equalTo: first.0.widthAnchor, multiplier: ratio)
+            m.flexConstraints.append(c)
+        }
+        NSLayoutConstraint.activate(m.flexConstraints)
+    }
+
+    private func buildStackMounted(_ node: MobileViewNode, axis: NSLayoutConstraint.Axis) -> (UIStackView, [MountedNode]) {
         let stack = UIStackView()
         stack.axis = axis
         stack.spacing = CGFloat(node.spacing ?? 0)
         stack.alignment = stackAlignment(node.align)
         stack.distribution = stackDistribution(node.justify)
         stack.isMultipleTouchEnabled = node.style?.multiTouch == true
-        let children = node.children ?? []
-        var flexViews: [(UIView, CGFloat)] = []
-        for child in children {
-            let childView = buildView(child)
-            stack.addArrangedSubview(childView)
-            if let flex = child.style?.flex, flex > 0 {
-                flexViews.append((childView, CGFloat(flex)))
-            }
+        var kids: [MountedNode] = []
+        for child in node.children ?? [] {
+            let m = buildMountedNode(child)
+            stack.addArrangedSubview(m.rootView)
+            kids.append(m)
         }
-        if flexViews.count > 1 && stack.distribution != .fillEqually {
-            let first = flexViews[0]
-            for next in flexViews.dropFirst() {
-                let ratio = next.1 / first.1
-                if axis == .vertical {
-                    next.0.heightAnchor.constraint(equalTo: first.0.heightAnchor, multiplier: ratio).isActive = true
-                } else {
-                    next.0.widthAnchor.constraint(equalTo: first.0.widthAnchor, multiplier: ratio).isActive = true
-                }
-            }
-        }
-        return stack
+        return (stack, kids)
     }
 
-    private func buildZStack(_ node: MobileViewNode) -> UIView {
+    private func applyZStackConstraints(_ childView: UIView, in container: UIView, align: String?) {
+        switch align ?? "fill" {
+        case "center":
+            NSLayoutConstraint.activate([
+                childView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                childView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                childView.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor),
+                childView.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
+                childView.topAnchor.constraint(greaterThanOrEqualTo: container.topAnchor),
+                childView.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor),
+            ])
+        case "leading":
+            NSLayoutConstraint.activate([
+                childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                childView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            ])
+        case "trailing":
+            NSLayoutConstraint.activate([
+                childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                childView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            ])
+        case "top":
+            NSLayoutConstraint.activate([
+                childView.topAnchor.constraint(equalTo: container.topAnchor),
+                childView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            ])
+        case "bottom":
+            NSLayoutConstraint.activate([
+                childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                childView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            ])
+        case "top-leading":
+            NSLayoutConstraint.activate([
+                childView.topAnchor.constraint(equalTo: container.topAnchor),
+                childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            ])
+        case "top-trailing":
+            NSLayoutConstraint.activate([
+                childView.topAnchor.constraint(equalTo: container.topAnchor),
+                childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ])
+        case "bottom-leading":
+            NSLayoutConstraint.activate([
+                childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            ])
+        case "bottom-trailing":
+            NSLayoutConstraint.activate([
+                childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ])
+        default:
+            NSLayoutConstraint.activate([
+                childView.topAnchor.constraint(equalTo: container.topAnchor),
+                childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+        }
+    }
+
+    private func buildZStackMounted(_ node: MobileViewNode) -> (UIView, [MountedNode]) {
         let container = MobilePassthroughView()
         container.backgroundColor = .clear
         container.isMultipleTouchEnabled = node.style?.multiTouch == true
+        var kids: [MountedNode] = []
         for child in node.children ?? [] {
-            let childView = buildView(child)
-            childView.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(childView)
-            switch node.align ?? "fill" {
-            case "center":
-                NSLayoutConstraint.activate([
-                    childView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-                    childView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-                    childView.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor),
-                    childView.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
-                    childView.topAnchor.constraint(greaterThanOrEqualTo: container.topAnchor),
-                    childView.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor),
-                ])
-            case "leading":
-                NSLayoutConstraint.activate([
-                    childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                    childView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-                ])
-            case "trailing":
-                NSLayoutConstraint.activate([
-                    childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                    childView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-                ])
-            case "top":
-                NSLayoutConstraint.activate([
-                    childView.topAnchor.constraint(equalTo: container.topAnchor),
-                    childView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-                ])
-            case "bottom":
-                NSLayoutConstraint.activate([
-                    childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                    childView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-                ])
-            case "top-leading":
-                NSLayoutConstraint.activate([
-                    childView.topAnchor.constraint(equalTo: container.topAnchor),
-                    childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                ])
-            case "top-trailing":
-                NSLayoutConstraint.activate([
-                    childView.topAnchor.constraint(equalTo: container.topAnchor),
-                    childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                ])
-            case "bottom-leading":
-                NSLayoutConstraint.activate([
-                    childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                    childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                ])
-            case "bottom-trailing":
-                NSLayoutConstraint.activate([
-                    childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                    childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                ])
-            default:
-                NSLayoutConstraint.activate([
-                    childView.topAnchor.constraint(equalTo: container.topAnchor),
-                    childView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                    childView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                    childView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                ])
-            }
+            let m = buildMountedNode(child)
+            m.rootView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(m.rootView)
+            applyZStackConstraints(m.rootView, in: container, align: node.align)
+            kids.append(m)
         }
-        return container
+        return (container, kids)
     }
 
-    private func buildScroll(_ node: MobileViewNode) -> UIView {
+    private func buildScrollMounted(_ node: MobileViewNode) -> (UIScrollView, UIStackView, [MountedNode]) {
         let scroll = UIScrollView()
         let showInd = node.style?.showsIndicator == true
         scroll.showsVerticalScrollIndicator = showInd && node.axis != "horizontal"
@@ -455,8 +831,11 @@ final class MobileViewTreeHost: UIView {
         stack.alignment = stackAlignment(node.align)
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
+        var kids: [MountedNode] = []
         for child in node.children ?? [] {
-            stack.addArrangedSubview(buildView(child))
+            let m = buildMountedNode(child)
+            stack.addArrangedSubview(m.rootView)
+            kids.append(m)
         }
         var constraints: [NSLayoutConstraint] = [
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
@@ -467,17 +846,13 @@ final class MobileViewTreeHost: UIView {
                 ? stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
                 : stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ]
-        // Shrink-to-content height when bounded by maxHeight (e.g. centered floating modals).
         if !isHorizontal, let mh = node.style?.maxHeight, mh > 0 {
             let hug = scroll.heightAnchor.constraint(equalTo: stack.heightAnchor)
             hug.priority = .defaultHigh
             constraints.append(hug)
         }
         NSLayoutConstraint.activate(constraints)
-        if let id = node.id, !id.isEmpty {
-            scrollViewsByID[id] = scroll
-        }
-        return scroll
+        return (scroll, stack, kids)
     }
 
     private func buildVector(_ node: MobileViewNode) -> UIView {
@@ -490,21 +865,17 @@ final class MobileViewTreeHost: UIView {
         return view
     }
 
-    private func buildBox(_ node: MobileViewNode) -> UIView {
+    private func buildBoxMounted(_ node: MobileViewNode) -> (UIView, UIStackView?, UIView?, [MountedNode]) {
         let container = MobilePassthroughView()
         container.backgroundColor = .clear
         container.isMultipleTouchEnabled = node.style?.multiTouch == true
         let children = node.children ?? []
         if children.count == 1 {
-            let child = buildView(children[0])
-            child.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(child)
-            NSLayoutConstraint.activate([
-                child.topAnchor.constraint(equalTo: container.topAnchor),
-                child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                child.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                child.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            ])
+            let m = buildMountedNode(children[0])
+            m.rootView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(m.rootView)
+            applyZStackConstraints(m.rootView, in: container, align: "fill")
+            return (container, nil, container, [m])
         } else if children.count > 1 {
             let stack = UIStackView()
             stack.axis = .vertical
@@ -512,8 +883,11 @@ final class MobileViewTreeHost: UIView {
             stack.alignment = stackAlignment(node.align)
             stack.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(stack)
+            var kids: [MountedNode] = []
             for c in children {
-                stack.addArrangedSubview(buildView(c))
+                let m = buildMountedNode(c)
+                stack.addArrangedSubview(m.rootView)
+                kids.append(m)
             }
             NSLayoutConstraint.activate([
                 stack.topAnchor.constraint(equalTo: container.topAnchor),
@@ -521,8 +895,9 @@ final class MobileViewTreeHost: UIView {
                 stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
                 stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             ])
+            return (container, stack, nil, kids)
         }
-        return container
+        return (container, nil, container, [])
     }
 
     private func buildText(_ node: MobileViewNode) -> UIView {
@@ -533,7 +908,21 @@ final class MobileViewTreeHost: UIView {
         return lbl
     }
 
-    private func buildButton(_ node: MobileViewNode) -> UIView {
+    private func makeButtonAction(_ node: MobileViewNode) -> () -> Void {
+        return { [weak self] in
+            guard let self else { return }
+            if let haptic = node.gestures?.onTap?.haptic {
+                Self.fireHaptic(haptic)
+            }
+            if let dest = node.destination, !dest.isEmpty {
+                self.onDestination?(dest)
+            } else if let act = node.action, !act.isEmpty {
+                self.onAction?(act, node.values ?? [:])
+            }
+        }
+    }
+
+    private func buildButtonMounted(_ node: MobileViewNode) -> (UIButton, () -> Void) {
         let btn = UIButton(type: .system)
         btn.setTitle(node.label ?? "", for: .normal)
         btn.isEnabled = node.disabled != true
@@ -546,18 +935,7 @@ final class MobileViewTreeHost: UIView {
         if let iconName = node.icon, let sym = Self.systemSymbol(iconName) {
             btn.setImage(UIImage(systemName: sym), for: .normal)
         }
-        btn.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            if let haptic = node.gestures?.onTap?.haptic {
-                Self.fireHaptic(haptic)
-            }
-            if let dest = node.destination, !dest.isEmpty {
-                self.onDestination?(dest)
-            } else if let act = node.action, !act.isEmpty {
-                self.onAction?(act, node.values ?? [:])
-            }
-        }, for: .touchUpInside)
-        return btn
+        return (btn, makeButtonAction(node))
     }
 
     private func buildBadge(_ node: MobileViewNode) -> UIView {
@@ -568,7 +946,16 @@ final class MobileViewTreeHost: UIView {
         return lbl
     }
 
-    private func buildSwitch(_ node: MobileViewNode) -> UIView {
+    private func makeSwitchAction(_ node: MobileViewNode) -> (Bool) -> Void {
+        return { [weak self] isOn in
+            guard let self, let act = node.action, !act.isEmpty else { return }
+            var vals = node.values ?? [:]
+            vals["checked"] = isOn ? "true" : "false"
+            self.onAction?(act, vals)
+        }
+    }
+
+    private func buildSwitchMounted(_ node: MobileViewNode) -> (UIStackView, (Bool) -> Void) {
         let row = UIStackView()
         row.axis = .horizontal
         row.alignment = .center
@@ -585,15 +972,9 @@ final class MobileViewTreeHost: UIView {
         if let hex = node.tintHex {
             toggle.onTintColor = Self.color(hex: hex)
         }
-        toggle.addAction(UIAction { [weak self] action in
-            guard let self, let sw = action.sender as? UISwitch, let act = node.action, !act.isEmpty else { return }
-            var vals = node.values ?? [:]
-            vals["checked"] = sw.isOn ? "true" : "false"
-            self.onAction?(act, vals)
-        }, for: .valueChanged)
         row.addArrangedSubview(lbl)
         row.addArrangedSubview(toggle)
-        return row
+        return (row, makeSwitchAction(node))
     }
 
     private func buildSlot(_ node: MobileViewNode) -> UIView {
@@ -603,6 +984,7 @@ final class MobileViewTreeHost: UIView {
         let host: MobileComponentViews
         if let existing = slotHostsByID[compID] {
             host = existing
+            host.removeFromSuperview()
         } else {
             let created = MobileComponentViews(compact: false)
             created.open = { [weak self] event in
@@ -620,55 +1002,74 @@ final class MobileViewTreeHost: UIView {
         return host
     }
 
-    // MARK: - Styling, Transforms, Gestures
+    // MARK: - Styling, Transforms, Gestures & 120Hz Motion
 
-    private func wrapStyled(_ inner: UIView, node: MobileViewNode) -> UIView {
+    private func setupWrapper(_ m: MountedNode, wrapper: MobileInteractiveNodeView, inner: UIView, node: MobileViewNode) {
         let style = node.style
-        let gestures = node.gestures
-        let needsWrapper = style != nil || gestures != nil
-        guard needsWrapper else { return inner }
-
-        let nodeKey = node.id ?? UUID().uuidString
-        let wrapper = MobileInteractiveNodeView()
+        let nodeKey = node.id ?? ObjectIdentifier(wrapper).debugDescription
         wrapper.isMultipleTouchEnabled = style?.multiTouch == true
         wrapper.shouldIgnoreTap = { [weak self] in self?.isNodeCoolingDown(nodeKey) == true }
         wrapper.translatesAutoresizingMaskIntoConstraints = false
-
-        if let s = style {
-            wrapper.applyStyle(s)
-        }
 
         inner.translatesAutoresizingMaskIntoConstraints = false
         wrapper.contentHolder.addSubview(inner)
         let pad = style?.padding
         if style?.safeArea == true {
             let guide = wrapper.contentHolder.safeAreaLayoutGuide
-            NSLayoutConstraint.activate([
+            m.paddingConstraints = [
                 inner.topAnchor.constraint(equalTo: guide.topAnchor, constant: CGFloat(pad?.top ?? 0)),
                 inner.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: CGFloat(pad?.leading ?? 0)),
                 inner.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -CGFloat(pad?.trailing ?? 0)),
                 inner.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -CGFloat(pad?.bottom ?? 0)),
-            ])
+            ]
         } else {
-            NSLayoutConstraint.activate([
+            m.paddingConstraints = [
                 inner.topAnchor.constraint(equalTo: wrapper.contentHolder.topAnchor, constant: CGFloat(pad?.top ?? 0)),
                 inner.leadingAnchor.constraint(equalTo: wrapper.contentHolder.leadingAnchor, constant: CGFloat(pad?.leading ?? 0)),
                 inner.trailingAnchor.constraint(equalTo: wrapper.contentHolder.trailingAnchor, constant: -CGFloat(pad?.trailing ?? 0)),
                 inner.bottomAnchor.constraint(equalTo: wrapper.contentHolder.bottomAnchor, constant: -CGFloat(pad?.bottom ?? 0)),
-            ])
+            ]
         }
+        NSLayoutConstraint.activate(m.paddingConstraints)
+        if let deg = style?.rotationDeg, abs(sin(deg * .pi / 180.0)) > 0.5 {
+            wrapper.enableSidewaysLayout()
+        }
+        applyWrapperStyle(m, wrapper: wrapper, style: style)
+        applyWrapperGestures(m, wrapper: wrapper, nodeKey: nodeKey, style: style, gestures: node.gestures, isMount: true)
+    }
 
-        if let s = style {
-            if let w = s.width, w > 0 { wrapper.widthAnchor.constraint(equalToConstant: CGFloat(w)).isActive = true }
-            if let h = s.height, h > 0 { wrapper.heightAnchor.constraint(equalToConstant: CGFloat(h)).isActive = true }
-            if let mw = s.minWidth, mw > 0 { wrapper.widthAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(mw)).isActive = true }
-            if let mh = s.minHeight, mh > 0 { wrapper.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(mh)).isActive = true }
-            if let xw = s.maxWidth, xw > 0 { wrapper.widthAnchor.constraint(lessThanOrEqualToConstant: CGFloat(xw)).isActive = true }
-            if let xh = s.maxHeight, xh > 0 { wrapper.heightAnchor.constraint(lessThanOrEqualToConstant: CGFloat(xh)).isActive = true }
-            if let op = s.opacity { wrapper.alpha = CGFloat(op) }
-            if let deg = s.rotationDeg, abs(sin(deg * .pi / 180.0)) > 0.5 {
-                wrapper.enableSidewaysLayout()
+    private func updateWrapperInPlace(_ m: MountedNode, wrapper: MobileInteractiveNodeView, prev: MobileViewNode, next: MobileViewNode) {
+        let nodeKey = next.id ?? ObjectIdentifier(wrapper).debugDescription
+        if prev.style != next.style {
+            wrapper.isMultipleTouchEnabled = next.style?.multiTouch == true
+            if prev.style?.padding != next.style?.padding, m.paddingConstraints.count == 4 {
+                let pad = next.style?.padding
+                m.paddingConstraints[0].constant = CGFloat(pad?.top ?? 0)
+                m.paddingConstraints[1].constant = CGFloat(pad?.leading ?? 0)
+                m.paddingConstraints[2].constant = -CGFloat(pad?.trailing ?? 0)
+                m.paddingConstraints[3].constant = -CGFloat(pad?.bottom ?? 0)
             }
+            applyWrapperStyle(m, wrapper: wrapper, style: next.style)
+        }
+        if prev.gestures != next.gestures {
+            applyWrapperGestures(m, wrapper: wrapper, nodeKey: nodeKey, style: next.style, gestures: next.gestures, isMount: false)
+        }
+    }
+
+    private func applyWrapperStyle(_ m: MountedNode, wrapper: MobileInteractiveNodeView, style: MobileViewStyle?) {
+        wrapper.resetStyle()
+        NSLayoutConstraint.deactivate(m.sizeConstraints)
+        m.sizeConstraints.removeAll()
+        if let s = style {
+            wrapper.applyStyle(s)
+            if let w = s.width, w > 0 { m.sizeConstraints.append(wrapper.widthAnchor.constraint(equalToConstant: CGFloat(w))) }
+            if let h = s.height, h > 0 { m.sizeConstraints.append(wrapper.heightAnchor.constraint(equalToConstant: CGFloat(h))) }
+            if let mw = s.minWidth, mw > 0 { m.sizeConstraints.append(wrapper.widthAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(mw))) }
+            if let mh = s.minHeight, mh > 0 { m.sizeConstraints.append(wrapper.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(mh))) }
+            if let xw = s.maxWidth, xw > 0 { m.sizeConstraints.append(wrapper.widthAnchor.constraint(lessThanOrEqualToConstant: CGFloat(xw))) }
+            if let xh = s.maxHeight, xh > 0 { m.sizeConstraints.append(wrapper.heightAnchor.constraint(lessThanOrEqualToConstant: CGFloat(xh))) }
+            NSLayoutConstraint.activate(m.sizeConstraints)
+            wrapper.alpha = CGFloat(s.opacity ?? 1.0)
             var contentTransform = CGAffineTransform.identity
             if let deg = s.rotationDeg, abs(deg) > 0.01 {
                 contentTransform = contentTransform.rotated(by: CGFloat(deg * .pi / 180.0))
@@ -676,40 +1077,52 @@ final class MobileViewTreeHost: UIView {
             if let sc = s.scale, sc > 0 && abs(sc - 1.0) > 0.001 {
                 contentTransform = contentTransform.scaledBy(x: CGFloat(sc), y: CGFloat(sc))
             }
-            if contentTransform != .identity {
-                wrapper.contentHolder.transform = contentTransform
+            wrapper.contentHolder.transform = contentTransform
+            let ox = CGFloat(s.offsetX ?? 0) + m.motionTX
+            let oy = CGFloat(s.offsetY ?? 0) + m.motionTY
+            wrapper.transform = (abs(ox) > 0.01 || abs(oy) > 0.01) ? CGAffineTransform(translationX: ox, y: oy) : .identity
+        } else {
+            wrapper.alpha = 1.0
+            wrapper.contentHolder.transform = .identity
+            wrapper.transform = (abs(m.motionTX) > 0.01 || abs(m.motionTY) > 0.01)
+                ? CGAffineTransform(translationX: m.motionTX, y: m.motionTY) : .identity
+        }
+    }
+
+    private func applyWrapperGestures(_ m: MountedNode, wrapper: MobileInteractiveNodeView, nodeKey: String, style: MobileViewStyle?, gestures: MobileViewGestures?, isMount: Bool) {
+        if let g = gestures, g.onTap != nil || g.onHold != nil {
+            wrapper.onBeginHold = { [weak self] touch, hold in
+                self?.beginHold(touch: touch, nodeID: nodeKey, hold: hold)
             }
-            let ox = CGFloat(s.offsetX ?? 0)
-            let oy = CGFloat(s.offsetY ?? 0)
-            if abs(ox) > 0.01 || abs(oy) > 0.01 {
-                wrapper.transform = CGAffineTransform(translationX: ox, y: oy)
+            wrapper.onCancelHold = { [weak self] in
+                self?.cancelHold(for: nodeKey) ?? false
             }
+            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold) { [weak self] action, vals, haptic in
+                if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
+                self?.onAction?(action, vals)
+            }
+        } else {
+            wrapper.clearTouchActions()
         }
 
-        if let g = gestures {
-            if g.onTap != nil || g.onHold != nil {
-                wrapper.onBeginHold = { [weak self] touch, hold in
-                    self?.beginHold(touch: touch, nodeID: nodeKey, hold: hold)
-                }
-                wrapper.onCancelHold = { [weak self] in
-                    self?.cancelHold(for: nodeKey) ?? false
-                }
-                wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold) { [weak self] action, vals, haptic in
-                    if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
-                    self?.onAction?(action, vals)
-                }
-                interactiveHoldViews.append(wrapper)
-            }
-            if let drag = g.draggable {
-                wrapper.hasDragRecognizer = true
-                let pan = MobileDragSourcePanRecognizer(source: drag, target: self, action: #selector(handleDragPan(_:)))
-                pan.minimumNumberOfTouches = 1
-                pan.maximumNumberOfTouches = drag.multiTouchRemove == true ? 2 : 1
-                pan.cancelsTouchesInView = true
-                pan.delaysTouchesBegan = false
-                wrapper.addGestureRecognizer(pan)
-            }
-            if let drop = g.dropTarget {
+        if let oldDrag = m.dragRecognizer {
+            wrapper.removeGestureRecognizer(oldDrag)
+            m.dragRecognizer = nil
+            wrapper.hasDragRecognizer = false
+        }
+        if let drag = gestures?.draggable {
+            wrapper.hasDragRecognizer = true
+            let pan = MobileDragSourcePanRecognizer(source: drag, target: self, action: #selector(handleDragPan(_:)))
+            pan.minimumNumberOfTouches = 1
+            pan.maximumNumberOfTouches = drag.multiTouchRemove == true ? 2 : 1
+            pan.cancelsTouchesInView = true
+            pan.delaysTouchesBegan = false
+            wrapper.addGestureRecognizer(pan)
+            m.dragRecognizer = pan
+        }
+
+        if gestures?.dropTarget != nil {
+            if m.dropHighlight == nil {
                 let hl = UIView()
                 hl.isUserInteractionEnabled = false
                 hl.alpha = 0
@@ -739,11 +1152,224 @@ final class MobileViewTreeHost: UIView {
                     banner.centerXAnchor.constraint(equalTo: wrapper.contentHolder.centerXAnchor),
                     banner.heightAnchor.constraint(equalToConstant: 26),
                 ])
-                dropZones.append((id: nodeKey, view: wrapper, zone: drop, highlightView: hl, bannerLabel: banner))
+                m.dropHighlight = hl
+                m.dropBanner = banner
+            }
+        } else {
+            m.dropHighlight?.removeFromSuperview()
+            m.dropBanner?.removeFromSuperview()
+            m.dropHighlight = nil
+            m.dropBanner = nil
+        }
+
+        if let oldMotion = m.motionRecognizer {
+            wrapper.removeGestureRecognizer(oldMotion)
+            m.motionRecognizer = nil
+        }
+        wrapper.hasMotionRecognizer = false
+        wrapper.onPressChanged = nil
+        if let motion = gestures?.motion {
+            wrapper.hasMotionRecognizer = true
+            if isMount, let initID = motion.initialSnapId,
+               let snap = motion.snapPoints?.first(where: { $0.id == initID }) {
+                m.motionTX = CGFloat(snap.x ?? 0)
+                m.motionTY = CGFloat(snap.y ?? 0)
+                applyMotionTransformAndBindings(m, motion: motion, tx: m.motionTX, ty: m.motionTY, press: 0)
+            }
+            if motion.axis == "press" {
+                wrapper.onPressChanged = { [weak self, weak m] pressed in
+                    guard let self, let m else { return }
+                    m.motionPressActive = pressed
+                    let dur = UIAccessibility.isReduceMotionEnabled ? 0.0 : Double(motion.springDurationMs ?? 220) / 1000.0
+                    let damp = CGFloat(motion.springDamping ?? 0.78)
+                    let apply = {
+                        self.applyMotionTransformAndBindings(m, motion: motion, tx: m.motionTX, ty: m.motionTY, press: pressed ? 1.0 : 0.0)
+                    }
+                    if dur <= 0 {
+                        apply()
+                    } else {
+                        UIView.animate(withDuration: dur, delay: 0, usingSpringWithDamping: damp, initialSpringVelocity: 0.4, options: [.allowUserInteraction], animations: apply)
+                    }
+                }
+            } else {
+                let pan = MobileMotionPanRecognizer(mounted: m, motion: motion, target: self, action: #selector(handleMotionPan(_:)))
+                pan.maximumNumberOfTouches = 1
+                pan.cancelsTouchesInView = false
+                wrapper.addGestureRecognizer(pan)
+                m.motionRecognizer = pan
+            }
+        }
+    }
+
+    private static func applyRubberBand(_ value: CGFloat, minVal: CGFloat, maxVal: CGFloat, rubberBand: Bool) -> CGFloat {
+        if value < minVal {
+            guard rubberBand else { return minVal }
+            let over = minVal - value
+            return minVal - (over / (1.0 + over / 120.0))
+        }
+        if value > maxVal {
+            guard rubberBand else { return maxVal }
+            let over = value - maxVal
+            return maxVal + (over / (1.0 + over / 120.0))
+        }
+        return value
+    }
+
+    private func applyMotionTransformAndBindings(_ m: MountedNode, motion: MobileViewMotion, tx: CGFloat, ty: CGFloat, press: Double) {
+        let baseOX = CGFloat(m.node.style?.offsetX ?? 0)
+        let baseOY = CGFloat(m.node.style?.offsetY ?? 0)
+        let selfView = m.rootView
+        var selfScale: CGFloat = 1.0
+        var selfRot: CGFloat = 0.0
+        var selfExtraX: CGFloat = 0.0
+        var selfExtraY: CGFloat = 0.0
+
+        let minX = CGFloat(motion.minX ?? 0), maxX = CGFloat(motion.maxX ?? 0)
+        let minY = CGFloat(motion.minY ?? 0), maxY = CGFloat(motion.maxY ?? 0)
+        let spanX = maxX - minX, spanY = maxY - minY
+        let progress: Double
+        if motion.axis == "x", abs(spanX) > 0.001 {
+            progress = Double((tx - minX) / spanX)
+        } else if motion.axis == "y", abs(spanY) > 0.001 {
+            progress = Double((ty - minY) / spanY)
+        } else if abs(spanY) > 0.001 {
+            progress = Double((ty - minY) / spanY)
+        } else if abs(spanX) > 0.001 {
+            progress = Double((tx - minX) / spanX)
+        } else {
+            progress = press
+        }
+
+        // Accumulate bindings per target view so multiple properties compose cleanly.
+        struct TargetDelta {
+            var opacity: CGFloat?
+            var scale: CGFloat?
+            var rotDeg: CGFloat?
+            var offsetX: CGFloat?
+            var offsetY: CGFloat?
+        }
+        var targetDeltas: [String: TargetDelta] = [:]
+
+        for b in motion.bindings ?? [] {
+            let raw: Double
+            switch b.input {
+            case "tx": raw = Double(tx)
+            case "ty": raw = Double(ty)
+            case "press": raw = press
+            default: raw = progress
+            }
+            var t = (raw - b.inputMin) / (b.inputMax - b.inputMin)
+            if b.clamp == true { t = min(1.0, max(0.0, t)) }
+            let val = CGFloat(b.outputMin + t * (b.outputMax - b.outputMin))
+            if let tid = b.targetId, !tid.isEmpty {
+                var d = targetDeltas[tid] ?? TargetDelta()
+                switch b.property {
+                case "opacity": d.opacity = min(1.0, max(0.0, val))
+                case "scale": d.scale = max(0.05, val)
+                case "rotationDeg": d.rotDeg = val
+                case "offsetX": d.offsetX = val
+                case "offsetY": d.offsetY = val
+                default: break
+                }
+                targetDeltas[tid] = d
+            } else {
+                switch b.property {
+                case "opacity": selfView.alpha = min(1.0, max(0.0, val))
+                case "scale": selfScale = max(0.05, val)
+                case "rotationDeg": selfRot = val
+                case "offsetX": selfExtraX = val
+                case "offsetY": selfExtraY = val
+                default: break
+                }
             }
         }
 
-        return wrapper
+        var xf = CGAffineTransform(translationX: baseOX + tx + selfExtraX, y: baseOY + ty + selfExtraY)
+        if abs(selfRot) > 0.01 { xf = xf.rotated(by: selfRot * .pi / 180.0) }
+        if abs(selfScale - 1.0) > 0.001 { xf = xf.scaledBy(x: selfScale, y: selfScale) }
+        selfView.transform = xf
+
+        for (tid, d) in targetDeltas {
+            guard let targetMounted = mountedByID[tid] else { continue }
+            let tv = targetMounted.rootView
+            if let op = d.opacity { tv.alpha = op }
+            let tBaseOX = CGFloat(targetMounted.node.style?.offsetX ?? 0) + targetMounted.motionTX
+            let tBaseOY = CGFloat(targetMounted.node.style?.offsetY ?? 0) + targetMounted.motionTY
+            var txf = CGAffineTransform(translationX: tBaseOX + (d.offsetX ?? 0), y: tBaseOY + (d.offsetY ?? 0))
+            if let deg = d.rotDeg, abs(deg) > 0.01 { txf = txf.rotated(by: deg * .pi / 180.0) }
+            if let sc = d.scale, abs(sc - 1.0) > 0.001 { txf = txf.scaledBy(x: sc, y: sc) }
+            tv.transform = txf
+        }
+    }
+
+    @objc private func handleMotionPan(_ gr: MobileMotionPanRecognizer) {
+        guard let m = gr.mounted else { return }
+        let motion = gr.motion
+        let allowX = motion.axis == "x" || motion.axis == "both"
+        let allowY = motion.axis == "y" || motion.axis == "both"
+        let minX = CGFloat(motion.minX ?? 0), maxX = CGFloat(motion.maxX ?? 0)
+        let minY = CGFloat(motion.minY ?? 0), maxY = CGFloat(motion.maxY ?? 0)
+        let rb = motion.rubberBand == true
+        let delta = gr.translation(in: self)
+
+        switch gr.state {
+        case .began:
+            cancelAllHolds(recordCooldownIfFired: false)
+            m.motionBaseTX = m.motionTX
+            m.motionBaseTY = m.motionTY
+        case .changed:
+            let nextX = allowX ? Self.applyRubberBand(m.motionBaseTX + delta.x, minVal: minX, maxVal: maxX, rubberBand: rb) : m.motionBaseTX
+            let nextY = allowY ? Self.applyRubberBand(m.motionBaseTY + delta.y, minVal: minY, maxVal: maxY, rubberBand: rb) : m.motionBaseTY
+            m.motionTX = nextX
+            m.motionTY = nextY
+            applyMotionTransformAndBindings(m, motion: motion, tx: nextX, ty: nextY, press: 1.0)
+        case .ended, .cancelled, .failed:
+            let vel = gr.velocity(in: self)
+            var finalX = min(maxX, max(minX, m.motionTX))
+            var finalY = min(maxY, max(minY, m.motionTY))
+            var chosenSnap: MobileMotionSnap?
+            if let snaps = motion.snapPoints, !snaps.isEmpty {
+                let projX = allowX ? (m.motionTX + vel.x * 0.14) : m.motionTX
+                let projY = allowY ? (m.motionTY + vel.y * 0.14) : m.motionTY
+                var bestDist = CGFloat.greatestFiniteMagnitude
+                for s in snaps {
+                    let sx = CGFloat(s.x ?? 0), sy = CGFloat(s.y ?? 0)
+                    let dx = allowX ? (projX - sx) : 0
+                    let dy = allowY ? (projY - sy) : 0
+                    let dist = dx * dx + dy * dy
+                    if dist < bestDist {
+                        bestDist = dist
+                        chosenSnap = s
+                    }
+                }
+                if let snap = chosenSnap {
+                    finalX = allowX ? CGFloat(snap.x ?? 0) : finalX
+                    finalY = allowY ? CGFloat(snap.y ?? 0) : finalY
+                }
+            }
+            m.motionTX = finalX
+            m.motionTY = finalY
+            let dur = UIAccessibility.isReduceMotionEnabled ? 0.0 : Double(motion.springDurationMs ?? 280) / 1000.0
+            let damp = CGFloat(motion.springDamping ?? 0.78)
+            let settle = {
+                self.applyMotionTransformAndBindings(m, motion: motion, tx: finalX, ty: finalY, press: 0.0)
+            }
+            if dur <= 0 {
+                settle()
+            } else {
+                UIView.animate(withDuration: dur, delay: 0, usingSpringWithDamping: damp, initialSpringVelocity: 0.5, options: [.allowUserInteraction], animations: settle)
+            }
+            if gr.state == .ended, let snap = chosenSnap, let onSnap = motion.onSnap {
+                if let haptic = onSnap.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
+                var vals = onSnap.values ?? [:]
+                vals["snapId"] = snap.id
+                vals["x"] = "\(Int(finalX.rounded()))"
+                vals["y"] = "\(Int(finalY.rounded()))"
+                onAction?(onSnap.action, vals)
+            }
+        default:
+            break
+        }
     }
 
     // MARK: - Board-Wide Drag & Swirl
@@ -1301,13 +1927,15 @@ private final class MobileInteractiveNodeView: UIView {
     var shouldIgnoreTap: (() -> Bool)?
     var hasVisualBackground = false
     var hasDragRecognizer = false
+    var hasMotionRecognizer = false
+    var onPressChanged: ((Bool) -> Void)?
 
     private static func isInteractiveDescendant(_ view: UIView, stopAt ancestor: UIView) -> Bool {
         var cur: UIView? = view
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -1318,7 +1946,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || hasDragRecognizer {
+        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
@@ -1376,6 +2004,28 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func resetStyle() {
+        blurView?.removeFromSuperview()
+        blurView = nil
+        gradientBgLayer?.removeFromSuperlayer()
+        gradientBgLayer = nil
+        borderGradientLayer?.removeFromSuperlayer()
+        borderGradientLayer = nil
+        borderMaskLayer = nil
+        backgroundColor = .clear
+        hasVisualBackground = false
+        layer.borderColor = nil
+        layer.borderWidth = 0
+        layer.cornerRadius = 0
+        contentHolder.layer.cornerRadius = 0
+        contentHolder.clipsToBounds = false
+        hasShadow = false
+        layer.shadowOpacity = 0
+        layer.shadowPath = nil
+        borderRadius = 0
+        borderWidth = 0
+    }
 
     func applyStyle(_ s: MobileViewStyle) {
         borderRadius = CGFloat(s.border?.radius ?? 0)
@@ -1475,6 +2125,16 @@ private final class MobileInteractiveNodeView: UIView {
         }
     }
 
+    func clearTouchActions() {
+        tapAction = nil
+        holdAction = nil
+        dispatch = nil
+        onBeginHold = nil
+        onCancelHold = nil
+        accessibilityCustomActions = nil
+        accessibilityTraits.remove(.button)
+    }
+
     func configureTouchActions(tap: MobileViewAction?, hold: MobileViewHoldAction?, dispatch: @escaping (String, [String: String], String?) -> Void) {
         self.tapAction = tap
         self.holdAction = hold
@@ -1510,6 +2170,9 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if onPressChanged != nil {
+            onPressChanged?(true)
+        }
         guard tapAction != nil || holdAction != nil,
               shouldIgnoreTap?() != true,
               let touch = touches.first else {
@@ -1568,6 +2231,9 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if onPressChanged != nil {
+            onPressChanged?(false)
+        }
         let holdHadFired = onCancelHold?() ?? false
         let shouldFireTap = shouldIgnoreTap?() != true && !holdHadFired && touchStartPoint != nil
         let tap = tapAction
@@ -1578,6 +2244,9 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if onPressChanged != nil {
+            onPressChanged?(false)
+        }
         _ = onCancelHold?()
         cancelPendingTouch()
     }
@@ -1587,6 +2256,16 @@ private final class MobileDragSourcePanRecognizer: UIPanGestureRecognizer {
     let source: MobileViewDragSource
     init(source: MobileViewDragSource, target: Any?, action: Selector?) {
         self.source = source
+        super.init(target: target, action: action)
+    }
+}
+
+private final class MobileMotionPanRecognizer: UIPanGestureRecognizer {
+    weak var mounted: MobileViewTreeHost.MountedNode?
+    let motion: MobileViewMotion
+    init(mounted: MobileViewTreeHost.MountedNode, motion: MobileViewMotion, target: Any?, action: Selector?) {
+        self.mounted = mounted
+        self.motion = motion
         super.init(target: target, action: action)
     }
 }
@@ -1641,8 +2320,8 @@ private final class MobileViewTouchCountRecognizer: UIGestureRecognizer, UIGestu
 
 private final class MobileVectorIconView: UIView {
     private let shapeLayer = CAShapeLayer()
-    private let rawPath: UIBezierPath
-    private let strokeWidth: CGFloat
+    private var rawPath: UIBezierPath
+    private var strokeWidth: CGFloat
 
     init(pathData: String, color: UIColor, strokeWidth: CGFloat) {
         self.rawPath = Self.parseSVGPath(pathData)
@@ -1650,6 +2329,18 @@ private final class MobileVectorIconView: UIView {
         super.init(frame: .zero)
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        applyColor(color, strokeWidth: strokeWidth)
+        layer.addSublayer(shapeLayer)
+    }
+
+    func update(pathData: String, color: UIColor, strokeWidth: CGFloat) {
+        self.rawPath = Self.parseSVGPath(pathData)
+        self.strokeWidth = strokeWidth
+        applyColor(color, strokeWidth: strokeWidth)
+        setNeedsLayout()
+    }
+
+    private func applyColor(_ color: UIColor, strokeWidth: CGFloat) {
         if strokeWidth > 0 {
             shapeLayer.fillColor = UIColor.clear.cgColor
             shapeLayer.strokeColor = color.cgColor
@@ -1659,7 +2350,6 @@ private final class MobileVectorIconView: UIView {
             shapeLayer.fillColor = color.cgColor
             shapeLayer.strokeColor = nil
         }
-        layer.addSublayer(shapeLayer)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

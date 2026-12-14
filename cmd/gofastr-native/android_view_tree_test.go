@@ -389,3 +389,149 @@ class HapticsFixture {
     }
 `+strings.Join([]string{keys, request, play}, "\n")+"\n}")
 }
+
+func TestAndroidViewTreePatchAndMotionMath(t *testing.T) {
+	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(body)
+	pure := androidJavaSection(t, source, "    static double applyRubberBand(", "\n}")
+	runAndroidJavaFixture(t, "ViewPatchMotionFixture", `import java.util.*;
+
+class ViewPatchMotionFixture {
+    static class JSONException extends RuntimeException {
+        JSONException(String msg) { super(msg); }
+    }
+    static class JSONObject {
+        final LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+        JSONObject() {}
+        JSONObject(String raw) {
+            Object parsed = parseValue(raw, new int[]{0});
+            if (!(parsed instanceof JSONObject)) throw new JSONException("expected object");
+            map.putAll(((JSONObject) parsed).map);
+        }
+        JSONObject put(String k, Object v) { map.put(k, v); return this; }
+        void remove(String k) { map.remove(k); }
+        String optString(String k, String fb) { Object v = map.get(k); return v instanceof String ? (String) v : fb; }
+        boolean optBoolean(String k, boolean fb) { Object v = map.get(k); return v instanceof Boolean ? (Boolean) v : fb; }
+        int optInt(String k, int fb) { Object v = map.get(k); return v instanceof Number ? ((Number) v).intValue() : fb; }
+        double optDouble(String k, double fb) { Object v = map.get(k); return v instanceof Number ? ((Number) v).doubleValue() : fb; }
+        JSONObject optJSONObject(String k) { Object v = map.get(k); return v instanceof JSONObject ? (JSONObject) v : null; }
+        JSONArray optJSONArray(String k) { Object v = map.get(k); return v instanceof JSONArray ? (JSONArray) v : null; }
+        @Override public String toString() {
+            StringBuilder sb = new StringBuilder("{");
+            boolean first = true;
+            for (Map.Entry<String, Object> e : map.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append('"').append(e.getKey()).append("\":");
+                appendVal(sb, e.getValue());
+            }
+            return sb.append('}').toString();
+        }
+    }
+    static class JSONArray {
+        final List<Object> items = new ArrayList<>();
+        int length() { return items.size(); }
+        Object get(int i) { return items.get(i); }
+        JSONArray put(Object v) { items.add(v); return this; }
+        JSONArray put(int i, Object v) { items.set(i, v); return this; }
+        int optInt(int i, int fb) { Object v = (i >= 0 && i < items.size()) ? items.get(i) : null; return v instanceof Number ? ((Number) v).intValue() : fb; }
+        JSONObject optJSONObject(int i) { Object v = (i >= 0 && i < items.size()) ? items.get(i) : null; return v instanceof JSONObject ? (JSONObject) v : null; }
+        @Override public String toString() {
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < items.size(); i++) {
+                if (i > 0) sb.append(',');
+                appendVal(sb, items.get(i));
+            }
+            return sb.append(']').toString();
+        }
+    }
+    static void appendVal(StringBuilder sb, Object v) {
+        if (v == null) sb.append("null");
+        else if (v instanceof String) sb.append('"').append(v).append('"');
+        else sb.append(v.toString());
+    }
+    static Object parseValue(String s, int[] p) {
+        while (p[0] < s.length() && Character.isWhitespace(s.charAt(p[0]))) p[0]++;
+        char c = s.charAt(p[0]);
+        if (c == '{') {
+            p[0]++;
+            JSONObject obj = new JSONObject();
+            while (true) {
+                while (p[0] < s.length() && Character.isWhitespace(s.charAt(p[0]))) p[0]++;
+                if (s.charAt(p[0]) == '}') { p[0]++; return obj; }
+                String key = (String) parseValue(s, p);
+                while (s.charAt(p[0]) != ':') p[0]++;
+                p[0]++;
+                obj.put(key, parseValue(s, p));
+                while (p[0] < s.length() && Character.isWhitespace(s.charAt(p[0]))) p[0]++;
+                if (s.charAt(p[0]) == ',') p[0]++;
+            }
+        }
+        if (c == '[') {
+            p[0]++;
+            JSONArray arr = new JSONArray();
+            while (true) {
+                while (p[0] < s.length() && Character.isWhitespace(s.charAt(p[0]))) p[0]++;
+                if (s.charAt(p[0]) == ']') { p[0]++; return arr; }
+                arr.put(parseValue(s, p));
+                while (p[0] < s.length() && Character.isWhitespace(s.charAt(p[0]))) p[0]++;
+                if (s.charAt(p[0]) == ',') p[0]++;
+            }
+        }
+        if (c == '"') {
+            p[0]++;
+            int start = p[0];
+            while (s.charAt(p[0]) != '"') p[0]++;
+            String out = s.substring(start, p[0]);
+            p[0]++;
+            return out;
+        }
+        if (s.startsWith("true", p[0])) { p[0] += 4; return Boolean.TRUE; }
+        if (s.startsWith("false", p[0])) { p[0] += 5; return Boolean.FALSE; }
+        if (s.startsWith("null", p[0])) { p[0] += 4; return null; }
+        int start = p[0];
+        while (p[0] < s.length() && "0123456789.-".indexOf(s.charAt(p[0])) >= 0) p[0]++;
+        String num = s.substring(start, p[0]);
+        return num.contains(".") ? Double.parseDouble(num) : Integer.parseInt(num);
+    }
+    static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) {
+        check(applyRubberBand(-200, -100, 0, false) == -100, "clamp failed");
+        double rb = applyRubberBand(-220, -100, 0, true);
+        check(rb < -100 && rb > -172, "rubber band out of asymptotic range: " + rb);
+        check(Math.abs(evaluateMotionBinding(0.5, 0, 1, 1.0, 0.4, true) - 0.7) < 1e-6, "binding interpolation failed");
+        check(Math.abs(evaluateMotionBinding(2.0, 0, 1, 1.0, 0.4, true) - 0.4) < 1e-6, "binding clamp failed");
+        check(chooseMotionSnapIndex(-90, 0, new double[][]{{0, 0}, {-120, 0}}) == 1, "snap selection failed");
+
+        JSONObject base = new JSONObject("{\"kind\":\"vstack\",\"id\":\"root\",\"children\":["
+            + "{\"kind\":\"text\",\"id\":\"a\",\"text\":\"40\"},"
+            + "{\"kind\":\"badge\",\"id\":\"b\",\"label\":\"OLD\"},"
+            + "{\"kind\":\"switch\",\"id\":\"c\",\"label\":\"Mute\"}"
+            + "]}");
+        JSONObject patch = new JSONObject("{\"ops\":["
+            + "{\"op\":\"set-text\",\"path\":[0],\"text\":\"39\"},"
+            + "{\"op\":\"set-label\",\"path\":[1],\"label\":\"NEW\"},"
+            + "{\"op\":\"set-checked\",\"path\":[2],\"checked\":true},"
+            + "{\"op\":\"reorder-children\",\"path\":[],\"order\":[2,0,1]},"
+            + "{\"op\":\"remove-child\",\"path\":[],\"index\":2},"
+            + "{\"op\":\"insert-child\",\"path\":[],\"index\":2,\"node\":{\"kind\":\"vector\",\"id\":\"v\",\"pathData\":\"M0 0\",\"tintHex\":\"#FFFFFF\"}}"
+            + "]}");
+        JSONObject next = applyPatchToNode(base, patch);
+        check(next != null, "patch returned null");
+        JSONArray kids = next.optJSONArray("children");
+        check(kids != null && kids.length() == 3, "unexpected child count");
+        check("c".equals(kids.optJSONObject(0).optString("id", "")) && kids.optJSONObject(0).optBoolean("checked", false), "reordered switch mismatch");
+        check("a".equals(kids.optJSONObject(1).optString("id", "")) && "39".equals(kids.optJSONObject(1).optString("text", "")), "patched text mismatch");
+        check("v".equals(kids.optJSONObject(2).optString("id", "")) && "M0 0".equals(kids.optJSONObject(2).optString("pathData", "")), "inserted vector mismatch");
+
+        JSONObject badPatch = new JSONObject("{\"ops\":[{\"op\":\"set-text\",\"path\":[9],\"text\":\"oops\"}]}");
+        check(applyPatchToNode(base, badPatch) == null, "out-of-range path did not return null");
+    }
+`+pure+"\n}")
+}

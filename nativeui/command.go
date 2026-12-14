@@ -8,6 +8,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/motion"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
 // Command is a local renderer request. Connection and instance IDs are issued
@@ -107,6 +108,13 @@ type Reply struct {
 	ServiceID      string            `json:"serviceId,omitempty"`
 	DataVersion    string            `json:"dataVersion,omitempty"`
 	Changed        bool              `json:"changed"`
+	// ViewPatch carries an incremental view/v1 diff for "refresh-view" when the
+	// renderer negotiated CapabilityViewPatch.
+	ViewPatch *ViewPatch `json:"viewPatch,omitempty"`
+	// Components carries updated extension components alongside ViewPatch when
+	// ComponentsUpdated is true.
+	Components        []extension.Component `json:"components,omitempty"`
+	ComponentsUpdated bool                  `json:"componentsUpdated,omitempty"`
 	// DraftAppended marks a completion whose editor values include a new append.
 	DraftAppended bool `json:"draftAppended,omitempty"`
 	// DraftNumbers confirms that commands may supply the entered number text.
