@@ -64,6 +64,8 @@ struct MobileScreen: Decodable {
     var text: String?
     var progress: MobileProgress?
     var richText: [MobileTextSpan]?
+    var view: MobileViewNode?
+    var theme: MobileScreenTheme?
     var filePreview: MobileFilePreview?
     var images: [MobileImage]?
     var attachments: [MobileAttachment]?
@@ -339,7 +341,7 @@ final class MobileHost {
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
-            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available",
+            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "view/v1": "available",
             "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
@@ -856,6 +858,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var pdfPreview: MobilePDFPreviewControl?
     private var mediaRefreshGeneration = MobileReadGeneration()
     private var componentViews: MobileComponentViews?
+    private var viewTreeHost: MobileViewTreeHost?
     private var fieldErrors: [String: UILabel] = [:]
     private var detailsGroup: MobileDisclosureGroup?
     private var renderedChromeActions: [MobileAction]?
@@ -934,8 +937,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidLoad()
         view.tintColor = MobileAppearance.accent
         view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
+        applyTheme()
         applyChrome()
-        if let list = screen.list { buildListContent(list) }
+        if let viewNode = screen.view { buildViewTree(viewNode) }
+        else if let list = screen.list { buildListContent(list) }
         else if let tableModel = screen.table { buildTable(tableModel) }
         else if let form = screen.form { buildForm(form) }
         else if let preview = screen.filePreview { buildFilePreview(preview) }
@@ -950,10 +955,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
-            if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+            viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            if appeared && screen.view != nil && renderedMutationRevision != host.mutationRevision { refreshViewTree() }
+            else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
             else if appeared { refreshImages() }
+        }
+        if screen.theme?.fullBleed == true {
+            navigationController?.setNavigationBarHidden(true, animated: animated)
         }
         skipRefreshOnAppear = false
         appeared = true
@@ -992,6 +1002,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
         componentViews?.dispose()
+        viewTreeHost?.dispose()
+        if screen.theme?.fullBleed == true {
+            navigationController?.setNavigationBarHidden(false, animated: animated)
+        }
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
             host.foreground.cancelPrint(for: self)
             host.foreground.cancelPasskeys(for: self)
@@ -1328,6 +1342,84 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .failure(let error):
                 self.status.text = error.localizedDescription
                 self.sortableTable?.sizeFooter()
+            }
+        }
+    }
+
+    private func applyTheme() {
+        guard let theme = screen.theme else { return }
+        switch theme.appearance {
+        case "dark": overrideUserInterfaceStyle = .dark
+        case "light": overrideUserInterfaceStyle = .light
+        default: overrideUserInterfaceStyle = .unspecified
+        }
+        if let hex = theme.accentHex {
+            view.tintColor = MobileViewTreeHost.color(hex: hex)
+        }
+        if let hex = theme.background?.solidHex {
+            view.backgroundColor = MobileViewTreeHost.color(hex: hex)
+        }
+    }
+
+    private func buildViewTree(_ rootNode: MobileViewNode) {
+        let hostView = MobileViewTreeHost()
+        hostView.translatesAutoresizingMaskIntoConstraints = false
+        hostView.onAction = { [weak self] action, values in
+            self?.perform(action, extraValues: values)
+        }
+        hostView.onDestination = { [weak self] destination in
+            self?.openDestination(destination)
+        }
+        hostView.onComponentEvent = { [weak self] event in
+            guard let self, self.liveVisible, self.view.window != nil,
+                  let destination = event.destination else { return }
+            self.openDestination(destination)
+        }
+        view.addSubview(hostView)
+        if screen.theme?.fullBleed == true {
+            NSLayoutConstraint.activate([
+                hostView.topAnchor.constraint(equalTo: view.topAnchor),
+                hostView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                hostView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                hostView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                hostView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                hostView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+                hostView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+                hostView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            ])
+        }
+        hostView.reconcile(rootNode, components: screen.components ?? [])
+        viewTreeHost = hostView
+    }
+
+    private func refreshViewTree() {
+        guard host.active, UIApplication.shared.applicationState == .active, !busy, !host.foreground.isActive, screen.view != nil else { return }
+        revision += 1
+        let current = revision
+        if openReadOnlyRefresh(keeping: \.view, completion: { [weak self] result in
+            guard let self else { return }
+            guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let rootNode = model.view else {
+                return
+            }
+            self.send("close") { _ in }
+            self.instance = reply.instance
+            self.screen = model
+            self.renderedMutationRevision = self.host.mutationRevision
+            self.applyTheme()
+            self.applyChrome()
+            self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+        }) { return }
+        host.render(screen.route, values: [:]) { [weak self] result in
+            guard let self, current == self.revision else { return }
+            if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
+                self.screen = model
+                self.renderedMutationRevision = self.host.mutationRevision
+                self.applyTheme()
+                self.applyChrome()
+                self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
             }
         }
     }
@@ -2223,8 +2315,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         updateBack()
         progressView?.update(screen.progress, animated: false)
         componentViews?.activate(screen.components ?? [])
+        viewTreeHost?.activate(screen.view, components: screen.components ?? [])
         liveReadRecovery.reset()
-        if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+        if screen.view != nil && renderedMutationRevision != host.mutationRevision { refreshViewTree() }
+        else if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
         else if screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
         else if screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
         else if screen.list == nil && screen.progress != nil && readFailed { refreshProgress() }
@@ -2995,7 +3089,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.apply(response)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
-                    if self.screen.list != nil { self.refresh() }
+                    if self.screen.view != nil { self.refreshViewTree() }
+                    else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }
@@ -3288,7 +3383,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                            admittedAction: admittedAction, actionGeneration: actionGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
-                    if self.screen.list != nil { self.refresh() }
+                    if self.screen.view != nil { self.refreshViewTree() }
+                    else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }

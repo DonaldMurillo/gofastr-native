@@ -47,6 +47,14 @@
 	<string>{{xml .MicrophoneUsage}}</string>
 {{end}}{{if .SpeechUsage}}	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>{{xml .SpeechUsage}}</string>
+{{end}}{{if .IOSLocalNetworkUsage}}	<key>NSLocalNetworkUsageDescription</key>
+	<string>{{xml .IOSLocalNetworkUsage}}</string>
+{{end}}{{if .IOSBonjourServices}}	<key>NSBonjourServices</key>
+	<array>
+{{range .IOSBonjourServices}}		<string>{{xml .}}</string>
+{{end}}	</array>
+{{end}}{{range .IOSExtensionUsage}}	<key>{{xml .Key}}</key>
+	<string>{{xml .Value}}</string>
 {{end}}{{if .SignInWithApple}}	<key>GofastrSignInWithApple</key><true/>
 {{end}}{{if .Calendar}} <key>GofastrCalendar</key><true/>
  <key>NSCalendarsFullAccessUsageDescription</key><string>{{xml .CalendarUsage}}</string>

@@ -36,6 +36,50 @@ cancellation and preservation of the original file under a persistent lock.
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
 
+## Composable views, reusable native primitives, and extension codegen
+
+- **Composable Go views (`view/v1`)**: `nativeui` (`nativeui/view.go`), iOS
+  UIKit (`render/ios/GofastrViewTree.swift`, `render/ios/GofastrNative.swift`),
+  native Android (`render/android/ViewTree.java`, `render/android/GofastrActivity.java`),
+  and WebView (`render/webview/view.go`) support Go-authored composable layout
+  stacks (`vstack`, `hstack`, `zstack`, `scroll`, `box`, `spacer`), visual
+  styling tokens (solid/linear/radial gradients, blur, borders, shadows,
+  padding, flex sizing, rotation/scale transforms, typography), declarative
+  node animations (`spring`, `ease-out`,
+  `pulse`, `spin`, `flip-y`), and compiled component slots (`ViewSlot`). UIKit
+  implements `ScreenTheme` and full-bleed screens. UIKit and Android implement
+  guarded taps and hold gestures. WebView dispatches buttons and switches
+  and implements pointer-based guarded taps, hold, and drag and drop.
+  UIKit, Android, and WebView require a pointer or touch gesture for drag and
+  drop. There is no alternate keyboard or screen-reader action for moving items.
+- **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
+  Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
+  `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,
+  native frame-clock animations (`spin`, `flip-y`, `pulse`, `spring`,
+  `stroke`), and accessible hit regions across UIKit, Android, and WebView.
+- **Reusable platform extensions**:
+  - `extension/haptics` (`gofastr.haptics/v1`): typed impact/selection/notification
+    haptics on UIKit, Android, and WebView.
+  - `extension/qr` (`gofastr.qr/v1`): deterministic Go-encoded QR matrices
+    rendered crisply on UIKit, Android, and WebView.
+  - `extension/nearby` (`gofastr.nearby/v1`): adds an iOS `NetServiceBrowser` /
+    `NetService` adapter alongside the existing Android `NsdManager` adapter.
+- **Extension manifests and typed codegen**:
+  - `extension.IOS` supports optional `bonjourServices` and allowlisted
+    `usageDescriptions` in `gofastr-native.extension.json`, merged into the
+    generated iOS `Info.plist` by `cmd/gofastr-native` with explicit CLI flags
+    taking precedence. Camera and microphone access require app-supplied
+    purpose text. Builds report additions from extensions.
+  - `extension/extgen` and `gofastr-native extension gen` generate Swift
+    `Codable`/`Equatable` and Java JSON DTOs (plus optional adapter skeletons)
+    directly from Go structs, with `--check` for CI drift detection.
+
+The Go suites cover validation, renderer contracts, extension checks, and
+repository checks. WebView JavaScript fixtures run with Node. Simulator SDK
+typechecking and Android host compilation require Xcode or an Android SDK,
+respectively. Physical-device haptics, LAN discovery, and VoiceOver and
+TalkBack checks are NOT RUN.
+
 ## Android streamed outgoing file shares
 
 Native Android (`render/android`, `render/android/streambind`, `nativeui`, and

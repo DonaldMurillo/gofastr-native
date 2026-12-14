@@ -1,0 +1,1 @@
+{"name":"example.wire/v1","api":2,"kind":"service","capabilities":["example.wire/v1"],"ios":{"factory":"WireFactory","sources":["WireFactory.swift","WireWire.swift"]},"android":{"factory":"com.example.wire.WireFactory","sources":["WireFactory.java","WireWire.java"]}}

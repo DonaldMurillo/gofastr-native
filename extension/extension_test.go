@@ -172,3 +172,76 @@ func TestReviewRegressions(t *testing.T) {
 		t.Error("Definitions exposes mutable Android or WebView metadata")
 	}
 }
+
+func TestIOSManifestPlistRequirements(t *testing.T) {
+	const manifest = `{"name":"example.nearby/v1","api":2,"kind":"component","capabilities":["example.nearby/v1"],"ios":%s}`
+	const adapter = `"factory":"Nearby","sources":["Nearby.swift"]`
+	long := strings.Repeat("a", extension.MaxIOSUsageBytes+1)
+	for _, test := range []struct {
+		name, ios, wantError string
+	}{
+		{"services and usage", `{` + adapter + `,"bonjourServices":["_nearby._tcp","_nearby._udp","_x1._tcp"],"usageDescriptions":{"NSLocalNetworkUsageDescription":"Find players on this network & <join> them.","NSBluetoothAlwaysUsageDescription":"Find nearby players."}}`, ""},
+		{"all usage keys", `{` + adapter + `,"usageDescriptions":{"NSBluetoothAlwaysUsageDescription":"a","NSCameraUsageDescription":"b","NSLocalNetworkUsageDescription":"c","NSMicrophoneUsageDescription":"d","NSMotionUsageDescription":"e"}}`, ""},
+		{"fifteen character name", `{` + adapter + `,"bonjourServices":["_abcdefghijklmno._tcp"]}`, ""},
+		{"plist without adapter", `{"bonjourServices":["_nearby._tcp"]}`, "extension: invalid manifest"},
+		{"usage without adapter", `{"usageDescriptions":{"NSCameraUsageDescription":"Scan."}}`, "extension: invalid manifest"},
+		{"missing underscore", `{` + adapter + `,"bonjourServices":["nearby._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "nearby._tcp"; use _name._tcp or _name._udp`},
+		{"wrong protocol", `{` + adapter + `,"bonjourServices":["_nearby._sctp"]}`, `extension: invalid or duplicate iOS Bonjour service "_nearby._sctp"; use _name._tcp or _name._udp`},
+		{"name too long", `{` + adapter + `,"bonjourServices":["_abcdefghijklmnop._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_abcdefghijklmnop._tcp"; use _name._tcp or _name._udp`},
+		{"hyphenated name too long", `{` + adapter + `,"bonjourServices":["_a-b-c-d-e-f-g-h-i._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_a-b-c-d-e-f-g-h-i._tcp"; use _name._tcp or _name._udp`},
+		{"digits only", `{` + adapter + `,"bonjourServices":["_123._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_123._tcp"; use _name._tcp or _name._udp`},
+		{"double hyphen", `{` + adapter + `,"bonjourServices":["_a--b._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_a--b._tcp"; use _name._tcp or _name._udp`},
+		{"markup", `{` + adapter + `,"bonjourServices":["_a<b._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_a<b._tcp"; use _name._tcp or _name._udp`},
+		{"duplicate service", `{` + adapter + `,"bonjourServices":["_nearby._tcp","_Nearby._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_Nearby._tcp"; use _name._tcp or _name._udp`},
+		{"too many services", `{` + adapter + `,"bonjourServices":["_a._tcp","_b._tcp","_c._tcp","_d._tcp","_e._tcp","_f._tcp","_g._tcp","_h._tcp","_i._tcp"]}`, "extension: at most 8 iOS Bonjour services"},
+		{"unknown usage key", `{` + adapter + `,"usageDescriptions":{"NSContactsUsageDescription":"Read contacts."}}`, `extension: unsupported iOS usage description key "NSContactsUsageDescription"; use one of NSBluetoothAlwaysUsageDescription, NSCameraUsageDescription, NSLocalNetworkUsageDescription, NSMicrophoneUsageDescription, NSMotionUsageDescription`},
+		{"blank usage", `{` + adapter + `,"usageDescriptions":{"NSCameraUsageDescription":"  "}}`, "extension: iOS usage description NSCameraUsageDescription must be 1 to 256 bytes of text without control characters"},
+		{"long usage", `{` + adapter + `,"usageDescriptions":{"NSCameraUsageDescription":"` + long + `"}}`, "extension: iOS usage description NSCameraUsageDescription must be 1 to 256 bytes of text without control characters"},
+		{"control character", `{` + adapter + `,"usageDescriptions":{"NSCameraUsageDescription":"Scan\u0000codes"}}`, "extension: iOS usage description NSCameraUsageDescription must be 1 to 256 bytes of text without control characters"},
+		{"newline", `{` + adapter + `,"usageDescriptions":{"NSCameraUsageDescription":"Scan\ncodes"}}`, "extension: iOS usage description NSCameraUsageDescription must be 1 to 256 bytes of text without control characters"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parsed, err := extension.ParseManifest([]byte(fmt.Sprintf(manifest, test.ios)))
+			if test.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !parsed.HasIOS() {
+					t.Fatal("HasIOS = false for an adapter with Info.plist requirements")
+				}
+			} else if err == nil || err.Error() != test.wantError {
+				t.Fatalf("parse error = %v, want %q", err, test.wantError)
+			}
+		})
+	}
+	if !(extension.Manifest{IOS: extension.IOS{BonjourServices: []string{"_a._tcp"}}}).HasIOS() ||
+		!(extension.Manifest{IOS: extension.IOS{UsageDescriptions: map[string]string{"NSCameraUsageDescription": "x"}}}).HasIOS() {
+		t.Fatal("HasIOS ignores Info.plist requirements")
+	}
+}
+
+func TestRegistryCopiesIOSPlistRequirements(t *testing.T) {
+	const content = `{"name":"example.nearby/v1","api":2,"kind":"component","capabilities":["example.nearby/v1"],"ios":{"factory":"Nearby","sources":["Nearby.swift"],"bonjourServices":["_nearby._tcp"],"usageDescriptions":{"NSLocalNetworkUsageDescription":"Find players."}}}`
+	manifest, err := extension.ParseManifest([]byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := extension.Definition{
+		Manifest:          manifest,
+		Assets:            fstest.MapFS{extension.ManifestName: {Data: []byte(content)}, "Nearby.swift": {Data: []byte("enum Nearby {}\n")}},
+		ValidateComponent: func(extension.Component) error { return nil },
+	}
+	registry, err := extension.New(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.IOS.BonjourServices[0] = "_changed._tcp"
+	manifest.IOS.UsageDescriptions["NSLocalNetworkUsageDescription"] = "changed"
+	returned := registry.Definitions()
+	returned[0].Manifest.IOS.BonjourServices[0] = "_changed._tcp"
+	returned[0].Manifest.IOS.UsageDescriptions["NSLocalNetworkUsageDescription"] = "changed"
+	current := registry.Definitions()[0].Manifest.IOS
+	if current.BonjourServices[0] != "_nearby._tcp" || current.UsageDescriptions["NSLocalNetworkUsageDescription"] != "Find players." {
+		t.Fatalf("registry exposes mutable Info.plist requirements: %+v", current)
+	}
+}
