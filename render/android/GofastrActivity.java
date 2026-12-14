@@ -1510,55 +1510,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String instance = f.instance;
             long revision = f.revision;
             int generation = privacyGeneration;
-            boolean viewOnly = f.screen.has("view") && f.viewTree != null
-                    && !f.screen.has("form") && !f.screen.has("list")
-                    && !f.screen.has("table") && !f.screen.has("grid")
-                    && !f.screen.has("richText");
-            if (viewOnly) {
-                JSONObject req = JSON.object("kind", "refresh-view", "connection", connection, "instance", instance, "revision", revision);
-                shortCall(req, reply -> {
-                    if (destroyed || generation != privacyGeneration || navigationPending || f != current || f.busy || f.retired
-                            || revision != f.revision || !instance.equals(f.instance)) {
-                        return;
-                    }
-                    if (!reply.has("error")) {
-                        if (reply.has("changed") && !reply.optBoolean("changed", true)) {
-                            if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
-                            stopWatch();
-                            if (foreground && !f.busy) watch(f);
-                            return;
-                        }
-                        JSONObject patch = reply.optJSONObject("viewPatch");
-                        if (patch != null && f.viewTree != null) {
-                            if (reply.optBoolean("componentsUpdated", false)) {
-                                JSONArray nextComps = reply.optJSONArray("components");
-                                put(f.screen, "components", nextComps != null ? nextComps : new JSONArray());
-                                f.reconcileComponents();
-                            }
-                            if (f.viewTree.applyPatch(patch)) {
-                                JSONObject patchedTree = f.viewTree.currentTree();
-                                if (patchedTree != null) put(f.screen, "view", patchedTree);
-                                if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
-                                stopWatch();
-                                if (foreground && !f.busy) watch(f);
-                                return;
-                            }
-                        }
-                        JSONObject updated = reply.optJSONObject("screen");
-                        if (updated != null && !updated.has("form") && updated.has("protection") == f.screen.has("protection")) {
-                            f.screen = updated;
-                            f.values = JSON.values(updated.optJSONObject("values"));
-                            JSONObject live = updated.optJSONObject("live");
-                            f.dataVersion = live == null ? "" : reply.optString("dataVersion", live.optString("version"));
-                            f.update();
-                            toolbar();
-                            stopWatch();
-                            if (foreground && !f.busy) watch(f);
-                            return;
-                        }
-                    }
-                    open(route, query, "refresh", f);
-                });
+            if (tryRefreshView(f, route, query, instance, revision, generation)) {
                 return;
             }
             JSONObject req = JSON.object("kind", "render-screen", "connection", connection, "instance", instance, "revision", revision);
@@ -1588,6 +1540,58 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean interactionsAllowed(Frame f) {
         return !destroyed && f == current && !f.retired && !f.busy && !f.settling
             && !f.uncertain && !navigationPending && presentation == null && !services.busy();
+    }
+    private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {
+        boolean viewOnly = f.screen.has("view") && f.viewTree != null
+                && !f.screen.has("form") && !f.screen.has("list")
+                && !f.screen.has("table") && !f.screen.has("grid")
+                && !f.screen.has("richText");
+        if (!viewOnly) return false;
+        JSONObject req = JSON.object("kind", "refresh-view", "connection", connection, "instance", instance, "revision", revision);
+        shortCall(req, reply -> {
+            if (destroyed || generation != privacyGeneration || navigationPending || f != current || f.busy || f.retired
+                    || revision != f.revision || !instance.equals(f.instance)) {
+                return;
+            }
+            if (!reply.has("error")) {
+                if (reply.has("changed") && !reply.optBoolean("changed", true)) {
+                    if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
+                    stopWatch();
+                    if (foreground && !f.busy) watch(f);
+                    return;
+                }
+                JSONObject patch = reply.optJSONObject("viewPatch");
+                if (patch != null && f.viewTree != null) {
+                    if (reply.optBoolean("componentsUpdated", false)) {
+                        JSONArray nextComps = reply.optJSONArray("components");
+                        put(f.screen, "components", nextComps != null ? nextComps : new JSONArray());
+                        f.reconcileComponents();
+                    }
+                    if (f.viewTree.applyPatch(patch)) {
+                        JSONObject patchedTree = f.viewTree.currentTree();
+                        if (patchedTree != null) put(f.screen, "view", patchedTree);
+                        if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
+                        stopWatch();
+                        if (foreground && !f.busy) watch(f);
+                        return;
+                    }
+                }
+                JSONObject updated = reply.optJSONObject("screen");
+                if (updated != null && !updated.has("form") && updated.has("protection") == f.screen.has("protection")) {
+                    f.screen = updated;
+                    f.values = JSON.values(updated.optJSONObject("values"));
+                    JSONObject live = updated.optJSONObject("live");
+                    f.dataVersion = live == null ? "" : reply.optString("dataVersion", live.optString("version"));
+                    f.update();
+                    toolbar();
+                    stopWatch();
+                    if (foreground && !f.busy) watch(f);
+                    return;
+                }
+            }
+            open(route, query, "refresh", f);
+        });
+        return true;
     }
     private boolean canAct(Frame f) {
         return f==current && !f.busy && !f.uncertain && !navigationPending && presentation==null && !services.busy();
