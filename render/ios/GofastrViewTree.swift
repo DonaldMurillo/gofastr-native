@@ -54,6 +54,8 @@ final class MobileViewTreeHost: UIView {
     private let dragPuckRing = CAShapeLayer()
     private let dragPuckLabel = UILabel()
     private let dragPuckBadge = UILabel()
+    private let dragSnapshotView = UIImageView()
+    private weak var dragHiddenSourceView: UIView?
     private var activeDragSource: MobileViewDragSource?
     private var dragIsRemove = false
     private var swirlTracker = MobileSwirlTracker()
@@ -771,6 +773,14 @@ final class MobileViewTreeHost: UIView {
         dragPuck.addSubview(dragPuckBadge)
 
         addSubview(dragPuck)
+
+        dragSnapshotView.contentMode = .scaleAspectFit
+        dragSnapshotView.isUserInteractionEnabled = false
+        dragSnapshotView.isHidden = true
+        dragSnapshotView.layer.shadowOpacity = 0.72
+        dragSnapshotView.layer.shadowRadius = 14
+        dragSnapshotView.layer.shadowOffset = .zero
+        addSubview(dragSnapshotView)
     }
 
     private func handleTouchCountChanged(_ count: Int) {
@@ -797,17 +807,47 @@ final class MobileViewTreeHost: UIView {
             swirlTracker = MobileSwirlTracker(maxCount: src.swirlMax ?? 20)
             hoveredDropID = nil
             Self.fireHaptic(dragIsRemove ? "rigid" : "heavy")
-            refreshDragPuck(src)
-            dragPuck.isHidden = false
-            dragPuck.center = CGPoint(x: pt.x, y: pt.y - 22)
-            dragPuck.alpha = 1
-            dragPuck.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
-            bringSubviewToFront(dragPuck)
-            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.8) {
-                self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+            if src.snapshotSource == true, let srcView = gr.view, srcView.bounds.width > 1, srcView.bounds.height > 1 {
+                let renderSize = srcView.bounds.size
+                let fmt = UIGraphicsImageRendererFormat()
+                fmt.opaque = false
+                fmt.scale = UIScreen.main.scale
+                let renderer = UIGraphicsImageRenderer(size: renderSize, format: fmt)
+                let snap = renderer.image { ctx in
+                    srcView.layer.render(in: ctx.cgContext)
+                }
+                dragSnapshotView.image = snap
+                dragSnapshotView.bounds = CGRect(origin: .zero, size: renderSize)
+                dragSnapshotView.center = CGPoint(x: pt.x, y: pt.y - 16)
+                dragSnapshotView.alpha = 1
+                dragSnapshotView.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+                dragSnapshotView.layer.shadowColor = Self.color(hex: src.previewTintHex ?? "#F59E0B").cgColor
+                dragSnapshotView.isHidden = false
+                dragPuck.isHidden = true
+                dragHiddenSourceView = srcView
+                srcView.alpha = 0
+                bringSubviewToFront(dragSnapshotView)
+                UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.6) {
+                    self.dragSnapshotView.transform = CGAffineTransform(scaleX: 1.32, y: 1.32)
+                }
+            } else {
+                dragSnapshotView.isHidden = true
+                refreshDragPuck(src)
+                dragPuck.isHidden = false
+                dragPuck.center = CGPoint(x: pt.x, y: pt.y - 22)
+                dragPuck.alpha = 1
+                dragPuck.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+                bringSubviewToFront(dragPuck)
+                UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.8) {
+                    self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                }
             }
         case .changed:
-            dragPuck.center = CGPoint(x: pt.x, y: pt.y - 22)
+            if src.snapshotSource == true && !dragSnapshotView.isHidden {
+                dragSnapshotView.center = CGPoint(x: pt.x, y: pt.y - 16)
+            } else {
+                dragPuck.center = CGPoint(x: pt.x, y: pt.y - 22)
+            }
             if src.multiTouchRemove == true && !dragIsRemove && (gr.numberOfTouches >= 2 || touchCounter.activeTouchCount >= 2) {
                 dragIsRemove = true
                 Self.fireHaptic("rigid")
@@ -842,7 +882,9 @@ final class MobileViewTreeHost: UIView {
                 dragPuckRing.strokeEnd = 0
                 CATransaction.commit()
             }
-            refreshDragPuck(src)
+            if src.snapshotSource != true {
+                refreshDragPuck(src)
+            }
             refreshDropHighlights(src)
         case .ended, .cancelled, .failed:
             let dropID = hoveredDropID
@@ -853,13 +895,21 @@ final class MobileViewTreeHost: UIView {
             hoveredDropID = nil
             swirlTracker.reset()
             lastDragEndedTime = CACurrentMediaTime()
+            if let hiddenSrc = dragHiddenSourceView {
+                hiddenSrc.alpha = 1
+                dragHiddenSourceView = nil
+            }
             UIView.animate(withDuration: 0.14, animations: {
                 self.dragPuck.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
                 self.dragPuck.alpha = 0
+                self.dragSnapshotView.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+                self.dragSnapshotView.alpha = 0
             }, completion: { _ in
                 if self.activeDragSource == nil {
                     self.dragPuck.isHidden = true
                     self.dragPuck.transform = .identity
+                    self.dragSnapshotView.isHidden = true
+                    self.dragSnapshotView.transform = .identity
                 }
             })
             dragPuckRing.strokeEnd = 0
@@ -1025,20 +1075,30 @@ final class MobileViewTreeHost: UIView {
             view.layer.add(ca, forKey: "gofastr.view.pulse")
         case "spring":
             view.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-            UIView.animate(withDuration: max(0.15, duration), delay: 0, usingSpringWithDamping: CGFloat(anim.damping ?? 0.72), initialSpringVelocity: 0.6) {
-                view.transform = .identity
+            let damping = CGFloat(anim.damping ?? 0.72)
+            DispatchQueue.main.async { [weak view] in
+                guard let view else { return }
+                UIView.animate(withDuration: max(0.15, duration), delay: 0, usingSpringWithDamping: damping, initialSpringVelocity: 0.6) {
+                    view.transform = .identity
+                }
             }
         case "ease-out":
             let delay = Double(anim.delayMs ?? 0) / 1000.0
             view.alpha = 0
-            UIView.animate(withDuration: max(0.12, duration), delay: delay, options: [.curveEaseOut]) {
-                view.alpha = 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
+                guard let view else { return }
+                UIView.animate(withDuration: max(0.12, duration), delay: 0, options: [.curveEaseOut]) {
+                    view.alpha = 1
+                }
             }
         case "fade-out":
             let delay = Double(anim.delayMs ?? 0) / 1000.0
             view.alpha = 1
-            UIView.animate(withDuration: max(0.12, duration), delay: delay, options: [.curveEaseOut, .allowUserInteraction]) {
-                view.alpha = 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
+                guard let view else { return }
+                UIView.animate(withDuration: max(0.12, duration), delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    view.alpha = 0
+                }
             }
         default:
             break

@@ -52,6 +52,7 @@ struct GofastrCanvasScene: Decodable {
         let scalePeak: Double?
         let idleDurationMs: Int?
         let frames: [String]?
+        let opacityFrames: [Double]?
         let stepMs: Int?
         let decelerate: Bool?
         let endSpring: Bool?
@@ -419,9 +420,13 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             if animation.kind == "cycle" {
                 runCycle(animation, on: animated, texts: textLayers, fit: fit,
                          elapsedMs: (now - start) * 1000, reduceMotion: reduceMotion)
+                runOpacityFrames(animation, on: animated, elapsedMs: (now - start) * 1000, reduceMotion: reduceMotion, fireHaptics: (animation.frames ?? []).isEmpty)
                 continue
             }
             run(animation, on: animated, strokes: strokes, begin: start, reduceMotion: reduceMotion)
+            if let opFrames = animation.opacityFrames, !opFrames.isEmpty {
+                runOpacityFrames(animation, on: animated, elapsedMs: (now - start) * 1000, reduceMotion: reduceMotion, fireHaptics: true)
+            }
         }
         CATransaction.commit()
         rests = nextRests
@@ -679,6 +684,66 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(fireAt - elapsedMs)), execute: item)
         }
         display(currentFrame)
+    }
+
+    private func runOpacityFrames(_ animation: Scene.Animation, on layer: CALayer, elapsedMs: Double, reduceMotion: Bool, fireHaptics: Bool) {
+        guard let frames = animation.opacityFrames, let first = frames.first, let final = frames.last else { return }
+        func applyOpacity(_ v: Double) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.opacity = Float(max(0.0, min(1.0, v)))
+            CATransaction.commit()
+        }
+        if reduceMotion {
+            applyOpacity(final)
+            return
+        }
+        let baseStepMs = Double(animation.stepMs ?? 72)
+        let delayMs = Double(animation.delayMs ?? 0)
+        let decelerate = animation.decelerate == true
+        let endSpring = animation.endSpring == true
+        let tickHaptic = fireHaptics ? animation.tickHaptic : nil
+        let endHaptic = fireHaptics ? animation.endHaptic : nil
+
+        var cumulativeMs = delayMs
+        var currentVal = first
+        let total = frames.count
+        for (idx, opVal) in frames.enumerated() {
+            let isLast = (idx == total - 1)
+            let progress = total > 1 ? Double(idx) / Double(total - 1) : 1.0
+            let stepDur = decelerate ? baseStepMs * (0.72 + progress * progress * 1.95) : baseStepMs
+            let fireAt = cumulativeMs
+            cumulativeMs += stepDur
+            if fireAt < elapsedMs {
+                currentVal = opVal
+                continue
+            }
+            let item = DispatchWorkItem { [weak self, weak layer] in
+                guard let self, !self.disposed, let layer else { return }
+                applyOpacity(opVal)
+                if isLast {
+                    if endSpring {
+                        let pop = CASpringAnimation(keyPath: "transform.scale")
+                        pop.mass = 1
+                        pop.stiffness = 320
+                        pop.damping = 14
+                        pop.fromValue = 1.20
+                        pop.toValue = 1.0
+                        pop.duration = pop.settlingDuration
+                        layer.add(pop, forKey: "gofastr.canvas.opcycle.pop")
+                    }
+                    if let h = endHaptic, !h.isEmpty {
+                        Self.fireCanvasHaptic(h, intensity: 1.0)
+                    }
+                } else if let h = tickHaptic, !h.isEmpty {
+                    let intensity = max(0.30, 0.72 - progress * 0.42)
+                    Self.fireCanvasHaptic(h, intensity: CGFloat(intensity))
+                }
+            }
+            cycleWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(fireAt - elapsedMs)), execute: item)
+        }
+        applyOpacity(currentVal)
     }
 
     private static func fireCanvasHaptic(_ style: String, intensity: CGFloat) {

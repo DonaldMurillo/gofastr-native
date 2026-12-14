@@ -203,11 +203,24 @@
       }
       cycleTotalMs = acc;
     }
+    const opacityFrames = Array.isArray(animation.opacityFrames) ? animation.opacityFrames : null;
+    let opacityTimes = null, opacityTotalMs = 0;
+    if (opacityFrames && opacityFrames.length > 0) {
+      const baseStep = Math.max(16, num(animation.stepMs, 72));
+      opacityTimes = [];
+      let acc = 0;
+      for (let i = 0; i < opacityFrames.length; i++) {
+        opacityTimes.push(acc);
+        const p = opacityFrames.length > 1 ? i / (opacityFrames.length - 1) : 1;
+        acc += animation.decelerate ? baseStep * (0.72 + p * p * 1.95) : baseStep;
+      }
+      opacityTotalMs = acc;
+    }
     return { ...animation, from, to, duration: animation.durationMs > 0 ? animation.durationMs : fallback,
       delayMs: Math.max(0, num(animation.delayMs)), scalePeak: num(animation.scalePeak),
       idleDurationMs: num(animation.idleDurationMs),
       repeat: num(animation.repeatCount), reverse: !!animation.autoReverse, damping: ratio > 0 && ratio <= 1 ? ratio : 0.6,
-      frames, frameTimes, cycleTotalMs };
+      frames, frameTimes, cycleTotalMs, opacityFrames, opacityTimes, opacityTotalMs };
   };
   const ease = (f, a) => {
     if (a.easing === 'linear') return f;
@@ -255,6 +268,16 @@
       }
     }
     return { text: a.frames[idx], scale: sc };
+  };
+  const opacityFrameAt = (a, elapsed, state, still) => {
+    if (!a.opacityFrames || !a.opacityFrames.length) return 1;
+    if (still) return a.opacityFrames[a.opacityFrames.length - 1];
+    const t = elapsed - a.delayMs;
+    if (t < 0) { state.live = true; return a.opacityFrames[0]; }
+    let idx = a.opacityFrames.length - 1;
+    for (let i = 0; i < a.opacityTimes.length; i++) if (t >= a.opacityTimes[i]) idx = i;
+    if (t < a.opacityTotalMs) state.live = true;
+    return a.opacityFrames[idx];
   };
   const stillValue = a => (a.repeat < 0 || a.reverse ? a.from : a.to);
   const springRemaining = (a, elapsed, state) => {
@@ -429,6 +452,7 @@
         presented.set(layer.id, rest);
         const px = num(layer.pivotX, scene.width / 2), py = num(layer.pivotY, scene.height / 2);
         let alpha = num(layer.opacity, 1);
+        if (motion?.opacityFrames) alpha *= opacityFrameAt(motion, elapsed, state, still);
         context.save();
         context.translate(px, py);
         if (motion?.kind === 'spin') {

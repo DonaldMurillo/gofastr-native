@@ -332,8 +332,11 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
         final int repeat;
         final boolean reverse, decelerate, endSpring;
         final String[] frames;
+        final double[] opacityFrames;
         final double[] frameTimes;
+        final double[] opacityTimes;
         final double cycleTotalMs;
+        final double opacityTotalMs;
 
         Animation(JSONObject value) throws JSONException {
             source = value.toString();
@@ -388,6 +391,24 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 frames = null;
                 frameTimes = null;
                 cycleTotalMs = 0;
+            }
+            JSONArray rawOp = value.optJSONArray("opacityFrames");
+            if (rawOp != null && rawOp.length() > 0) {
+                opacityFrames = new double[rawOp.length()];
+                opacityTimes = new double[rawOp.length()];
+                double baseStep = Math.max(16, value.optInt("stepMs", 72));
+                double acc = 0;
+                for (int i = 0; i < rawOp.length(); i++) {
+                    opacityFrames[i] = Math.max(0.0, Math.min(1.0, rawOp.optDouble(i, 1.0)));
+                    opacityTimes[i] = acc;
+                    double p = rawOp.length() > 1 ? (double) i / (rawOp.length() - 1) : 1.0;
+                    acc += decelerate ? baseStep * (0.72 + p * p * 1.95) : baseStep;
+                }
+                opacityTotalMs = acc;
+            } else {
+                opacityFrames = null;
+                opacityTimes = null;
+                opacityTotalMs = 0;
             }
         }
 
@@ -446,6 +467,19 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
 
         String finalCycleFrame() {
             return frames == null || frames.length == 0 ? null : frames[frames.length - 1];
+        }
+
+        double opacityFrame(double elapsed, boolean[] live, boolean still) {
+            if (opacityFrames == null || opacityFrames.length == 0) return 1.0;
+            if (still) return opacityFrames[opacityFrames.length - 1];
+            double t = elapsed - delayMs;
+            if (t < 0) { live[0] = true; return opacityFrames[0]; }
+            int idx = opacityFrames.length - 1;
+            for (int i = 0; i < opacityTimes.length; i++) {
+                if (t >= opacityTimes[i]) idx = i;
+            }
+            if (t < opacityTotalMs) live[0] = true;
+            return opacityFrames[idx];
         }
 
         double cycleScale(double elapsed) {
@@ -782,6 +816,9 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 int saved = canvas.save();
                 canvas.translate(layer.pivotX, layer.pivotY);
                 float alpha = layer.opacity;
+                if (motion != null && motion.opacityFrames != null) {
+                    alpha *= (float) motion.opacityFrame(elapsed, live, still);
+                }
                 if (motion != null) {
                     switch (motion.kind) {
                         case "spin":
