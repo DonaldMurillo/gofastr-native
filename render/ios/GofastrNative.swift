@@ -149,6 +149,9 @@ struct MobileReply: Decodable {
     let serviceId: String?
     let dataVersion: String?
     let changed: Bool?
+    let viewPatch: MobileViewPatch?
+    let components: [MobileComponent]?
+    let componentsUpdated: Bool?
     let appEvents: Bool?
     let draftNumbers: Bool?
 
@@ -341,7 +344,7 @@ final class MobileHost {
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
-            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "view/v1": "available",
+            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "view/v1": "available", "view-patch/v1": "available",
             "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
@@ -1405,6 +1408,54 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let current = revision
         let query = values
         viewLoading = true
+        if instance != nil, host.supports("view-patch/v1") {
+            let sourceInstance = instance
+            send("refresh-view") { [weak self] result in
+                guard let self, current == self.revision, self.instance == sourceInstance else { return }
+                switch result {
+                case .success(let reply) where reply.error == nil:
+                    if reply.changed == false {
+                        self.viewLoading = false
+                        if let dv = reply.dataVersion { self.liveVersion = dv }
+                        self.liveReadRecovery.reset()
+                        self.renderedMutationRevision = self.host.mutationRevision
+                        self.startWatch()
+                        return
+                    }
+                    if let patch = reply.viewPatch, let viewHost = self.viewTreeHost {
+                        let nextComps = (reply.componentsUpdated == true) ? (reply.components ?? []) : nil
+                        if viewHost.applyPatch(patch, components: nextComps) {
+                            self.viewLoading = false
+                            if let dv = reply.dataVersion { self.liveVersion = dv }
+                            self.liveReadRecovery.reset()
+                            self.renderedMutationRevision = self.host.mutationRevision
+                            self.startWatch()
+                            return
+                        }
+                    }
+                    if let model = reply.screen, let rootNode = model.view {
+                        self.viewLoading = false
+                        self.liveVersion = reply.dataVersion ?? model.live?.version
+                        self.screen = model
+                        self.liveReadRecovery.reset()
+                        self.renderedMutationRevision = self.host.mutationRevision
+                        self.applyTheme()
+                        self.applyChrome()
+                        self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                        self.startWatch()
+                        return
+                    }
+                default:
+                    break
+                }
+                self.refreshViewTreeFull(current: current, query: query)
+            }
+            return
+        }
+        refreshViewTreeFull(current: current, query: query)
+    }
+
+    private func refreshViewTreeFull(current: Int, query: [String: String]) {
         if openReadOnlyRefresh(keeping: \.view, values: query, completion: { [weak self] result in
             guard let self else { return }
             self.viewLoading = false

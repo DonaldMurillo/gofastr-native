@@ -61,11 +61,17 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   | `DropBanner`, `RemoveBanner`, `ExcludeTargetID` | Supported | Ignored | Ignored |
   | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | Ignored | Ignored |
   | `ShowsIndicator` | Supported | Supported | Browser scrollbar behavior |
-  | Nested scroll offsets | Restored on view tree refresh | Restored on view tree refresh | Restored on same-route replacement |
+  | Nested scroll offsets | Preserved in place on retained scroll views; restored when replaced | Preserved in place on retained scroll views; restored when replaced | Preserved in place on reconciled DOM; restored on full replacement |
   | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity |
+  | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
+  | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
 
   UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Moving items
-  by drag and drop requires touch or a pointer on all three renderers.
+  by drag and drop requires touch or a pointer on all three renderers. Verification for `view-patch/v1`,
+  keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
+  patch round-trips and iOS Simulator SDK typechecking (`render/ios`), Android SDK compilation (`javac`
+  against `android-35`) and JVM unit tests (`cmd/gofastr-native`), and Node DOM + Go tests (`render/webview`).
+  Interactive simulator, emulator, physical-device 120Hz motion, and VoiceOver/TalkBack runs are **NOT RUN**.
 - **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
   Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
   `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,

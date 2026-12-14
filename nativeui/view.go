@@ -197,6 +197,7 @@ type ViewGestures struct {
 	OnHold     *HoldAction `json:"onHold,omitempty"`
 	Draggable  *DragSource `json:"draggable,omitempty"`
 	DropTarget *DropZone   `json:"dropTarget,omitempty"`
+	Motion     *ViewMotion `json:"motion,omitempty"`
 }
 
 // ViewAction dispatches a registered route action with static values.
@@ -549,7 +550,7 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 				return err
 			}
 		}
-		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.Draggable != nil) &&
+		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil) &&
 			strings.TrimSpace(node.AccessibilityLabel) == "" {
 			if vector, text := viewVectorAndText(node); vector && !text {
 				return errors.New("nativeui: vector-only view gestures require an accessibilityLabel")
@@ -800,6 +801,11 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 			return fmt.Errorf("nativeui: invalid dropTarget highlightTintHex %q", g.DropTarget.HighlightTintHex)
 		}
 	}
+	if g.Motion != nil {
+		if err := validateViewMotion(*g.Motion, actions); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -917,6 +923,9 @@ func viewHasAction(node View, action string) bool {
 				return true
 			}
 			if g.DropTarget != nil && g.DropTarget.Action == action {
+				return true
+			}
+			if g.Motion != nil && g.Motion.OnSnap != nil && g.Motion.OnSnap.Action == action {
 				return true
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -537,7 +538,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
-	if command.Kind == "render-media" || command.Kind == "render-screen" {
+	if command.Kind == "render-media" || command.Kind == "render-screen" || command.Kind == "refresh-view" {
 		// Read presentation data without replacing the editor instance,
 		// checkpointing its inputs, or taking ownership of its draft.
 		route, query := session.screen.Route, authorizedQuery(session.screen)
@@ -552,6 +553,48 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("unsupported", err.Error())
 		} else if err := checkScreenOperations(connection.contract, screen); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
+		} else if command.Kind == "refresh-view" {
+			adaptScreenForContract(connection.contract, &screen)
+			if screen.Form != nil {
+				reply.Screen = &Screen{Route: screen.Route, Form: &Form{}}
+				reply.Changed = true
+			} else if screen.Live != nil {
+				reply.DataVersion = screen.Live.Version
+			}
+			if screen.Form == nil {
+				canPatch := connection.contract.Capabilities[CapabilityViewPatch] == SupportAvailable &&
+					session.screen.Form == nil &&
+					session.screen.View != nil && screen.View != nil &&
+					(session.screen.Protection == nil) == (screen.Protection == nil) &&
+					!session.privacyRevoked && !session.active && !session.presented() &&
+					session.screen.Title == screen.Title &&
+					reflect.DeepEqual(session.screen.Theme, screen.Theme)
+				if canPatch {
+					patch, viewChanged := DiffView(session.screen.View, screen.View)
+					compsChanged := !reflect.DeepEqual(session.screen.Components, screen.Components)
+					session.screen = screen
+					if !viewChanged && !compsChanged {
+						reply.Changed = false
+					} else if viewChanged && patch == nil {
+						reply.Changed = true
+						reply.Screen = &screen
+					} else {
+						reply.Changed = true
+						reply.ViewPatch = patch
+						if compsChanged {
+							reply.Components = screen.Components
+							reply.ComponentsUpdated = true
+						}
+					}
+				} else {
+					if session.screen.Form == nil && (session.screen.Protection == nil) == (screen.Protection == nil) &&
+						!session.privacyRevoked && !session.active && !session.presented() {
+						session.screen = screen
+					}
+					reply.Changed = true
+					reply.Screen = &screen
+				}
+			}
 		} else if command.Kind == "render-screen" {
 			adaptScreenForContract(connection.contract, &screen)
 			// A refresh can discover a new editor without opening it or
