@@ -41,7 +41,7 @@ func viewMarkup(screen nativeui.Screen) (render.HTML, map[string]bool) {
 		}
 	}
 	if len(rootStyles) > 0 {
-		attrs["style"] = strings.Join(rootStyles, ";")
+		attrs["data-gfw-vstyle"] = strings.Join(rootStyles, ";")
 	}
 	return render.Tag("div", attrs, renderViewNode(*screen.View, comps, slotted)), slotted
 }
@@ -126,19 +126,63 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 					attrs["data-gfw-view-values"] = string(raw)
 				}
 			}
+			if node.Gestures.OnTap.GuardInset > 0 {
+				attrs["data-gfw-guard-inset"] = fmt.Sprintf("%.2f", node.Gestures.OnTap.GuardInset)
+			}
+			styles = append(styles, "cursor:pointer")
+		}
+		if node.Gestures.OnHold != nil {
+			attrs["data-gfw-hold-action"] = node.Gestures.OnHold.Action
+			if len(node.Gestures.OnHold.Values) > 0 {
+				if raw, err := json.Marshal(node.Gestures.OnHold.Values); err == nil {
+					attrs["data-gfw-hold-values"] = string(raw)
+				}
+			}
+			delay := node.Gestures.OnHold.DelayMs
+			if delay <= 0 {
+				delay = 380
+			}
+			attrs["data-gfw-hold-delay"] = fmt.Sprintf("%d", delay)
+			if node.Gestures.OnHold.RepeatMs > 0 {
+				attrs["data-gfw-hold-repeat"] = fmt.Sprintf("%d", node.Gestures.OnHold.RepeatMs)
+			}
+			cancelPt := node.Gestures.OnHold.DragCancelPt
+			if cancelPt <= 0 {
+				cancelPt = 20
+			}
+			attrs["data-gfw-hold-cancel"] = fmt.Sprintf("%.2f", cancelPt)
 			styles = append(styles, "cursor:pointer")
 		}
 		if node.Gestures.Draggable != nil {
 			attrs["data-gfw-draggable"] = node.Gestures.Draggable.Payload
+			if node.Gestures.Draggable.SwirlMultiply {
+				attrs["data-gfw-swirl-multiply"] = "true"
+				maxSwirl := node.Gestures.Draggable.SwirlMax
+				if maxSwirl <= 0 {
+					maxSwirl = 20
+				}
+				attrs["data-gfw-swirl-max"] = fmt.Sprintf("%d", maxSwirl)
+			}
+			if node.Gestures.Draggable.MultiTouchRemove {
+				attrs["data-gfw-multi-remove"] = "true"
+			}
 		}
 		if node.Gestures.DropTarget != nil {
 			attrs["data-gfw-droptarget"] = node.Gestures.DropTarget.Action
+			if node.ID != "" {
+				attrs["data-gfw-drop-id"] = node.ID
+			}
+			if len(node.Gestures.DropTarget.Values) > 0 {
+				if raw, err := json.Marshal(node.Gestures.DropTarget.Values); err == nil {
+					attrs["data-gfw-drop-values"] = string(raw)
+				}
+			}
 		}
 	}
 
 	attrs["class"] = strings.Join(classes, " ")
 	if len(styles) > 0 {
-		attrs["style"] = strings.Join(styles, ";")
+		attrs["data-gfw-vstyle"] = strings.Join(styles, ";")
 	}
 
 	switch node.Kind {
@@ -216,8 +260,12 @@ func cssViewStyle(s nativeui.ViewStyle) []string {
 		if s.Border.Radius > 0 {
 			out = append(out, fmt.Sprintf("border-radius:%.2fpx", s.Border.Radius))
 		}
-		if s.Border.Width > 0 && s.Border.ColorHex != "" {
-			out = append(out, fmt.Sprintf("border:%.2fpx solid %s", s.Border.Width, s.Border.ColorHex))
+		borderColor := s.Border.ColorHex
+		if borderColor == "" && s.Border.Gradient != nil && len(s.Border.Gradient.Stops) > 0 {
+			borderColor = s.Border.Gradient.Stops[0].ColorHex
+		}
+		if s.Border.Width > 0 && borderColor != "" {
+			out = append(out, fmt.Sprintf("border:%.2fpx solid %s", s.Border.Width, borderColor))
 		}
 	}
 	if s.Shadow != nil {

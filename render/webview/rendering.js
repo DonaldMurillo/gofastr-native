@@ -45,24 +45,48 @@
         const snapshot = snapshots.find(item => item.id === identifier);
         if (!snapshot || snapshot.name !== entry.snapshot.name) { release(entry); entries.delete(identifier); }
       }
+      const viewRoot = root.querySelector('[data-gfw-view]');
+      const findSlottedHost = id => {
+        if (!viewRoot) return null;
+        for (const el of viewRoot.querySelectorAll('[data-gfw-component]')) {
+          if (el.getAttribute('data-gfw-component') === id) return el;
+        }
+        return null;
+      };
       let group = root.querySelector('[data-gfw-components]');
-      if (!group) {
-        group = document.createElement('div');
-        group.setAttribute('data-gfw-components', '');
-        (root.querySelector('[data-gfw-form]') || root).append(group);
-      }
       const containers = [];
       let failure;
       for (const snapshot of snapshots) {
+        const slottedHost = findSlottedHost(snapshot.id);
         let entry = entries.get(snapshot.id);
-        if (!entry) {
-          const container = document.createElement('div');
-          container.setAttribute('data-gfw-component', snapshot.id);
-          container.setAttribute('data-gfw-component-name', snapshot.name);
-          entry = { container, snapshot, active: true };
-          entries.set(snapshot.id, entry);
+        if (slottedHost) {
+          if (!entry) {
+            slottedHost.replaceChildren();
+            slottedHost.setAttribute('data-gfw-component-name', snapshot.name);
+            entry = { container: slottedHost, snapshot, active: true, slotted: true };
+            entries.set(snapshot.id, entry);
+          } else {
+            if (entry.container !== slottedHost) {
+              if (typeof slottedHost.replaceWith === 'function') slottedHost.replaceWith(entry.container);
+              else if (slottedHost.parentElement) {
+                slottedHost.parentElement.insertBefore(entry.container, slottedHost);
+                slottedHost.remove();
+              }
+            }
+            entry.slotted = true;
+          }
+        } else {
+          if (!entry) {
+            const container = document.createElement('div');
+            container.setAttribute('data-gfw-component', snapshot.id);
+            container.setAttribute('data-gfw-component-name', snapshot.name);
+            entry = { container, snapshot, active: true, slotted: false };
+            entries.set(snapshot.id, entry);
+          } else {
+            entry.slotted = false;
+          }
+          containers.push(entry.container);
         }
-        containers.push(entry.container);
         entry.snapshot = snapshot;
         try {
           const selectedAdapter = selected.get(snapshot.name);
@@ -97,7 +121,12 @@
           failure ||= error;
         }
       }
-      if (group.children.length !== containers.length || containers.some((container, index) => group.children[index] !== container)) {
+      if (!group && containers.length > 0) {
+        group = document.createElement('div');
+        group.setAttribute('data-gfw-components', '');
+        (root.querySelector('[data-gfw-form]') || root).append(group);
+      }
+      if (group && (group.children.length !== containers.length || containers.some((container, index) => group.children[index] !== container))) {
         for (const child of Array.from(group.children)) if (!containers.includes(child)) child.remove();
         containers.forEach((container, index) => { if (group.children[index] !== container) group.insertBefore(container, group.children[index] || null); });
       }

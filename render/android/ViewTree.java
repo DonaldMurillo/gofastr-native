@@ -520,6 +520,9 @@ final class ViewTree {
                 float rawY = ev.getRawY();
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        if (v.getParent() != null) {
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                        }
                         dragActive = true;
                         removeMode = multiRemove && ev.getPointerCount() >= 2;
                         hoveredId = null;
@@ -530,6 +533,9 @@ final class ViewTree {
                         if (multiRemove && ev.getPointerCount() >= 2) removeMode = true;
                         return true;
                     case MotionEvent.ACTION_MOVE:
+                        if (v.getParent() != null) {
+                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                        }
                         if (multiRemove && ev.getPointerCount() >= 2) removeMode = true;
                         DropEntry hit = findDropZone(rawX, rawY);
                         String hitId = hit == null ? null : hit.id;
@@ -565,6 +571,9 @@ final class ViewTree {
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
+                        if (v.getParent() != null) {
+                            v.getParent().requestDisallowInterceptTouchEvent(false);
+                        }
                         boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
                         DropEntry target = commit ? findDropZone(rawX, rawY) : null;
                         int finalCount = Math.max(1, count);
