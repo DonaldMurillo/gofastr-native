@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -97,6 +98,7 @@ type runtimeSession struct {
 	screen          Screen
 	editor          *behavior.Editor
 	revision        uint64
+	viewRevision    uint64
 	appendRequest   string
 	appendRevision  uint64 // Last completion that returned this append, independent of checkpoints.
 	draftKey        string
@@ -537,7 +539,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
-	if command.Kind == "render-media" || command.Kind == "render-screen" {
+	if command.Kind == "render-media" || command.Kind == "render-screen" || command.Kind == "refresh-view" {
 		// Read presentation data without replacing the editor instance,
 		// checkpointing its inputs, or taking ownership of its draft.
 		route, query := session.screen.Route, authorizedQuery(session.screen)
@@ -552,6 +554,57 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("unsupported", err.Error())
 		} else if err := checkScreenOperations(connection.contract, screen); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
+		} else if command.Kind == "refresh-view" {
+			adaptScreenForContract(connection.contract, &screen)
+			switch {
+			case session.privacyRevoked:
+				reply.Error = commandFailure("expired", "The protected screen was locked.")
+			case session.active || session.presented():
+				reply.Error = commandFailure("pending", "Wait for the current action before refreshing the view.")
+			case screen.Form != nil:
+				reply.Screen = &Screen{Route: screen.Route, Form: &Form{}}
+				reply.Changed = true
+			case session.screen.Form != nil || (session.screen.Protection == nil) != (screen.Protection == nil):
+				reply.Error = commandFailure("stale", "Open the screen again to refresh it.")
+			default:
+				if screen.Live != nil {
+					reply.DataVersion = screen.Live.Version
+				}
+				canPatch := connection.contract.Capabilities[CapabilityViewPatch] == SupportAvailable &&
+					command.ViewRevision != 0 && command.ViewRevision == session.viewRevision &&
+					session.screen.View != nil && screen.View != nil &&
+					screenMetadataEqualForViewPatch(session.screen, screen)
+				if canPatch {
+					patch, viewChanged := DiffView(session.screen.View, screen.View)
+					compsChanged := !reflect.DeepEqual(session.screen.Components, screen.Components)
+					if !viewChanged && !compsChanged {
+						reply.Changed = false
+						reply.ViewRevision = session.viewRevision
+					} else if viewChanged && patch == nil {
+						reply.Changed = true
+						reply.Screen = &screen
+					} else {
+						if patch == nil {
+							patch = &ViewPatch{Ops: []ViewPatchOp{}}
+						}
+						patch.BaseRevision = session.viewRevision
+						reply.Changed = true
+						reply.ViewPatch = patch
+						if compsChanged {
+							reply.Components = screen.Components
+							reply.ComponentsUpdated = true
+						}
+					}
+				} else {
+					reply.Changed = true
+					reply.Screen = &screen
+				}
+				session.screen = screen
+				if reply.Changed {
+					session.viewRevision++
+					reply.ViewRevision = session.viewRevision
+				}
+			}
 		} else if command.Kind == "render-screen" {
 			adaptScreenForContract(connection.contract, &screen)
 			// A refresh can discover a new editor without opening it or
@@ -562,6 +615,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 				if session.screen.Form == nil && (session.screen.Protection == nil) == (screen.Protection == nil) &&
 					!session.privacyRevoked && !session.active && !session.presented() {
 					session.screen = screen
+					session.viewRevision++
+					if screen.View != nil && connection.contract.Capabilities[CapabilityViewPatch] == SupportAvailable {
+						reply.ViewRevision = session.viewRevision
+					}
 				}
 				reply.Screen = &screen
 				if screen.Live != nil {
@@ -790,6 +847,10 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	}
 	runtime.sessions[reply.Instance] = session
 	reply.Screen, reply.Editor = &screen, runtime.editorState(session)
+	if screen.View != nil && contract.Capabilities[CapabilityViewPatch] == SupportAvailable {
+		session.viewRevision = 1
+		reply.ViewRevision = session.viewRevision
+	}
 	if screen.Live != nil {
 		reply.DataVersion = screen.Live.Version
 	}

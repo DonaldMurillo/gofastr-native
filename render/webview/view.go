@@ -48,7 +48,9 @@ func viewMarkup(screen nativeui.Screen) (render.HTML, map[string]bool) {
 
 func renderViewNode(node nativeui.View, comps map[string]extension.Component, slotted map[string]bool) render.HTML {
 	classes := []string{"gfw-v", "gfw-v-" + string(node.Kind)}
-	attrs := map[string]string{}
+	attrs := map[string]string{
+		"data-gfw-vkind": string(node.Kind),
+	}
 	if node.ID != "" {
 		attrs["data-gfw-vid"] = node.ID
 	}
@@ -217,6 +219,21 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 				if raw, err := json.Marshal(node.Gestures.DropTarget.Values); err == nil {
 					attrs["data-gfw-drop-values"] = string(raw)
 				}
+			}
+		}
+		if node.Gestures.Motion != nil {
+			if raw, err := json.Marshal(node.Gestures.Motion); err == nil {
+				attrs["data-gfw-motion"] = string(raw)
+			}
+			switch node.Gestures.Motion.Axis {
+			case "x":
+				styles = append(styles, "touch-action:pan-y", "cursor:grab")
+			case "y":
+				styles = append(styles, "touch-action:pan-x", "cursor:grab")
+			case "both":
+				styles = append(styles, "touch-action:none", "cursor:grab")
+			case "press":
+				styles = append(styles, "cursor:pointer")
 			}
 		}
 	}

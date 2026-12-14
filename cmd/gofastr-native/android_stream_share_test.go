@@ -254,6 +254,7 @@ class AndroidStreamShareNonFormRefresh {
         JSONObject optJSONObject(String key) { Object v = get(key); return v instanceof JSONObject ? (JSONObject) v : null; }
         String optString(String key) { Object v = get(key); return v == null ? "" : v.toString(); }
         String optString(String key, String fallback) { Object v = get(key); return v == null ? fallback : v.toString(); }
+        long optLong(String key) { Object v = get(key); return v instanceof Number ? ((Number) v).longValue() : 0; }
     }
     static class JSON {
         static JSONObject object(Object... fields) {
@@ -278,7 +279,7 @@ class AndroidStreamShareNonFormRefresh {
         String dataVersion = "";
         JSONObject screen;
         Map<String,String> values = new LinkedHashMap<>();
-        long revision;
+        long revision, viewRevision;
         boolean busy, recovered, retired;
         int updates;
         void update() { updates++; }
@@ -308,6 +309,7 @@ class AndroidStreamShareNonFormRefresh {
     void toolbar() { toolbarCalls++; }
     void stopWatch() { stopWatchCalls++; }
     void watch(Frame f) { watchCalls++; }
+    private boolean tryRefreshView(Frame f, String route, Map<String,String> query, String instance, long revision, int generation) { return false; }
 
     static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
 
@@ -328,7 +330,7 @@ class AndroidStreamShareNonFormRefresh {
         app.current = f;
         JSONObject updatedScreen = JSON.object("route", "/share", "title", "Updated", "values", JSON.object("q", "abc"),
                 "live", JSON.object("version", "v2"));
-        app.nextReply = JSON.object("screen", updatedScreen, "dataVersion", "v2");
+        app.nextReply = JSON.object("screen", updatedScreen, "dataVersion", "v2", "viewRevision", 2);
         app.refresh(f);
         check(app.shortCalls.size() == 1 && "render-screen".equals(app.shortCalls.get(0).optString("kind")), "expected render-screen");
         check("inst-1".equals(app.shortCalls.get(0).optString("instance")), "expected existing instance");
@@ -336,6 +338,7 @@ class AndroidStreamShareNonFormRefresh {
         check("inst-1".equals(f.instance), "f.instance must be preserved");
         check("Updated".equals(f.screen.optString("title")), "f.screen not updated");
         check("v2".equals(f.dataVersion), "f.dataVersion not updated");
+        check(f.viewRevision == 2, "mounted screen did not adopt its view revision");
         check(f.updates == 1 && app.toolbarCalls == 1 && app.stopWatchCalls == 1 && app.watchCalls == 1, "expected update/toolbar/watch");
 
         // 2. Table selection key in f.values does not force open(); render-screen is still used.
