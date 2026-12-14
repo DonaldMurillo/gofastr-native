@@ -25,6 +25,7 @@ var matrixGroups = []struct {
 }{
 	{"ui", "UI & Controls", []matrixItem{
 		{nativeui.CapabilityAnnouncement, "Accessibility announcements", ""},
+		{nativeui.CapabilityView, "Composable views", ""},
 		{nativeui.CapabilityDrafts, "Drafts", ""},
 		{nativeui.CapabilityEditor, "Editor", ""},
 		{nativeui.CapabilityGrid, "Grid", ""},
