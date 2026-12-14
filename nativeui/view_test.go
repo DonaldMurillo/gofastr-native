@@ -366,3 +366,148 @@ func TestViewValidationRejectsInvalidDefinitions(t *testing.T) {
 		})
 	}
 }
+
+func TestViewVectorAndExtendedPrimitives(t *testing.T) {
+	icon := VectorNode("M12 2 L22 20 L2 20 Z", "#F59E0B", 1.5, 20).WithID("tri")
+	corner := ZStack(icon).WithStyle(ViewStyle{
+		OffsetX:  4,
+		OffsetY:  -6,
+		SafeArea: true,
+	}).WithAnimation(ViewAnimation{Kind: "fade-out", DurationMs: 350, DelayMs: 2600})
+	corner.Align = "top-trailing"
+
+	tapBox := Box(
+		TextNode("40", &TextStyle{
+			Size:   60,
+			Weight: "bold",
+			Shadow: &ShadowStyle{ColorHex: "#000000", Radius: 4, Opacity: 0.8, DY: 1},
+		}),
+	).WithGestures(ViewGestures{
+		OnTap: &ViewAction{
+			Action:      "hit",
+			GuardInsets: &EdgeInsets{Top: 22, Bottom: 8},
+			FlashHex:    "#FFFFFF14",
+		},
+		Draggable: &DragSource{
+			Payload:         "token",
+			DropBanner:      "CLAIM",
+			RemoveBanner:    "REMOVE",
+			ExcludeTargetID: "self",
+		},
+	})
+	root := VStack(8, corner, tapBox).WithID("root")
+
+	app, err := New("/ext", Route{
+		Path:   "/ext",
+		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Ext", View: &root}, nil },
+		Actions: map[string]Handle{
+			"hit": func(context.Context, Request) (Result, error) { return Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if _, err := app.Render(context.Background(), "/ext", nil); err != nil {
+		t.Fatalf("render valid extended view: %v", err)
+	}
+
+	// Invalid SVG character in vector pathData must be rejected.
+	bad := VectorNode("M0 0 <script>", "#FFFFFF", 0, 16)
+	badApp, err := New("/bad", Route{
+		Path:   "/bad",
+		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Bad", View: &bad}, nil },
+	})
+	if err != nil {
+		t.Fatalf("new bad: %v", err)
+	}
+	if _, err := badApp.Render(context.Background(), "/bad", nil); err == nil {
+		t.Fatalf("expected error for invalid vector pathData")
+	}
+}
+
+func TestViewVectorPathGrammar(t *testing.T) {
+	for _, path := range []string{"M12 2 L22 20 L2 20 Z", " M0,0 1,-1 Q.5 2 3 4 C5 6 7 8 9 10Z M1-2 L-1024 1024 "} {
+		if err := validateVectorPath(path); err != nil {
+			t.Errorf("valid path %q: %v", path, err)
+		}
+	}
+	for _, path := range []string{
+		"", " ", "M0 0" + strings.Repeat(" ", 1021), "12 2 L22 20", "L5 5", "M", "M0",
+		"M1.5.5 L3 3", "M2 2 l4 0 z m2 2 l1 0", "M0 0 L1", "M0 0 Q1 2 3",
+		"M0 0 C1 2 3 4 5 6 7", "M0 0 Z1 2", "M0,,0", "M0 0,", "M,0 0", "M0.0. 1",
+		"M0 0 L1024.01 -1024", "M0 0 L-1024.01 1024", "M0 0 L" + strings.Repeat("9", 40) + " 1",
+	} {
+		if err := validateVectorPath(path); err == nil {
+			t.Errorf("expected invalid path %q to be rejected", path)
+		}
+	}
+}
+
+func TestInteractiveViewVectorName(t *testing.T) {
+	actions := map[string]Handle{
+		"open": func(context.Context, Request) (Result, error) { return Result{}, nil },
+	}
+	icon := VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)
+	for name, gesture := range map[string]ViewGestures{
+		"tap":  {OnTap: &ViewAction{Action: "open"}},
+		"hold": {OnHold: &HoldAction{Action: "open"}},
+		"drag": {Draggable: &DragSource{Payload: "item"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, content := range []View{icon, Box(ZStack(icon))} {
+				node := content.WithGestures(gesture)
+				node.AccessibilityLabel = " "
+				if err := validateViewTree(node, actions, nil); err == nil || !strings.Contains(err.Error(), "accessibilityLabel") {
+					t.Errorf("unnamed %s: %v", node.Kind, err)
+				}
+				node.AccessibilityLabel = "Open"
+				if err := validateViewTree(node, actions, nil); err != nil {
+					t.Errorf("named %s: %v", node.Kind, err)
+				}
+			}
+			labeled := VStack(0, icon, TextNode("Open", nil)).WithGestures(gesture)
+			if err := validateViewTree(labeled, actions, nil); err != nil {
+				t.Errorf("vector next to text: %v", err)
+			}
+		})
+	}
+}
+
+func TestExtendedViewFieldBounds(t *testing.T) {
+	icon := VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)
+	actions := map[string]Handle{
+		"hit": func(context.Context, Request) (Result, error) { return Result{}, nil },
+	}
+	for _, tc := range []struct {
+		name string
+		view View
+		want string
+	}{
+		{"vector children", View{Kind: ViewVector, PathData: icon.PathData, Children: []View{Box()}}, "cannot have children"},
+		{"vector thickness", VectorNode(icon.PathData, "#FFFFFF", 13, 24), "invalid vector thickness"},
+		{"alignment", View{Kind: ViewZStack, Align: "bottom-right"}, "unsupported view align"},
+		{"horizontal offset", Box().WithStyle(ViewStyle{OffsetX: -2049}), "invalid view offset"},
+		{"vertical offset", Box().WithStyle(ViewStyle{OffsetY: 2049}), "invalid view offset"},
+		{"shadow color", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "black"}}), "invalid text shadow color"},
+		{"shadow radius", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", Radius: 65}}), "invalid text shadow parameters"},
+		{"shadow opacity", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", Opacity: 1.1}}), "invalid text shadow parameters"},
+		{"shadow horizontal offset", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", DX: -65}}), "invalid text shadow parameters"},
+		{"shadow vertical offset", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", DY: 65}}), "invalid text shadow parameters"},
+		{"top guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Top: -1}}}), "invalid onTap guardInsets"},
+		{"leading guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Leading: 129}}}), "invalid onTap guardInsets"},
+		{"bottom guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Bottom: 129}}}), "invalid onTap guardInsets"},
+		{"trailing guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Trailing: 129}}}), "invalid onTap guardInsets"},
+		{"flash color", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", FlashHex: "#xyzxyz"}}), "invalid onTap flashHex"},
+		{"drop banner", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", DropBanner: strings.Repeat("a", 65)}}), "invalid draggable dropBanner"},
+		{"remove banner", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", RemoveBanner: strings.Repeat("a", 65)}}), "invalid draggable removeBanner"},
+		{"excluded target", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExcludeTargetID: "in valid"}}), "invalid draggable excludeTargetId"},
+		{"negative animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: -1}), "animation delayMs"},
+		{"oversized animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: 30001}), "animation delayMs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

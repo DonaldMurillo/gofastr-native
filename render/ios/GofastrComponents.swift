@@ -1164,6 +1164,10 @@ struct MobileViewStyle: Decodable, Equatable {
     let opacity: Double?
     let rotationDeg: Double?
     let scale: Double?
+    let offsetX: Double?
+    let offsetY: Double?
+    let safeArea: Bool?
+    let showsIndicator: Bool?
     let clipToBounds: Bool?
     let multiTouch: Bool?
 }
@@ -1176,6 +1180,7 @@ struct MobileViewTextStyle: Decodable, Equatable {
     let tabular: Bool?
     let monospace: Bool?
     let adjustsToFit: Bool?
+    let shadow: MobileViewShadow?
 }
 
 struct MobileViewAction: Decodable, Equatable {
@@ -1183,6 +1188,8 @@ struct MobileViewAction: Decodable, Equatable {
     let values: [String: String]?
     let haptic: String?
     let guardInset: Double?
+    let guardInsets: MobileViewEdgeInsets?
+    let flashHex: String?
 }
 
 struct MobileViewHoldAction: Decodable, Equatable {
@@ -1201,6 +1208,10 @@ struct MobileViewDragSource: Decodable, Equatable {
     let swirlMax: Int?
     let previewLabel: String?
     let previewTintHex: String?
+    let dropBanner: String?
+    let removeBanner: String?
+    let excludeTargetId: String?
+    let snapshotSource: Bool?
 }
 
 struct MobileViewDropZone: Decodable, Equatable {
@@ -1220,6 +1231,7 @@ struct MobileViewGestures: Decodable, Equatable {
 struct MobileViewAnimation: Decodable, Equatable {
     let kind: String
     let durationMs: Int?
+    let delayMs: Int?
     let damping: Double?
     let repeatCount: Int?
     let autoReverse: Bool?
@@ -1243,6 +1255,7 @@ struct MobileViewNode: Decodable, Equatable {
     let destination: String?
     let tintHex: String?
     let thickness: Double?
+    let pathData: String?
     let componentId: String?
     let style: MobileViewStyle?
     let typography: MobileViewTextStyle?

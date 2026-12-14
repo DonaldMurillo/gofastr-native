@@ -1,10 +1,13 @@
 package dev.gofastr.nativeui;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -25,10 +28,12 @@ import android.widget.Switch;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.json.JSONArray;
@@ -52,6 +57,10 @@ final class ViewTree {
     private BiConsumer<String, Map<String, String>> onAction;
     private Consumer<String> onDestination;
     private ComponentMount onMountComponent;
+    private final Map<String, View> scrollViewsById = new HashMap<>();
+    private final Map<String, int[]> savedScrollOffsets = new HashMap<>();
+    private final Map<String, MountedOneShotAnim> mountedOneShotAnims = new HashMap<>();
+    private final Set<String> seenOneShotAnimIds = new HashSet<>();
     private String lastSerialized = "";
     private boolean dragActive = false;
     private long lastDragEndMs = 0L;
@@ -77,6 +86,19 @@ final class ViewTree {
             this.action = action;
             this.values = values;
             this.repeatMs = repeatMs;
+        }
+    }
+
+    private static final class MountedOneShotAnim {
+        final String kind;
+        final long startedAtMs;
+        final long delayMs;
+        final long durationMs;
+        MountedOneShotAnim(String kind, long startedAtMs, long delayMs, long durationMs) {
+            this.kind = kind;
+            this.startedAtMs = startedAtMs;
+            this.delayMs = delayMs;
+            this.durationMs = durationMs;
         }
     }
 
@@ -137,7 +159,12 @@ final class ViewTree {
         if (serialized.equals(lastSerialized)) {
             return;
         }
+        for (Map.Entry<String, View> entry : scrollViewsById.entrySet()) {
+            View sv = entry.getValue();
+            savedScrollOffsets.put(entry.getKey(), new int[] { sv.getScrollX(), sv.getScrollY() });
+        }
         clearLayout();
+        seenOneShotAnimIds.clear();
         lastSerialized = serialized;
         if (theme != null) {
             JSONObject bg = theme.optJSONObject("background");
@@ -151,6 +178,7 @@ final class ViewTree {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+        mountedOneShotAnims.keySet().retainAll(seenOneShotAnimIds);
     }
 
     private void clearLayout() {
@@ -161,6 +189,7 @@ final class ViewTree {
             }
             animators.clear();
             dropZones.clear();
+            scrollViewsById.clear();
             root.removeAllViews();
             root.setBackground(null);
             lastSerialized = "";
@@ -171,6 +200,8 @@ final class ViewTree {
 
     void clear() {
         cancelActiveHold(false);
+        mountedOneShotAnims.clear();
+        seenOneShotAnimIds.clear();
         clearLayout();
     }
 
@@ -258,6 +289,9 @@ final class ViewTree {
             case "divider":
                 inner = buildDivider(node);
                 break;
+            case "vector":
+                inner = buildVector(node);
+                break;
             case "slot":
                 inner = buildSlot(node);
                 break;
@@ -267,7 +301,7 @@ final class ViewTree {
         }
         applyStyleAndGestures(inner, node);
         applyAccessibility(inner, node);
-        applyAnimation(inner, node.optJSONObject("animation"));
+        applyAnimation(inner, node.optJSONObject("animation"), node.optString("id", ""));
         return inner;
     }
 
@@ -305,7 +339,20 @@ final class ViewTree {
 
     private View buildZStack(JSONObject node) {
         FrameLayout frame = new FrameLayout(context);
-        int gravity = "center".equals(node.optString("align")) ? Gravity.CENTER : Gravity.FILL;
+        int gravity = Gravity.FILL;
+        String align = node.optString("align", "");
+        switch (align) {
+            case "center": gravity = Gravity.CENTER; break;
+            case "leading": gravity = Gravity.START | Gravity.CENTER_VERTICAL; break;
+            case "trailing": gravity = Gravity.END | Gravity.CENTER_VERTICAL; break;
+            case "top": gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL; break;
+            case "bottom": gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL; break;
+            case "top-leading": gravity = Gravity.TOP | Gravity.START; break;
+            case "top-trailing": gravity = Gravity.TOP | Gravity.END; break;
+            case "bottom-leading": gravity = Gravity.BOTTOM | Gravity.START; break;
+            case "bottom-trailing": gravity = Gravity.BOTTOM | Gravity.END; break;
+            default: gravity = Gravity.FILL; break;
+        }
         JSONArray children = node.optJSONArray("children");
         if (children != null) {
             for (int i = 0; i < children.length(); i++) {
@@ -325,17 +372,33 @@ final class ViewTree {
 
     private View buildScroll(JSONObject node) {
         boolean horizontal = "horizontal".equals(node.optString("axis"));
+        JSONObject style = node.optJSONObject("style");
+        boolean showInd = style != null && style.optBoolean("showsIndicator", false);
+        String scrollKey = node.optString("id", "");
+        if (scrollKey.isEmpty()) {
+            scrollKey = "__scroll_" + scrollViewsById.size();
+        }
         View stack = buildStack(node, horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        View scrollView;
         if (horizontal) {
             HorizontalScrollView hsv = new HorizontalScrollView(context);
-            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.setHorizontalScrollBarEnabled(showInd);
             hsv.addView(stack);
-            return hsv;
+            scrollView = hsv;
+        } else {
+            ScrollView sv = new ScrollView(context);
+            sv.setVerticalScrollBarEnabled(showInd);
+            sv.addView(stack);
+            scrollView = sv;
         }
-        ScrollView sv = new ScrollView(context);
-        sv.setVerticalScrollBarEnabled(false);
-        sv.addView(stack);
-        return sv;
+        scrollViewsById.put(scrollKey, scrollView);
+        int[] saved = savedScrollOffsets.get(scrollKey);
+        if (saved != null) {
+            final int sx = saved[0];
+            final int sy = saved[1];
+            scrollView.post(() -> scrollView.scrollTo(sx, sy));
+        }
+        return scrollView;
     }
 
     private View buildBox(JSONObject node) {
@@ -432,6 +495,100 @@ final class ViewTree {
         return div;
     }
 
+    private View buildVector(JSONObject node) {
+        final String pathData = node.optString("pathData", "");
+        final int color = parseHexColor(node.optString("tintHex", "#F8FAFC"), Color.WHITE);
+        final float strokeW = (float) node.optDouble("thickness", 0);
+        final android.graphics.Path raw = parseSvgPath(pathData);
+        final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(color);
+        if (strokeW > 0f) {
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+        } else {
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+        }
+        return new View(context) {
+            private final android.graphics.Matrix matrix = new android.graphics.Matrix();
+            private final android.graphics.Path scaled = new android.graphics.Path();
+            @Override
+            protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                int w = getWidth(), h = getHeight();
+                if (w <= 0 || h <= 0) return;
+                float s = Math.min(w / 24f, h / 24f);
+                matrix.reset();
+                matrix.setScale(s, s);
+                matrix.postTranslate((w - 24f * s) * 0.5f, (h - 24f * s) * 0.5f);
+                raw.transform(matrix, scaled);
+                if (strokeW > 0f) paint.setStrokeWidth(strokeW * s);
+                canvas.drawPath(scaled, paint);
+            }
+        };
+    }
+
+    private static android.graphics.Path parseSvgPath(String data) {
+        android.graphics.Path path = new android.graphics.Path();
+        if (data == null || data.isEmpty()) return path;
+        java.util.List<String> tokens = new java.util.ArrayList<>();
+        StringBuilder buf = new StringBuilder();
+        for (int i = 0; i < data.length(); i++) {
+            char ch = data.charAt(i);
+            if ("MLQCZmlqcz".indexOf(ch) >= 0) {
+                if (buf.length() > 0) { tokens.add(buf.toString()); buf.setLength(0); }
+                tokens.add(String.valueOf(ch));
+            } else if (ch == ',' || ch == ' ' || ch == '\t' || ch == '\n') {
+                if (buf.length() > 0) { tokens.add(buf.toString()); buf.setLength(0); }
+            } else if (ch == '-' && buf.length() > 0) {
+                tokens.add(buf.toString());
+                buf.setLength(0);
+                buf.append('-');
+            } else {
+                buf.append(ch);
+            }
+        }
+        if (buf.length() > 0) tokens.add(buf.toString());
+        int idx = 0;
+        char cmd = 'M';
+        float cx = 0f, cy = 0f;
+        while (idx < tokens.size()) {
+            String tok = tokens.get(idx);
+            if (tok.length() == 1 && "MLQCZmlqcz".indexOf(tok.charAt(0)) >= 0) {
+                cmd = tok.charAt(0);
+                idx++;
+                if (cmd == 'Z' || cmd == 'z') { path.close(); continue; }
+            }
+            try {
+                if (cmd == 'M' || cmd == 'm') {
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'm') { cx += x; cy += y; cmd = 'l'; } else { cx = x; cy = y; cmd = 'L'; }
+                    path.moveTo(cx, cy);
+                } else if (cmd == 'L' || cmd == 'l') {
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'l') { cx += x; cy += y; } else { cx = x; cy = y; }
+                    path.lineTo(cx, cy);
+                } else if (cmd == 'Q' || cmd == 'q') {
+                    float x1 = Float.parseFloat(tokens.get(idx++)), y1 = Float.parseFloat(tokens.get(idx++));
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'q') { path.quadTo(cx + x1, cy + y1, cx + x, cy + y); cx += x; cy += y; }
+                    else { path.quadTo(x1, y1, x, y); cx = x; cy = y; }
+                } else if (cmd == 'C' || cmd == 'c') {
+                    float x1 = Float.parseFloat(tokens.get(idx++)), y1 = Float.parseFloat(tokens.get(idx++));
+                    float x2 = Float.parseFloat(tokens.get(idx++)), y2 = Float.parseFloat(tokens.get(idx++));
+                    float x = Float.parseFloat(tokens.get(idx++)), y = Float.parseFloat(tokens.get(idx++));
+                    if (cmd == 'c') { path.cubicTo(cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y); cx += x; cy += y; }
+                    else { path.cubicTo(x1, y1, x2, y2, x, y); cx = x; cy = y; }
+                } else {
+                    idx++;
+                }
+            } catch (Exception e) {
+                break;
+            }
+        }
+        return path;
+    }
+
     private View buildSlot(JSONObject node) {
         FrameLayout holder = new FrameLayout(context);
         String componentId = node.optString("componentId", "");
@@ -478,6 +635,10 @@ final class ViewTree {
                 view.setScaleX((float) sc);
                 view.setScaleY((float) sc);
             }
+            double ox = style.optDouble("offsetX", 0);
+            double oy = style.optDouble("offsetY", 0);
+            if (Math.abs(ox) > 0.01) view.setTranslationX(dpFloat(ox));
+            if (Math.abs(oy) > 0.01) view.setTranslationY(dpFloat(oy));
             if (style.optDouble("minWidth", 0) > 0) {
                 view.setMinimumWidth(dp(style.optDouble("minWidth", 0)));
             }
@@ -511,6 +672,12 @@ final class ViewTree {
 
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
         final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
+        JSONObject gi = tap != null ? tap.optJSONObject("guardInsets") : null;
+        final float guardTop = gi != null ? dpFloat(gi.optDouble("top", 0)) : guardPx;
+        final float guardLead = gi != null ? dpFloat(gi.optDouble("leading", 0)) : guardPx;
+        final float guardBot = gi != null ? dpFloat(gi.optDouble("bottom", 0)) : guardPx;
+        final float guardTrail = gi != null ? dpFloat(gi.optDouble("trailing", 0)) : guardPx;
+        final String flashHex = tap != null ? tap.optString("flashHex", "") : "";
         final float cancelPx = hold != null ? dpFloat(hold.optDouble("dragCancelPt", 20)) : dpFloat(20);
         final long delayMs = hold != null ? Math.max(50L, hold.optLong("delayMs", 380L)) : 380L;
         final long repeatMs = hold != null ? hold.optLong("repeatMs", 300L) : 0L;
@@ -558,14 +725,36 @@ final class ViewTree {
                 }
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        if (guardPx > 0f && (ev.getX() < guardPx || ev.getX() > v.getWidth() - guardPx
-                                || ev.getY() < guardPx || ev.getY() > v.getHeight() - guardPx)) {
+                        if ((guardLead > 0f && ev.getX() < guardLead)
+                                || (guardTrail > 0f && ev.getX() > v.getWidth() - guardTrail)
+                                || (guardTop > 0f && ev.getY() < guardTop)
+                                || (guardBot > 0f && ev.getY() > v.getHeight() - guardBot)) {
                             active = false;
                             return true;
                         }
                         startX = ev.getX();
                         startY = ev.getY();
                         active = true;
+                        if (!flashHex.isEmpty() && v.getWidth() > 0 && v.getHeight() > 0) {
+                            int color = parseHexColor(flashHex, Color.TRANSPARENT);
+                            int startAlpha = Color.alpha(color);
+                            if (startAlpha > 0) {
+                                final ColorDrawable wash = new ColorDrawable(color);
+                                wash.setBounds(0, 0, v.getWidth(), v.getHeight());
+                                v.getOverlay().add(wash);
+                                ValueAnimator fade = ValueAnimator.ofInt(startAlpha, 0);
+                                fade.setDuration(220L);
+                                fade.addUpdateListener(a -> wash.setAlpha((Integer) a.getAnimatedValue()));
+                                fade.addListener(new AnimatorListenerAdapter() {
+                                    @Override
+                                    public void onAnimationEnd(Animator animation) {
+                                        v.getOverlay().remove(wash);
+                                    }
+                                });
+                                fade.start();
+                                animators.add(fade);
+                            }
+                        }
                         if (hold != null) {
                             String hAct = hold.optString("action", "");
                             Map<String, String> hVals = decodeValues(hold.optJSONObject("values"));
@@ -724,14 +913,95 @@ final class ViewTree {
     }
 
     private void applyAnimation(View view, JSONObject anim) {
+        applyAnimation(view, anim, "");
+    }
+
+    private void applyAnimation(View view, JSONObject anim, String nodeId) {
         if (anim == null) return;
+        String kind = anim.optString("kind", "");
+        long delayMs = Math.max(0L, anim.optLong("delayMs", 0L));
+        long duration = Math.max(120L, anim.optLong("durationMs", 800L));
+        boolean isOneShot = "spring".equals(kind) || "ease-out".equals(kind) || "fade-out".equals(kind);
+        boolean reduceMotion = false;
         try {
-            if (Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) {
+            reduceMotion = Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (Throwable ignored) {}
+        if (isOneShot && nodeId != null && !nodeId.isEmpty()) {
+            seenOneShotAnimIds.add(nodeId);
+            MountedOneShotAnim existing = mountedOneShotAnims.get(nodeId);
+            if (existing != null && existing.kind.equals(kind)) {
+                if ("spring".equals(kind)) {
+                    return;
+                }
+                long elapsed = Math.max(0L, (System.nanoTime() / 1_000_000L) - existing.startedAtMs);
+                if ("ease-out".equals(kind)) {
+                    if (elapsed >= existing.delayMs + existing.durationMs || reduceMotion) {
+                        view.setAlpha(1f);
+                        return;
+                    }
+                    if (elapsed < existing.delayMs) {
+                        view.setAlpha(0f);
+                        ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", 0f, 1f);
+                        oa.setStartDelay(existing.delayMs - elapsed);
+                        oa.setDuration(existing.durationMs);
+                        oa.start();
+                        animators.add(oa);
+                    } else {
+                        long remDur = Math.max(10L, existing.delayMs + existing.durationMs - elapsed);
+                        float startAlpha = Math.max(0f, Math.min(1f, (float) (elapsed - existing.delayMs) / (float) existing.durationMs));
+                        view.setAlpha(startAlpha);
+                        ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", startAlpha, 1f);
+                        oa.setDuration(remDur);
+                        oa.start();
+                        animators.add(oa);
+                    }
+                    return;
+                }
+                if (elapsed >= existing.delayMs + existing.durationMs) {
+                    view.setAlpha(0f);
+                    return;
+                }
+                if (reduceMotion) {
+                    long remDelay = existing.delayMs - elapsed;
+                    if (remDelay <= 0L) {
+                        view.setAlpha(0f);
+                    } else {
+                        view.setAlpha(1f);
+                        handler.postDelayed(() -> view.setAlpha(0f), remDelay);
+                    }
+                    return;
+                }
+                if (elapsed < existing.delayMs) {
+                    view.setAlpha(1f);
+                    ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", 1f, 0f);
+                    oa.setStartDelay(existing.delayMs - elapsed);
+                    oa.setDuration(existing.durationMs);
+                    oa.start();
+                    animators.add(oa);
+                } else {
+                    long remDur = Math.max(10L, existing.delayMs + existing.durationMs - elapsed);
+                    float startAlpha = Math.max(0f, Math.min(1f, (float) remDur / (float) existing.durationMs));
+                    view.setAlpha(startAlpha);
+                    ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", startAlpha, 0f);
+                    oa.setDuration(remDur);
+                    oa.start();
+                    animators.add(oa);
+                }
                 return;
             }
-        } catch (Throwable ignored) {}
-        String kind = anim.optString("kind", "");
-        long duration = Math.max(120L, anim.optLong("durationMs", 800L));
+            mountedOneShotAnims.put(nodeId, new MountedOneShotAnim(kind, System.nanoTime() / 1_000_000L, delayMs, duration));
+        }
+        if (reduceMotion) {
+            if ("fade-out".equals(kind)) {
+                if (delayMs <= 0L) {
+                    view.setAlpha(0f);
+                } else {
+                    view.setAlpha(1f);
+                    handler.postDelayed(() -> view.setAlpha(0f), delayMs);
+                }
+            }
+            return;
+        }
         int repeat = anim.optInt("repeatCount", 0);
         int repeatCount = repeat < 0 ? ValueAnimator.INFINITE : repeat;
         ObjectAnimator oa = null;
@@ -749,7 +1019,12 @@ final class ViewTree {
                 oa.setRepeatMode(ValueAnimator.REVERSE);
                 break;
             case "ease-out":
+                view.setAlpha(0f);
                 oa = ObjectAnimator.ofFloat(view, "alpha", 0f, 1f);
+                break;
+            case "fade-out":
+                view.setAlpha(1f);
+                oa = ObjectAnimator.ofFloat(view, "alpha", 1f, 0f);
                 break;
             case "spring":
                 view.setScaleX(0.94f);
@@ -758,6 +1033,9 @@ final class ViewTree {
                 return;
             default:
                 return;
+        }
+        if (delayMs > 0L) {
+            oa.setStartDelay(delayMs);
         }
         oa.setDuration(duration);
         oa.setRepeatCount(repeatCount);
@@ -820,6 +1098,17 @@ final class ViewTree {
             case "trailing": tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL); break;
             case "leading": tv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); break;
             default: break;
+        }
+        JSONObject shadow = typo.optJSONObject("shadow");
+        if (shadow != null) {
+            int baseColor = parseHexColor(shadow.optString("colorHex", "#000000"), Color.BLACK);
+            double op = shadow.has("opacity") ? shadow.optDouble("opacity", 0.8) : 0.8;
+            int alpha = Math.max(0, Math.min(255, (int) Math.round(Color.alpha(baseColor) * Math.max(0.0, Math.min(1.0, op)))));
+            int shadowColor = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor));
+            float radiusPx = Math.max(0.5f, dpFloat(shadow.optDouble("radius", 3.0)));
+            float dxPx = dpFloat(shadow.optDouble("dx", 0.0));
+            float dyPx = dpFloat(shadow.optDouble("dy", 1.0));
+            tv.setShadowLayer(radiusPx, dxPx, dyPx, shadowColor);
         }
     }
 

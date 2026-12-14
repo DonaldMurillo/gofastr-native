@@ -273,6 +273,11 @@ final class MobileComponentViews: UIStackView {
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+
     func contains(_ event: MobileComponentEvent) -> Bool { active && reconciler.contains(event) }
 
     func activate(_ components: [MobileComponent]) {

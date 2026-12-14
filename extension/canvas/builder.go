@@ -175,6 +175,12 @@ func (shape Shape) Join(join string) Shape {
 	return shape
 }
 
+// Dashed sets a repeating stroke dash pattern in logical coordinates.
+func (shape Shape) Dashed(segments ...float64) Shape {
+	shape.LineDash = append([]float64(nil), segments...)
+	return shape
+}
+
 // Trim draws only the stroke between two fractions of its length.
 func (shape Shape) Trim(start, end float64) Shape {
 	shape.StrokeStart, shape.StrokeEnd = Float(start), Float(end)
@@ -251,4 +257,16 @@ func Spring(damping float64) *Animation {
 // Stroke draws the layer's strokes from fraction from to fraction to once.
 func Stroke(from, to float64, durationMs int) *Animation {
 	return &Animation{Kind: AnimationStroke, From: from, To: to, DurationMs: durationMs}
+}
+
+// Cycle steps a layer's text shapes through frames at stepMs intervals, landing
+// on the final frame (with optional quadratic deceleration and landing spring pop).
+func Cycle(frames []string, stepMs int, decelerate, endSpring bool) *Animation {
+	return &Animation{
+		Kind:       AnimationCycle,
+		Frames:     append([]string(nil), frames...),
+		StepMs:     stepMs,
+		Decelerate: decelerate,
+		EndSpring:  endSpring,
+	}
 }
