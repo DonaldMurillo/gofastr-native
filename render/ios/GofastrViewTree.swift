@@ -20,7 +20,31 @@ final class MobileViewTreeHost: UIView {
     private var dropZones: [(id: String, view: UIView, zone: MobileViewDropZone, highlightView: UIView, bannerLabel: UILabel)] = []
     private var interactiveHoldViews: [MobileInteractiveNodeView] = []
 
-    // Board-wide drag & swirl state
+    private final class ActiveHold {
+        weak var touch: UITouch?
+        let startInHost: CGPoint
+        let cancelPt: CGFloat
+        let action: MobileViewHoldAction
+        var fired = false
+        var startTimer: Timer?
+        var repeatTimer: Timer?
+
+        init(touch: UITouch, startInHost: CGPoint, cancelPt: CGFloat, action: MobileViewHoldAction) {
+            self.touch = touch
+            self.startInHost = startInHost
+            self.cancelPt = cancelPt
+            self.action = action
+        }
+
+        func invalidate() {
+            startTimer?.invalidate()
+            startTimer = nil
+            repeatTimer?.invalidate()
+            repeatTimer = nil
+        }
+    }
+
+    // Board-wide drag, hold & swirl state
     private let touchCounter = MobileViewTouchCountRecognizer()
     private let dragPuck = UIView()
     private let dragPuckRing = CAShapeLayer()
@@ -31,9 +55,12 @@ final class MobileViewTreeHost: UIView {
     private var swirlTracker = MobileSwirlTracker()
     private var hoveredDropID: String?
     private var lastDragEndedTime: CFTimeInterval = 0
+    private var activeHold: ActiveHold?
+    private var lastHoldEndedTime: CFTimeInterval = 0
 
     var isDragActiveOrCoolingDown: Bool {
-        activeDragSource != nil || (CACurrentMediaTime() - lastDragEndedTime) < 0.24
+        let now = CACurrentMediaTime()
+        return activeDragSource != nil || (now - lastDragEndedTime) < 0.24 || (now - lastHoldEndedTime) < 0.24
     }
 
     override init(frame: CGRect) {
@@ -42,6 +69,12 @@ final class MobileViewTreeHost: UIView {
         isMultipleTouchEnabled = true
         touchCounter.onTouchCountChanged = { [weak self] count in
             self?.handleTouchCountChanged(count)
+        }
+        touchCounter.onTouchesMoved = { [weak self] touches in
+            self?.handleTrackedTouchesMoved(touches)
+        }
+        touchCounter.onTouchesEnded = { [weak self] touches in
+            self?.handleTrackedTouchesEnded(touches)
         }
         addGestureRecognizer(touchCounter)
         setupDragPuck()
@@ -114,6 +147,7 @@ final class MobileViewTreeHost: UIView {
 
     func dispose() {
         active = false
+        cancelActiveHold(recordCooldownIfFired: false)
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
@@ -122,6 +156,71 @@ final class MobileViewTreeHost: UIView {
         rootRenderedView = nil
         currentTree = nil
         currentComponents = [:]
+    }
+
+    private func beginHold(touch: UITouch, hold: MobileViewHoldAction) {
+        cancelActiveHold(recordCooldownIfFired: false)
+        let holdState = ActiveHold(
+            touch: touch,
+            startInHost: touch.location(in: self),
+            cancelPt: CGFloat(hold.dragCancelPt ?? 20.0),
+            action: hold
+        )
+        activeHold = holdState
+        let delay = Double(hold.delayMs ?? 380) / 1000.0
+        let repeatSec = Double(hold.repeatMs ?? 300) / 1000.0
+        holdState.startTimer = Timer.scheduledTimer(withTimeInterval: max(0.05, delay), repeats: false) { [weak self, weak holdState] _ in
+            guard let self, let holdState, self.active, self.activeHold === holdState, self.activeDragSource == nil else {
+                holdState?.invalidate()
+                return
+            }
+            holdState.fired = true
+            if let haptic = hold.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
+            self.onAction?(hold.action, hold.values ?? [:])
+            if repeatSec > 0 {
+                holdState.repeatTimer = Timer.scheduledTimer(withTimeInterval: repeatSec, repeats: true) { [weak self, weak holdState] _ in
+                    guard let self, let holdState, self.active, self.activeHold === holdState, self.activeDragSource == nil else {
+                        holdState?.invalidate()
+                        return
+                    }
+                    if let haptic = hold.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
+                    self.onAction?(hold.action, hold.values ?? [:])
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private func cancelActiveHold(recordCooldownIfFired: Bool = true) -> Bool {
+        guard let holdState = activeHold else { return false }
+        let didFire = holdState.fired
+        if recordCooldownIfFired && didFire {
+            lastHoldEndedTime = CACurrentMediaTime()
+        }
+        holdState.invalidate()
+        activeHold = nil
+        return didFire
+    }
+
+    private func handleTrackedTouchesMoved(_ touches: Set<UITouch>) {
+        guard let holdState = activeHold else { return }
+        guard let trackedTouch = holdState.touch else {
+            cancelActiveHold()
+            return
+        }
+        guard touches.contains(trackedTouch) else { return }
+        let pt = trackedTouch.location(in: self)
+        if hypot(pt.x - holdState.startInHost.x, pt.y - holdState.startInHost.y) > holdState.cancelPt {
+            cancelActiveHold()
+        }
+    }
+
+    private func handleTrackedTouchesEnded(_ touches: Set<UITouch>) {
+        guard let holdState = activeHold else { return }
+        if let trackedTouch = holdState.touch, !touches.contains(trackedTouch) {
+            return
+        }
+        cancelActiveHold()
     }
 
     private func disposeSlots() {
@@ -453,6 +552,12 @@ final class MobileViewTreeHost: UIView {
 
         if let g = gestures {
             if g.onTap != nil || g.onHold != nil {
+                wrapper.onBeginHold = { [weak self] touch, hold in
+                    self?.beginHold(touch: touch, hold: hold)
+                }
+                wrapper.onCancelHold = { [weak self] in
+                    self?.cancelActiveHold() ?? false
+                }
                 wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold) { [weak self] action, vals, haptic in
                     if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
                     self?.onAction?(action, vals)
@@ -541,6 +646,7 @@ final class MobileViewTreeHost: UIView {
 
     private func handleTouchCountChanged(_ count: Int) {
         guard let src = activeDragSource else { return }
+        cancelActiveHold()
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         if src.multiTouchRemove == true && count >= 2 && !dragIsRemove {
             dragIsRemove = true
@@ -555,6 +661,7 @@ final class MobileViewTreeHost: UIView {
         let pt = gr.location(in: self)
         switch gr.state {
         case .began:
+            cancelActiveHold()
             interactiveHoldViews.forEach { $0.cancelPendingTouch() }
             activeDragSource = src
             dragIsRemove = src.multiTouchRemove == true && (gr.numberOfTouches >= 2 || touchCounter.activeTouchCount >= 2)
@@ -692,9 +799,27 @@ final class MobileViewTreeHost: UIView {
         if let label = node.accessibilityLabel { view.accessibilityLabel = label }
         if let hint = node.accessibilityHint { view.accessibilityHint = hint }
         if let id = node.accessibilityId ?? node.id { view.accessibilityIdentifier = id }
+        if view.isAccessibilityElement, (view.accessibilityLabel ?? "").isEmpty {
+            let texts = Self.collectLabelText(in: view)
+            if !texts.isEmpty {
+                view.accessibilityLabel = texts.joined(separator: ", ")
+            }
+        }
+    }
+
+    private static func collectLabelText(in view: UIView) -> [String] {
+        var out: [String] = []
+        if let lbl = view as? UILabel, let text = lbl.text, !text.isEmpty {
+            out.append(text)
+        }
+        for sub in view.subviews {
+            out.append(contentsOf: collectLabelText(in: sub))
+        }
+        return out
     }
 
     private func applyAnimation(_ anim: MobileViewAnimation, to view: UIView) {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
         let duration = Double(anim.durationMs ?? 800) / 1000.0
         let repeatVal: Float = anim.repeatCount == -1 ? .infinity : Float(max(1, anim.repeatCount ?? 1))
         switch anim.kind {
@@ -817,9 +942,8 @@ private final class MobileInteractiveNodeView: UIView {
     private var tapAction: MobileViewAction?
     private var holdAction: MobileViewHoldAction?
     private var dispatch: ((String, [String: String], String?) -> Void)?
-    private var holdStartTimer: Timer?
-    private var holdRepeatTimer: Timer?
-    private var holdFired = false
+    var onBeginHold: ((UITouch, MobileViewHoldAction) -> Void)?
+    var onCancelHold: (() -> Bool)?
     private var touchStartPoint: CGPoint?
 
     override init(frame: CGRect) {
@@ -931,14 +1055,33 @@ private final class MobileInteractiveNodeView: UIView {
         self.tapAction = tap
         self.holdAction = hold
         self.dispatch = dispatch
+        if tap != nil || hold != nil {
+            isAccessibilityElement = true
+            accessibilityTraits.insert(.button)
+            if let hold, tap != nil {
+                accessibilityCustomActions = [
+                    UIAccessibilityCustomAction(name: "Hold") { [weak self] _ in
+                        self?.dispatch?(hold.action, hold.values ?? [:], hold.haptic)
+                        return true
+                    }
+                ]
+            }
+        }
+    }
+
+    override func accessibilityActivate() -> Bool {
+        if let tap = tapAction {
+            dispatch?(tap.action, tap.values ?? [:], tap.haptic)
+            return true
+        }
+        if let hold = holdAction {
+            dispatch?(hold.action, hold.values ?? [:], hold.haptic)
+            return true
+        }
+        return super.accessibilityActivate()
     }
 
     func cancelPendingTouch() {
-        holdStartTimer?.invalidate()
-        holdStartTimer = nil
-        holdRepeatTimer?.invalidate()
-        holdRepeatTimer = nil
-        holdFired = false
         touchStartPoint = nil
     }
 
@@ -957,33 +1100,14 @@ private final class MobileInteractiveNodeView: UIView {
             }
         }
         touchStartPoint = pt
-        holdFired = false
         if let hold = holdAction {
-            let delay = Double(hold.delayMs ?? 380) / 1000.0
-            let repeatSec = Double(hold.repeatMs ?? 300) / 1000.0
-            holdStartTimer?.invalidate()
-            holdStartTimer = Timer.scheduledTimer(withTimeInterval: max(0.05, delay), repeats: false) { [weak self] _ in
-                guard let self, self.shouldIgnoreTap?() != true else {
-                    self?.cancelPendingTouch()
-                    return
-                }
-                self.holdFired = true
-                self.dispatch?(hold.action, hold.values ?? [:], hold.haptic)
-                if repeatSec > 0 {
-                    self.holdRepeatTimer = Timer.scheduledTimer(withTimeInterval: repeatSec, repeats: true) { [weak self] _ in
-                        guard let self, self.shouldIgnoreTap?() != true else {
-                            self?.cancelPendingTouch()
-                            return
-                        }
-                        self.dispatch?(hold.action, hold.values ?? [:], hold.haptic)
-                    }
-                }
-            }
+            onBeginHold?(touch, hold)
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if shouldIgnoreTap?() == true {
+            _ = onCancelHold?()
             cancelPendingTouch()
             return
         }
@@ -991,13 +1115,15 @@ private final class MobileInteractiveNodeView: UIView {
             let pt = touch.location(in: self)
             let limit = CGFloat(holdAction?.dragCancelPt ?? 20.0)
             if hypot(pt.x - start.x, pt.y - start.y) > limit {
+                _ = onCancelHold?()
                 cancelPendingTouch()
             }
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let shouldFireTap = shouldIgnoreTap?() != true && !holdFired && touchStartPoint != nil
+        let holdHadFired = onCancelHold?() ?? false
+        let shouldFireTap = shouldIgnoreTap?() != true && !holdHadFired && touchStartPoint != nil
         let tap = tapAction
         cancelPendingTouch()
         if shouldFireTap, let tap {
@@ -1006,6 +1132,7 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        _ = onCancelHold?()
         cancelPendingTouch()
     }
 }
@@ -1020,6 +1147,8 @@ private final class MobileDragSourcePanRecognizer: UIPanGestureRecognizer {
 
 private final class MobileViewTouchCountRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     var onTouchCountChanged: ((Int) -> Void)?
+    var onTouchesMoved: ((Set<UITouch>) -> Void)?
+    var onTouchesEnded: ((Set<UITouch>) -> Void)?
     private var tracked = Set<UITouch>()
     var activeTouchCount: Int { tracked.count }
 
@@ -1036,14 +1165,20 @@ private final class MobileViewTouchCountRecognizer: UIGestureRecognizer, UIGestu
         onTouchCountChanged?(tracked.count)
     }
 
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouchesMoved?(touches)
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         tracked.subtract(touches)
         onTouchCountChanged?(tracked.count)
+        onTouchesEnded?(touches)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         tracked.subtract(touches)
         onTouchCountChanged?(tracked.count)
+        onTouchesEnded?(touches)
     }
 
     override func reset() {

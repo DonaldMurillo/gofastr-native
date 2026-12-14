@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -413,6 +414,35 @@ final class ViewTree {
         final long delayMs = hold != null ? Math.max(50L, hold.optLong("delayMs", 380L)) : 380L;
         final long repeatMs = hold != null ? hold.optLong("repeatMs", 300L) : 0L;
 
+        if (!(view instanceof Button)) {
+            view.setFocusable(true);
+            view.setClickable(true);
+            view.setOnClickListener(v -> {
+                if (tap != null) {
+                    String tAct = tap.optString("action", "");
+                    if (onAction != null && !tAct.isEmpty()) {
+                        onAction.accept(tAct, decodeValues(tap.optJSONObject("values")));
+                    }
+                } else if (hold != null) {
+                    String hAct = hold.optString("action", "");
+                    if (onAction != null && !hAct.isEmpty()) {
+                        onAction.accept(hAct, decodeValues(hold.optJSONObject("values")));
+                    }
+                }
+            });
+            if (hold != null) {
+                view.setLongClickable(true);
+                view.setOnLongClickListener(v -> {
+                    String hAct = hold.optString("action", "");
+                    if (onAction != null && !hAct.isEmpty()) {
+                        onAction.accept(hAct, decodeValues(hold.optJSONObject("values")));
+                        return true;
+                    }
+                    return false;
+                });
+            }
+        }
+
         view.setOnTouchListener(new View.OnTouchListener() {
             float startX, startY;
             boolean active = false;
@@ -615,6 +645,11 @@ final class ViewTree {
 
     private void applyAnimation(View view, JSONObject anim) {
         if (anim == null) return;
+        try {
+            if (Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) {
+                return;
+            }
+        } catch (Throwable ignored) {}
         String kind = anim.optString("kind", "");
         long duration = Math.max(120L, anim.optLong("durationMs", 800L));
         int repeat = anim.optInt("repeatCount", 0);
