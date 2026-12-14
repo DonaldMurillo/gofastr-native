@@ -119,6 +119,10 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 		styles = append(styles, cssTextStyle(*node.Typography)...)
 	}
 	if node.Gestures != nil {
+		if (node.Gestures.OnTap != nil || node.Gestures.OnHold != nil) && node.Kind != nativeui.ViewButton && node.Kind != nativeui.ViewSwitch {
+			attrs["role"] = "button"
+			attrs["tabindex"] = "0"
+		}
 		if node.Gestures.OnTap != nil {
 			attrs["data-gfw-view-action"] = node.Gestures.OnTap.Action
 			if len(node.Gestures.OnTap.Values) > 0 {

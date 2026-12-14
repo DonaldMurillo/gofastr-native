@@ -217,3 +217,47 @@ func TestUIKitViewTreeCompilesWithIOSSimulatorSDK(t *testing.T) {
 		t.Fatalf("iOS simulator swiftc typecheck failed: %v\n%s", err, out)
 	}
 }
+
+func TestMobileServiceResultExtensionWireRoundTrip(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	var sources []string
+	for _, name := range rendererSourceFiles {
+		data, err := Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, p)
+	}
+	checks := `import Foundation
+
+@main
+struct ExtensionWireRoundTripCheck {
+    static func main() throws {
+        let payload = #"{"played":true,"style":"light"}"#
+        let original = MobileServiceResult(status: "completed", extensionResult: payload)
+        let wire = original.wire
+        guard let wireExt = wire["extension"] as? String, wireExt == payload else {
+            fputs("missing extension in wire: \(wire)\n", stderr)
+            exit(1)
+        }
+        let data = try JSONSerialization.data(withJSONObject: wire)
+        let decoded = try JSONDecoder().decode(MobileServiceResult.self, from: data)
+        guard decoded.status == "completed", decoded.extensionResult == payload else {
+            fputs("extensionResult lost on decode: \(String(describing: decoded.extensionResult))\n", stderr)
+            exit(1)
+        }
+        guard let reencoded = decoded.wire["extension"] as? String, reencoded == payload else {
+            fputs("re-encoded wire lost extension: \(decoded.wire)\n", stderr)
+            exit(1)
+        }
+        print("PASS: MobileServiceResult extension wire round-trip")
+    }
+}
+`
+	compileRunChecks(t, dir, "ExtensionWireRoundTripCheck", checks, "swift compile failed", "extension wire round-trip check failed", sources, nil)
+}

@@ -267,3 +267,10 @@
 [data-gfw-screen] .gfw-anim-flip-y { animation: gfw-flipy 1s linear infinite; }
 [data-gfw-screen] .gfw-anim-ease-out { animation: gfw-easeout .3s ease-out; }
 [data-gfw-screen] .gfw-anim-spring { animation: gfw-spring .32s cubic-bezier(.22, 1.25, .36, 1); }
+@media (prefers-reduced-motion: reduce) {
+  [data-gfw-screen] .gfw-anim-spin,
+  [data-gfw-screen] .gfw-anim-pulse,
+  [data-gfw-screen] .gfw-anim-flip-y,
+  [data-gfw-screen] .gfw-anim-ease-out,
+  [data-gfw-screen] .gfw-anim-spring { animation: none; }
+}

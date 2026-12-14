@@ -2330,6 +2330,21 @@
     void dispatchViewAction(root, state, actionEl.dataset.gfwViewAction, parseViewValues(actionEl.dataset.gfwViewValues), actionEl);
   });
 
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
+    if (!target || target.tagName === 'BUTTON' || target.tagName === 'A' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+    const actionEl = target.closest('[data-gfw-view-action], [data-gfw-hold-action]');
+    if (!actionEl || actionEl.disabled || actionEl.hasAttribute?.('disabled')) return;
+    const root = actionEl.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    event.preventDefault();
+    const action = actionEl.dataset.gfwViewAction || actionEl.dataset.gfwHoldAction;
+    const rawVals = actionEl.dataset.gfwViewAction ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues;
+    void dispatchViewAction(root, state, action, parseViewValues(rawVals), actionEl);
+  });
+
   document.addEventListener('change', (event) => {
     const target = event.target;
     if (!target || typeof target.hasAttribute !== 'function' || !target.hasAttribute('data-gfw-view-switch') || target.disabled) return;
