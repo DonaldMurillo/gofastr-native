@@ -2331,7 +2331,7 @@
     if (typeof event.button === 'number' && event.button !== 0) return;
 
     const flashEl = target.closest('[data-gfw-flash-hex]');
-    if (flashEl && !flashEl.disabled && !flashEl.hasAttribute?.('disabled')) {
+    if (flashEl && !flashEl.disabled && !flashEl.hasAttribute?.('disabled') && !inGuardMargin(flashEl, event.clientX, event.clientY, true)) {
       const hex = flashEl.dataset?.gfwFlashHex || '';
       if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex) && typeof document.createElement === 'function') {
         const wash = document.createElement('span');
