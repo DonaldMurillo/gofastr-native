@@ -63,6 +63,14 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 	}
 
 	var styles []string
+	if node.Animation != nil {
+		if node.Animation.DurationMs > 0 {
+			styles = append(styles, fmt.Sprintf("animation-duration:%dms", node.Animation.DurationMs))
+		}
+		if node.Animation.DelayMs > 0 {
+			styles = append(styles, fmt.Sprintf("animation-delay:%dms", node.Animation.DelayMs))
+		}
+	}
 	switch node.Kind {
 	case nativeui.ViewVStack:
 		styles = append(styles, "display:flex", "flex-direction:column")
@@ -109,6 +117,11 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			styles = append(styles, "align-items:end", "justify-items:end")
 		}
 	case nativeui.ViewScroll:
+		if node.ID != "" {
+			attrs["data-gfw-scroll-id"] = node.ID
+		} else {
+			attrs["data-gfw-scroll-id"] = ""
+		}
 		if node.Axis == "horizontal" {
 			styles = append(styles, "display:flex", "flex-direction:row", "overflow-x:auto")
 		} else {
@@ -149,6 +162,10 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			}
 			if node.Gestures.OnTap.GuardInset > 0 {
 				attrs["data-gfw-guard-inset"] = fmt.Sprintf("%.2f", node.Gestures.OnTap.GuardInset)
+			}
+			if node.Gestures.OnTap.FlashHex != "" {
+				attrs["data-gfw-flash-hex"] = node.Gestures.OnTap.FlashHex
+				styles = append(styles, "position:relative")
 			}
 			styles = append(styles, "cursor:pointer")
 		}

@@ -261,16 +261,22 @@
 @keyframes gfw-pulse { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
 @keyframes gfw-flipy { from { transform: perspective(600px) rotateY(0deg); } to { transform: perspective(600px) rotateY(360deg); } }
 @keyframes gfw-easeout { from { opacity: 0; } to { opacity: 1; } }
+@keyframes gfw-fadeout { from { opacity: 1; } to { opacity: 0; } }
 @keyframes gfw-spring { from { transform: scale(.94); } to { transform: scale(1); } }
+@keyframes gfw-flash-wash { from { opacity: 1; } to { opacity: 0; } }
 [data-gfw-screen] .gfw-anim-spin { animation: gfw-spin 1.2s linear infinite; }
 [data-gfw-screen] .gfw-anim-pulse { animation: gfw-pulse 1.1s ease-in-out infinite; }
 [data-gfw-screen] .gfw-anim-flip-y { animation: gfw-flipy 1s linear infinite; }
-[data-gfw-screen] .gfw-anim-ease-out { animation: gfw-easeout .3s ease-out; }
+[data-gfw-screen] .gfw-anim-ease-out { animation: gfw-easeout .3s ease-out both; }
+[data-gfw-screen] .gfw-anim-fade-out { animation: gfw-fadeout .35s ease-out forwards; }
 [data-gfw-screen] .gfw-anim-spring { animation: gfw-spring .32s cubic-bezier(.22, 1.25, .36, 1); }
+[data-gfw-screen] .gfw-flash-wash { position: absolute; inset: 0; pointer-events: none; border-radius: inherit; animation: gfw-flash-wash 220ms ease-out forwards; }
 @media (prefers-reduced-motion: reduce) {
   [data-gfw-screen] .gfw-anim-spin,
   [data-gfw-screen] .gfw-anim-pulse,
   [data-gfw-screen] .gfw-anim-flip-y,
   [data-gfw-screen] .gfw-anim-ease-out,
+  [data-gfw-screen] .gfw-anim-fade-out,
   [data-gfw-screen] .gfw-anim-spring { animation: none; }
+  [data-gfw-screen] .gfw-anim-fade-out { opacity: 0; }
 }

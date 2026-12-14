@@ -101,6 +101,7 @@
     }
     const proceed = () => {
       if (!root.isConnected || !current(state)) return;
+      if (options.replace) captureViewScrolls(root, state.config.route);
       state.navigationEpoch = (state.navigationEpoch || 0) + 1;
       state.live?.suspend();
       services?.releasePlayback(root);
@@ -447,6 +448,7 @@
         }
         const focused = root.contains(document.activeElement) && document.activeElement !== root ? focusKey(document.activeElement) : '';
         const scroll = { x: window.scrollX, y: window.scrollY };
+        captureViewScrolls(root, state.config.route);
         const group = root.querySelector('[data-gfw-components]');
         const placeholder = next.querySelector('[data-gfw-components]');
         if (group && placeholder) placeholder.replaceWith(group);
@@ -471,6 +473,7 @@
         hydrateViewStyles(root);
         if (focused) Array.from(root.querySelectorAll('button, a, input, select, textarea')).find(item => focusKey(item) === focused)?.focus({ preventScroll: true });
         window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+        restoreViewScrolls(root, state);
         return state.dataVersion;
       },
     });
@@ -784,6 +787,45 @@
     state.receipts.push(receipt);
     root.dataset.gfwEffects = JSON.stringify(state.receipts);
     void command(root, state, 'ack', { requestId, receipt }).catch(() => {});
+  };
+
+  let pendingViewScrolls = null;
+
+  const captureViewScrolls = (root, route) => {
+    if (!root || !route || typeof root.querySelectorAll !== 'function') return;
+    const nodes = Array.from(root.querySelectorAll('[data-gfw-scroll-id], .gfw-v-scroll'));
+    if (!nodes.length) return;
+    const entries = nodes.map((el, index) => ({
+      id: el.getAttribute?.('data-gfw-scroll-id') || el.dataset?.gfwVid || '',
+      index,
+      left: el.scrollLeft || 0,
+      top: el.scrollTop || 0,
+    }));
+    pendingViewScrolls = { route, entries };
+  };
+
+  const restoreViewScrolls = (root, state) => {
+    const pending = pendingViewScrolls;
+    if (!pending) return;
+    if (pending.route !== state.config.route) {
+      pendingViewScrolls = null;
+      return;
+    }
+    const nodes = Array.from(root.querySelectorAll('[data-gfw-scroll-id], .gfw-v-scroll'));
+    for (const saved of pending.entries) {
+      let target = null;
+      if (saved.id) {
+        target = nodes.find(el => (el.getAttribute?.('data-gfw-scroll-id') || el.dataset?.gfwVid || '') === saved.id) || null;
+      }
+      if (!target && saved.index >= 0 && saved.index < nodes.length) {
+        target = nodes[saved.index];
+      }
+      if (target) {
+        target.scrollLeft = saved.left;
+        target.scrollTop = saved.top;
+      }
+    }
+    pendingViewScrolls = null;
   };
 
   const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest]';
@@ -1185,6 +1227,7 @@
       if (config.table && root.querySelector('[data-gfw-table-content]')) renderTable(state);
       syncSelection(state);
       restoreReorderFocus(root, state);
+      restoreViewScrolls(root, state);
       restoreViewFocus(root, state, committed === true);
       initializeTabs(state);
     }
@@ -2213,6 +2256,19 @@
     const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
     if (!target) return;
     if (typeof event.button === 'number' && event.button !== 0) return;
+
+    const flashEl = target.closest('[data-gfw-flash-hex]');
+    if (flashEl && !flashEl.disabled && !flashEl.hasAttribute?.('disabled')) {
+      const hex = flashEl.dataset?.gfwFlashHex || '';
+      if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex) && typeof document.createElement === 'function') {
+        const wash = document.createElement('span');
+        wash.className = 'gfw-flash-wash';
+        wash.setAttribute('aria-hidden', 'true');
+        wash.style.background = hex;
+        flashEl.appendChild(wash);
+        setTimeout(() => wash.remove(), 240);
+      }
+    }
 
     const dragEl = target.closest('[data-gfw-draggable]');
     if (dragEl && !dragEl.disabled && !dragEl.hasAttribute?.('disabled')) {

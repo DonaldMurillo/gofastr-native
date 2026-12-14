@@ -1,10 +1,13 @@
 package dev.gofastr.nativeui;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -52,6 +55,8 @@ final class ViewTree {
     private BiConsumer<String, Map<String, String>> onAction;
     private Consumer<String> onDestination;
     private ComponentMount onMountComponent;
+    private final Map<String, View> scrollViewsById = new HashMap<>();
+    private final Map<String, int[]> savedScrollOffsets = new HashMap<>();
     private String lastSerialized = "";
     private boolean dragActive = false;
     private long lastDragEndMs = 0L;
@@ -137,6 +142,10 @@ final class ViewTree {
         if (serialized.equals(lastSerialized)) {
             return;
         }
+        for (Map.Entry<String, View> entry : scrollViewsById.entrySet()) {
+            View sv = entry.getValue();
+            savedScrollOffsets.put(entry.getKey(), new int[] { sv.getScrollX(), sv.getScrollY() });
+        }
         clearLayout();
         lastSerialized = serialized;
         if (theme != null) {
@@ -161,6 +170,7 @@ final class ViewTree {
             }
             animators.clear();
             dropZones.clear();
+            scrollViewsById.clear();
             root.removeAllViews();
             root.setBackground(null);
             lastSerialized = "";
@@ -341,17 +351,33 @@ final class ViewTree {
 
     private View buildScroll(JSONObject node) {
         boolean horizontal = "horizontal".equals(node.optString("axis"));
+        JSONObject style = node.optJSONObject("style");
+        boolean showInd = style != null && style.optBoolean("showsIndicator", false);
+        String scrollKey = node.optString("id", "");
+        if (scrollKey.isEmpty()) {
+            scrollKey = "__scroll_" + scrollViewsById.size();
+        }
         View stack = buildStack(node, horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        View scrollView;
         if (horizontal) {
             HorizontalScrollView hsv = new HorizontalScrollView(context);
-            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.setHorizontalScrollBarEnabled(showInd);
             hsv.addView(stack);
-            return hsv;
+            scrollView = hsv;
+        } else {
+            ScrollView sv = new ScrollView(context);
+            sv.setVerticalScrollBarEnabled(showInd);
+            sv.addView(stack);
+            scrollView = sv;
         }
-        ScrollView sv = new ScrollView(context);
-        sv.setVerticalScrollBarEnabled(false);
-        sv.addView(stack);
-        return sv;
+        scrollViewsById.put(scrollKey, scrollView);
+        int[] saved = savedScrollOffsets.get(scrollKey);
+        if (saved != null) {
+            final int sx = saved[0];
+            final int sy = saved[1];
+            scrollView.post(() -> scrollView.scrollTo(sx, sy));
+        }
+        return scrollView;
     }
 
     private View buildBox(JSONObject node) {
@@ -625,6 +651,7 @@ final class ViewTree {
 
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
         final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
+        final String flashHex = tap != null ? tap.optString("flashHex", "") : "";
         final float cancelPx = hold != null ? dpFloat(hold.optDouble("dragCancelPt", 20)) : dpFloat(20);
         final long delayMs = hold != null ? Math.max(50L, hold.optLong("delayMs", 380L)) : 380L;
         final long repeatMs = hold != null ? hold.optLong("repeatMs", 300L) : 0L;
@@ -680,6 +707,26 @@ final class ViewTree {
                         startX = ev.getX();
                         startY = ev.getY();
                         active = true;
+                        if (!flashHex.isEmpty() && v.getWidth() > 0 && v.getHeight() > 0) {
+                            int color = parseHexColor(flashHex, Color.TRANSPARENT);
+                            int startAlpha = Color.alpha(color);
+                            if (startAlpha > 0) {
+                                final ColorDrawable wash = new ColorDrawable(color);
+                                wash.setBounds(0, 0, v.getWidth(), v.getHeight());
+                                v.getOverlay().add(wash);
+                                ValueAnimator fade = ValueAnimator.ofInt(startAlpha, 0);
+                                fade.setDuration(220L);
+                                fade.addUpdateListener(a -> wash.setAlpha((Integer) a.getAnimatedValue()));
+                                fade.addListener(new AnimatorListenerAdapter() {
+                                    @Override
+                                    public void onAnimationEnd(Animator animation) {
+                                        v.getOverlay().remove(wash);
+                                    }
+                                });
+                                fade.start();
+                                animators.add(fade);
+                            }
+                        }
                         if (hold != null) {
                             String hAct = hold.optString("action", "");
                             Map<String, String> hVals = decodeValues(hold.optJSONObject("values"));
@@ -863,7 +910,12 @@ final class ViewTree {
                 oa.setRepeatMode(ValueAnimator.REVERSE);
                 break;
             case "ease-out":
+                view.setAlpha(0f);
                 oa = ObjectAnimator.ofFloat(view, "alpha", 0f, 1f);
+                break;
+            case "fade-out":
+                view.setAlpha(1f);
+                oa = ObjectAnimator.ofFloat(view, "alpha", 1f, 0f);
                 break;
             case "spring":
                 view.setScaleX(0.94f);
@@ -872,6 +924,10 @@ final class ViewTree {
                 return;
             default:
                 return;
+        }
+        long delayMs = Math.max(0L, anim.optLong("delayMs", 0L));
+        if (delayMs > 0L) {
+            oa.setStartDelay(delayMs);
         }
         oa.setDuration(duration);
         oa.setRepeatCount(repeatCount);
@@ -934,6 +990,17 @@ final class ViewTree {
             case "trailing": tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL); break;
             case "leading": tv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); break;
             default: break;
+        }
+        JSONObject shadow = typo.optJSONObject("shadow");
+        if (shadow != null) {
+            int baseColor = parseHexColor(shadow.optString("colorHex", "#000000"), Color.BLACK);
+            double op = shadow.has("opacity") ? shadow.optDouble("opacity", 0.8) : 0.8;
+            int alpha = Math.max(0, Math.min(255, (int) Math.round(Color.alpha(baseColor) * Math.max(0.0, Math.min(1.0, op)))));
+            int shadowColor = Color.argb(alpha, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor));
+            float radiusPx = Math.max(0.5f, dpFloat(shadow.optDouble("radius", 3.0)));
+            float dxPx = dpFloat(shadow.optDouble("dx", 0.0));
+            float dyPx = dpFloat(shadow.optDouble("dy", 1.0));
+            tv.setShadowLayer(radiusPx, dxPx, dyPx, shadowColor);
         }
     }
 
