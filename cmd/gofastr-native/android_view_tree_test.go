@@ -157,8 +157,13 @@ class ViewTree {
     }
 
     static final String VIEW_ID = "native.view";
+    static class Handler {
+        final List<Runnable> posted = new ArrayList<>();
+        void postDelayed(Runnable r, long ms) { posted.add(r); }
+    }
     final Context context;
     final FrameLayout root;
+    final Handler mainHandler = new Handler();
     ActiveHold activeHold;
     boolean dragActive, rebuilding;
     long lastDragEndMs, lastHoldEndMs;

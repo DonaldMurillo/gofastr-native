@@ -163,6 +163,9 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			if node.Gestures.OnTap.GuardInset > 0 {
 				attrs["data-gfw-guard-inset"] = fmt.Sprintf("%.2f", node.Gestures.OnTap.GuardInset)
 			}
+			if gi := node.Gestures.OnTap.GuardInsets; gi != nil {
+				attrs["data-gfw-guard-insets"] = fmt.Sprintf("%.2f,%.2f,%.2f,%.2f", gi.Top, gi.Leading, gi.Bottom, gi.Trailing)
+			}
 			if node.Gestures.OnTap.FlashHex != "" {
 				attrs["data-gfw-flash-hex"] = node.Gestures.OnTap.FlashHex
 				styles = append(styles, "position:relative")
@@ -413,9 +416,21 @@ func cssTextStyle(t nativeui.TextStyle) []string {
 		out = append(out, "font-family:ui-monospace,SFMono-Regular,Menlo,monospace")
 	}
 	if t.Shadow != nil {
-		out = append(out, fmt.Sprintf("text-shadow:%.1fpx %.1fpx %.1fpx %s", t.Shadow.DX, t.Shadow.DY, t.Shadow.Radius, t.Shadow.ColorHex))
+		col := cssColorWithOpacity(t.Shadow.ColorHex, t.Shadow.Opacity)
+		out = append(out, fmt.Sprintf("text-shadow:%.1fpx %.1fpx %.1fpx %s", t.Shadow.DX, t.Shadow.DY, t.Shadow.Radius, col))
 	}
 	return out
+}
+
+func cssColorWithOpacity(hex string, opacity float64) string {
+	if opacity <= 0 || opacity >= 1 || len(hex) != 7 || hex[0] != '#' {
+		return hex
+	}
+	var r, g, b int
+	if _, err := fmt.Sscanf(hex[1:], "%02x%02x%02x", &r, &g, &b); err != nil {
+		return hex
+	}
+	return fmt.Sprintf("rgba(%d,%d,%d,%.3f)", r, g, b, opacity)
 }
 
 func cssFill(f nativeui.Fill) string {

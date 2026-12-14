@@ -112,3 +112,63 @@ func TestWebViewViewRuntimeDispatchJS(t *testing.T) {
 		t.Fatalf("node --test view.test.cjs failed: %v\n%s", err, out)
 	}
 }
+
+func TestWebViewExtendedPrimitivesOutput(t *testing.T) {
+	app, err := nativeui.New("/ext", nativeui.Route{
+		Path: "/ext",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			vecFill := nativeui.VectorNode("M12 2 L22 20 L2 20 Z", "#F59E0B", 0, 20)
+			vecStroke := nativeui.VectorNode("M2 12 L22 12", "#38BDF8", 2.0, 20)
+			corner := nativeui.ZStack(vecFill, vecStroke).WithStyle(nativeui.ViewStyle{
+				OffsetX: 6, OffsetY: -8,
+			})
+			corner.Align = "bottom-trailing"
+			banner := nativeui.TextNode("+5", &nativeui.TextStyle{
+				Size: 16, Weight: "heavy", ColorHex: "#4ADE80",
+				Shadow: &nativeui.ShadowStyle{ColorHex: "#000000", Radius: 4, Opacity: 0.5, DY: 2},
+			}).WithAnimation(nativeui.ViewAnimation{Kind: "fade-out", DurationMs: 350, DelayMs: 2600})
+			pad := nativeui.Box(nativeui.TextNode("Tap", nil)).WithGestures(nativeui.ViewGestures{
+				OnTap: &nativeui.ViewAction{
+					Action:      "hit",
+					GuardInsets: &nativeui.EdgeInsets{Top: 22, Leading: 4, Bottom: 8, Trailing: 0},
+					FlashHex:    "#FFFFFF14",
+				},
+			})
+			scroll := nativeui.ScrollView("vertical", corner, banner, pad).WithID("main-scroll")
+			return nativeui.Screen{Title: "Ext", View: &scroll}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"hit": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	renderer.UIHost().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ext", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`viewBox="0 0 24 24"`,
+		`d="M12 2 L22 20 L2 20 Z"`,
+		`stroke="#38BDF8"`,
+		`align-items:end;justify-items:end`,
+		`translate(6.00px,-8.00px)`,
+		`rgba(0,0,0,0.500)`,
+		`gfw-anim-fade-out`,
+		`animation-duration:350ms;animation-delay:2600ms`,
+		`data-gfw-guard-insets="22.00,4.00,8.00,0.00"`,
+		`data-gfw-flash-hex="#FFFFFF14"`,
+		`data-gfw-scroll-id="main-scroll"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected HTML to contain %q\nbody=%s", want, body)
+		}
+	}
+}
