@@ -172,6 +172,12 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 stroke.setStrokeCap("round".equals(cap) ? Paint.Cap.ROUND : "square".equals(cap) ? Paint.Cap.SQUARE : Paint.Cap.BUTT);
                 String join = value.optString("lineJoin", "miter");
                 stroke.setStrokeJoin("round".equals(join) ? Paint.Join.ROUND : "bevel".equals(join) ? Paint.Join.BEVEL : Paint.Join.MITER);
+                JSONArray dash = value.optJSONArray("lineDash");
+                if (dash != null && dash.length() >= 2) {
+                    float[] intervals = new float[dash.length()];
+                    for (int i = 0; i < dash.length(); i++) intervals[i] = (float) dash.getDouble(i);
+                    stroke.setPathEffect(new android.graphics.DashPathEffect(intervals, 0f));
+                }
             } else {
                 stroke = null;
             }
@@ -298,11 +304,11 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
             return result;
         }
 
-        void draw(Canvas canvas, Float animatedEnd) {
+        void draw(Canvas canvas, Float animatedEnd, String textOverride) {
             int saved = opacity < 1 ? canvas.saveLayerAlpha(null, Math.round(opacity * 255)) : -1;
             if (text != null) {
                 Paint.FontMetrics metrics = text.getFontMetrics();
-                canvas.drawText(label, x, y - (metrics.ascent + metrics.descent) / 2, text);
+                canvas.drawText(textOverride != null ? textOverride : label, x, y - (metrics.ascent + metrics.descent) / 2, text);
             } else {
                 if (fill != null) canvas.drawPath(path, fill);
                 if (stroke != null) {
@@ -321,15 +327,24 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
     }
 
     static final class Animation {
-        final String kind, property, source;
-        final double from, to, duration, damping;
+        final String kind, property, source, easing;
+        final double from, to, duration, delayMs, damping, scalePeak, idleDurationMs;
         final int repeat;
-        final boolean reverse;
+        final boolean reverse, decelerate, endSpring;
+        final String[] frames;
+        final double[] frameTimes;
+        final double cycleTotalMs;
 
         Animation(JSONObject value) throws JSONException {
             source = value.toString();
             kind = value.getString("kind");
             property = value.optString("property", "");
+            easing = value.optString("easing", "");
+            delayMs = Math.max(0, finite(value, "delayMs", 0));
+            scalePeak = finite(value, "scalePeak", 0);
+            idleDurationMs = finite(value, "idleDurationMs", 0);
+            decelerate = value.optBoolean("decelerate");
+            endSpring = value.optBoolean("endSpring");
             double a = finite(value, "from", 0), b = finite(value, "to", 0);
             if (a == 0 && b == 0) {
                 switch (kind) {
@@ -348,7 +363,7 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 case "spin": fallback = 1000; break;
                 case "pulse": fallback = 1200; break;
                 case "stroke": fallback = 800; break;
-                case "flip-y": case "spring": fallback = 600; break;
+                case "flip-y": case "spring": case "cycle": fallback = 600; break;
                 default: throw new JSONException("Unknown canvas animation: " + kind);
             }
             duration = ms > 0 ? ms : fallback;
@@ -356,23 +371,89 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
             reverse = value.optBoolean("autoReverse");
             double ratio = finite(value, "damping", 0);
             damping = ratio <= 0 || ratio > 1 ? 0.6 : ratio;
+            JSONArray rawFrames = value.optJSONArray("frames");
+            if (rawFrames != null && rawFrames.length() > 0) {
+                frames = new String[rawFrames.length()];
+                frameTimes = new double[rawFrames.length()];
+                double baseStep = Math.max(16, value.optInt("stepMs", 72));
+                double acc = 0;
+                for (int i = 0; i < rawFrames.length(); i++) {
+                    frames[i] = rawFrames.getString(i);
+                    frameTimes[i] = acc;
+                    double p = rawFrames.length() > 1 ? (double) i / (rawFrames.length() - 1) : 1.0;
+                    acc += decelerate ? baseStep * (0.72 + p * p * 1.95) : baseStep;
+                }
+                cycleTotalMs = acc;
+            } else {
+                frames = null;
+                frameTimes = null;
+                cycleTotalMs = 0;
+            }
         }
 
-        boolean endless() { return repeat < 0; }
+        boolean endless() { return repeat < 0 || ("spin".equals(kind) && idleDurationMs > 0); }
+
+        private double easeFraction(double f) {
+            if ("linear".equals(easing)) return f;
+            if ("decelerate".equals(easing) || "ease-out".equals(easing)) {
+                double inv = 1.0 - f;
+                return 1.0 - inv * inv * inv;
+            }
+            if ("ease-in-out".equals(easing)) return 0.5 - 0.5 * Math.cos(Math.PI * f);
+            return "spin".equals(kind) ? f : 0.5 - 0.5 * Math.cos(Math.PI * f);
+        }
 
         /** The animated value at elapsed milliseconds, and whether it is still moving. */
         double value(double elapsed, boolean[] live) {
+            double t = elapsed - delayMs;
+            if (t < 0) { live[0] = true; return from; }
             double cycle = reverse ? 2 * duration : duration;
-            double total = endless() ? Double.POSITIVE_INFINITY : cycle * (repeat + 1);
-            if (elapsed >= total) return reverse ? from : to;
+            double total = repeat < 0 ? Double.POSITIVE_INFINITY : cycle * (repeat + 1);
+            if (t >= total) {
+                if ("spin".equals(kind) && idleDurationMs > 0) {
+                    live[0] = true;
+                    double extra = (t - total) % idleDurationMs;
+                    return to + 360.0 * (extra / idleDurationMs);
+                }
+                return reverse ? from : to;
+            }
             live[0] = true;
-            double local = Math.max(0, elapsed) % cycle;
+            double local = Math.max(0, t) % cycle;
             double fraction = local < duration ? local / duration : 2 - local / duration;
-            if (!"spin".equals(kind)) fraction = 0.5 - 0.5 * Math.cos(Math.PI * fraction);
-            return from + (to - from) * fraction;
+            return from + (to - from) * easeFraction(fraction);
         }
 
-        double still() { return endless() || reverse ? from : to; }
+        double swellScale(double elapsed) {
+            if (scalePeak <= 0) return 1.0;
+            double t = elapsed - delayMs;
+            if (t <= 0 || t >= duration) return 1.0;
+            double f = t / duration;
+            if (f < 0.4) return 0.88 + (scalePeak - 0.88) * (f / 0.4);
+            return scalePeak + (1.0 - scalePeak) * ((f - 0.4) / 0.6);
+        }
+
+        String cycleFrame(double elapsed, boolean[] live) {
+            if (frames == null || frames.length == 0) return null;
+            double t = elapsed - delayMs;
+            if (t < 0) { live[0] = true; return frames[0]; }
+            int idx = frames.length - 1;
+            for (int i = 0; i < frameTimes.length; i++) {
+                if (t >= frameTimes[i]) idx = i;
+            }
+            if (t < cycleTotalMs + (endSpring ? 260 : 0)) live[0] = true;
+            return frames[idx];
+        }
+
+        double cycleScale(double elapsed) {
+            if (!endSpring || frameTimes == null || frameTimes.length == 0) return 1.0;
+            double landAt = delayMs + frameTimes[frameTimes.length - 1];
+            double dt = elapsed - landAt;
+            if (dt <= 0 || dt >= 260) return 1.0;
+            double p = dt / 260.0;
+            return 1.0 + 0.24 * Math.exp(-5.0 * p) * Math.cos(Math.PI * 2.0 * p);
+        }
+
+        double still() { return repeat < 0 || reverse ? from : to; }
 
         /** Remaining spring displacement, from 1 at the start to 0 at rest. */
         double spring(double elapsed, boolean[] live) {
@@ -686,7 +767,9 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 double elapsed = now - layer.start;
                 double value = 0;
                 boolean spring = motion != null && "spring".equals(motion.kind);
-                if (motion != null && !spring) value = still ? motion.still() : motion.value(elapsed, live);
+                boolean cycle = motion != null && "cycle".equals(motion.kind);
+                if (motion != null && !spring && !cycle) value = still ? motion.still() : motion.value(elapsed, live);
+                String cycleText = cycle && !still ? motion.cycleFrame(elapsed, live) : null;
                 Rest rest = layer.rest;
                 double remaining = spring && !still ? motion.spring(elapsed, live) : 0;
                 if (spring && layer.springFrom != null) rest = layer.springFrom.toward(layer.rest, remaining);
@@ -697,14 +780,30 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 float alpha = layer.opacity;
                 if (motion != null) {
                     switch (motion.kind) {
-                        case "spin": canvas.rotate((float) value); break;
+                        case "spin":
+                            if (!still && motion.scalePeak > 0) {
+                                float sw = (float) motion.swellScale(elapsed);
+                                canvas.scale(sw, sw);
+                            }
+                            canvas.rotate((float) value);
+                            break;
                         case "flip-y":
+                            if (!still && motion.scalePeak > 0) {
+                                float sw = (float) motion.swellScale(elapsed);
+                                canvas.scale(sw, sw);
+                            }
                             camera.save();
                             camera.setLocation(0, 0, -2.5f * (float) Math.max(scene.width, scene.height) / 72f);
                             camera.rotateY(-(float) value);
                             camera.getMatrix(flip);
                             camera.restore();
                             canvas.concat(flip);
+                            break;
+                        case "cycle":
+                            if (!still) {
+                                float cs = (float) motion.cycleScale(elapsed);
+                                canvas.scale(cs, cs);
+                            }
                             break;
                         case "pulse":
                             if ("opacity".equals(motion.property)) alpha *= (float) value;
@@ -732,7 +831,7 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
                 if (alpha < 1) canvas.saveLayerAlpha(null, Math.round(Math.max(0, alpha) * 255));
                 if (layer.clip != null) canvas.clipRect(layer.clip);
                 Float strokeEnd = motion != null && "stroke".equals(motion.kind) ? (float) value : null;
-                for (Shape shape : layer.shapes) shape.draw(canvas, strokeEnd);
+                for (Shape shape : layer.shapes) shape.draw(canvas, strokeEnd, cycleText);
                 canvas.restoreToCount(saved);
             }
             canvas.restoreToCount(root);

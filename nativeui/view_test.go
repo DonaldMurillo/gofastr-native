@@ -366,3 +366,61 @@ func TestViewValidationRejectsInvalidDefinitions(t *testing.T) {
 		})
 	}
 }
+
+func TestViewVectorAndExtendedPrimitives(t *testing.T) {
+	icon := VectorNode("M12 2 L22 20 L2 20 Z", "#F59E0B", 1.5, 20).WithID("tri")
+	corner := ZStack(icon).WithStyle(ViewStyle{
+		OffsetX:  4,
+		OffsetY:  -6,
+		SafeArea: true,
+	}).WithAnimation(ViewAnimation{Kind: "fade-out", DurationMs: 350, DelayMs: 2600})
+	corner.Align = "top-trailing"
+
+	tapBox := Box(
+		TextNode("40", &TextStyle{
+			Size:   60,
+			Weight: "bold",
+			Shadow: &ShadowStyle{ColorHex: "#000000", Radius: 4, Opacity: 0.8, DY: 1},
+		}),
+	).WithGestures(ViewGestures{
+		OnTap: &ViewAction{
+			Action:      "hit",
+			GuardInsets: &EdgeInsets{Top: 22, Bottom: 8},
+			FlashHex:    "#FFFFFF14",
+		},
+		Draggable: &DragSource{
+			Payload:         "token",
+			DropBanner:      "CLAIM",
+			RemoveBanner:    "REMOVE",
+			ExcludeTargetID: "self",
+		},
+	})
+	root := VStack(8, corner, tapBox).WithID("root")
+
+	app, err := New("/ext", Route{
+		Path:   "/ext",
+		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Ext", View: &root}, nil },
+		Actions: map[string]Handle{
+			"hit": func(context.Context, Request) (Result, error) { return Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if _, err := app.Render(context.Background(), "/ext", nil); err != nil {
+		t.Fatalf("render valid extended view: %v", err)
+	}
+
+	// Invalid SVG character in vector pathData must be rejected.
+	bad := VectorNode("M0 0 <script>", "#FFFFFF", 0, 16)
+	badApp, err := New("/bad", Route{
+		Path:   "/bad",
+		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Bad", View: &bad}, nil },
+	})
+	if err != nil {
+		t.Fatalf("new bad: %v", err)
+	}
+	if _, err := badApp.Render(context.Background(), "/bad", nil); err == nil {
+		t.Fatalf("expected error for invalid vector pathData")
+	}
+}

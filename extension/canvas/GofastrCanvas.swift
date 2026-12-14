@@ -32,6 +32,7 @@ struct GofastrCanvasScene: Decodable {
         let text: String?, fontSize: Double?, weight: String?, tabular: Bool?, align: String?
         let fill: Fill?
         let stroke: String?, strokeWidth: Double?, lineCap: String?, lineJoin: String?
+        let lineDash: [Double]?
         let strokeStart: Double?, strokeEnd: Double?
         let shadow: Shadow?
         let opacity: Double?
@@ -40,11 +41,22 @@ struct GofastrCanvasScene: Decodable {
         let kind: String
         let property: String?
         let durationMs: Int?
+        let delayMs: Int?
         let repeatCount: Int?
         let autoReverse: Bool?
         let from: Double?
         let to: Double?
         let damping: Double?
+        let trigger: String?
+        let easing: String?
+        let scalePeak: Double?
+        let idleDurationMs: Int?
+        let frames: [String]?
+        let stepMs: Int?
+        let decelerate: Bool?
+        let endSpring: Bool?
+        let tickHaptic: String?
+        let endHaptic: String?
     }
     struct Layer: Decodable {
         let id: String
@@ -192,6 +204,7 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
     private var renderedSize = CGSize.zero
     private var rests: [String: Rest] = [:]
     private var starts: [String: (Scene.Animation, CFTimeInterval)] = [:]
+    private var cycleWorkItems: [DispatchWorkItem] = []
     private var regions: [UIButton] = []
     private var aspect: NSLayoutConstraint?
     private let minimum: NSLayoutConstraint
@@ -340,6 +353,8 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        cycleWorkItems.forEach { $0.cancel() }
+        cycleWorkItems.removeAll()
         root.frame = bounds
         root.sublayers?.forEach { $0.removeFromSuperlayer() }
         root.backgroundColor = nil
@@ -379,8 +394,13 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
                 clip.mask = mask
             }
             var strokes: [CAShapeLayer] = []
+            var textLayers: [(GofastrCanvasTextLayer, Scene.Shape)] = []
             for shape in layer.shapes {
-                clip.addSublayer(draw(shape, fit, scale: scale, screen: screen, bounds: bounds, strokes: &strokes))
+                let sub = draw(shape, fit, scale: scale, screen: screen, bounds: bounds, strokes: &strokes)
+                if shape.kind == "text", let tl = sub.sublayers?.first as? GofastrCanvasTextLayer {
+                    textLayers.append((tl, shape))
+                }
+                clip.addSublayer(sub)
             }
             guard let animation = layer.animation else { continue }
             if animation.kind == "flip-y" {
@@ -394,8 +414,15 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
                 continue
             }
             let start: CFTimeInterval
+            let isReplay = (starts[layer.id]?.0 != animation)
             if let prior = starts[layer.id], prior.0 == animation { start = prior.1 } else { start = now }
             nextStarts[layer.id] = (animation, start)
+            if animation.kind == "cycle" {
+                if !reduceMotion && isReplay {
+                    runCycle(animation, on: animated, texts: textLayers, fit: fit, scale: scale)
+                }
+                continue
+            }
             run(animation, on: animated, strokes: strokes, begin: start, reduceMotion: reduceMotion)
         }
         CATransaction.commit()
@@ -452,6 +479,9 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             line.lineWidth = lineWidth
             line.lineCap = cap
             line.lineJoin = join
+            if let dash = shape.lineDash, !dash.isEmpty {
+                line.lineDashPattern = dash.map { NSNumber(value: Double($0) * Double(scale)) }
+            }
             line.strokeStart = CGFloat(shape.strokeStart ?? 0)
             line.strokeEnd = CGFloat(shape.strokeEnd ?? 1)
             line.contentsScale = screen
@@ -520,6 +550,20 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             for target in targets { target.setValue(convert(still), forKeyPath: keyPath) }
             return
         }
+        let timing: CAMediaTimingFunction
+        switch animation.easing {
+        case "linear":
+            timing = CAMediaTimingFunction(name: .linear)
+        case "ease-out":
+            timing = CAMediaTimingFunction(name: .easeOut)
+        case "ease-in-out":
+            timing = CAMediaTimingFunction(name: .easeInEaseOut)
+        case "decelerate":
+            timing = CAMediaTimingFunction(controlPoints: 0.16, 0.84, 0.26, 1.0)
+        default:
+            timing = CAMediaTimingFunction(name: animation.kind == "spin" ? .linear : .easeInEaseOut)
+        }
+        let delaySec = Double(animation.delayMs ?? 0) / 1000.0
         for target in targets {
             let basic = CABasicAnimation(keyPath: keyPath)
             basic.fromValue = convert(from)
@@ -527,11 +571,122 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             basic.duration = GofastrCanvasPaint.duration(animation)
             basic.repeatCount = repeats < 0 ? .infinity : Float(repeats + 1)
             basic.autoreverses = reverse
-            basic.timingFunction = CAMediaTimingFunction(name: animation.kind == "spin" ? .linear : .easeInEaseOut)
-            basic.beginTime = target.convertTime(begin, from: nil)
+            basic.timingFunction = timing
+            let startAt = target.convertTime(begin + delaySec, from: nil)
+            basic.beginTime = startAt
             basic.fillMode = .both
             basic.isRemovedOnCompletion = false
             target.add(basic, forKey: "gofastr.canvas")
+
+            if let peak = animation.scalePeak, peak > 0, (animation.kind == "spin" || animation.kind == "flip-y") {
+                let swell = CAKeyframeAnimation(keyPath: "transform.scale")
+                swell.values = [0.88, peak, 1.0]
+                swell.keyTimes = [0.0, 0.40, 1.0]
+                swell.duration = basic.duration
+                swell.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                swell.beginTime = startAt
+                swell.fillMode = .both
+                swell.isRemovedOnCompletion = false
+                target.add(swell, forKey: "gofastr.canvas.swell")
+            }
+
+            if let idleMs = animation.idleDurationMs, idleMs > 0, animation.kind == "spin", repeats >= 0 {
+                let idle = CABasicAnimation(keyPath: "transform.rotation.z")
+                idle.fromValue = convert(to)
+                idle.toValue = convert(to + 360.0)
+                idle.duration = Double(idleMs) / 1000.0
+                idle.repeatCount = .infinity
+                idle.timingFunction = CAMediaTimingFunction(name: .linear)
+                idle.beginTime = startAt + basic.duration * Double(repeats + 1)
+                idle.fillMode = .forwards
+                idle.isRemovedOnCompletion = false
+                target.add(idle, forKey: "gofastr.canvas.idle")
+            }
+        }
+    }
+
+    private func runCycle(_ animation: Scene.Animation, on layer: CALayer, texts: [(GofastrCanvasTextLayer, Scene.Shape)], fit: CGAffineTransform, scale: CGFloat) {
+        guard let frames = animation.frames, !frames.isEmpty, !texts.isEmpty else { return }
+        let baseStepMs = Double(animation.stepMs ?? 72)
+        let delayMs = Double(animation.delayMs ?? 0)
+        let decelerate = animation.decelerate == true
+        let endSpring = animation.endSpring == true
+        let tickHaptic = animation.tickHaptic
+        let endHaptic = animation.endHaptic
+
+        var cumulativeMs = delayMs
+        let total = frames.count
+        for (idx, frameText) in frames.enumerated() {
+            let isLast = (idx == total - 1)
+            let progress = total > 1 ? Double(idx) / Double(total - 1) : 1.0
+            let stepDur = decelerate ? baseStepMs * (0.72 + progress * progress * 1.95) : baseStepMs
+            let fireAt = cumulativeMs
+            cumulativeMs += stepDur
+
+            let item = DispatchWorkItem { [weak self, weak layer] in
+                guard let self, !self.disposed, let layer else { return }
+                for (textLayer, shape) in texts {
+                    let existing = textLayer.text
+                    if existing.length > 0 {
+                        let attrs = existing.attributes(at: 0, effectiveRange: nil)
+                        let nextStr = NSAttributedString(string: frameText, attributes: attrs)
+                        let measured = nextStr.size()
+                        let anchor = CGPoint(x: shape.x ?? 0, y: shape.y ?? 0).applying(fit)
+                        let x: CGFloat
+                        switch shape.align {
+                        case "center": x = anchor.x - measured.width / 2
+                        case "right": x = anchor.x - measured.width
+                        default: x = anchor.x
+                        }
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        textLayer.text = nextStr
+                        textLayer.frame = CGRect(x: x, y: anchor.y - measured.height / 2, width: ceil(measured.width) + 1, height: ceil(measured.height))
+                        textLayer.setNeedsDisplay()
+                        CATransaction.commit()
+                    }
+                }
+                if isLast {
+                    if endSpring {
+                        let pop = CASpringAnimation(keyPath: "transform.scale")
+                        pop.mass = 1
+                        pop.stiffness = 320
+                        pop.damping = 14
+                        pop.fromValue = 1.24
+                        pop.toValue = 1.0
+                        pop.duration = pop.settlingDuration
+                        layer.add(pop, forKey: "gofastr.canvas.cycle.pop")
+                    }
+                    if let h = endHaptic, !h.isEmpty {
+                        Self.fireCanvasHaptic(h, intensity: 1.0)
+                    }
+                } else if let h = tickHaptic, !h.isEmpty {
+                    let intensity = max(0.30, 0.72 - progress * 0.42)
+                    Self.fireCanvasHaptic(h, intensity: CGFloat(intensity))
+                }
+            }
+            cycleWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(fireAt)), execute: item)
+        }
+    }
+
+    private static func fireCanvasHaptic(_ style: String, intensity: CGFloat) {
+        switch style {
+        case "light":
+            let g = UIImpactFeedbackGenerator(style: .light); g.prepare(); g.impactOccurred(intensity: intensity)
+        case "medium":
+            let g = UIImpactFeedbackGenerator(style: .medium); g.prepare(); g.impactOccurred(intensity: intensity)
+        case "heavy":
+            let g = UIImpactFeedbackGenerator(style: .heavy); g.prepare(); g.impactOccurred(intensity: intensity)
+        case "rigid":
+            let g = UIImpactFeedbackGenerator(style: .rigid); g.prepare(); g.impactOccurred(intensity: intensity)
+        case "success":
+            let g = UINotificationFeedbackGenerator(); g.prepare(); g.notificationOccurred(.success)
+        case "warning":
+            let g = UINotificationFeedbackGenerator(); g.prepare(); g.notificationOccurred(.warning)
+        case "error":
+            let g = UINotificationFeedbackGenerator(); g.prepare(); g.notificationOccurred(.error)
+        default: break
         }
     }
 
@@ -613,6 +768,8 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         precondition(Thread.isMainThread)
         guard !disposed else { return }
         disposed = true
+        cycleWorkItems.forEach { $0.cancel() }
+        cycleWorkItems.removeAll()
         emit = nil
         host.laidOut = nil
         host.appearanceChanged = nil
