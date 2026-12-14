@@ -409,6 +409,12 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		content = append(content, images, attachments)
 		content = append(content, richTextMarkup(screen.RichText))
 	}
+	var slottedComponents map[string]bool
+	if screen.View != nil {
+		var viewHTML render.HTML
+		viewHTML, slottedComponents = viewMarkup(screen)
+		content = append(content, viewHTML)
+	}
 	if preview := screen.FilePreview; preview != nil {
 		header := render.Tag("header", map[string]string{"class": "gfw-file-heading"}, fileIcon(nativeui.FileIcon(preview.File.MediaType)),
 			render.Tag("h1", nil, render.Text(preview.File.Name)),
@@ -425,7 +431,18 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		content = append(content, images)
 	}
 	if screen.Form == nil {
-		content = append(content, componentMarkup(screen.Components))
+		remaining := screen.Components
+		if len(slottedComponents) > 0 {
+			remaining = make([]extension.Component, 0, len(screen.Components))
+			for _, comp := range screen.Components {
+				if !slottedComponents[comp.ID] {
+					remaining = append(remaining, comp)
+				}
+			}
+		}
+		if len(remaining) > 0 || len(slottedComponents) == 0 {
+			content = append(content, componentMarkup(remaining))
+		}
 	}
 	shareAttrs := map[string]string{"class": "gfw-share", "data-gfw-share": ""}
 	if shareText == "" {

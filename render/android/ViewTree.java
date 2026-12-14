@@ -1,0 +1,773 @@
+package dev.gofastr.nativeui;
+
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.LinearInterpolator;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Composable native Android view-tree renderer for Go-authored view/v1 screens. */
+final class ViewTree {
+    static final String CAPABILITY = "view/v1";
+    static final String VIEW_ID = "native.view.root";
+
+    interface ComponentMount {
+        View mount(String componentId);
+    }
+
+    private final Context context;
+    private final FrameLayout root;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final List<ValueAnimator> animators = new ArrayList<>();
+    private final List<Runnable> pendingTimers = new ArrayList<>();
+    private final List<DropEntry> dropZones = new ArrayList<>();
+
+    private BiConsumer<String, Map<String, String>> onAction;
+    private Consumer<String> onDestination;
+    private ComponentMount onMountComponent;
+    private String lastSerialized = "";
+    private boolean dragActive = false;
+    private long lastDragEndMs = 0L;
+
+    private static final class DropEntry {
+        final String id;
+        final View view;
+        final JSONObject zone;
+        DropEntry(String id, View view, JSONObject zone) {
+            this.id = id;
+            this.view = view;
+            this.zone = zone;
+        }
+    }
+
+    ViewTree(Context context) {
+        this.context = context;
+        this.root = new FrameLayout(context);
+        GofastrActivity.identify(this.root, VIEW_ID);
+    }
+
+    View view() {
+        return root;
+    }
+
+    void bind(
+            JSONObject screen,
+            BiConsumer<String, Map<String, String>> onAction,
+            Consumer<String> onDestination,
+            ComponentMount onMountComponent) {
+        this.onAction = onAction;
+        this.onDestination = onDestination;
+        this.onMountComponent = onMountComponent;
+        JSONObject viewNode = screen == null ? null : screen.optJSONObject("view");
+        JSONObject theme = screen == null ? null : screen.optJSONObject("theme");
+        String serialized = (viewNode == null ? "" : viewNode.toString()) + "|" + (theme == null ? "" : theme.toString());
+        if (serialized.equals(lastSerialized)) {
+            return;
+        }
+        clear();
+        lastSerialized = serialized;
+        if (theme != null) {
+            JSONObject bg = theme.optJSONObject("background");
+            if (bg != null) {
+                applyFill(root, bg, 0f, null);
+            }
+        }
+        if (viewNode != null) {
+            View built = buildNode(viewNode);
+            root.addView(built, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    void clear() {
+        for (ValueAnimator anim : animators) {
+            anim.cancel();
+        }
+        animators.clear();
+        for (Runnable r : pendingTimers) {
+            handler.removeCallbacks(r);
+        }
+        pendingTimers.clear();
+        dropZones.clear();
+        root.removeAllViews();
+        root.setBackground(null);
+        lastSerialized = "";
+    }
+
+    private View buildNode(JSONObject node) {
+        String kind = node.optString("kind", "box");
+        View inner;
+        switch (kind) {
+            case "vstack":
+                inner = buildStack(node, LinearLayout.VERTICAL);
+                break;
+            case "hstack":
+                inner = buildStack(node, LinearLayout.HORIZONTAL);
+                break;
+            case "zstack":
+                inner = buildZStack(node);
+                break;
+            case "scroll":
+                inner = buildScroll(node);
+                break;
+            case "spacer":
+                inner = new View(context);
+                break;
+            case "text":
+                inner = buildText(node);
+                break;
+            case "button":
+                inner = buildButton(node);
+                break;
+            case "badge":
+                inner = buildBadge(node);
+                break;
+            case "switch":
+                inner = buildSwitch(node);
+                break;
+            case "divider":
+                inner = buildDivider(node);
+                break;
+            case "slot":
+                inner = buildSlot(node);
+                break;
+            default:
+                inner = buildBox(node);
+                break;
+        }
+        applyStyleAndGestures(inner, node);
+        applyAccessibility(inner, node);
+        applyAnimation(inner, node.optJSONObject("animation"));
+        return inner;
+    }
+
+    private View buildStack(JSONObject node, int orientation) {
+        LinearLayout layout = new LinearLayout(context);
+        layout.setOrientation(orientation);
+        layout.setGravity(gravityFor(node.optString("align"), node.optString("justify"), orientation));
+        int spacing = dp(node.optDouble("spacing", 0));
+        JSONArray children = node.optJSONArray("children");
+        if (children != null) {
+            boolean equal = "equal".equals(node.optString("justify"));
+            for (int i = 0; i < children.length(); i++) {
+                JSONObject child = children.optJSONObject(i);
+                if (child == null) continue;
+                View childView = buildNode(child);
+                JSONObject style = child.optJSONObject("style");
+                float flex = style != null ? (float) style.optDouble("flex", 0) : 0f;
+                if (equal && flex <= 0f) flex = 1f;
+                int w = orientation == LinearLayout.HORIZONTAL && flex > 0f ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
+                int h = orientation == LinearLayout.VERTICAL && flex > 0f ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
+                if (orientation == LinearLayout.VERTICAL && (style == null || style.optDouble("width", 0) <= 0)) {
+                    w = ViewGroup.LayoutParams.MATCH_PARENT;
+                }
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h, flex);
+                applyExplicitSize(lp, style);
+                if (i > 0 && spacing > 0) {
+                    if (orientation == LinearLayout.VERTICAL) lp.topMargin = spacing;
+                    else lp.leftMargin = spacing;
+                }
+                layout.addView(childView, lp);
+            }
+        }
+        return layout;
+    }
+
+    private View buildZStack(JSONObject node) {
+        FrameLayout frame = new FrameLayout(context);
+        int gravity = "center".equals(node.optString("align")) ? Gravity.CENTER : Gravity.FILL;
+        JSONArray children = node.optJSONArray("children");
+        if (children != null) {
+            for (int i = 0; i < children.length(); i++) {
+                JSONObject child = children.optJSONObject(i);
+                if (child == null) continue;
+                View childView = buildNode(child);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        gravity == Gravity.CENTER ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
+                        gravity == Gravity.CENTER ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
+                        gravity);
+                applyExplicitSize(lp, child.optJSONObject("style"));
+                frame.addView(childView, lp);
+            }
+        }
+        return frame;
+    }
+
+    private View buildScroll(JSONObject node) {
+        boolean horizontal = "horizontal".equals(node.optString("axis"));
+        View stack = buildStack(node, horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        if (horizontal) {
+            HorizontalScrollView hsv = new HorizontalScrollView(context);
+            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.addView(stack);
+            return hsv;
+        }
+        ScrollView sv = new ScrollView(context);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(stack);
+        return sv;
+    }
+
+    private View buildBox(JSONObject node) {
+        FrameLayout box = new FrameLayout(context);
+        JSONArray children = node.optJSONArray("children");
+        if (children != null && children.length() == 1) {
+            JSONObject child = children.optJSONObject(0);
+            if (child != null) {
+                box.addView(buildNode(child), new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        } else if (children != null && children.length() > 1) {
+            box.addView(buildStack(node, LinearLayout.VERTICAL), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        return box;
+    }
+
+    private View buildText(JSONObject node) {
+        TextView tv = new TextView(context);
+        tv.setText(node.optString("text", ""));
+        int maxLines = node.optInt("maxLines", 0);
+        if (maxLines > 0) tv.setMaxLines(maxLines);
+        applyTypography(tv, node.optJSONObject("typography"));
+        return tv;
+    }
+
+    private View buildButton(JSONObject node) {
+        Button btn = new Button(context, null, android.R.attr.borderlessButtonStyle);
+        btn.setAllCaps(false);
+        btn.setText(node.optString("label", ""));
+        btn.setEnabled(!node.optBoolean("disabled", false));
+        applyTypography(btn, node.optJSONObject("typography"));
+        String dest = node.optString("destination", "");
+        String action = node.optString("action", "");
+        Map<String, String> vals = decodeValues(node.optJSONObject("values"));
+        btn.setOnClickListener(v -> {
+            if (!dest.isEmpty() && onDestination != null) {
+                onDestination.accept(dest);
+            } else if (!action.isEmpty() && onAction != null) {
+                onAction.accept(action, new LinkedHashMap<>(vals));
+            }
+        });
+        return btn;
+    }
+
+    private View buildBadge(JSONObject node) {
+        TextView tv = new TextView(context);
+        tv.setText(node.optString("label", ""));
+        tv.setGravity(Gravity.CENTER);
+        JSONObject typo = node.optJSONObject("typography");
+        if (typo == null) {
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+            tv.setTextColor(Color.WHITE);
+        } else {
+            applyTypography(tv, typo);
+        }
+        return tv;
+    }
+
+    private View buildSwitch(JSONObject node) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lbl = new TextView(context);
+        lbl.setText(node.optString("label", ""));
+        applyTypography(lbl, node.optJSONObject("typography"));
+        Switch sw = new Switch(context);
+        sw.setChecked(node.optBoolean("checked", false));
+        sw.setEnabled(!node.optBoolean("disabled", false));
+        String action = node.optString("action", "");
+        Map<String, String> vals = decodeValues(node.optJSONObject("values"));
+        sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (!action.isEmpty() && onAction != null) {
+                Map<String, String> next = new LinkedHashMap<>(vals);
+                next.put("checked", isChecked ? "true" : "false");
+                onAction.accept(action, next);
+            }
+        });
+        row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(sw, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private View buildDivider(JSONObject node) {
+        View div = new View(context);
+        String hex = node.optString("tintHex", "#FFFFFF24");
+        div.setBackgroundColor(parseHexColor(hex, 0x24FFFFFF));
+        int thickness = Math.max(1, dp(node.optDouble("thickness", 1)));
+        div.setMinimumHeight(thickness);
+        return div;
+    }
+
+    private View buildSlot(JSONObject node) {
+        FrameLayout holder = new FrameLayout(context);
+        String componentId = node.optString("componentId", "");
+        if (!componentId.isEmpty() && onMountComponent != null) {
+            View mounted = onMountComponent.mount(componentId);
+            if (mounted != null) {
+                if (mounted.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) mounted.getParent()).removeView(mounted);
+                }
+                holder.addView(mounted, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+        }
+        return holder;
+    }
+
+    private void applyStyleAndGestures(View view, JSONObject node) {
+        JSONObject style = node.optJSONObject("style");
+        if (style != null) {
+            JSONObject border = style.optJSONObject("border");
+            float radius = border != null ? dpFloat(border.optDouble("radius", 0)) : 0f;
+            JSONObject bg = style.optJSONObject("background");
+            if (bg != null || border != null) {
+                applyFill(view, bg, radius, border);
+            }
+            JSONObject pad = style.optJSONObject("padding");
+            if (pad != null) {
+                view.setPadding(
+                        dp(pad.optDouble("leading", 0)),
+                        dp(pad.optDouble("top", 0)),
+                        dp(pad.optDouble("trailing", 0)),
+                        dp(pad.optDouble("bottom", 0)));
+            }
+            if (style.has("opacity")) {
+                view.setAlpha((float) style.optDouble("opacity", 1.0));
+            }
+            double rot = style.optDouble("rotationDeg", 0);
+            if (Math.abs(rot) > 0.01) {
+                view.setRotation((float) rot);
+            }
+            double sc = style.optDouble("scale", 0);
+            if (sc > 0 && Math.abs(sc - 1.0) > 0.001) {
+                view.setScaleX((float) sc);
+                view.setScaleY((float) sc);
+            }
+            if (style.optDouble("minWidth", 0) > 0) {
+                view.setMinimumWidth(dp(style.optDouble("minWidth", 0)));
+            }
+            if (style.optDouble("minHeight", 0) > 0) {
+                view.setMinimumHeight(dp(style.optDouble("minHeight", 0)));
+            }
+            JSONObject shadow = style.optJSONObject("shadow");
+            if (shadow != null) {
+                view.setElevation(dpFloat(Math.max(1, shadow.optDouble("radius", 6) * 0.5)));
+            }
+        }
+
+        JSONObject gestures = node.optJSONObject("gestures");
+        if (gestures == null) return;
+        JSONObject tap = gestures.optJSONObject("onTap");
+        JSONObject hold = gestures.optJSONObject("onHold");
+        JSONObject drag = gestures.optJSONObject("draggable");
+        JSONObject drop = gestures.optJSONObject("dropTarget");
+
+        if (drop != null) {
+            String id = node.optString("id", "drop-" + dropZones.size());
+            dropZones.add(new DropEntry(id, view, drop));
+        }
+
+        if (drag != null) {
+            attachDragGesture(view, drag);
+        } else if (tap != null || hold != null) {
+            attachTapHoldGesture(view, tap, hold);
+        }
+    }
+
+    private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
+        final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
+        final float cancelPx = hold != null ? dpFloat(hold.optDouble("dragCancelPt", 20)) : dpFloat(20);
+        final long delayMs = hold != null ? Math.max(50L, hold.optLong("delayMs", 380L)) : 380L;
+        final long repeatMs = hold != null ? hold.optLong("repeatMs", 300L) : 0L;
+
+        view.setOnTouchListener(new View.OnTouchListener() {
+            float startX, startY;
+            boolean active = false;
+            boolean holdFired = false;
+            Runnable startTask;
+            Runnable repeatTask;
+
+            void cancel() {
+                if (startTask != null) handler.removeCallbacks(startTask);
+                if (repeatTask != null) handler.removeCallbacks(repeatTask);
+                pendingTimers.remove(startTask);
+                pendingTimers.remove(repeatTask);
+                active = false;
+                holdFired = false;
+            }
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (dragActive || System.currentTimeMillis() - lastDragEndMs < 240L) {
+                    cancel();
+                    return false;
+                }
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        if (guardPx > 0f && (ev.getX() < guardPx || ev.getX() > v.getWidth() - guardPx
+                                || ev.getY() < guardPx || ev.getY() > v.getHeight() - guardPx)) {
+                            return false;
+                        }
+                        startX = ev.getX();
+                        startY = ev.getY();
+                        active = true;
+                        holdFired = false;
+                        if (hold != null) {
+                            String hAct = hold.optString("action", "");
+                            Map<String, String> hVals = decodeValues(hold.optJSONObject("values"));
+                            repeatTask = () -> {
+                                if (!active || dragActive) { cancel(); return; }
+                                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                                if (onAction != null && !hAct.isEmpty()) onAction.accept(hAct, new LinkedHashMap<>(hVals));
+                                if (repeatMs > 0L) handler.postDelayed(repeatTask, repeatMs);
+                            };
+                            startTask = () -> {
+                                if (!active || dragActive) { cancel(); return; }
+                                holdFired = true;
+                                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                                if (onAction != null && !hAct.isEmpty()) onAction.accept(hAct, new LinkedHashMap<>(hVals));
+                                if (repeatMs > 0L) {
+                                    pendingTimers.add(repeatTask);
+                                    handler.postDelayed(repeatTask, repeatMs);
+                                }
+                            };
+                            pendingTimers.add(startTask);
+                            handler.postDelayed(startTask, delayMs);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (active && Math.hypot(ev.getX() - startX, ev.getY() - startY) > cancelPx) {
+                            cancel();
+                        }
+                        return active;
+                    case MotionEvent.ACTION_UP:
+                        boolean fireTap = active && !holdFired && tap != null;
+                        cancel();
+                        if (fireTap) {
+                            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                            String tAct = tap.optString("action", "");
+                            if (onAction != null && !tAct.isEmpty()) {
+                                onAction.accept(tAct, decodeValues(tap.optJSONObject("values")));
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        cancel();
+                        return false;
+                    default:
+                        return active;
+                }
+            }
+        });
+    }
+
+    private void attachDragGesture(View view, JSONObject drag) {
+        final String payload = drag.optString("payload", "");
+        final boolean multiRemove = drag.optBoolean("multiTouchRemove", false);
+        final boolean swirlEnabled = drag.optBoolean("swirlMultiply", false);
+        final int swirlMax = Math.max(1, drag.optInt("swirlMax", 20));
+
+        view.setOnTouchListener(new View.OnTouchListener() {
+            boolean removeMode = false;
+            int count = 1;
+            String hoveredId = null;
+            double lastX, lastY, prevVx, prevVy, accAngle;
+            boolean hasLast = false, hasPrevVec = false;
+
+            void resetSwirl() {
+                count = 1;
+                accAngle = 0;
+                hasLast = false;
+                hasPrevVec = false;
+            }
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                float rawX = ev.getRawX();
+                float rawY = ev.getRawY();
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        dragActive = true;
+                        removeMode = multiRemove && ev.getPointerCount() >= 2;
+                        hoveredId = null;
+                        resetSwirl();
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        return true;
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        if (multiRemove && ev.getPointerCount() >= 2) removeMode = true;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (multiRemove && ev.getPointerCount() >= 2) removeMode = true;
+                        DropEntry hit = findDropZone(rawX, rawY);
+                        String hitId = hit == null ? null : hit.id;
+                        if ((hitId == null && hoveredId != null) || (hitId != null && !hitId.equals(hoveredId))) {
+                            hoveredId = hitId;
+                            resetSwirl();
+                        }
+                        if (swirlEnabled && hitId != null) {
+                            if (!hasLast) {
+                                lastX = rawX; lastY = rawY; hasLast = true;
+                            } else {
+                                double vx = rawX - lastX;
+                                double vy = rawY - lastY;
+                                if (Math.hypot(vx, vy) >= dpFloat(7)) {
+                                    lastX = rawX; lastY = rawY;
+                                    if (hasPrevVec) {
+                                        double dTheta = Math.atan2(prevVx * vy - prevVy * vx, prevVx * vx + prevVy * vy);
+                                        if (Math.abs(dTheta) >= 1.8) accAngle *= 0.5;
+                                        else if (Math.abs(dTheta) < 0.05) accAngle *= 0.82;
+                                        else accAngle += dTheta;
+                                        if (Math.abs(accAngle) >= 5.4) {
+                                            accAngle = 0;
+                                            if (count < swirlMax) {
+                                                count++;
+                                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                                            }
+                                        }
+                                    }
+                                    prevVx = vx; prevVy = vy; hasPrevVec = true;
+                                }
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
+                        DropEntry target = commit ? findDropZone(rawX, rawY) : null;
+                        int finalCount = Math.max(1, count);
+                        boolean wasRemove = removeMode;
+                        dragActive = false;
+                        lastDragEndMs = System.currentTimeMillis();
+                        hoveredId = null;
+                        resetSwirl();
+                        if (target != null && onAction != null) {
+                            String act = target.zone.optString("action", "");
+                            if (!act.isEmpty()) {
+                                Map<String, String> vals = decodeValues(target.zone.optJSONObject("values"));
+                                vals.put("dragPayload", payload);
+                                vals.put("dropTarget", target.id);
+                                vals.put("count", String.valueOf(wasRemove ? -finalCount : finalCount));
+                                vals.put("remove", wasRemove ? "true" : "false");
+                                onAction.accept(act, vals);
+                            }
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+    }
+
+    private DropEntry findDropZone(float rawX, float rawY) {
+        int[] loc = new int[2];
+        for (DropEntry entry : dropZones) {
+            entry.view.getLocationOnScreen(loc);
+            if (rawX >= loc[0] && rawX <= loc[0] + entry.view.getWidth()
+                    && rawY >= loc[1] && rawY <= loc[1] + entry.view.getHeight()) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    private void applyAnimation(View view, JSONObject anim) {
+        if (anim == null) return;
+        String kind = anim.optString("kind", "");
+        long duration = Math.max(120L, anim.optLong("durationMs", 800L));
+        int repeat = anim.optInt("repeatCount", 0);
+        int repeatCount = repeat < 0 ? ValueAnimator.INFINITE : repeat;
+        ObjectAnimator oa = null;
+        switch (kind) {
+            case "spin":
+                oa = ObjectAnimator.ofFloat(view, "rotation", 0f, 360f);
+                oa.setInterpolator(new LinearInterpolator());
+                break;
+            case "flip-y":
+                oa = ObjectAnimator.ofFloat(view, "rotationY", 0f, 360f);
+                oa.setInterpolator(new LinearInterpolator());
+                break;
+            case "pulse":
+                oa = ObjectAnimator.ofFloat(view, "alpha", 0.65f, 1.0f);
+                oa.setRepeatMode(ValueAnimator.REVERSE);
+                break;
+            case "ease-out":
+                oa = ObjectAnimator.ofFloat(view, "alpha", 0f, 1f);
+                break;
+            case "spring":
+                view.setScaleX(0.94f);
+                view.setScaleY(0.94f);
+                view.animate().scaleX(1f).scaleY(1f).setDuration(duration).start();
+                return;
+            default:
+                return;
+        }
+        oa.setDuration(duration);
+        oa.setRepeatCount(repeatCount);
+        oa.start();
+        animators.add(oa);
+    }
+
+    private void applyFill(View view, JSONObject fill, float radiusPx, JSONObject border) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setCornerRadius(radiusPx);
+        if (fill != null) {
+            String solid = fill.optString("solidHex", "");
+            JSONObject grad = fill.optJSONObject("gradient");
+            if (!solid.isEmpty()) {
+                gd.setColor(parseHexColor(solid, Color.TRANSPARENT));
+            } else if (grad != null) {
+                JSONArray stops = grad.optJSONArray("stops");
+                if (stops != null && stops.length() >= 2) {
+                    int[] colors = new int[stops.length()];
+                    for (int i = 0; i < stops.length(); i++) {
+                        colors[i] = parseHexColor(stops.optJSONObject(i).optString("colorHex"), Color.TRANSPARENT);
+                    }
+                    gd.setColors(colors);
+                    if ("radial".equals(grad.optString("kind"))) {
+                        gd.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+                        gd.setGradientRadius(dpFloat(160));
+                    } else {
+                        gd.setOrientation(gradientOrientation(grad.optDouble("angleDeg", 180)));
+                    }
+                }
+            }
+        }
+        if (border != null) {
+            int widthPx = dp(border.optDouble("width", 0));
+            String colorHex = border.optString("colorHex", "");
+            if (widthPx > 0 && !colorHex.isEmpty()) {
+                gd.setStroke(widthPx, parseHexColor(colorHex, Color.WHITE));
+            }
+        }
+        view.setBackground(gd);
+    }
+
+    private void applyTypography(TextView tv, JSONObject typo) {
+        if (typo == null) return;
+        double size = typo.optDouble("size", 0);
+        if (size > 0) tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
+        String weight = typo.optString("weight", "");
+        boolean bold = "bold".equals(weight) || "heavy".equals(weight) || "semibold".equals(weight);
+        Typeface base = typo.optBoolean("monospace", false) ? Typeface.MONOSPACE : Typeface.DEFAULT;
+        tv.setTypeface(base, bold ? Typeface.BOLD : Typeface.NORMAL);
+        if (typo.optBoolean("tabular", false)) {
+            tv.setFontFeatureSettings("tnum");
+        }
+        String colorHex = typo.optString("colorHex", "");
+        if (!colorHex.isEmpty()) {
+            tv.setTextColor(parseHexColor(colorHex, Color.WHITE));
+        }
+        switch (typo.optString("align", "")) {
+            case "center": tv.setGravity(Gravity.CENTER); break;
+            case "trailing": tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL); break;
+            case "leading": tv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL); break;
+            default: break;
+        }
+    }
+
+    private void applyAccessibility(View view, JSONObject node) {
+        String label = node.optString("accessibilityLabel", "");
+        if (!label.isEmpty()) view.setContentDescription(label);
+        String id = node.optString("accessibilityId", node.optString("id", ""));
+        if (!id.isEmpty()) GofastrActivity.identify(view, id);
+    }
+
+    private void applyExplicitSize(ViewGroup.LayoutParams lp, JSONObject style) {
+        if (style == null) return;
+        double w = style.optDouble("width", 0);
+        double h = style.optDouble("height", 0);
+        if (w > 0) lp.width = dp(w);
+        if (h > 0) lp.height = dp(h);
+    }
+
+    private static int gravityFor(String align, String justify, int orientation) {
+        int g = Gravity.NO_GRAVITY;
+        if ("center".equals(align)) g |= (orientation == LinearLayout.VERTICAL ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER_VERTICAL);
+        else if ("trailing".equals(align)) g |= (orientation == LinearLayout.VERTICAL ? Gravity.END : Gravity.BOTTOM);
+        else if ("leading".equals(align)) g |= (orientation == LinearLayout.VERTICAL ? Gravity.START : Gravity.TOP);
+        if ("center".equals(justify)) g |= (orientation == LinearLayout.VERTICAL ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL);
+        else if ("end".equals(justify)) g |= (orientation == LinearLayout.VERTICAL ? Gravity.BOTTOM : Gravity.END);
+        return g == Gravity.NO_GRAVITY ? Gravity.START : g;
+    }
+
+    private static GradientDrawable.Orientation gradientOrientation(double angleDeg) {
+        double norm = ((angleDeg % 360) + 360) % 360;
+        if (norm >= 45 && norm < 135) return GradientDrawable.Orientation.LEFT_RIGHT;
+        if (norm >= 135 && norm < 225) return GradientDrawable.Orientation.TOP_BOTTOM;
+        if (norm >= 225 && norm < 315) return GradientDrawable.Orientation.RIGHT_LEFT;
+        return GradientDrawable.Orientation.BOTTOM_TOP;
+    }
+
+    private static Map<String, String> decodeValues(JSONObject obj) {
+        Map<String, String> out = new HashMap<>();
+        if (obj == null) return out;
+        Iterator<String> keys = obj.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            out.put(k, obj.optString(k, ""));
+        }
+        return out;
+    }
+
+    private static int parseHexColor(String hex, int fallback) {
+        if (hex == null || hex.isEmpty()) return fallback;
+        String clean = hex.startsWith("#") ? hex.substring(1) : hex;
+        try {
+            if (clean.length() == 8) {
+                long rgba = Long.parseLong(clean, 16);
+                int r = (int) ((rgba >> 24) & 0xFF);
+                int g = (int) ((rgba >> 16) & 0xFF);
+                int b = (int) ((rgba >> 8) & 0xFF);
+                int a = (int) (rgba & 0xFF);
+                return Color.argb(a, r, g, b);
+            }
+            if (clean.length() == 6) {
+                return Color.parseColor("#" + clean);
+            }
+        } catch (IllegalArgumentException ignored) {
+        }
+        return fallback;
+    }
+
+    private int dp(double value) {
+        return Math.round(dpFloat(value));
+    }
+
+    private float dpFloat(double value) {
+        return (float) (value * context.getResources().getDisplayMetrics().density);
+    }
+}

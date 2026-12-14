@@ -665,6 +665,16 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		screen.RichText = slices.Clone(screen.RichText)
 		screen.requireAvailable(CapabilityRichText)
 	}
+	if screen.View != nil {
+		var dests []string
+		viewDestinations(*screen.View, &dests)
+		for _, dest := range dests {
+			if _, err := app.Resolve(dest); err != nil {
+				return Screen{}, definitionAt(route.Path, "view", fmt.Errorf("nativeui: invalid view destination: %w", err))
+			}
+		}
+		screen.requireAvailable(CapabilityView)
+	}
 	if screen.List != nil && screen.List.Grid != nil {
 		screen.requireAvailable(CapabilityGrid)
 	}
@@ -830,6 +840,21 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		content++
 		if err := screen.RichText.validate(); err != nil {
 			return definitionPart("rich-text", err)
+		}
+	}
+	if screen.Theme != nil {
+		if err := validateScreenTheme(*screen.Theme); err != nil {
+			return definitionPart("theme", err)
+		}
+	}
+	if screen.View != nil {
+		content++
+		compIDs := make(map[string]bool, len(screen.Components))
+		for _, comp := range screen.Components {
+			compIDs[comp.ID] = true
+		}
+		if err := validateViewTree(*screen.View, actions, compIDs); err != nil {
+			return definitionPart("view", err)
 		}
 	}
 	if screen.FilePreview != nil {

@@ -29,6 +29,7 @@ type buildFlags struct {
 	platform, pkg, id, name, version, out, hostTemplate, renderer   *string
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
 	photoLibraryUsage, speechUsage                                  *string
+	iosLocalNetworkUsage, iosBonjourServices                        *string
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
 	playBillingConfig, playBillingLibs                              *string
@@ -79,6 +80,8 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		renderer:                  fs.String("renderer", "webview", "webview or native (iOS/Android); native, webview or gpu on desktop"),
 		cameraUsage:               fs.String("camera-usage", defaultCameraUsage, "iOS camera purpose string; empty disables native camera"),
 		photoLibraryUsage:         fs.String("photo-library-usage", "", "iOS purpose text for browsing photo albums and items"),
+		iosLocalNetworkUsage:      fs.String("ios-local-network-usage", "", "iOS local network purpose text for peer-to-peer and LAN hosting"),
+		iosBonjourServices:        fs.String("ios-bonjour-services", "", "comma-separated Bonjour service types for iOS NSBonjourServices (e.g. _app._tcp,_app._udp)"),
 		microphoneUsage:           fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
 		speechUsage:               fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
 		urlScheme:                 fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
@@ -404,6 +407,13 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.DebugTrace = *f.debugTrace
 	a.CameraUsage = strings.TrimSpace(*f.cameraUsage)
 	a.PhotoLibraryUsage = strings.TrimSpace(*f.photoLibraryUsage)
+	a.IOSLocalNetworkUsage = strings.TrimSpace(*f.iosLocalNetworkUsage)
+	services, err := parseIOSBonjourServices(*f.iosBonjourServices)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return app{}, 2
+	}
+	a.IOSBonjourServices = services
 	a.MicrophoneUsage = strings.TrimSpace(*f.microphoneUsage)
 	a.SpeechUsage = strings.TrimSpace(*f.speechUsage)
 	a.URLScheme = *f.urlScheme

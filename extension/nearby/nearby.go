@@ -1,5 +1,15 @@
 // Package nearby provides a compiled bounded local-network peer discovery and
-// advertisement service extension backed by DNS-SD / mDNS (Android NsdManager).
+// advertisement service extension backed by DNS-SD / mDNS: Android NsdManager
+// and, on iOS, NetServiceBrowser and NetService. Peers on either platform
+// find each other because both speak the same protocol.
+//
+// On iOS the app's Info.plist needs NSLocalNetworkUsageDescription and must
+// list every service type in NSBonjourServices (for "_gofastr._tcp." the
+// entry is "_gofastr._tcp"). Without them the capability reports
+// unavailable, and a request for an undeclared type settles as unsupported.
+// An iOS advertisement ends on stop-advertise, a newer advertisement, or the
+// app leaving the foreground; Android also ends it when the initiating screen
+// goes away.
 //
 // Register Definition with nativeui.NewWithExtensions and issue operations
 // through Service and nativeui.ServiceRequest.Extension. Completed outcomes
@@ -53,7 +63,7 @@ var (
 	registrationIDPattern = regexp.MustCompile(`^adv-[0-9a-f]{32}$`)
 )
 
-//go:embed gofastr-native.extension.json GofastrNearby.java NearbyPolicy.java
+//go:embed gofastr-native.extension.json GofastrNearby.java NearbyPolicy.java GofastrNearby.swift
 var assets embed.FS
 
 // Request describes one foreground nearby operation.
@@ -87,8 +97,9 @@ type Result struct {
 	Stopped        bool      `json:"stopped,omitempty"`
 }
 
-// Definition returns the compiled extension manifest, embedded Android Java
-// adapter sources, and authoritative Go request/result validators.
+// Definition returns the compiled extension manifest, the embedded Android
+// Java and iOS Swift adapter sources, and authoritative Go request/result
+// validators.
 func Definition() extension.Definition {
 	content, err := assets.ReadFile(extension.ManifestName)
 	if err != nil {

@@ -36,6 +36,48 @@ cancellation and preservation of the original file under a persistent lock.
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
 
+## Composable views, reusable native primitives, and extension codegen
+
+- **Composable Go views (`view/v1`)**: `nativeui` (`nativeui/view.go`), iOS
+  UIKit (`render/ios/GofastrViewTree.swift`, `render/ios/GofastrNative.swift`),
+  native Android (`render/android/ViewTree.java`, `render/android/GofastrActivity.java`),
+  and WebView (`render/webview/view.go`) support Go-authored composable layout
+  stacks (`vstack`, `hstack`, `zstack`, `scroll`, `box`, `spacer`), visual
+  styling tokens (solid/linear/radial gradients, blur, borders, shadows,
+  padding, flex sizing, rotation/scale transforms, typography), themed
+  full-bleed screens (`ScreenTheme`), direct-manipulation gestures (`onTap`
+  with edge `guardInset`, `onHold` repeat with drag-cancel, `draggable` +
+  `dropTarget` with multi-touch remove and swirl multiplier), declarative node
+  animations (`spring`, `ease-out`, `pulse`, `spin`, `flip-y`), and keyed
+  compiled component slots (`ViewSlot`).
+- **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
+  Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
+  `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,
+  native frame-clock animations (`spin`, `flip-y`, `pulse`, `spring`,
+  `stroke`), and accessible hit regions across UIKit, Android, and WebView.
+- **Reusable platform extensions**:
+  - `extension/haptics` (`gofastr.haptics/v1`): typed impact/selection/notification
+    haptics on UIKit, Android, and WebView.
+  - `extension/qr` (`gofastr.qr/v1`): deterministic Go-encoded QR matrices
+    rendered crisply on UIKit, Android, and WebView.
+  - `extension/nearby` (`gofastr.nearby/v1`): adds an iOS `NetServiceBrowser` /
+    `NetService` adapter alongside the existing Android `NsdManager` adapter.
+- **Extension manifests and typed codegen**:
+  - `extension.IOS` supports optional `bonjourServices` and allowlisted
+    `usageDescriptions` in `gofastr-native.extension.json`, merged into the
+    generated iOS `Info.plist` by `cmd/gofastr-native` with explicit CLI flags
+    taking precedence.
+  - `extension/extgen` and `gofastr-native extension gen` generate Swift
+    `Codable`/`Equatable` and Java JSON DTOs (plus optional adapter skeletons)
+    directly from Go structs, with `--check` for CI drift detection.
+
+Checks: `GOWORK=off go test` covers Go unit/validation/contract tests,
+`extensiontest.Check`, `extensionlint.Static`, iOS 16 simulator SDK Swift
+typechecking, Android API 35 `javac` compilation, Node WebView harness runs,
+and `internal/repocheck`. Live on-device/simulator/emulator interactive UI,
+animation smoothness, haptics feel, LAN discovery on hardware, and
+VoiceOver/TalkBack checks are NOT RUN.
+
 ## Android streamed outgoing file shares
 
 Native Android (`render/android`, `render/android/streambind`, `nativeui`, and

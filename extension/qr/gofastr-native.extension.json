@@ -1,0 +1,17 @@
+{
+  "name": "gofastr.qr/v1",
+  "api": 2,
+  "kind": "component",
+  "capabilities": ["gofastr.qr/v1"],
+  "ios": {
+    "factory": "GofastrQRComponent",
+    "sources": ["GofastrQR.swift"]
+  },
+  "android": {
+    "factory": "GofastrQR",
+    "sources": ["GofastrQR.java"]
+  },
+  "webview": {
+    "script": "qr.js"
+  }
+}
