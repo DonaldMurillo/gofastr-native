@@ -217,6 +217,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put(VideoPlayer.CAPABILITY, "available");
                 caps.put(RichText.CAPABILITY, "available");
                 caps.put("view/v1", "available");
+                caps.put("view-patch/v1", "available");
                 boolean storeReview = StoreReview.available(this);
                 caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("number-field/v1", "available");
@@ -1099,6 +1100,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove(VideoPlayer.CAPABILITY);
             advertised.remove(RichText.CAPABILITY);
             advertised.remove("view/v1");
+            advertised.remove("view-patch/v1");
             advertised.remove("number-field/v1");
             advertised.remove("secure-text-field/v1");
             advertised.remove("slider/v1");
@@ -1268,6 +1270,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 Frame f=reuse==null?new Frame():reuse;
                 String previous=f.instance;
                 f.instance=reply.getString("instance"); f.revision=reply.optLong("revision");
+                f.viewRevision=reply.optLong("viewRevision");
                 f.screen=reply.getJSONObject("screen"); f.values=JSON.values(f.screen.optJSONObject("values"));
                 f.editor=reply.optJSONObject("editor");
                 if(f.editor!=null) f.values.putAll(JSON.values(f.editor.optJSONObject("values")));
@@ -1508,6 +1511,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String instance = f.instance;
             long revision = f.revision;
             int generation = privacyGeneration;
+            if (tryRefreshView(f, route, query, instance, revision, generation)) {
+                return;
+            }
             JSONObject req = JSON.object("kind", "render-screen", "connection", connection, "instance", instance, "revision", revision);
             shortCall(req, reply -> {
                 if (destroyed || generation != privacyGeneration || navigationPending || f != current || f.busy || f.retired
@@ -1520,6 +1526,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     return;
                 }
                 f.screen = updated;
+                f.viewRevision = reply.optLong("viewRevision");
                 f.values = JSON.values(updated.optJSONObject("values"));
                 JSONObject live = updated.optJSONObject("live");
                 f.dataVersion = live == null ? "" : reply.optString("dataVersion", live.optString("version"));
@@ -1691,7 +1698,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject saved=response.optJSONObject("saved");
         if(saved!=null)put(f.screen,"route",saved.optString("route"));
         JSONObject update=response.optJSONObject("screen");
-        if(update!=null) { f.screen=update; if(!f.screen.has("form"))f.values=JSON.values(update.optJSONObject("values")); f.update(); toolbar(); }
+        if(update!=null) { f.screen=update; f.viewRevision=0; if(!f.screen.has("form"))f.values=JSON.values(update.optJSONObject("values")); f.update(); toolbar(); }
         Map<String,String> effects=JSON.values(reply.optJSONObject("effectIds"));
         if(response.has("haptic")) { f.scroll.performHapticFeedback(android.os.Build.VERSION.SDK_INT>=30?android.view.HapticFeedbackConstants.CONFIRM:android.view.HapticFeedbackConstants.VIRTUAL_KEY); ack(f,effects.get("haptic"),"haptics/v1","completed"); }
         if(response.has("announcement")) { f.status(response.optString("announcement"));f.scroll.announceForAccessibility(response.optString("announcement")); ack(f,effects.get("announcement"),"announcement/v1","completed"); }
@@ -1842,12 +1849,74 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }else failure(err.optString("message"),null);
         return true;
     }
+    private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {
+        boolean viewOnly = f.screen.has("view") && f.viewTree != null
+                && !f.screen.has("form") && !f.screen.has("list")
+                && !f.screen.has("table") && !f.screen.has("grid")
+                && !f.screen.has("richText");
+        if (!viewOnly || f.viewRevision == 0) return false;
+        long baseRevision = f.viewRevision;
+        JSONObject req = JSON.object("kind", "refresh-view", "connection", connection, "instance", instance,
+                "revision", revision, "viewRevision", baseRevision);
+        shortCall(req, reply -> {
+            if (destroyed || generation != privacyGeneration || navigationPending || f != current || f.busy || f.retired
+                    || revision != f.revision || !instance.equals(f.instance) || f.viewRevision != baseRevision) {
+                return;
+            }
+            if (!reply.has("error")) {
+                long nextRevision = reply.optLong("viewRevision");
+                if (reply.has("changed") && !reply.optBoolean("changed", true) && nextRevision == baseRevision) {
+                    if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
+                    stopWatch();
+                    if (foreground && !f.busy) watch(f);
+                    return;
+                }
+                JSONObject patch = reply.optJSONObject("viewPatch");
+                if (patch != null && patch.optLong("baseRevision") == baseRevision && nextRevision > baseRevision && f.viewTree != null) {
+                    if (reply.optBoolean("componentsUpdated", false)) {
+                        JSONArray nextComps = reply.optJSONArray("components");
+                        put(f.screen, "components", nextComps != null ? nextComps : new JSONArray());
+                        f.reconcileComponents();
+                    }
+                    if (f.viewTree.applyPatch(patch)) {
+                        f.viewRevision = nextRevision;
+                        JSONObject patchedTree = f.viewTree.currentTree();
+                        if (patchedTree != null) put(f.screen, "view", patchedTree);
+                        if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
+                        stopWatch();
+                        if (foreground && !f.busy) watch(f);
+                        return;
+                    }
+                }
+                JSONObject updated = reply.optJSONObject("screen");
+                if (updated != null && !updated.has("form") && updated.has("protection") == f.screen.has("protection")) {
+                    f.screen = updated;
+                    f.viewRevision = nextRevision;
+                    f.values = JSON.values(updated.optJSONObject("values"));
+                    JSONObject live = updated.optJSONObject("live");
+                    f.dataVersion = live == null ? "" : reply.optString("dataVersion", live.optString("version"));
+                    f.update();
+                    toolbar();
+                    stopWatch();
+                    if (foreground && !f.busy) watch(f);
+                    return;
+                }
+            }
+            JSONObject refreshError = reply.optJSONObject("error");
+            if (refreshError != null && "pending".equals(refreshError.optString("code"))) {
+                if (foreground) watch(f);
+                return;
+            }
+            open(route, query, "refresh", f);
+        });
+        return true;
+    }
     private void failure(String message,Exception e) { if(e!=null)Log.e("gofastr-native",message,e); if(destroyed)return; if(current!=null)current.status(message); else { viewport.removeAllViews(); viewport.addView(text(message,18)); } }
     static void put(JSONObject object,String key,Object value) { try { object.put(key,value); }catch(Exception e){throw new IllegalArgumentException(e);} }
 
     final class Frame {
         String instance="",dataVersion=""; JSONObject screen,editor,lastError,deferredResponse,deferredReply;
-        Map<String,String> values=new LinkedHashMap<>(); long revision; int scrollY;
+        Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBar;
@@ -2382,7 +2451,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 } catch(Exception e) { failure("The attachment preview could not be displayed.",e); }
             }
             Iterator<Map.Entry<String,ComponentSlot>> iterator=components.entrySet().iterator();
-            while(iterator.hasNext()){Map.Entry<String,ComponentSlot> e=iterator.next();if(!retained.contains(e.getKey())){ComponentSlot removed=e.getValue();iterator.remove();removed.component.dispose();media.removeView(removed.component.view());}}
+            while(iterator.hasNext()){Map.Entry<String,ComponentSlot> e=iterator.next();if(!retained.contains(e.getKey())){ComponentSlot removed=e.getValue();iterator.remove();removed.component.dispose();View rv=removed.component.view();if(rv.getParent() instanceof ViewGroup)((ViewGroup)rv.getParent()).removeView(rv);else media.removeView(rv);}}
         }
         void resumeComponents() {
             if(componentsVisible)return;

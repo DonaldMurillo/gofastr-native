@@ -2,6 +2,7 @@ package ios
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -260,4 +261,138 @@ struct ExtensionWireRoundTripCheck {
 }
 `
 	compileRunChecks(t, dir, "ExtensionWireRoundTripCheck", checks, "swift compile failed", "extension wire round-trip check failed", sources, nil)
+}
+
+func TestUIKitViewPatchAndMotionRoundTrip(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Swift host checks require macOS")
+	}
+	swiftc, err := exec.LookPath("swiftc")
+	if err != nil {
+		t.Skip("swiftc unavailable")
+	}
+
+	before := nativeui.VStack(8,
+		nativeui.TextNode("RemovedAtZero", nil).WithID("drop-zero"),
+		nativeui.TextNode("40", &nativeui.TextStyle{Size: 48, Weight: "bold", ColorHex: "#FFFFFF"}).WithID("score"),
+		nativeui.Box(
+			nativeui.TextNode("Drag me", nil).WithID("drawer-label"),
+		).WithID("drawer").WithMotion(nativeui.ViewMotion{
+			Axis:          "x",
+			MinX:          -120,
+			MaxX:          0,
+			RubberBand:    true,
+			SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -120}},
+			InitialSnapID: "closed",
+			OnSnap:        &nativeui.ViewAction{Action: "drawer-snap", Values: map[string]string{"panel": "left"}, Haptic: "light"},
+			Bindings: []nativeui.MotionBinding{
+				{TargetID: "score", Input: "progress", Property: "opacity", InputMin: 0, InputMax: 1, OutputMin: 1.0, OutputMax: 0.4, Clamp: true},
+				{TargetID: "drawer", Input: "press", Property: "scale", InputMin: 0, InputMax: 1, OutputMin: 1.0, OutputMax: 0.96, Clamp: true},
+			},
+		}),
+		nativeui.SwitchNode("Muted", true, "toggle", map[string]string{"item": "a"}).WithID("mute"),
+		nativeui.VectorNode("M0 0 L24 24", "#FFFFFF", 24, 2).WithID("icon"),
+		nativeui.ButtonNode("Old", "old-act", map[string]string{"k": "1"}).WithID("act-btn"),
+		nativeui.BadgeNode("READY", nil, nil).WithID("status"),
+	).WithID("root")
+
+	after := nativeui.VStack(8,
+		nativeui.TextNode("InsertedAtZero", nil).WithID("ins-zero"),
+		nativeui.BadgeNode("LIVE", nil, nil).WithID("status"),
+		nativeui.TextNode("39", &nativeui.TextStyle{Size: 48, Weight: "bold", ColorHex: "#7AE038"}).WithID("score"),
+		nativeui.Box(
+			nativeui.TextNode("Pinned", nil).WithID("drawer-label"),
+		).WithID("drawer").WithMotion(nativeui.ViewMotion{
+			Axis:          "x",
+			MinX:          -120,
+			MaxX:          0,
+			RubberBand:    true,
+			SnapPoints:    []nativeui.MotionSnap{{ID: "closed", X: 0}, {ID: "open", X: -120}},
+			InitialSnapID: "open",
+			OnSnap:        &nativeui.ViewAction{Action: "drawer-snap", Values: map[string]string{"panel": "left"}, Haptic: "light"},
+			Bindings: []nativeui.MotionBinding{
+				{TargetID: "score", Input: "progress", Property: "opacity", InputMin: 0, InputMax: 1, OutputMin: 1.0, OutputMax: 0.4, Clamp: true},
+				{TargetID: "drawer", Input: "press", Property: "scale", InputMin: 0, InputMax: 1, OutputMin: 1.0, OutputMax: 0.96, Clamp: true},
+			},
+		}),
+		nativeui.SwitchNode("Muted", false, "toggle-new", map[string]string{"item": "b"}).WithID("mute"),
+		nativeui.VectorNode("M2 2 L22 22", "#F59E0B", 24, 3).WithID("icon"),
+		nativeui.ButtonNode("New", "new-act", map[string]string{"k": "2"}).WithID("act-btn"),
+	).WithID("root")
+
+	patch, ok := nativeui.DiffView(&before, &after)
+	if !ok || patch == nil {
+		t.Fatalf("expected compact patch from DiffView")
+	}
+
+	payload, err := json.Marshal(struct {
+		Before nativeui.View       `json:"before"`
+		After  nativeui.View       `json:"after"`
+		Patch  *nativeui.ViewPatch `json:"patch"`
+	}{Before: before, After: after, Patch: patch})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	wirePath := filepath.Join(dir, "patch.json")
+	if err := os.WriteFile(wirePath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := Sources.ReadFile("GofastrComponents.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compSwift := filepath.Join(dir, "GofastrComponents.swift")
+	if err := os.WriteFile(compSwift, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	driver := `import Foundation
+
+struct Fixture: Decodable {
+    let before: MobileViewNode
+    let after: MobileViewNode
+    let patch: MobileViewPatch
+}
+
+let raw = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+let fx = try JSONDecoder().decode(Fixture.self, from: raw)
+guard let drawer = fx.before.children?.first(where: { $0.id == "drawer" }),
+      let motion = drawer.gestures?.motion,
+      motion.axis == "x",
+      motion.minX == -120,
+      (motion.maxX ?? 0) == 0,
+      motion.rubberBand == true,
+      motion.snapPoints?.count == 2,
+      motion.bindings?.count == 2,
+      motion.onSnap?.action == "drawer-snap" else {
+    fputs("motion decode mismatch\n", stderr)
+    exit(1)
+}
+guard let applied = fx.before.applying(fx.patch) else {
+    fputs("applying patch returned nil\n", stderr)
+    exit(1)
+}
+guard applied == fx.after else {
+    fputs("patched tree mismatch:\nACTUAL: \(applied)\nEXPECT: \(fx.after)\n", stderr)
+    exit(1)
+}
+print("PASS: view-patch/v1 and ViewMotion round-trip")
+`
+	driverPath := filepath.Join(dir, "main.swift")
+	if err := os.WriteFile(driverPath, []byte(driver), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(dir, "patchtest")
+	if out, err := exec.Command(swiftc, "-o", binPath, compSwift, driverPath).CombinedOutput(); err != nil {
+		t.Fatalf("swiftc compile failed: %v\n%s", err, out)
+	}
+	out, err := exec.Command(binPath, wirePath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("patchtest failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "PASS: view-patch/v1") {
+		t.Fatalf("unexpected output: %s", out)
+	}
 }

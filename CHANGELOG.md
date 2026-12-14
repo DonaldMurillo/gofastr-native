@@ -14,6 +14,11 @@ This repository holds two Go modules, tagged separately:
   screens, safe-area layout, content-sized scroll regions, directional tap guards,
   simultaneous holds, and drag feedback. UIKit, Android, and WebView support
   press feedback, delayed fade-out, nested scroll-offset restoration, and text shadows.
+- Add keyed in-place `view/v1` reconciliation, Go-side incremental view-tree
+  diffing and `view-patch/v1` (`refresh-view`) patching, and UI-thread declarative
+  `ViewMotion` gesture-to-property bindings (`x`, `y`, `both`, `press`) with
+  bounds, rubber-banding, velocity-aware spring snap points, and cross-node
+  property bindings across UIKit, native Android, and WebView.
 - Add `gofastr.canvas/v1` for layered vector scenes, animation, and hit regions.
 - Add canvas stroke dashes, text and opacity cycles, and animation timing controls
   across UIKit, Android, and WebView.
