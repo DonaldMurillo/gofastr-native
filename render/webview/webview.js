@@ -38,6 +38,7 @@
     const current = components.listValues(state.config, values(state.form, false, false, includeSecure), queryValues(state), state.selected, state.tableSelected);
     if (state.actionRow) current.row = state.actionRow;
     if (state.actionMove) Object.assign(current, state.actionMove);
+    if (state.actionExtra) Object.assign(current, state.actionExtra);
     return current;
   };
   const equal = (first, second) => Object.keys(first).length === Object.keys(second).length &&
@@ -1980,6 +1981,9 @@
       } else navigate(root, state, state.config.route, { replace: true, force: true });
     } else if (state.config.table && !result.presentation && !result.files && !result.service) {
       state.refreshTableAfterResponse = true;
+    } else if (root.querySelector('[data-gfw-view]') && !result.presentation && !result.files && !result.service) {
+      pendingAnnouncement = message;
+      navigate(root, state, state.config.route, { replace: true, force: true });
     } else if (!result.presentation && !result.files && !result.service && (state.hasEditor || state.contentKind)) {
       state.refreshContentAfterResponse = true;
     }
@@ -2050,6 +2054,77 @@
       finish();
     }
   }, true);
+
+  const parseViewValues = (raw) => {
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  };
+
+  const dispatchViewAction = async (root, state, action, extraValues, opener) => {
+    if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
+    const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
+      state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
+    if (!route?.actions.includes(action)) {
+      status(root, 'Choose an available action.', true);
+      return;
+    }
+    state.actionExtra = extraValues || null;
+    const requestId = crypto.randomUUID();
+    const finish = beginResponse(state);
+    status(root, 'Working…');
+    try {
+      await state.ready;
+      if (!current(state) || !root.isConnected) return;
+      clearTimeout(state.checkpointTimer);
+      const reply = await completeResponse(root, state, 'action', requestId, { action });
+      await applyResponse(root, state, requestId, reply, opener);
+    } catch (error) {
+      if (current(state)) {
+        status(root, error.message || 'Could not complete the action. Your text is still here.', true);
+      }
+    } finally {
+      state.actionExtra = null;
+      finish();
+    }
+  };
+
+  document.addEventListener('click', (event) => {
+    const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
+    if (!target) return;
+    const destEl = target.closest('[data-gfw-view-dest]');
+    if (destEl) {
+      const root = destEl.closest('[data-gfw-screen]');
+      const state = root && initialized.get(root);
+      if (state) {
+        event.preventDefault();
+        navigate(root, state, destEl.dataset.gfwViewDest);
+      }
+      return;
+    }
+    if (target.closest('[data-gfw-view-switch]')) return;
+    const actionEl = target.closest('[data-gfw-view-action]');
+    if (!actionEl || actionEl.disabled || actionEl.hasAttribute?.('disabled')) return;
+    const root = actionEl.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    event.preventDefault();
+    void dispatchViewAction(root, state, actionEl.dataset.gfwViewAction, parseViewValues(actionEl.dataset.gfwViewValues), actionEl);
+  });
+
+  document.addEventListener('change', (event) => {
+    const target = event.target;
+    if (!target || typeof target.hasAttribute !== 'function' || !target.hasAttribute('data-gfw-view-switch') || target.disabled) return;
+    const root = target.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    const extra = { ...parseViewValues(target.dataset.gfwViewValues), checked: String(!!target.checked) };
+    void dispatchViewAction(root, state, target.dataset.gfwViewSwitch, extra, target);
+  });
 
   new MutationObserver(() => scan()).observe(document.documentElement, {
     childList: true, subtree: true, attributes: true, attributeFilter: ['data-gfw-config'],

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -98,5 +99,16 @@ func TestWebViewRendersComposableViewAndComponentSlot(t *testing.T) {
 	}
 	if strings.Count(body, `data-gfw-component="embedded"`) != 1 {
 		t.Fatalf("expected slotted component to render exactly once, got %d", strings.Count(body, `data-gfw-component="embedded"`))
+	}
+}
+
+func TestWebViewViewRuntimeDispatchJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	out, err := exec.Command(node, "--test", "view.test.cjs").CombinedOutput()
+	if err != nil {
+		t.Fatalf("node --test view.test.cjs failed: %v\n%s", err, out)
 	}
 }

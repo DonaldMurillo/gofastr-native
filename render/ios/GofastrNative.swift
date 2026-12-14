@@ -955,6 +955,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
+            viewTreeHost?.activate(screen.view, components: screen.components ?? [])
             if appeared && screen.view != nil && renderedMutationRevision != host.mutationRevision { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
@@ -2314,6 +2315,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         updateBack()
         progressView?.update(screen.progress, animated: false)
         componentViews?.activate(screen.components ?? [])
+        viewTreeHost?.activate(screen.view, components: screen.components ?? [])
         liveReadRecovery.reset()
         if screen.view != nil && renderedMutationRevision != host.mutationRevision { refreshViewTree() }
         else if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
