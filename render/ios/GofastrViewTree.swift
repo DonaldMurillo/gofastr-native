@@ -1183,9 +1183,29 @@ private final class MobileInteractiveNodeView: UIView {
     var hasVisualBackground = false
     var hasDragRecognizer = false
 
+    private static func isInteractiveDescendant(_ view: UIView, stopAt ancestor: UIView) -> Bool {
+        var cur: UIView? = view
+        while let v = cur, v !== ancestor {
+            if v is UIControl || v is UIScrollView { return true }
+            if let node = v as? MobileInteractiveNodeView,
+               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer {
+                return true
+            }
+            if !(v.gestureRecognizers ?? []).isEmpty { return true }
+            cur = v.superview
+        }
+        return false
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if hit === self && !hasVisualBackground && tapAction == nil && holdAction == nil && !hasDragRecognizer {
+        if tapAction != nil || holdAction != nil || hasDragRecognizer {
+            if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
+                return h
+            }
+            return hit != nil ? self : nil
+        }
+        if hit === self && !hasVisualBackground {
             return nil
         }
         return hit
