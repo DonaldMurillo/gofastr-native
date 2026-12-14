@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -24,6 +25,87 @@ func testViewComponentDef() extension.Definition {
 			"ExampleWidget.swift":  {Data: []byte(`// fixture`)},
 		},
 		ValidateComponent: func(c extension.Component) error { return nil },
+	}
+}
+
+func TestViewAdmissionRejectsInvalidControlsAndBounds(t *testing.T) {
+	deep := Box()
+	for range maxViewDepth {
+		deep = Box(deep)
+	}
+	children := make([]View, maxViewNodes)
+	for i := range children {
+		children[i] = Spacer(1)
+	}
+	stops := make([]ColorStop, maxGradientStops+1)
+	for i := range stops {
+		stops[i] = ColorStop{ColorHex: "#112233", Location: float64(i) / maxGradientStops}
+	}
+	values := make(map[string]string)
+	for i := 0; i <= maxActionValueKeys; i++ {
+		values["arg"+strconv.Itoa(i)] = "valid"
+	}
+	tests := []struct {
+		name string
+		view View
+		want string
+	}{
+		{"node count", Box(children...), "nodes"},
+		{"tree depth", deep, "maximum depth"},
+		{"text size", TextNode(strings.Repeat("x", 8193), nil), "exceeds 8192 bytes"},
+		{"gradient stops", Box().WithStyle(ViewStyle{Background: LinearGradientFill(0, stops...)}), "color stops"},
+		{"undeclared button", ButtonNode("Go", "other", nil), "undeclared view button"},
+		{"undeclared switch", SwitchNode("Go", false, "other", nil), "undeclared view switch"},
+		{"undeclared hold", Box().WithGestures(ViewGestures{OnHold: &HoldAction{Action: "other"}}), "undeclared onHold"},
+		{"undeclared drop", Box().WithGestures(ViewGestures{DropTarget: &DropZone{Action: "other"}}), "undeclared dropTarget"},
+		{"drag payload", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: strings.Repeat("x", 257)}}), "bounded non-empty payload"},
+		{"action values", ButtonNode("Go", "act", values), "too many view action values"},
+		{"two routes", View{Kind: ViewButton, Label: "Go", Action: "act", Destination: "/test"}, "both action and destination"},
+		{"unknown destination", View{Kind: ViewButton, Label: "Go", Destination: "/missing"}, "invalid view destination"},
+		{"missing icon name", View{Kind: ViewButton, Icon: IconInfo, Action: "act"}, "requires an accessibilityLabel"},
+		{"invalid accessibility label", View{Kind: ViewButton, Label: "Go", AccessibilityLabel: "Go\nthere"}, "invalid accessibilityLabel"},
+		{"animation duration", Box().WithAnimation(ViewAnimation{Kind: "pulse", DurationMs: 30001}), "durationMs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := New("/test", Route{
+				Path: "/test",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Controls", View: &tc.view}, nil
+				},
+				Actions: map[string]Handle{"act": func(context.Context, Request) (Result, error) { return Result{}, nil }},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = app.Render(context.Background(), "/test", nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Render error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDisabledViewButtonCannotDispatch(t *testing.T) {
+	view := View{Kind: ViewButton, Icon: IconInfo, AccessibilityLabel: "Details", Action: "details", Disabled: true}
+	app, err := New("/test", Route{
+		Path: "/test",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Controls", View: &view}, nil
+		},
+		Actions: map[string]Handle{"details": func(context.Context, Request) (Result, error) {
+			t.Fatal("disabled button action was dispatched")
+			return Result{}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Render(t.Context(), "/test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Dispatch(t.Context(), "/test", "details", nil); err == nil {
+		t.Fatal("dispatch accepted a disabled button action")
 	}
 }
 
