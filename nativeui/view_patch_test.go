@@ -88,6 +88,46 @@ func TestDiffViewFallsBackWhenExceedingOpBudget(t *testing.T) {
 	}
 }
 
+func TestApplyViewPatchRejectsInvalidOperations(t *testing.T) {
+	first := TextNode("First", nil)
+	base := Box(first, TextNode("Second", nil))
+	for _, tc := range []struct {
+		name string
+		op   ViewPatchOp
+	}{
+		{"outside path", ViewPatchOp{Op: "set-text", Path: []int{2}, Text: "Outside"}},
+		{"missing replacement", ViewPatchOp{Op: "replace"}},
+		{"missing checked", ViewPatchOp{Op: "set-checked", Path: []int{0}}},
+		{"missing insert index", ViewPatchOp{Op: "insert", Node: &first}},
+		{"negative insert", ViewPatchOp{Op: "insert", Index: intPtr(-1), Node: &first}},
+		{"outside insert", ViewPatchOp{Op: "insert", Index: intPtr(3), Node: &first}},
+		{"missing remove index", ViewPatchOp{Op: "remove"}},
+		{"negative remove", ViewPatchOp{Op: "remove", Index: intPtr(-1)}},
+		{"outside remove", ViewPatchOp{Op: "remove", Index: intPtr(2)}},
+		{"short reorder", ViewPatchOp{Op: "reorder", Order: []int{1}}},
+		{"outside reorder", ViewPatchOp{Op: "reorder", Order: []int{0, 2}}},
+		{"duplicate reorder", ViewPatchOp{Op: "reorder", Order: []int{0, 0}}},
+		{"unknown operation", ViewPatchOp{Op: "unknown"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch := &ViewPatch{Ops: []ViewPatchOp{{Op: "set-text", Path: []int{0}, Text: "Updated"}, tc.op}}
+			if view, err := ApplyViewPatch(&base, patch); err == nil || view != nil {
+				t.Fatalf("invalid patch returned view=%+v, err=%v", view, err)
+			}
+			if base.Children[0].Text != "First" {
+				t.Fatalf("rejected patch changed its base: %+v", base)
+			}
+		})
+	}
+	ops := make([]ViewPatchOp, maxViewPatchOps+1)
+	for i := range ops {
+		ops[i] = ViewPatchOp{Op: "set-text", Path: []int{0}, Text: "Updated"}
+	}
+	if _, err := ApplyViewPatch(&base, &ViewPatch{Ops: ops}); err == nil {
+		t.Fatal("oversized patch succeeded")
+	}
+}
+
 func TestRuntimeRefreshViewNegotiatedPatchAndFallback(t *testing.T) {
 	count := 40
 	version := "v1"
@@ -151,37 +191,38 @@ func TestRuntimeRefreshViewNegotiatedPatchAndFallback(t *testing.T) {
 		Connection: hello.Connection,
 		Route:      "/counter",
 	})
-	if opened.Error != nil || opened.Screen == nil || opened.Screen.View == nil {
+	if opened.Error != nil || opened.Screen == nil || opened.Screen.View == nil || opened.ViewRevision == 0 {
 		t.Fatalf("open failed: %+v", opened)
+	}
+	refresh := func(viewRevision uint64) Reply {
+		return rt.Handle(ctx, Command{
+			Version:      ProtocolVersion,
+			Kind:         "refresh-view",
+			Connection:   hello.Connection,
+			Instance:     opened.Instance,
+			Revision:     opened.Revision,
+			ViewRevision: viewRevision,
+		})
 	}
 
 	// Unchanged refresh returns Changed=false and no screen or patch.
-	noop := rt.Handle(ctx, Command{
-		Version:    ProtocolVersion,
-		Kind:       "refresh-view",
-		Connection: hello.Connection,
-		Instance:   opened.Instance,
-		Revision:   opened.Revision,
-	})
-	if noop.Error != nil || noop.Changed || noop.Screen != nil || noop.ViewPatch != nil {
+	noop := refresh(opened.ViewRevision)
+	if noop.Error != nil || noop.Changed || noop.Screen != nil || noop.ViewPatch != nil || noop.ViewRevision != opened.ViewRevision {
 		t.Fatalf("expected unchanged refresh-view, got %+v", noop)
 	}
 
 	// Mutate state and refresh-view: must send a 1-op set-text ViewPatch, no full Screen.
 	count = 39
 	version = "v2"
-	patched := rt.Handle(ctx, Command{
-		Version:    ProtocolVersion,
-		Kind:       "refresh-view",
-		Connection: hello.Connection,
-		Instance:   opened.Instance,
-		Revision:   opened.Revision,
-	})
+	patched := refresh(opened.ViewRevision)
 	if patched.Error != nil || !patched.Changed || patched.Screen != nil || patched.ViewPatch == nil {
 		t.Fatalf("expected incremental viewPatch reply, got %+v", patched)
 	}
 	if patched.DataVersion != "v2" || len(patched.ViewPatch.Ops) != 1 || patched.ViewPatch.Ops[0].Op != "set-text" || patched.ViewPatch.Ops[0].Text != "39" {
 		t.Fatalf("unexpected patch reply: %+v", patched.ViewPatch)
+	}
+	if patched.ViewPatch.BaseRevision != opened.ViewRevision || patched.ViewRevision <= opened.ViewRevision {
+		t.Fatalf("patch did not identify its base and result revisions: %+v", patched)
 	}
 
 	// Apply patch to original view and verify exact match.
@@ -193,18 +234,47 @@ func TestRuntimeRefreshViewNegotiatedPatchAndFallback(t *testing.T) {
 		t.Fatalf("updated text = %q, want 39", updatedView.Children[0].Text)
 	}
 
+	// Simulate dropping that reply. An unchanged server tree still requires a
+	// full snapshot when the renderer only acknowledges the earlier baseline.
+	recovered := refresh(opened.ViewRevision)
+	if recovered.Error != nil || !recovered.Changed || recovered.ViewPatch != nil ||
+		recovered.Screen == nil || recovered.Screen.View.Children[0].Text != "39" ||
+		recovered.ViewRevision <= patched.ViewRevision {
+		t.Fatalf("stale renderer did not receive a current snapshot: %+v", recovered)
+	}
+	count = 38
+	afterRecovery := refresh(recovered.ViewRevision)
+	if afterRecovery.Error != nil || afterRecovery.ViewPatch == nil ||
+		afterRecovery.ViewPatch.BaseRevision != recovered.ViewRevision {
+		t.Fatalf("refresh did not use the recovered baseline: %+v", afterRecovery)
+	}
+
 	// Title change falls back cleanly to a full Screen reply.
 	title = "Renamed"
 	version = "v3"
-	full := rt.Handle(ctx, Command{
-		Version:    ProtocolVersion,
-		Kind:       "refresh-view",
-		Connection: hello.Connection,
-		Instance:   opened.Instance,
-		Revision:   opened.Revision,
-	})
+	full := refresh(afterRecovery.ViewRevision)
 	if full.Error != nil || !full.Changed || full.Screen == nil || full.Screen.Title != "Renamed" || full.ViewPatch != nil {
 		t.Fatalf("expected full screen fallback on title change, got %+v", full)
+	}
+
+	session := rt.sessions[opened.Instance]
+	for _, blocked := range []struct {
+		flag *bool
+		code string
+	}{
+		{&session.active, "pending"},
+		{&session.uncertain, "pending"},
+		{&session.privacyRevoked, "expired"},
+	} {
+		*blocked.flag = true
+		reply := refresh(full.ViewRevision)
+		*blocked.flag = false
+		if reply.Error == nil || reply.Error.Code != blocked.code || reply.Screen != nil || reply.ViewPatch != nil {
+			t.Fatalf("refresh returned content during %s: %+v", blocked.code, reply)
+		}
+	}
+	if session.viewRevision != full.ViewRevision {
+		t.Fatalf("blocked refresh advanced the baseline to %d", session.viewRevision)
 	}
 }
 
@@ -245,25 +315,39 @@ func TestViewMotionValidationAndActionDiscovery(t *testing.T) {
 		t.Fatalf("labelled vector motion failed: %v", err)
 	}
 
+	extraSnaps := make([]MotionSnap, maxMotionSnapPoints+1)
+	for i := range extraSnaps {
+		extraSnaps[i] = MotionSnap{ID: fmt.Sprintf("snap%d", i)}
+	}
+	extraBindings := make([]MotionBinding, maxMotionBindings+1)
+	for i := range extraBindings {
+		extraBindings[i] = validMotion.Bindings[1]
+	}
 	badCases := []struct {
 		name string
 		m    ViewMotion
 	}{
 		{"bad axis", ViewMotion{Axis: "diagonal"}},
 		{"inverted X bounds", ViewMotion{Axis: "x", MinX: 100, MaxX: 10}},
+		{"out of range X", ViewMotion{Axis: "x", MaxX: 2049}},
+		{"inverted Y bounds", ViewMotion{Axis: "y", MinY: 100, MaxY: 10}},
 		{"out of range Y", ViewMotion{Axis: "y", MaxY: 5000}},
 		{"press with snaps", ViewMotion{Axis: "press", SnapPoints: []MotionSnap{{ID: "a"}}}},
-		{"too many snaps", ViewMotion{Axis: "y", SnapPoints: make([]MotionSnap, maxMotionSnapPoints+1)}},
+		{"too many snaps", ViewMotion{Axis: "y", SnapPoints: extraSnaps}},
 		{"bad snap id", ViewMotion{Axis: "y", SnapPoints: []MotionSnap{{ID: "bad id!"}}}},
 		{"duplicate snap id", ViewMotion{Axis: "y", SnapPoints: []MotionSnap{{ID: "a"}, {ID: "a"}}}},
 		{"snap out of range", ViewMotion{Axis: "y", SnapPoints: []MotionSnap{{ID: "a", Y: 9999}}}},
+		{"snap X out of range", ViewMotion{Axis: "x", SnapPoints: []MotionSnap{{ID: "a", X: 2049}}}},
 		{"unknown initialSnapId", ViewMotion{Axis: "y", SnapPoints: []MotionSnap{{ID: "a"}}, InitialSnapID: "missing"}},
 		{"onSnap without snaps", ViewMotion{Axis: "y", OnSnap: &ViewAction{Action: "snapped"}}},
 		{"onSnap undeclared action", ViewMotion{Axis: "y", SnapPoints: []MotionSnap{{ID: "a"}}, OnSnap: &ViewAction{Action: "nope"}}},
-		{"too many bindings", ViewMotion{Axis: "y", Bindings: make([]MotionBinding, maxMotionBindings+1)}},
+		{"onSnap invalid values", ViewMotion{Axis: "y", SnapPoints: []MotionSnap{{ID: "a"}}, OnSnap: &ViewAction{Action: "snapped", Values: map[string]string{"bad key": "value"}}}},
+		{"onSnap invalid haptic", ViewMotion{Axis: "y", SnapPoints: []MotionSnap{{ID: "a"}}, OnSnap: &ViewAction{Action: "snapped", Haptic: "nope"}}},
+		{"too many bindings", ViewMotion{Axis: "y", Bindings: extraBindings}},
 		{"bad targetId", ViewMotion{Axis: "y", Bindings: []MotionBinding{{TargetID: "bad id", Input: "ty", Property: "opacity", InputMin: 0, InputMax: 1, OutputMin: 0, OutputMax: 1}}}},
 		{"bad input", ViewMotion{Axis: "y", Bindings: []MotionBinding{{Input: "tz", Property: "opacity", InputMin: 0, InputMax: 1, OutputMin: 0, OutputMax: 1}}}},
 		{"equal input range", ViewMotion{Axis: "y", Bindings: []MotionBinding{{Input: "ty", Property: "opacity", InputMin: 1, InputMax: 1, OutputMin: 0, OutputMax: 1}}}},
+		{"input range beyond bound", ViewMotion{Axis: "y", Bindings: []MotionBinding{{Input: "ty", Property: "opacity", InputMin: -2049, InputMax: 1, OutputMin: 0, OutputMax: 1}}}},
 		{"opacity out of range", ViewMotion{Axis: "y", Bindings: []MotionBinding{{Input: "ty", Property: "opacity", InputMin: 0, InputMax: 1, OutputMin: 0, OutputMax: 1.5}}}},
 		{"scale out of range", ViewMotion{Axis: "y", Bindings: []MotionBinding{{Input: "ty", Property: "scale", InputMin: 0, InputMax: 1, OutputMin: 0.01, OutputMax: 1}}}},
 		{"rotation out of range", ViewMotion{Axis: "y", Bindings: []MotionBinding{{Input: "ty", Property: "rotationDeg", InputMin: 0, InputMax: 1, OutputMin: 0, OutputMax: 900}}}},
@@ -271,10 +355,12 @@ func TestViewMotionValidationAndActionDiscovery(t *testing.T) {
 		{"bad property", ViewMotion{Axis: "y", Bindings: []MotionBinding{{Input: "ty", Property: "blur", InputMin: 0, InputMax: 1, OutputMin: 0, OutputMax: 1}}}},
 		{"bad damping", ViewMotion{Axis: "y", SpringDamping: 0.05}},
 		{"bad duration", ViewMotion{Axis: "y", SpringDurationMs: 20}},
+		{"oversized duration", ViewMotion{Axis: "y", SpringDurationMs: 3001}},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateViewMotion(tc.m, actions); err == nil {
+			node := Box(TextNode("Motion", nil)).WithMotion(tc.m)
+			if err := validateViewTree(node, actions, nil); err == nil {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
@@ -357,7 +443,7 @@ func TestDiffViewSerializesZeroIndexAndMetadataFallback(t *testing.T) {
 	// Change only Actions and Prompt (Title, Theme, View unchanged).
 	actionLabel = "Updated"
 	promptText = "Step 2"
-	refreshed := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "refresh-view", Connection: hello.Connection, Instance: opened.Instance, Revision: opened.Revision})
+	refreshed := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "refresh-view", Connection: hello.Connection, Instance: opened.Instance, Revision: opened.Revision, ViewRevision: opened.ViewRevision})
 	if refreshed.Error != nil {
 		t.Fatalf("refresh-view failed: %v", refreshed.Error)
 	}

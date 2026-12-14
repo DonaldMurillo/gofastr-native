@@ -363,6 +363,7 @@
     state.screenShell = screenShell(reply.screen);
     state.hasEditor = !!reply.screen?.form;
     state.viewModel = reply.screen?.view || null;
+    state.viewRevision = reply.viewRevision || 0;
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
     if (live && reply.screen?.list && !state.hasEditor) {
@@ -2754,26 +2755,30 @@
 
   const refreshViewPatch = async (root, state, signal) => {
     const viewRoot = root.querySelector('[data-gfw-view]');
-    if (!viewRoot || !state.viewModel || !state.instance) return false;
+    if (!viewRoot || !state.viewModel || !state.instance || !state.viewRevision) return false;
+    const instance = state.instance;
+    const baseRevision = state.viewRevision;
+    const navigationEpoch = state.navigationEpoch;
     let reply;
     try {
-      reply = await command(root, state, 'refresh-view', {}, signal ? { signal } : {});
+      reply = await command(root, state, 'refresh-view', { viewRevision: baseRevision }, signal ? { signal } : {});
     } catch (_) {
       return false;
     }
-    if (!reply || reply.error || !root.isConnected || !current(state)) return false;
-    if (reply.changed === false) {
+    if (!root.isConnected || !current(state) || signal?.aborted || state.instance !== instance ||
+        state.navigationEpoch !== navigationEpoch || state.viewRevision !== baseRevision) return true;
+    if (!reply) return false;
+    if (reply.error) return reply.error.code === 'pending';
+    if (reply.changed === false && reply.viewRevision === baseRevision) {
       if (reply.dataVersion) state.dataVersion = reply.dataVersion;
       return true;
     }
-    let nextModel = null;
-    if (reply.viewPatch) {
-      nextModel = applyViewPatch(state.viewModel, reply.viewPatch);
-    } else if (reply.screen?.view) {
-      nextModel = reply.screen.view;
-    }
+    // Full snapshots may also change navigation, values or toolbar actions.
+    // The calling refresh path renders those fields from the complete screen.
+    if (reply.viewPatch?.baseRevision !== baseRevision || !(reply.viewRevision > baseRevision)) return false;
+    const nextModel = applyViewPatch(state.viewModel, reply.viewPatch);
     if (!nextModel) return false;
-    const comps = reply.componentsUpdated ? (reply.components || []) : (reply.screen?.components || state.config.components || []);
+    const comps = reply.componentsUpdated ? (reply.components || []) : (state.config.components || []);
     const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
     const nextEl = buildViewElement(document, nextModel, compsById);
     const curChild = viewRoot.children?.[0];
@@ -2781,12 +2786,13 @@
     else viewRoot.replaceChildren(nextEl);
     state.viewModel = nextModel;
     if (reply.dataVersion) state.dataVersion = reply.dataVersion;
-    if (reply.componentsUpdated || reply.screen?.components) {
+    if (reply.componentsUpdated) {
       state.config.components = comps;
       showComponents(root, state, comps);
     }
     hydrateViewStyles(viewRoot);
     hydrateViewMotion(viewRoot);
+    state.viewRevision = reply.viewRevision;
     return true;
   };
 
@@ -2927,15 +2933,20 @@
     for (const el of scope.querySelectorAll('[data-gfw-motion]')) init(el);
   };
 
-  const settleViewMotion = (el, motion, st, vx, vy) => {
+  const viewMotionCurrent = ({ el, state, navigationEpoch }) => current(state) && el.isConnected &&
+    state.navigationEpoch === navigationEpoch && el.closest('[data-gfw-screen]') === state.root;
+
+  const settleViewMotion = (gesture, commit) => {
+    const { el, motion, st, state, vx, vy } = gesture;
+    if (!viewMotionCurrent(gesture)) return;
     const minX = Number(motion.minX || 0), maxX = Number(motion.maxX || 0);
     const minY = Number(motion.minY || 0), maxY = Number(motion.maxY || 0);
     let targetX = Math.max(minX, Math.min(maxX, st.tx));
     let targetY = Math.max(minY, Math.min(maxY, st.ty));
     let snapId = '';
     if (Array.isArray(motion.snapPoints) && motion.snapPoints.length) {
-      const projX = (motion.axis === 'x' || motion.axis === 'both') ? st.tx + vx * 0.14 : st.tx;
-      const projY = (motion.axis === 'y' || motion.axis === 'both') ? st.ty + vy * 0.14 : st.ty;
+      const projX = (motion.axis === 'x' || motion.axis === 'both') && commit ? st.tx + vx * 0.14 : st.tx;
+      const projY = (motion.axis === 'y' || motion.axis === 'both') && commit ? st.ty + vy * 0.14 : st.ty;
       let best = motion.snapPoints[0];
       let bestD = Infinity;
       for (const sp of motion.snapPoints) {
@@ -2949,12 +2960,9 @@
       targetY = Number(best.y || 0);
     }
     const dispatchSnap = () => {
-      if (!snapId || !motion.onSnap?.action) return;
-      const screen = el.closest?.('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]');
-      const state = screen && initialized.get(screen);
-      if (!screen || !state) return;
+      if (!commit || !snapId || !motion.onSnap?.action || !viewMotionCurrent(gesture)) return;
       const vals = { ...(motion.onSnap.values || {}), snapId, x: String(Math.round(targetX)), y: String(Math.round(targetY)) };
-      void dispatchViewAction(screen, state, motion.onSnap.action, vals, el);
+      void dispatchViewAction(state.root, state, motion.onSnap.action, vals, el);
     };
     const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduceMotion || typeof requestAnimationFrame !== 'function' || (Math.abs(targetX - st.tx) < 0.25 && Math.abs(targetY - st.ty) < 0.25)) {
@@ -2970,6 +2978,8 @@
     const omega = 10.0;
     const start = Date.now();
     const step = () => {
+      st.rafId = 0;
+      if (!viewMotionCurrent(gesture)) return;
       const t = Math.min(1, (Date.now() - start) / dur);
       let ease = t;
       if (t > 0 && t < 1) {
@@ -3129,7 +3139,9 @@
     const motionEl = target.closest('[data-gfw-motion]');
     if (motionEl && !motionEl.disabled && !motionEl.hasAttribute?.('disabled')) {
       const motion = parseViewMotion(motionEl);
-      if (motion) {
+      const screen = motionEl.closest('[data-gfw-screen]');
+      const state = screen && initialized.get(screen);
+      if (motion && state && current(state)) {
         let st = motionStates.get(motionEl);
         if (!st) {
           st = { tx: 0, ty: 0, pressed: false, rafId: 0 };
@@ -3146,6 +3158,8 @@
         activeMotion = {
           pointerId: event.pointerId,
           el: motionEl,
+          state,
+          navigationEpoch: state.navigationEpoch,
           motion,
           st,
           startX: Number.isFinite(event.clientX) ? event.clientX : 0,
@@ -3204,6 +3218,11 @@
     }
     if (activeMotion && (activeMotion.pointerId === undefined || activeMotion.pointerId === event.pointerId)) {
       const m = activeMotion;
+      if (!viewMotionCurrent(m)) {
+        activeMotion = null;
+        m.st.pressed = false;
+        return;
+      }
       if (m.motion.axis !== 'press') {
         const cx = Number.isFinite(event.clientX) ? event.clientX : m.lastX;
         const cy = Number.isFinite(event.clientY) ? event.clientY : m.lastY;
@@ -3287,11 +3306,12 @@
       activeMotion = null;
       try { m.el.releasePointerCapture?.(m.pointerId); } catch (_) {}
       m.st.pressed = false;
+      if (!viewMotionCurrent(m)) return;
       if (m.motion.axis === 'press') {
         applyMotionTransformAndBindings(m.el, m.motion, m.st.tx, m.st.ty, false);
       } else if (m.dragging) {
         lastMotionDragEndMs = Date.now();
-        settleViewMotion(m.el, m.motion, m.st, commit ? m.vx : 0, commit ? m.vy : 0);
+        settleViewMotion(m, commit);
       } else {
         applyMotionTransformAndBindings(m.el, m.motion, m.st.tx, m.st.ty, false);
       }

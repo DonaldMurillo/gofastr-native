@@ -1386,6 +1386,7 @@ struct MobileViewNode: Decodable, Equatable {
 
 struct MobileViewPatch: Decodable, Equatable {
     let ops: [MobileViewPatchOp]
+    var baseRevision: Int? = nil
 }
 
 struct MobileViewPatchOp: Decodable, Equatable {

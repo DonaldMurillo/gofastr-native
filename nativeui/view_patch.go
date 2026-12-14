@@ -17,7 +17,8 @@ const maxViewPatchOps = 256
 // ViewPatch encodes a minimal ordered sequence of in-place mutations from one
 // validated View tree to the next.
 type ViewPatch struct {
-	Ops []ViewPatchOp `json:"ops"`
+	BaseRevision uint64        `json:"baseRevision,omitempty"`
+	Ops          []ViewPatchOp `json:"ops"`
 }
 
 // ViewPatchOp is one atomic tree mutation addressed by child-index Path from the root.
