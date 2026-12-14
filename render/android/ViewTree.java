@@ -47,7 +47,6 @@ final class ViewTree {
     private final FrameLayout root;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<ValueAnimator> animators = new ArrayList<>();
-    private final List<Runnable> pendingTimers = new ArrayList<>();
     private final List<DropEntry> dropZones = new ArrayList<>();
 
     private BiConsumer<String, Map<String, String>> onAction;
@@ -56,6 +55,30 @@ final class ViewTree {
     private String lastSerialized = "";
     private boolean dragActive = false;
     private long lastDragEndMs = 0L;
+    private ActiveHold activeHold = null;
+    private long lastHoldEndMs = 0L;
+    private boolean rebuilding = false;
+
+    private static final class ActiveHold {
+        final float startRawX;
+        final float startRawY;
+        final float cancelPx;
+        final String action;
+        final Map<String, String> values;
+        final long repeatMs;
+        boolean fired = false;
+        Runnable startTask;
+        Runnable repeatTask;
+
+        ActiveHold(float startRawX, float startRawY, float cancelPx, String action, Map<String, String> values, long repeatMs) {
+            this.startRawX = startRawX;
+            this.startRawY = startRawY;
+            this.cancelPx = cancelPx;
+            this.action = action;
+            this.values = values;
+            this.repeatMs = repeatMs;
+        }
+    }
 
     private static final class DropEntry {
         final String id;
@@ -70,7 +93,29 @@ final class ViewTree {
 
     ViewTree(Context context) {
         this.context = context;
-        this.root = new FrameLayout(context);
+        this.root = new FrameLayout(context) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent ev) {
+                ActiveHold hold = activeHold;
+                if (hold != null) {
+                    switch (ev.getActionMasked()) {
+                        case MotionEvent.ACTION_MOVE:
+                            if (Math.hypot(ev.getRawX() - hold.startRawX, ev.getRawY() - hold.startRawY) > hold.cancelPx) {
+                                cancelActiveHold(true);
+                            }
+                            break;
+                        case MotionEvent.ACTION_UP:
+                        case MotionEvent.ACTION_CANCEL:
+                            cancelActiveHold(true);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                boolean handled = super.dispatchTouchEvent(ev);
+                return handled || activeHold != null;
+            }
+        };
         GofastrActivity.identify(this.root, VIEW_ID);
     }
 
@@ -92,7 +137,7 @@ final class ViewTree {
         if (serialized.equals(lastSerialized)) {
             return;
         }
-        clear();
+        clearLayout();
         lastSerialized = serialized;
         if (theme != null) {
             JSONObject bg = theme.optJSONObject("background");
@@ -108,19 +153,75 @@ final class ViewTree {
         }
     }
 
+    private void clearLayout() {
+        rebuilding = true;
+        try {
+            for (ValueAnimator anim : animators) {
+                anim.cancel();
+            }
+            animators.clear();
+            dropZones.clear();
+            root.removeAllViews();
+            root.setBackground(null);
+            lastSerialized = "";
+        } finally {
+            rebuilding = false;
+        }
+    }
+
     void clear() {
-        for (ValueAnimator anim : animators) {
-            anim.cancel();
+        cancelActiveHold(false);
+        clearLayout();
+    }
+
+    private void beginHold(float startRawX, float startRawY, float cancelPx, long delayMs, long repeatMs, String action, Map<String, String> values) {
+        cancelActiveHold(false);
+        final ActiveHold hold = new ActiveHold(startRawX, startRawY, cancelPx, action, values, repeatMs);
+        activeHold = hold;
+        hold.repeatTask = () -> {
+            if (activeHold != hold || dragActive) {
+                return;
+            }
+            root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (onAction != null && !hold.action.isEmpty()) {
+                onAction.accept(hold.action, new LinkedHashMap<>(hold.values));
+            }
+            if (hold.repeatMs > 0L && activeHold == hold) {
+                handler.postDelayed(hold.repeatTask, hold.repeatMs);
+            }
+        };
+        hold.startTask = () -> {
+            if (activeHold != hold || dragActive) {
+                return;
+            }
+            hold.fired = true;
+            if (root.getParent() != null) {
+                root.getParent().requestDisallowInterceptTouchEvent(true);
+            }
+            root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (onAction != null && !hold.action.isEmpty()) {
+                onAction.accept(hold.action, new LinkedHashMap<>(hold.values));
+            }
+            if (hold.repeatMs > 0L && activeHold == hold) {
+                handler.postDelayed(hold.repeatTask, hold.repeatMs);
+            }
+        };
+        handler.postDelayed(hold.startTask, delayMs);
+    }
+
+    private boolean cancelActiveHold(boolean recordCooldownIfFired) {
+        ActiveHold hold = activeHold;
+        if (hold == null) return false;
+        activeHold = null;
+        if (hold.startTask != null) handler.removeCallbacks(hold.startTask);
+        if (hold.repeatTask != null) handler.removeCallbacks(hold.repeatTask);
+        if (root.getParent() != null) {
+            root.getParent().requestDisallowInterceptTouchEvent(false);
         }
-        animators.clear();
-        for (Runnable r : pendingTimers) {
-            handler.removeCallbacks(r);
+        if (recordCooldownIfFired && hold.fired) {
+            lastHoldEndMs = System.currentTimeMillis();
         }
-        pendingTimers.clear();
-        dropZones.clear();
-        root.removeAllViews();
-        root.setBackground(null);
-        lastSerialized = "";
+        return hold.fired;
     }
 
     private View buildNode(JSONObject node) {
@@ -446,23 +547,12 @@ final class ViewTree {
         view.setOnTouchListener(new View.OnTouchListener() {
             float startX, startY;
             boolean active = false;
-            boolean holdFired = false;
-            Runnable startTask;
-            Runnable repeatTask;
-
-            void cancel() {
-                if (startTask != null) handler.removeCallbacks(startTask);
-                if (repeatTask != null) handler.removeCallbacks(repeatTask);
-                pendingTimers.remove(startTask);
-                pendingTimers.remove(repeatTask);
-                active = false;
-                holdFired = false;
-            }
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
-                if (dragActive || System.currentTimeMillis() - lastDragEndMs < 240L) {
-                    cancel();
+                long now = System.currentTimeMillis();
+                if (dragActive || now - lastDragEndMs < 240L) {
+                    active = false;
                     return false;
                 }
                 switch (ev.getActionMasked()) {
@@ -474,38 +564,22 @@ final class ViewTree {
                         startX = ev.getX();
                         startY = ev.getY();
                         active = true;
-                        holdFired = false;
                         if (hold != null) {
                             String hAct = hold.optString("action", "");
                             Map<String, String> hVals = decodeValues(hold.optJSONObject("values"));
-                            repeatTask = () -> {
-                                if (!active || dragActive) { cancel(); return; }
-                                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                                if (onAction != null && !hAct.isEmpty()) onAction.accept(hAct, new LinkedHashMap<>(hVals));
-                                if (repeatMs > 0L) handler.postDelayed(repeatTask, repeatMs);
-                            };
-                            startTask = () -> {
-                                if (!active || dragActive) { cancel(); return; }
-                                holdFired = true;
-                                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                                if (onAction != null && !hAct.isEmpty()) onAction.accept(hAct, new LinkedHashMap<>(hVals));
-                                if (repeatMs > 0L) {
-                                    pendingTimers.add(repeatTask);
-                                    handler.postDelayed(repeatTask, repeatMs);
-                                }
-                            };
-                            pendingTimers.add(startTask);
-                            handler.postDelayed(startTask, delayMs);
+                            beginHold(ev.getRawX(), ev.getRawY(), cancelPx, delayMs, repeatMs, hAct, hVals);
                         }
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         if (active && Math.hypot(ev.getX() - startX, ev.getY() - startY) > cancelPx) {
-                            cancel();
+                            active = false;
+                            cancelActiveHold(true);
                         }
                         return active;
                     case MotionEvent.ACTION_UP:
-                        boolean fireTap = active && !holdFired && tap != null;
-                        cancel();
+                        boolean holdHadFired = cancelActiveHold(true) || (now - lastHoldEndMs < 240L);
+                        boolean fireTap = active && !holdHadFired && tap != null;
+                        active = false;
                         if (fireTap) {
                             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                             String tAct = tap.optString("action", "");
@@ -515,7 +589,10 @@ final class ViewTree {
                         }
                         return true;
                     case MotionEvent.ACTION_CANCEL:
-                        cancel();
+                        active = false;
+                        if (!rebuilding) {
+                            cancelActiveHold(true);
+                        }
                         return false;
                     default:
                         return active;
@@ -550,6 +627,7 @@ final class ViewTree {
                 float rawY = ev.getRawY();
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        cancelActiveHold(false);
                         if (v.getParent() != null) {
                             v.getParent().requestDisallowInterceptTouchEvent(true);
                         }
