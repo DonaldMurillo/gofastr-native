@@ -248,12 +248,13 @@ class ViewTree {
             && Arrays.equals(fadeOut.values, new float[] {1f, 0f}), "delayed fade-out did not animate to zero alpha");
 
         View dialog = new View();
-        JSONObject ease = new JSONObject(Map.of("kind", "ease-out", "durationMs", "200"));
-        int beforeKeyed = tree.animators.size();
-        tree.applyAnimation(dialog, ease, "modal-panel");
-        check(tree.animators.size() == beforeKeyed + 1, "first mount of keyed ease-out did not animate");
-        tree.applyAnimation(dialog, ease, "modal-panel");
-        check(tree.animators.size() == beforeKeyed + 1, "re-render of mounted keyed ease-out replayed animation");
+        JSONObject delayedEase = new JSONObject(Map.of("kind", "ease-out", "delayMs", "600", "durationMs", "200"));
+        tree.applyAnimation(dialog, delayedEase, "modal-panel");
+        check(dialog.alpha == 0f, "first mount of delayed ease-out did not start hidden");
+        View rebuiltDialog = new View();
+        rebuiltDialog.alpha = 1f;
+        tree.applyAnimation(rebuiltDialog, delayedEase, "modal-panel");
+        check(rebuiltDialog.alpha == 0f, "in-flight delayed ease-out did not stay hidden on re-render");
 
         View flashing = new View();
         tree.attachTapHoldGesture(flashing, new JSONObject(Map.of("action", "tap", "flashHex", "#FFFFFF40")), null);

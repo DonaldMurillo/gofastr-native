@@ -720,9 +720,9 @@ final class MobileViewTreeHost: UIView {
                 wrapper.contentHolder.addSubview(hl)
 
                 let banner = UILabel()
-                banner.font = .monospacedDigitSystemFont(ofSize: 11, weight: .heavy)
+                banner.font = .monospacedDigitSystemFont(ofSize: 12, weight: .heavy)
                 banner.textAlignment = .center
-                banner.layer.cornerRadius = 11
+                banner.layer.cornerRadius = 13
                 banner.layer.cornerCurve = .continuous
                 banner.clipsToBounds = true
                 banner.alpha = 0
@@ -735,9 +735,9 @@ final class MobileViewTreeHost: UIView {
                     hl.leadingAnchor.constraint(equalTo: wrapper.contentHolder.leadingAnchor),
                     hl.trailingAnchor.constraint(equalTo: wrapper.contentHolder.trailingAnchor),
                     hl.bottomAnchor.constraint(equalTo: wrapper.contentHolder.bottomAnchor),
-                    banner.topAnchor.constraint(equalTo: wrapper.contentHolder.topAnchor, constant: 12),
+                    banner.topAnchor.constraint(equalTo: wrapper.contentHolder.topAnchor, constant: 14),
                     banner.centerXAnchor.constraint(equalTo: wrapper.contentHolder.centerXAnchor),
-                    banner.heightAnchor.constraint(equalToConstant: 24),
+                    banner.heightAnchor.constraint(equalToConstant: 26),
                 ])
                 dropZones.append((id: nodeKey, view: wrapper, zone: drop, highlightView: hl, bannerLabel: banner))
             }
@@ -952,6 +952,14 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
+    private static func contrastInk(for color: UIColor) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return (0.299 * r + 0.587 * g + 0.114 * b) < 0.62 ? .white : .black
+        }
+        return .black
+    }
+
     private func refreshDragPuck(_ src: MobileViewDragSource) {
         let tint = dragIsRemove ? UIColor.systemRed : Self.color(hex: src.previewTintHex ?? "#7AE038")
         dragPuck.backgroundColor = tint.withAlphaComponent(0.92)
@@ -959,7 +967,7 @@ final class MobileViewTreeHost: UIView {
         dragPuckRing.strokeColor = (dragIsRemove ? UIColor.white : tint).cgColor
         dragPuckRing.shadowColor = (dragIsRemove ? UIColor.systemRed : tint).cgColor
         dragPuckLabel.text = src.previewLabel ?? src.payload.prefix(4).uppercased()
-        dragPuckLabel.textColor = dragIsRemove ? .white : .black
+        dragPuckLabel.textColor = dragIsRemove ? .white : Self.contrastInk(for: tint)
         let showCount = src.swirlMultiply == true
         dragPuckBadge.isHidden = !showCount
         dragPuckRing.isHidden = !showCount
@@ -978,10 +986,9 @@ final class MobileViewTreeHost: UIView {
             let active = dz.id == hoveredDropID
             let tint = dragIsRemove ? UIColor.systemRed : Self.color(hex: src.previewTintHex ?? dz.zone.highlightTintHex ?? "#7AE038")
             dz.highlightView.layer.borderColor = tint.cgColor
-            dz.highlightView.backgroundColor = tint.withAlphaComponent(0.20)
-            dz.highlightView.alpha = active ? 1 : 0
+            dz.highlightView.backgroundColor = tint.withAlphaComponent(0.22)
             dz.bannerLabel.backgroundColor = tint
-            dz.bannerLabel.textColor = dragIsRemove ? .white : .black
+            dz.bannerLabel.textColor = dragIsRemove ? .white : Self.contrastInk(for: tint)
             let customBanner = dragIsRemove ? (src.removeBanner ?? src.dropBanner) : src.dropBanner
             if let b = customBanner, !b.isEmpty {
                 if showCount {
@@ -995,7 +1002,13 @@ final class MobileViewTreeHost: UIView {
             } else {
                 dz.bannerLabel.text = "  \(dz.zone.banner ?? src.previewLabel ?? "")  "
             }
-            dz.bannerLabel.alpha = active ? 1 : 0
+            let targetAlpha: CGFloat = active ? 1 : 0
+            if abs(dz.highlightView.alpha - targetAlpha) > 0.01 {
+                UIView.animate(withDuration: 0.14) {
+                    dz.highlightView.alpha = targetAlpha
+                    dz.bannerLabel.alpha = targetAlpha
+                }
+            }
         }
     }
 
@@ -1072,11 +1085,36 @@ final class MobileViewTreeHost: UIView {
             seenOneShotAnimIDs.insert(id)
             let effectiveDuration = max(anim.kind == "spring" ? 0.15 : 0.12, duration)
             if let existing = mountedOneShotAnims[id], existing.kind == anim.kind {
-                if anim.kind == "spring" || anim.kind == "ease-out" {
+                if anim.kind == "spring" {
+                    return
+                }
+                let elapsed = max(0, CACurrentMediaTime() - existing.startedAt)
+                if anim.kind == "ease-out" {
+                    if elapsed >= existing.delay + existing.duration || UIAccessibility.isReduceMotionEnabled {
+                        view.alpha = 1
+                        return
+                    }
+                    if elapsed < existing.delay {
+                        view.alpha = 0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + (existing.delay - elapsed)) { [weak view] in
+                            guard let view else { return }
+                            UIView.animate(withDuration: existing.duration, delay: 0, options: [.curveEaseOut]) {
+                                view.alpha = 1
+                            }
+                        }
+                    } else {
+                        let remDur = max(0.01, existing.delay + existing.duration - elapsed)
+                        view.alpha = CGFloat(max(0, min(1, (elapsed - existing.delay) / existing.duration)))
+                        DispatchQueue.main.async { [weak view] in
+                            guard let view else { return }
+                            UIView.animate(withDuration: remDur, delay: 0, options: [.curveEaseOut]) {
+                                view.alpha = 1
+                            }
+                        }
+                    }
                     return
                 }
                 // Preserve remaining fade-out progress (or stay hidden once completed) across re-renders.
-                let elapsed = max(0, CACurrentMediaTime() - existing.startedAt)
                 if elapsed >= existing.delay + existing.duration {
                     view.alpha = 0
                     return

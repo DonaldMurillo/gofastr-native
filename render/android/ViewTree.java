@@ -928,10 +928,33 @@ final class ViewTree {
             seenOneShotAnimIds.add(nodeId);
             MountedOneShotAnim existing = mountedOneShotAnims.get(nodeId);
             if (existing != null && existing.kind.equals(kind)) {
-                if ("spring".equals(kind) || "ease-out".equals(kind)) {
+                if ("spring".equals(kind)) {
                     return;
                 }
                 long elapsed = Math.max(0L, (System.nanoTime() / 1_000_000L) - existing.startedAtMs);
+                if ("ease-out".equals(kind)) {
+                    if (elapsed >= existing.delayMs + existing.durationMs || reduceMotion) {
+                        view.setAlpha(1f);
+                        return;
+                    }
+                    if (elapsed < existing.delayMs) {
+                        view.setAlpha(0f);
+                        ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", 0f, 1f);
+                        oa.setStartDelay(existing.delayMs - elapsed);
+                        oa.setDuration(existing.durationMs);
+                        oa.start();
+                        animators.add(oa);
+                    } else {
+                        long remDur = Math.max(10L, existing.delayMs + existing.durationMs - elapsed);
+                        float startAlpha = Math.max(0f, Math.min(1f, (float) (elapsed - existing.delayMs) / (float) existing.durationMs));
+                        view.setAlpha(startAlpha);
+                        ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", startAlpha, 1f);
+                        oa.setDuration(remDur);
+                        oa.start();
+                        animators.add(oa);
+                    }
+                    return;
+                }
                 if (elapsed >= existing.delayMs + existing.durationMs) {
                     view.setAlpha(0f);
                     return;
