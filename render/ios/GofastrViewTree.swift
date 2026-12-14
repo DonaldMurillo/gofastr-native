@@ -895,9 +895,18 @@ final class MobileViewTreeHost: UIView {
             hoveredDropID = nil
             swirlTracker.reset()
             lastDragEndedTime = CACurrentMediaTime()
+            let didDropOnTarget = gr.state == .ended && dropID != nil
             if let hiddenSrc = dragHiddenSourceView {
-                hiddenSrc.alpha = 1
                 dragHiddenSourceView = nil
+                if !didDropOnTarget {
+                    hiddenSrc.alpha = 1
+                } else {
+                    // Keep the old source hidden until the drop action reconciles the new tree,
+                    // with a fallback restore only if the tree did not move/replace this view.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak hiddenSrc] in
+                        hiddenSrc?.alpha = 1
+                    }
+                }
             }
             UIView.animate(withDuration: 0.14, animations: {
                 self.dragPuck.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
