@@ -553,13 +553,15 @@ final class ViewTree {
                 long now = System.currentTimeMillis();
                 if (dragActive || now - lastDragEndMs < 240L) {
                     active = false;
-                    return false;
+                    // Keep suppressed touches out of the platform click and long-click path.
+                    return true;
                 }
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         if (guardPx > 0f && (ev.getX() < guardPx || ev.getX() > v.getWidth() - guardPx
                                 || ev.getY() < guardPx || ev.getY() > v.getHeight() - guardPx)) {
-                            return false;
+                            active = false;
+                            return true;
                         }
                         startX = ev.getX();
                         startY = ev.getY();

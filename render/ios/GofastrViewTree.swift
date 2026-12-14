@@ -463,6 +463,9 @@ final class MobileViewTreeHost: UIView {
         lbl.text = node.label ?? ""
         applyTypography(node.typography, to: lbl)
         let toggle = UISwitch()
+        toggle.accessibilityLabel = node.accessibilityLabel ?? lbl.text
+        toggle.accessibilityHint = node.accessibilityHint
+        lbl.isAccessibilityElement = false
         toggle.isOn = node.checked == true
         toggle.isEnabled = node.disabled != true
         if let hex = node.tintHex {
