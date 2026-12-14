@@ -163,7 +163,9 @@ class ViewTree {
     }
     final Context context;
     final FrameLayout root;
-    final Handler mainHandler = new Handler();
+    final Handler handler = new Handler();
+    final Map<String, MountedOneShotAnim> mountedOneShotAnims = new HashMap<>();
+    final Set<String> seenOneShotAnimIds = new HashSet<>();
     ActiveHold activeHold;
     boolean dragActive, rebuilding;
     long lastDragEndMs, lastHoldEndMs;
@@ -245,13 +247,21 @@ class ViewTree {
         check(card.alpha == 1f && fadeOut.delay == 200 && fadeOut.property.equals("alpha")
             && Arrays.equals(fadeOut.values, new float[] {1f, 0f}), "delayed fade-out did not animate to zero alpha");
 
+        View dialog = new View();
+        JSONObject ease = new JSONObject(Map.of("kind", "ease-out", "durationMs", "200"));
+        int beforeKeyed = tree.animators.size();
+        tree.applyAnimation(dialog, ease, "modal-panel");
+        check(tree.animators.size() == beforeKeyed + 1, "first mount of keyed ease-out did not animate");
+        tree.applyAnimation(dialog, ease, "modal-panel");
+        check(tree.animators.size() == beforeKeyed + 1, "re-render of mounted keyed ease-out replayed animation");
+
         View flashing = new View();
         tree.attachTapHoldGesture(flashing, new JSONObject(Map.of("action", "tap", "flashHex", "#FFFFFF40")), null);
         flashing.touch.onTouch(flashing, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
         check(flashing.overlay.layers.size() == 1, "press wash was not added");
         ColorDrawable wash = flashing.overlay.layers.get(0);
         check(wash.alpha == 64, "press wash did not preserve color alpha");
-        tree.animators.get(2).finish();
+        tree.animators.get(tree.animators.size() - 1).finish();
         check(wash.alpha == 0 && flashing.overlay.layers.isEmpty(), "press wash was not cleared at animation end");
 
         android.graphics.Path path = parseSvgPath("M1-2 3,4 Q.5 6 7 8 C1 2 3 4 5 6 Z M0 0");

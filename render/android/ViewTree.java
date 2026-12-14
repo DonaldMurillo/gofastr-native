@@ -57,6 +57,8 @@ final class ViewTree {
     private ComponentMount onMountComponent;
     private final Map<String, View> scrollViewsById = new HashMap<>();
     private final Map<String, int[]> savedScrollOffsets = new HashMap<>();
+    private final Map<String, MountedOneShotAnim> mountedOneShotAnims = new HashMap<>();
+    private final Set<String> seenOneShotAnimIds = new HashSet<>();
     private String lastSerialized = "";
     private boolean dragActive = false;
     private long lastDragEndMs = 0L;
@@ -82,6 +84,19 @@ final class ViewTree {
             this.action = action;
             this.values = values;
             this.repeatMs = repeatMs;
+        }
+    }
+
+    private static final class MountedOneShotAnim {
+        final String kind;
+        final long startedAtMs;
+        final long delayMs;
+        final long durationMs;
+        MountedOneShotAnim(String kind, long startedAtMs, long delayMs, long durationMs) {
+            this.kind = kind;
+            this.startedAtMs = startedAtMs;
+            this.delayMs = delayMs;
+            this.durationMs = durationMs;
         }
     }
 
@@ -147,6 +162,7 @@ final class ViewTree {
             savedScrollOffsets.put(entry.getKey(), new int[] { sv.getScrollX(), sv.getScrollY() });
         }
         clearLayout();
+        seenOneShotAnimIds.clear();
         lastSerialized = serialized;
         if (theme != null) {
             JSONObject bg = theme.optJSONObject("background");
@@ -160,6 +176,7 @@ final class ViewTree {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+        mountedOneShotAnims.keySet().retainAll(seenOneShotAnimIds);
     }
 
     private void clearLayout() {
@@ -181,6 +198,8 @@ final class ViewTree {
 
     void clear() {
         cancelActiveHold(false);
+        mountedOneShotAnims.clear();
+        seenOneShotAnimIds.clear();
         clearLayout();
     }
 
@@ -280,7 +299,7 @@ final class ViewTree {
         }
         applyStyleAndGestures(inner, node);
         applyAccessibility(inner, node);
-        applyAnimation(inner, node.optJSONObject("animation"));
+        applyAnimation(inner, node.optJSONObject("animation"), node.optString("id", ""));
         return inner;
     }
 
@@ -892,23 +911,72 @@ final class ViewTree {
     }
 
     private void applyAnimation(View view, JSONObject anim) {
+        applyAnimation(view, anim, "");
+    }
+
+    private void applyAnimation(View view, JSONObject anim, String nodeId) {
         if (anim == null) return;
         String kind = anim.optString("kind", "");
         long delayMs = Math.max(0L, anim.optLong("delayMs", 0L));
+        long duration = Math.max(120L, anim.optLong("durationMs", 800L));
+        boolean isOneShot = "spring".equals(kind) || "ease-out".equals(kind) || "fade-out".equals(kind);
+        boolean reduceMotion = false;
         try {
-            if (Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) {
-                if ("fade-out".equals(kind)) {
-                    if (delayMs <= 0L) {
+            reduceMotion = Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (Throwable ignored) {}
+        if (isOneShot && nodeId != null && !nodeId.isEmpty()) {
+            seenOneShotAnimIds.add(nodeId);
+            MountedOneShotAnim existing = mountedOneShotAnims.get(nodeId);
+            if (existing != null && existing.kind.equals(kind)) {
+                if ("spring".equals(kind) || "ease-out".equals(kind)) {
+                    return;
+                }
+                long elapsed = Math.max(0L, (System.nanoTime() / 1_000_000L) - existing.startedAtMs);
+                if (elapsed >= existing.delayMs + existing.durationMs) {
+                    view.setAlpha(0f);
+                    return;
+                }
+                if (reduceMotion) {
+                    long remDelay = existing.delayMs - elapsed;
+                    if (remDelay <= 0L) {
                         view.setAlpha(0f);
                     } else {
                         view.setAlpha(1f);
-                        mainHandler.postDelayed(() -> view.setAlpha(0f), delayMs);
+                        handler.postDelayed(() -> view.setAlpha(0f), remDelay);
                     }
+                    return;
+                }
+                if (elapsed < existing.delayMs) {
+                    view.setAlpha(1f);
+                    ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", 1f, 0f);
+                    oa.setStartDelay(existing.delayMs - elapsed);
+                    oa.setDuration(existing.durationMs);
+                    oa.start();
+                    animators.add(oa);
+                } else {
+                    long remDur = Math.max(10L, existing.delayMs + existing.durationMs - elapsed);
+                    float startAlpha = Math.max(0f, Math.min(1f, (float) remDur / (float) existing.durationMs));
+                    view.setAlpha(startAlpha);
+                    ObjectAnimator oa = ObjectAnimator.ofFloat(view, "alpha", startAlpha, 0f);
+                    oa.setDuration(remDur);
+                    oa.start();
+                    animators.add(oa);
                 }
                 return;
             }
-        } catch (Throwable ignored) {}
-        long duration = Math.max(120L, anim.optLong("durationMs", 800L));
+            mountedOneShotAnims.put(nodeId, new MountedOneShotAnim(kind, System.nanoTime() / 1_000_000L, delayMs, duration));
+        }
+        if (reduceMotion) {
+            if ("fade-out".equals(kind)) {
+                if (delayMs <= 0L) {
+                    view.setAlpha(0f);
+                } else {
+                    view.setAlpha(1f);
+                    handler.postDelayed(() -> view.setAlpha(0f), delayMs);
+                }
+            }
+            return;
+        }
         int repeat = anim.optInt("repeatCount", 0);
         int repeatCount = repeat < 0 ? ValueAnimator.INFINITE : repeat;
         ObjectAnimator oa = null;

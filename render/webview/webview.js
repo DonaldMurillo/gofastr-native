@@ -791,6 +791,7 @@
 
   let pendingViewScrolls = null;
   let pendingViewFaded = null;
+  let pendingViewMounted = null;
 
   document.addEventListener('animationend', (event) => {
     const el = event.target;
@@ -825,6 +826,16 @@
       pendingViewFaded = keys.size ? { route, keys } : null;
     } else {
       pendingViewFaded = null;
+    }
+    const mounted = Array.from(root.querySelectorAll('.gfw-anim-spring, .gfw-anim-ease-out'));
+    if (mounted.length) {
+      const keys = new Set();
+      mounted.forEach((el) => {
+        if (el.dataset?.gfwVid) keys.add(el.dataset.gfwVid);
+      });
+      pendingViewMounted = keys.size ? { route, keys } : null;
+    } else {
+      pendingViewMounted = null;
     }
   };
 
@@ -865,6 +876,18 @@
         });
       }
       pendingViewFaded = null;
+    }
+    const mounted = pendingViewMounted;
+    if (mounted) {
+      if (mounted.route === state.config.route && typeof root.querySelectorAll === 'function') {
+        const nodes = Array.from(root.querySelectorAll('.gfw-anim-spring, .gfw-anim-ease-out'));
+        nodes.forEach((el) => {
+          if (el.dataset?.gfwVid && mounted.keys.has(el.dataset.gfwVid)) {
+            if (el.style) el.style.animation = 'none';
+          }
+        });
+      }
+      pendingViewMounted = null;
     }
   };
 

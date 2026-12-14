@@ -21,6 +21,14 @@ final class MobileViewTreeHost: UIView {
     private var interactiveHoldViews: [MobileInteractiveNodeView] = []
     private var scrollViewsByID: [String: UIScrollView] = [:]
     private var savedScrollOffsets: [String: CGPoint] = [:]
+    private struct MountedOneShotAnim {
+        let kind: String
+        let startedAt: CFTimeInterval
+        let delay: Double
+        let duration: Double
+    }
+    private var mountedOneShotAnims: [String: MountedOneShotAnim] = [:]
+    private var seenOneShotAnimIDs = Set<String>()
 
     private final class ActiveHold {
         weak var touch: UITouch?
@@ -134,6 +142,7 @@ final class MobileViewTreeHost: UIView {
             host.removeFromSuperview()
         }
         mountedSlotIDs.removeAll()
+        seenOneShotAnimIDs.removeAll()
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
@@ -171,6 +180,7 @@ final class MobileViewTreeHost: UIView {
                 removed.removeFromSuperview()
             }
         }
+        mountedOneShotAnims = mountedOneShotAnims.filter { seenOneShotAnimIDs.contains($0.key) }
     }
 
     func dispose() {
@@ -180,6 +190,8 @@ final class MobileViewTreeHost: UIView {
         interactiveHoldViews.removeAll()
         scrollViewsByID.removeAll()
         savedScrollOffsets.removeAll()
+        mountedOneShotAnims.removeAll()
+        seenOneShotAnimIDs.removeAll()
         dropZones.removeAll()
         disposeSlots()
         rootRenderedView?.removeFromSuperview()
@@ -325,7 +337,7 @@ final class MobileViewTreeHost: UIView {
         let styled = wrapStyled(view, node: node)
         applyAccessibility(styled, node: node)
         if let anim = node.animation {
-            applyAnimation(anim, to: styled)
+            applyAnimation(anim, to: styled, nodeID: node.id)
         }
         return styled
     }
@@ -1052,17 +1064,70 @@ final class MobileViewTreeHost: UIView {
         return out
     }
 
-    private func applyAnimation(_ anim: MobileViewAnimation, to view: UIView) {
+    private func applyAnimation(_ anim: MobileViewAnimation, to view: UIView, nodeID: String? = nil) {
+        let delay = Double(anim.delayMs ?? 0) / 1000.0
+        let duration = Double(anim.durationMs ?? 800) / 1000.0
+        let isOneShot = anim.kind == "spring" || anim.kind == "ease-out" || anim.kind == "fade-out"
+        if isOneShot, let id = nodeID, !id.isEmpty {
+            seenOneShotAnimIDs.insert(id)
+            let effectiveDuration = max(anim.kind == "spring" ? 0.15 : 0.12, duration)
+            if let existing = mountedOneShotAnims[id], existing.kind == anim.kind {
+                if anim.kind == "spring" || anim.kind == "ease-out" {
+                    return
+                }
+                // Preserve remaining fade-out progress (or stay hidden once completed) across re-renders.
+                let elapsed = max(0, CACurrentMediaTime() - existing.startedAt)
+                if elapsed >= existing.delay + existing.duration {
+                    view.alpha = 0
+                    return
+                }
+                if UIAccessibility.isReduceMotionEnabled {
+                    let remDelay = existing.delay - elapsed
+                    if remDelay <= 0 {
+                        view.alpha = 0
+                    } else {
+                        view.alpha = 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + remDelay) { [weak view] in
+                            view?.alpha = 0
+                        }
+                    }
+                    return
+                }
+                if elapsed < existing.delay {
+                    view.alpha = 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (existing.delay - elapsed)) { [weak view] in
+                        guard let view else { return }
+                        UIView.animate(withDuration: existing.duration, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                            view.alpha = 0
+                        }
+                    }
+                } else {
+                    let remDur = max(0.01, existing.delay + existing.duration - elapsed)
+                    view.alpha = CGFloat(max(0, min(1, remDur / existing.duration)))
+                    DispatchQueue.main.async { [weak view] in
+                        guard let view else { return }
+                        UIView.animate(withDuration: remDur, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                            view.alpha = 0
+                        }
+                    }
+                }
+                return
+            }
+            mountedOneShotAnims[id] = MountedOneShotAnim(
+                kind: anim.kind,
+                startedAt: CACurrentMediaTime(),
+                delay: delay,
+                duration: effectiveDuration
+            )
+        }
         if UIAccessibility.isReduceMotionEnabled {
             if anim.kind == "fade-out" {
-                let delay = Double(anim.delayMs ?? 0) / 1000.0
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
                     view?.alpha = 0
                 }
             }
             return
         }
-        let duration = Double(anim.durationMs ?? 800) / 1000.0
         let repeatVal: Float = anim.repeatCount == -1 ? .infinity : Float(max(1, anim.repeatCount ?? 1))
         switch anim.kind {
         case "spin":
@@ -1091,16 +1156,16 @@ final class MobileViewTreeHost: UIView {
             ca.repeatCount = repeatVal
             view.layer.add(ca, forKey: "gofastr.view.pulse")
         case "spring":
-            view.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            let finalTransform = view.transform
+            view.transform = finalTransform.scaledBy(x: 0.94, y: 0.94)
             let damping = CGFloat(anim.damping ?? 0.72)
             DispatchQueue.main.async { [weak view] in
                 guard let view else { return }
                 UIView.animate(withDuration: max(0.15, duration), delay: 0, usingSpringWithDamping: damping, initialSpringVelocity: 0.6) {
-                    view.transform = .identity
+                    view.transform = finalTransform
                 }
             }
         case "ease-out":
-            let delay = Double(anim.delayMs ?? 0) / 1000.0
             view.alpha = 0
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
                 guard let view else { return }
@@ -1109,7 +1174,6 @@ final class MobileViewTreeHost: UIView {
                 }
             }
         case "fade-out":
-            let delay = Double(anim.delayMs ?? 0) / 1000.0
             view.alpha = 1
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
                 guard let view else { return }

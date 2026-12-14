@@ -53,16 +53,16 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
 
   | Feature | UIKit | Android | WebView |
   | --- | --- | --- | --- |
-  | Node animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y` | Same | Same |
-  | `DelayMs` for `ease-out` and `fade-out` | Applied. With Reduce Motion, `fade-out` hides the view after the delay without a transition. | Applied with system animations enabled | Applied. With reduced motion, `fade-out` starts hidden. |
-  | `GuardInset`, tap, hold, and drag and drop | Touch | Touch | Pointer |
-  | `GuardInsets`, concurrent holds on separate touches | Supported | Ignored | Ignored |
+  | Node animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y`; keyed one-shot animations do not replay while mounted | Same | Same |
+  | `DelayMs` for `ease-out` and `fade-out` | Applied. With Reduce Motion, `fade-out` hides the view after the delay without a transition. | Applied. With system animations disabled, `fade-out` hides the view after the delay without a transition. | Applied. With reduced motion, `fade-out` hides the view after the delay without a transition. |
+  | `GuardInset`, `GuardInsets`, tap, hold, and drag and drop | Touch | Touch | Pointer |
+  | Concurrent holds on separate touches | Supported | Single active hold | Single active hold |
   | `FlashHex` press wash | Supported | Supported | Supported |
   | `DropBanner`, `RemoveBanner`, `ExcludeTargetID` | Supported | Ignored | Ignored |
   | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | Ignored | Ignored |
   | `ShowsIndicator` | Supported | Supported | Browser scrollbar behavior |
   | Nested scroll offsets | Restored on view tree refresh | Restored on view tree refresh | Restored on same-route replacement |
-  | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, and color. Encode transparency in the color. |
+  | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity |
 
   UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Moving items
   by drag and drop requires touch or a pointer on all three renderers.
