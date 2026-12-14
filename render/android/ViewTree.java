@@ -651,6 +651,11 @@ final class ViewTree {
 
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
         final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
+        JSONObject gi = tap != null ? tap.optJSONObject("guardInsets") : null;
+        final float guardTop = gi != null ? dpFloat(gi.optDouble("top", 0)) : guardPx;
+        final float guardLead = gi != null ? dpFloat(gi.optDouble("leading", 0)) : guardPx;
+        final float guardBot = gi != null ? dpFloat(gi.optDouble("bottom", 0)) : guardPx;
+        final float guardTrail = gi != null ? dpFloat(gi.optDouble("trailing", 0)) : guardPx;
         final String flashHex = tap != null ? tap.optString("flashHex", "") : "";
         final float cancelPx = hold != null ? dpFloat(hold.optDouble("dragCancelPt", 20)) : dpFloat(20);
         final long delayMs = hold != null ? Math.max(50L, hold.optLong("delayMs", 380L)) : 380L;
@@ -699,8 +704,10 @@ final class ViewTree {
                 }
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        if (guardPx > 0f && (ev.getX() < guardPx || ev.getX() > v.getWidth() - guardPx
-                                || ev.getY() < guardPx || ev.getY() > v.getHeight() - guardPx)) {
+                        if ((guardLead > 0f && ev.getX() < guardLead)
+                                || (guardTrail > 0f && ev.getX() > v.getWidth() - guardTrail)
+                                || (guardTop > 0f && ev.getY() < guardTop)
+                                || (guardBot > 0f && ev.getY() > v.getHeight() - guardBot)) {
                             active = false;
                             return true;
                         }
@@ -886,12 +893,21 @@ final class ViewTree {
 
     private void applyAnimation(View view, JSONObject anim) {
         if (anim == null) return;
+        String kind = anim.optString("kind", "");
+        long delayMs = Math.max(0L, anim.optLong("delayMs", 0L));
         try {
             if (Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) {
+                if ("fade-out".equals(kind)) {
+                    if (delayMs <= 0L) {
+                        view.setAlpha(0f);
+                    } else {
+                        view.setAlpha(1f);
+                        mainHandler.postDelayed(() -> view.setAlpha(0f), delayMs);
+                    }
+                }
                 return;
             }
         } catch (Throwable ignored) {}
-        String kind = anim.optString("kind", "");
         long duration = Math.max(120L, anim.optLong("durationMs", 800L));
         int repeat = anim.optInt("repeatCount", 0);
         int repeatCount = repeat < 0 ? ValueAnimator.INFINITE : repeat;
@@ -925,7 +941,6 @@ final class ViewTree {
             default:
                 return;
         }
-        long delayMs = Math.max(0L, anim.optLong("delayMs", 0L));
         if (delayMs > 0L) {
             oa.setStartDelay(delayMs);
         }

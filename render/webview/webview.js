@@ -2217,13 +2217,23 @@
   };
 
   const inGuardMargin = (el, clientX, clientY, isPointer) => {
-    const inset = parseFloat(el?.dataset?.gfwGuardInset || '0');
-    if (!(inset > 0) || !isPointer || typeof el.getBoundingClientRect !== 'function') return false;
+    if (!isPointer || typeof el?.getBoundingClientRect !== 'function') return false;
+    const rawInsets = el?.dataset?.gfwGuardInsets || '';
+    let top = 0, lead = 0, bot = 0, trail = 0;
+    if (rawInsets) {
+      const parts = rawInsets.split(',').map(v => parseFloat(v) || 0);
+      if (parts.length === 4) [top, lead, bot, trail] = parts;
+    } else {
+      const inset = parseFloat(el?.dataset?.gfwGuardInset || '0');
+      if (inset > 0) top = lead = bot = trail = inset;
+    }
+    if (!(top > 0 || lead > 0 || bot > 0 || trail > 0)) return false;
     const rect = el.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) return false;
     const lx = clientX - rect.left;
     const ly = clientY - rect.top;
-    return lx < inset || lx > rect.width - inset || ly < inset || ly > rect.height - inset;
+    return (lead > 0 && lx < lead) || (trail > 0 && lx > rect.width - trail) ||
+      (top > 0 && ly < top) || (bot > 0 && ly > rect.height - bot);
   };
 
   let activeHold = null;

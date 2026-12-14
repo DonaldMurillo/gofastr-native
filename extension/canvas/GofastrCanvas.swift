@@ -672,10 +672,10 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
                         pop.duration = pop.settlingDuration
                         layer.add(pop, forKey: "gofastr.canvas.cycle.pop")
                     }
-                    if let h = endHaptic, !h.isEmpty {
+                    if let h = endHaptic, !h.isEmpty, self.host.window != nil {
                         Self.fireCanvasHaptic(h, intensity: 1.0)
                     }
-                } else if let h = tickHaptic, !h.isEmpty {
+                } else if let h = tickHaptic, !h.isEmpty, self.host.window != nil {
                     let intensity = max(0.30, 0.72 - progress * 0.42)
                     Self.fireCanvasHaptic(h, intensity: CGFloat(intensity))
                 }
@@ -732,10 +732,10 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
                         pop.duration = pop.settlingDuration
                         layer.add(pop, forKey: "gofastr.canvas.opcycle.pop")
                     }
-                    if let h = endHaptic, !h.isEmpty {
+                    if let h = endHaptic, !h.isEmpty, self.host.window != nil {
                         Self.fireCanvasHaptic(h, intensity: 1.0)
                     }
-                } else if let h = tickHaptic, !h.isEmpty {
+                } else if let h = tickHaptic, !h.isEmpty, self.host.window != nil {
                     let intensity = max(0.30, 0.72 - progress * 0.42)
                     Self.fireCanvasHaptic(h, intensity: CGFloat(intensity))
                 }
