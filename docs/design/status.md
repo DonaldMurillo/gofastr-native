@@ -50,7 +50,8 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   implements `ScreenTheme` and full-bleed screens. UIKit and Android implement
   guarded taps and hold gestures. WebView dispatches buttons and switches
   and implements pointer-based guarded taps, hold, and drag and drop.
-  The Android and WebView drag and drop fixes still need interactive retesting.
+  UIKit, Android, and WebView require a pointer or touch gesture for drag and
+  drop. There is no alternate keyboard or screen-reader action for moving items.
 - **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
   Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
   `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,

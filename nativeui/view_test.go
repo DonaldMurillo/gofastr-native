@@ -65,6 +65,11 @@ func TestViewAdmissionRejectsInvalidControlsAndBounds(t *testing.T) {
 		{"missing icon name", View{Kind: ViewButton, Icon: IconInfo, Action: "act"}, "requires an accessibilityLabel"},
 		{"invalid accessibility label", View{Kind: ViewButton, Label: "Go", AccessibilityLabel: "Go\nthere"}, "invalid accessibilityLabel"},
 		{"animation duration", Box().WithAnimation(ViewAnimation{Kind: "pulse", DurationMs: 30001}), "durationMs"},
+		{"animation repeat", Box().WithAnimation(ViewAnimation{Kind: "pulse", RepeatCount: 1001}), "repeatCount"},
+		{"animation damping", Box().WithAnimation(ViewAnimation{Kind: "spring", Damping: 2}), "animation damping"},
+		{"empty drag payload", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: " "}}), "bounded non-empty payload"},
+		{"hold timing", Box().WithGestures(ViewGestures{OnHold: &HoldAction{Action: "act", DelayMs: 5001}}), "onHold timing"},
+		{"invalid accessibility hint", View{Kind: ViewButton, Label: "Go", AccessibilityHint: "Go\nthere"}, "invalid accessibilityHint"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
