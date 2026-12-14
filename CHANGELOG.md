@@ -9,7 +9,14 @@ This repository holds two Go modules, tagged separately:
 
 - Add Go-authored `view/v1` layout trees, styled controls, animations, and compiled
   component slots for UIKit, Android, and WebView. Gesture support varies by renderer.
+- Add `ViewVector` icons, corner alignment, and layout offsets to `view/v1`, and
+  raise the tree limit from 512 to 1024 nodes. UIKit adds live watch for view
+  screens, safe-area layout, content-sized scroll regions, directional tap guards,
+  simultaneous holds, and drag feedback. UIKit, Android, and WebView support
+  press feedback, delayed fade-out, nested scroll-offset restoration, and text shadows.
 - Add `gofastr.canvas/v1` for layered vector scenes, animation, and hit regions.
+- Add canvas stroke dashes, text and opacity cycles, and animation timing controls
+  across UIKit, Android, and WebView.
 - Add `gofastr.haptics/v1` for impact, selection, and notification feedback.
 - Add `gofastr.qr/v1` for rendering Go-encoded QR codes.
 - Add an iOS Bonjour browsing and advertising adapter for `gofastr.nearby/v1`.

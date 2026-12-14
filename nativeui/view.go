@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
@@ -86,7 +88,7 @@ type View struct {
 	Destination string            `json:"destination,omitempty"`
 	TintHex     string            `json:"tintHex,omitempty"`
 	Thickness   float64           `json:"thickness,omitempty"`
-	// PathData holds a bounded 24x24 viewBox SVG path (M/L/Q/C/Z) for ViewVector nodes.
+	// PathData holds a 24x24 viewBox SVG path with absolute M, L, Q, C and Z commands.
 	PathData string `json:"pathData,omitempty"`
 
 	// ComponentID binds a ViewSlot node to an entry in Screen.Components by ID.
@@ -169,8 +171,8 @@ type ViewStyle struct {
 	Scale          float64      `json:"scale,omitempty"`
 	OffsetX        float64      `json:"offsetX,omitempty"`
 	OffsetY        float64      `json:"offsetY,omitempty"`
-	SafeArea       bool         `json:"safeArea,omitempty"`
-	ShowsIndicator bool         `json:"showsIndicator,omitempty"`
+	SafeArea       bool         `json:"safeArea,omitempty"`       // UIKit content uses the safe-area guide.
+	ShowsIndicator bool         `json:"showsIndicator,omitempty"` // UIKit and Android scroll indicator.
 	ClipToBounds   bool         `json:"clipToBounds,omitempty"`
 	MultiTouch     bool         `json:"multiTouch,omitempty"`
 }
@@ -205,8 +207,8 @@ type ViewAction struct {
 	Haptic string `json:"haptic,omitempty"`
 	// GuardInset ignores taps within this many logical points of all four edges.
 	GuardInset float64 `json:"guardInset,omitempty"`
-	// GuardInsets ignores taps within per-edge logical points so adjacent controls
-	// can stay seamless while guarding neighboring toolbars.
+	// GuardInsets ignores taps within per-edge logical points on UIKit for
+	// adjacent controls and neighboring toolbars.
 	GuardInsets *EdgeInsets `json:"guardInsets,omitempty"`
 	// FlashHex triggers an immediate translucent touch-down wash fading out over 220ms.
 	FlashHex string `json:"flashHex,omitempty"`
@@ -231,9 +233,9 @@ type DragSource struct {
 	SwirlMax         int    `json:"swirlMax,omitempty"`
 	PreviewLabel     string `json:"previewLabel,omitempty"`
 	PreviewTintHex   string `json:"previewTintHex,omitempty"`
-	DropBanner       string `json:"dropBanner,omitempty"`
-	RemoveBanner     string `json:"removeBanner,omitempty"`
-	ExcludeTargetID  string `json:"excludeTargetId,omitempty"`
+	DropBanner       string `json:"dropBanner,omitempty"`      // UIKit drop feedback.
+	RemoveBanner     string `json:"removeBanner,omitempty"`    // UIKit removal feedback.
+	ExcludeTargetID  string `json:"excludeTargetId,omitempty"` // UIKit skips this drop target.
 	SnapshotSource   bool   `json:"snapshotSource,omitempty"`
 }
 
@@ -547,9 +549,32 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 				return err
 			}
 		}
+		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.Draggable != nil) &&
+			strings.TrimSpace(node.AccessibilityLabel) == "" {
+			if vector, text := viewVectorAndText(node); vector && !text {
+				return errors.New("nativeui: vector-only view gestures require an accessibilityLabel")
+			}
+		}
 		return nil
 	}
 	return walk(root, 1)
+}
+
+func viewVectorAndText(node View) (vector, text bool) {
+	switch node.Kind {
+	case ViewVector:
+		vector = true
+	case ViewText:
+		text = strings.TrimSpace(node.Text) != ""
+	case ViewBadge, ViewButton, ViewSwitch:
+		text = strings.TrimSpace(node.Label) != ""
+	}
+	for _, child := range node.Children {
+		childVector, childText := viewVectorAndText(child)
+		vector = vector || childVector
+		text = text || childText
+	}
+	return vector, text
 }
 
 func validateViewStyle(s ViewStyle) error {
@@ -640,18 +665,65 @@ func validateTextStyle(t TextStyle) error {
 	return nil
 }
 
+var vectorCoordinate = regexp.MustCompile(`^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)`)
+
 func validateVectorPath(path string) error {
 	if len(path) == 0 || len(path) > maxVectorPathBytes {
 		return errors.New("nativeui: vector pathData must be 1..1024 bytes")
 	}
-	for i := 0; i < len(path); i++ {
-		c := path[i]
-		ok := (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ',' || c == ' ' ||
-			c == 'M' || c == 'L' || c == 'Q' || c == 'C' || c == 'Z' ||
-			c == 'm' || c == 'l' || c == 'q' || c == 'c' || c == 'z'
-		if !ok {
-			return fmt.Errorf("nativeui: unsupported character %q in vector pathData", c)
+	path = strings.TrimLeft(path, " ")
+	if !strings.HasPrefix(path, "M") {
+		return errors.New("nativeui: vector pathData must begin with an absolute M command")
+	}
+	var command byte
+	arity, operands := 0, 0
+	badOperands := func() error {
+		return fmt.Errorf("nativeui: invalid vector pathData operands for %c", command)
+	}
+	for len(path) > 0 {
+		remaining := strings.TrimLeft(path, " ")
+		separated := len(remaining) != len(path)
+		path = remaining
+		if path == "" {
+			break
 		}
+		nextArity := 0
+		switch path[0] {
+		case 'M', 'L':
+			nextArity = 2
+		case 'Q':
+			nextArity = 4
+		case 'C':
+			nextArity = 6
+		case 'Z':
+		default:
+			if arity == 0 {
+				return badOperands()
+			}
+			if path[0] == ',' && operands > 0 {
+				path = strings.TrimLeft(path[1:], " ")
+				separated = true
+			}
+			token := vectorCoordinate.FindString(path)
+			if token == "" || (operands > 0 && !separated && token[0] != '-') {
+				return badOperands()
+			}
+			value, err := strconv.ParseFloat(token, 64)
+			if err != nil || !validRange(value, -1024, 1024) {
+				return errors.New("nativeui: vector pathData coordinates must be between -1024 and 1024")
+			}
+			operands++
+			path = path[len(token):]
+			continue
+		}
+		if arity != 0 && (operands == 0 || operands%arity != 0) {
+			return badOperands()
+		}
+		command, arity, operands = path[0], nextArity, 0
+		path = path[1:]
+	}
+	if arity != 0 && (operands == 0 || operands%arity != 0) {
+		return badOperands()
 	}
 	return nil
 }

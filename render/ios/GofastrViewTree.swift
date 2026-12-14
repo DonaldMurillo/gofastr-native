@@ -1053,7 +1053,15 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func applyAnimation(_ anim: MobileViewAnimation, to view: UIView) {
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        if UIAccessibility.isReduceMotionEnabled {
+            if anim.kind == "fade-out" {
+                let delay = Double(anim.delayMs ?? 0) / 1000.0
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
+                    view?.alpha = 0
+                }
+            }
+            return
+        }
         let duration = Double(anim.durationMs ?? 800) / 1000.0
         let repeatVal: Float = anim.repeatCount == -1 ? .infinity : Float(max(1, anim.repeatCount ?? 1))
         switch anim.kind {
