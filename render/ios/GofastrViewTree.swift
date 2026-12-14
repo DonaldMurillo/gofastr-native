@@ -11,10 +11,12 @@ final class MobileViewTreeHost: UIView {
     var onDestination: ((String) -> Void)?
     var onComponentEvent: ((MobileComponentEvent) -> Void)?
 
+    private var active = true
     private var currentTree: MobileViewNode?
     private var currentComponents: [String: MobileComponent] = [:]
     private var rootRenderedView: UIView?
-    private var activeSlotHosts: [MobileComponentViews] = []
+    private var slotHostsByID: [String: MobileComponentViews] = [:]
+    private var mountedSlotIDs = Set<String>()
     private var dropZones: [(id: String, view: UIView, zone: MobileViewDropZone, highlightView: UIView, bannerLabel: UILabel)] = []
     private var interactiveHoldViews: [MobileInteractiveNodeView] = []
 
@@ -47,46 +49,88 @@ final class MobileViewTreeHost: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func activate(_ tree: MobileViewNode?, components: [MobileComponent]) {
+        active = true
+        for (compID, host) in slotHostsByID {
+            if let comp = components.first(where: { $0.id == compID }) {
+                host.activate([comp])
+            }
+        }
+        reconcile(tree, components: components)
+    }
+
     func reconcile(_ tree: MobileViewNode?, components: [MobileComponent]) {
+        guard active else { return }
         let compMap = Dictionary(uniqueKeysWithValues: components.map { ($0.id, $0) })
-        if tree == currentTree && compMap == currentComponents {
+        if tree == currentTree && rootRenderedView != nil {
+            guard compMap != currentComponents else { return }
+            currentComponents = compMap
+            for (compID, host) in slotHostsByID {
+                if let comp = compMap[compID] {
+                    host.reconcile([comp])
+                } else {
+                    host.reconcile([])
+                }
+            }
             return
         }
         currentTree = tree
         currentComponents = compMap
 
-        disposeSlots()
+        // Detach retained slot hosts before replacing the surrounding layout tree
+        // so keyed compiled components keep their state and receive update(payload:emit:).
+        for host in slotHostsByID.values {
+            host.removeFromSuperview()
+        }
+        mountedSlotIDs.removeAll()
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
         rootRenderedView?.removeFromSuperview()
         rootRenderedView = nil
 
-        guard let tree else { return }
-        let built = buildView(tree)
-        built.translatesAutoresizingMaskIntoConstraints = false
-        insertSubview(built, belowSubview: dragPuck)
-        NSLayoutConstraint.activate([
-            built.topAnchor.constraint(equalTo: topAnchor),
-            built.leadingAnchor.constraint(equalTo: leadingAnchor),
-            built.trailingAnchor.constraint(equalTo: trailingAnchor),
-            built.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-        rootRenderedView = built
+        if let tree {
+            let built = buildView(tree)
+            built.translatesAutoresizingMaskIntoConstraints = false
+            insertSubview(built, belowSubview: dragPuck)
+            NSLayoutConstraint.activate([
+                built.topAnchor.constraint(equalTo: topAnchor),
+                built.leadingAnchor.constraint(equalTo: leadingAnchor),
+                built.trailingAnchor.constraint(equalTo: trailingAnchor),
+                built.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+            rootRenderedView = built
+        }
+
+        // Dispose only component slots no longer mounted in the updated view tree.
+        let removedIDs = slotHostsByID.keys.filter { !mountedSlotIDs.contains($0) }
+        for compID in removedIDs {
+            if let removed = slotHostsByID.removeValue(forKey: compID) {
+                removed.dispose()
+                removed.removeFromSuperview()
+            }
+        }
     }
 
     func dispose() {
+        active = false
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         interactiveHoldViews.removeAll()
+        dropZones.removeAll()
         disposeSlots()
+        rootRenderedView?.removeFromSuperview()
+        rootRenderedView = nil
+        currentTree = nil
+        currentComponents = [:]
     }
 
     private func disposeSlots() {
-        for slot in activeSlotHosts {
+        for slot in slotHostsByID.values {
             slot.dispose()
             slot.removeFromSuperview()
         }
-        activeSlotHosts.removeAll()
+        slotHostsByID.removeAll()
+        mountedSlotIDs.removeAll()
     }
 
     // MARK: - Node Builders
@@ -337,14 +381,26 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func buildSlot(_ node: MobileViewNode) -> UIView {
-        let host = MobileComponentViews(compact: false)
-        host.open = { [weak self] event in
-            self?.onComponentEvent?(event)
+        guard let compID = node.componentId, !compID.isEmpty else {
+            return UIView()
         }
-        if let compID = node.componentId, let comp = currentComponents[compID] {
-            host.reconcile([comp])
+        let host: MobileComponentViews
+        if let existing = slotHostsByID[compID] {
+            host = existing
+        } else {
+            let created = MobileComponentViews(compact: false)
+            created.open = { [weak self] event in
+                self?.onComponentEvent?(event)
+            }
+            slotHostsByID[compID] = created
+            host = created
         }
-        activeSlotHosts.append(host)
+        mountedSlotIDs.insert(compID)
+        if let comp = currentComponents[compID] {
+            host.activate([comp])
+        } else {
+            host.reconcile([])
+        }
         return host
     }
 
