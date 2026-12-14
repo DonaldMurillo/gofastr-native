@@ -22,6 +22,8 @@ type Screen struct {
 	Form        *Form                 `json:"form,omitempty"`
 	Text        string                `json:"text,omitempty"`
 	RichText    RichText              `json:"richText,omitempty"`
+	View        *View                 `json:"view,omitempty"`
+	Theme       *ScreenTheme          `json:"theme,omitempty"`
 	Progress    *Progress             `json:"progress,omitempty"`
 	Video       *video.Player         `json:"video,omitempty"`
 	FilePreview *FilePreview          `json:"filePreview,omitempty"`

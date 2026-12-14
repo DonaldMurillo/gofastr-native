@@ -117,6 +117,9 @@ type app struct {
 	OAuthRedirect          androidOAuthRedirect
 	AndroidPasskeysRPIDs   []string
 	IOSPasskeysRPIDs       []string
+	IOSLocalNetworkUsage   string
+	IOSBonjourServices     []string
+	IOSExtensionUsage      []iosPlistString // extension purpose strings; see mergeIOSExtensionPlist
 	androidMapConfig       string
 	healthRationaleJava    []byte
 	ARCoreComponents       string

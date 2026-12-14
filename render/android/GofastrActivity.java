@@ -216,6 +216,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put(Grids.CAPABILITY, "available");
                 caps.put(VideoPlayer.CAPABILITY, "available");
                 caps.put(RichText.CAPABILITY, "available");
+                caps.put("view/v1", "available");
                 boolean storeReview = StoreReview.available(this);
                 caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("number-field/v1", "available");
@@ -670,6 +671,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
                 frame.richText.clear(frame.richTextView);frame.richTextView=null;
+                if(frame.viewTree!=null){frame.viewTree.clear();frame.viewTree=null;}
                 frame.controls.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
                 frame.deferredResponse=null;frame.deferredReply=null;
                 frame.screen=JSON.object("route",protection.optString("lockRoute"),"title","Locked","text","Protected note locked.");
@@ -1014,6 +1016,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, Grids.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, VideoPlayer.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, RichText.CAPABILITY, message)) continue;
+                if (omitUnknownCapability(hello, "view/v1", message)) continue;
                 if (omitUnknownCapability(hello, "number-field/v1", message)) continue;
                 if (omitUnknownCapability(hello, "secure-text-field/v1", message)) continue;
                 if (omitUnknownCapability(hello, "slider/v1", message)) continue;
@@ -1041,6 +1044,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove(Grids.CAPABILITY);
                     omitVideo(hello);
                     advertised.remove(RichText.CAPABILITY);
+                    advertised.remove("view/v1");
                     advertised.remove("number-field/v1");
                     advertised.remove("secure-text-field/v1");
                     advertised.remove("slider/v1");
@@ -1095,6 +1099,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             advertised.remove("table/v1");
             advertised.remove(VideoPlayer.CAPABILITY);
             advertised.remove(RichText.CAPABILITY);
+            advertised.remove("view/v1");
             advertised.remove("number-field/v1");
             advertised.remove("secure-text-field/v1");
             advertised.remove("slider/v1");
@@ -1849,6 +1854,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Dialog routeDialog;LinearLayout modalBar;
         ScrollView scroll; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
         final RichText richText=new RichText();
+        ViewTree viewTree;
         final Map<String,View> controls=new LinkedHashMap<>();
         final Map<String,FormControls.FieldControl> fieldControls=new LinkedHashMap<>();
         final Map<String,FormControls.SecureTextControl> secureControls=new LinkedHashMap<>();
@@ -2309,6 +2315,25 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 richText.clear(richTextView);
             }
             reconcileComponents();
+            JSONObject viewModel=screen.optJSONObject("view");
+            if(viewModel!=null) {
+                if(viewTree==null) {
+                    viewTree=new ViewTree(GofastrActivity.this);
+                    int at=content.indexOfChild(media);
+                    content.addView(viewTree.view(),at>=0?at:content.getChildCount(),new LinearLayout.LayoutParams(-1,-2));
+                }
+                viewTree.bind(screen,
+                    (act, extra) -> { if(this==current) action(this, act, extra); },
+                    dest -> { if(this==current) navigate(dest); },
+                    compId -> {
+                        ComponentSlot slot=components.get(compId);
+                        return slot==null?null:slot.component.view();
+                    });
+            } else if(viewTree!=null) {
+                viewTree.clear();
+                content.removeView(viewTree.view());
+                viewTree=null;
+            }
             syncPictureInPictureLayout();
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
         }
@@ -2368,7 +2393,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { if(viewTree!=null){viewTree.clear();viewTree=null;} gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

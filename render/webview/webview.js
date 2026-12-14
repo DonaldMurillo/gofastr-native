@@ -227,6 +227,7 @@
   const legacyCapabilityGroups = [
     ['number-field/v1', 'secure-text-field/v1', 'slider/v1', 'progress/v1', 'rich-text/v1'],
     ['table/v1', 'grid/v1', 'sectioned-list/v1', 'list-reorder/v1'],
+    ['view/v1'],
   ];
   const sendHello = async (root, hello) => {
     const capabilities = { ...hello.capabilities };
@@ -254,7 +255,7 @@
       'navigation/v1': 'available', 'editor/v1': 'available', 'drafts/v1': 'available',
       'number-field/v1': 'available', 'secure-text-field/v1': 'available',
       'slider/v1': 'available', 'progress/v1': 'available', 'rich-text/v1': 'available',
-      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available',
+      'table/v1': 'available', 'grid/v1': 'available', 'sectioned-list/v1': 'available', 'list-reorder/v1': 'available', 'view/v1': 'available',
       'sheets/v1': 'fallback', 'share/v1': typeof navigator.share === 'function' ? 'available' : 'fallback',
       'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
       'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
