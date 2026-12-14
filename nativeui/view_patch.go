@@ -27,7 +27,7 @@ type ViewPatchOp struct {
 	// "set-animation", "set-accessibility", "replace", "insert", "remove", or "reorder".
 	Op    string `json:"op"`
 	Path  []int  `json:"path,omitempty"`
-	Index int    `json:"index,omitempty"`
+	Index *int   `json:"index,omitempty"`
 	Order []int  `json:"order,omitempty"`
 	Node  *View  `json:"node,omitempty"`
 
@@ -79,6 +79,26 @@ func DiffView(prev, next *View) (*ViewPatch, bool) {
 		return nil, false
 	}
 	return &ViewPatch{Ops: ops}, true
+}
+
+func intPtr(v int) *int { return &v }
+
+func screenMetadataEqualForViewPatch(a, b Screen) bool {
+	a.View = nil
+	b.View = nil
+	a.Components = nil
+	b.Components = nil
+	if a.Live != nil {
+		cp := *a.Live
+		cp.Version = ""
+		a.Live = &cp
+	}
+	if b.Live != nil {
+		cp := *b.Live
+		cp.Version = ""
+		b.Live = &cp
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 func clonePath(p []int) []int {
@@ -243,7 +263,7 @@ func diffChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLarge *b
 		kept := make([]View, 0, len(prev))
 		for i := len(prev) - 1; i >= 0; i-- {
 			if _, ok := nextByID[prev[i].ID]; !ok {
-				*ops = append(*ops, ViewPatchOp{Op: "remove", Path: clonePath(path), Index: i})
+				*ops = append(*ops, ViewPatchOp{Op: "remove", Path: clonePath(path), Index: intPtr(i)})
 			}
 		}
 		for _, c := range prev {
@@ -287,7 +307,7 @@ func diffChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLarge *b
 				aligned = append(aligned, old)
 			} else {
 				cp := cloneView(c)
-				*ops = append(*ops, ViewPatchOp{Op: "insert", Path: clonePath(path), Index: i, Node: &cp})
+				*ops = append(*ops, ViewPatchOp{Op: "insert", Path: clonePath(path), Index: intPtr(i), Node: &cp})
 				aligned = append(aligned, cp)
 			}
 		}
@@ -302,11 +322,11 @@ func diffChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLarge *b
 	// Positional child diffing when children are not all uniquely keyed.
 	common := min(len(prev), len(next))
 	for i := len(prev) - 1; i >= common; i-- {
-		*ops = append(*ops, ViewPatchOp{Op: "remove", Path: clonePath(path), Index: i})
+		*ops = append(*ops, ViewPatchOp{Op: "remove", Path: clonePath(path), Index: intPtr(i)})
 	}
 	for i := common; i < len(next); i++ {
 		cp := cloneView(next[i])
-		*ops = append(*ops, ViewPatchOp{Op: "insert", Path: clonePath(path), Index: i, Node: &cp})
+		*ops = append(*ops, ViewPatchOp{Op: "insert", Path: clonePath(path), Index: intPtr(i), Node: &cp})
 	}
 	for i := 0; i < common; i++ {
 		childPath := append(clonePath(path), i)
@@ -399,16 +419,16 @@ func ApplyViewPatch(base *View, patch *ViewPatch) (*View, error) {
 			}
 			*target = cloneView(*op.Node)
 		case "insert":
-			if op.Node == nil || op.Index < 0 || op.Index > len(target.Children) {
-				return nil, fmt.Errorf("nativeui: patch op %d invalid insert index %d", i, op.Index)
+			if op.Node == nil || op.Index == nil || *op.Index < 0 || *op.Index > len(target.Children) {
+				return nil, fmt.Errorf("nativeui: patch op %d invalid insert index", i)
 			}
 			cp := cloneView(*op.Node)
-			target.Children = slices.Insert(target.Children, op.Index, cp)
+			target.Children = slices.Insert(target.Children, *op.Index, cp)
 		case "remove":
-			if op.Index < 0 || op.Index >= len(target.Children) {
-				return nil, fmt.Errorf("nativeui: patch op %d invalid remove index %d", i, op.Index)
+			if op.Index == nil || *op.Index < 0 || *op.Index >= len(target.Children) {
+				return nil, fmt.Errorf("nativeui: patch op %d invalid remove index", i)
 			}
-			target.Children = slices.Delete(target.Children, op.Index, op.Index+1)
+			target.Children = slices.Delete(target.Children, *op.Index, *op.Index+1)
 		case "reorder":
 			if len(op.Order) != len(target.Children) {
 				return nil, fmt.Errorf("nativeui: patch op %d reorder length mismatch", i)

@@ -1330,10 +1330,10 @@ struct MobileViewNode: Decodable, Equatable {
             label = op.label
         case "set-checked":
             guard let v = op.checked else { return false }
-            checked = v
+            checked = v ? true : nil
         case "set-disabled":
             guard let v = op.disabled else { return false }
-            disabled = v
+            disabled = v ? true : nil
         case "set-style":
             style = (op.clearStyle == true) ? nil : op.style
         case "set-typography":

@@ -2306,54 +2306,52 @@
           if (op.label) target.label = op.label; else delete target.label;
           break;
         case 'set-checked':
+          if (typeof op.checked !== 'boolean') return null;
           if (op.checked) target.checked = true; else delete target.checked;
           break;
         case 'set-disabled':
+          if (typeof op.disabled !== 'boolean') return null;
           if (op.disabled) target.disabled = true; else delete target.disabled;
           break;
         case 'set-style':
-          if (op.style) target.style = cloneJSON(op.style); else delete target.style;
+          if (op.clearStyle || !op.style) delete target.style; else target.style = cloneJSON(op.style);
           break;
         case 'set-typography':
-          if (op.typography) target.typography = cloneJSON(op.typography); else delete target.typography;
+          if (op.clearTypography || !op.typography) delete target.typography; else target.typography = cloneJSON(op.typography);
           break;
         case 'set-gestures':
-          if (op.gestures) target.gestures = cloneJSON(op.gestures); else delete target.gestures;
+          if (op.action) target.action = op.action; else delete target.action;
+          if (op.values && Object.keys(op.values).length) target.values = cloneJSON(op.values); else delete target.values;
+          if (op.destination) target.destination = op.destination; else delete target.destination;
+          if (op.clearGestures || !op.gestures) delete target.gestures; else target.gestures = cloneJSON(op.gestures);
           break;
         case 'set-animation':
-          if (op.animation) target.animation = cloneJSON(op.animation); else delete target.animation;
+          if (op.clearAnimation || !op.animation) delete target.animation; else target.animation = cloneJSON(op.animation);
           break;
         case 'set-vector':
           if (op.pathData) target.pathData = op.pathData; else delete target.pathData;
           if (op.tintHex) target.tintHex = op.tintHex; else delete target.tintHex;
           if (op.thickness > 0) target.thickness = op.thickness; else delete target.thickness;
           break;
-        case 'set-slot':
-          if (op.componentId) target.componentId = op.componentId; else delete target.componentId;
+        case 'set-accessibility':
+          if (op.accessibilityLabel) target.accessibilityLabel = op.accessibilityLabel; else delete target.accessibilityLabel;
+          if (op.accessibilityHint) target.accessibilityHint = op.accessibilityHint; else delete target.accessibilityHint;
+          if (op.accessibilityId) target.accessibilityId = op.accessibilityId; else delete target.accessibilityId;
           break;
-        case 'remove-child':
-          if (!Array.isArray(target.children) || op.index < 0 || op.index >= target.children.length) return null;
+        case 'remove':
+          if (!Array.isArray(target.children) || !Number.isInteger(op.index) || op.index < 0 || op.index >= target.children.length) return null;
           target.children.splice(op.index, 1);
           if (target.children.length === 0) delete target.children;
           break;
-        case 'insert-child': {
-          if (!op.node) return null;
+        case 'insert': {
+          if (!op.node || !Number.isInteger(op.index)) return null;
           const kids = Array.isArray(target.children) ? target.children : [];
           if (op.index < 0 || op.index > kids.length) return null;
           kids.splice(op.index, 0, cloneJSON(op.node));
           target.children = kids;
           break;
         }
-        case 'move-child': {
-          const kids = target.children;
-          if (!Array.isArray(kids) || op.from < 0 || op.from >= kids.length || op.index < 0 || op.index >= kids.length) return null;
-          if (op.from !== op.index) {
-            const [moved] = kids.splice(op.from, 1);
-            kids.splice(op.index, 0, moved);
-          }
-          break;
-        }
-        case 'reorder-children': {
+        case 'reorder': {
           const kids = target.children;
           const order = op.order;
           if (!Array.isArray(kids) || !Array.isArray(order) || order.length !== kids.length) return null;
@@ -2837,44 +2835,72 @@
       if (typeof target.style.setProperty === 'function') target.style.setProperty(prop, val);
       else target.style[prop] = val;
     };
-    const xform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0)`;
-    setProp(el, 'transform', xform);
+
+    const transforms = new Map();
+    transforms.set(el, { x: tx, y: ty, hasTranslate: true, rot: null, scale: null });
+    const getTransform = (target) => {
+      let entry = transforms.get(target);
+      if (!entry) {
+        entry = { x: 0, y: 0, hasTranslate: false, rot: null, scale: null };
+        transforms.set(target, entry);
+      }
+      return entry;
+    };
 
     const bindings = Array.isArray(motion.bindings) ? motion.bindings : [];
-    if (!bindings.length) return;
-    const minX = Number(motion.minX || 0), maxX = Number(motion.maxX || 0);
-    const minY = Number(motion.minY || 0), maxY = Number(motion.maxY || 0);
-    let progress = 0;
-    if (motion.axis === 'y') {
-      const span = maxY - minY;
-      progress = Math.abs(span) > 1e-6 ? (ty - minY) / span : 0;
-    } else if (motion.axis === 'press') {
-      progress = pressed ? 1 : 0;
-    } else {
-      const span = maxX - minX;
-      progress = Math.abs(span) > 1e-6 ? (tx - minX) / span : 0;
+    if (bindings.length) {
+      const minX = Number(motion.minX || 0), maxX = Number(motion.maxX || 0);
+      const minY = Number(motion.minY || 0), maxY = Number(motion.maxY || 0);
+      let progress = 0;
+      if (motion.axis === 'y') {
+        const span = maxY - minY;
+        progress = Math.abs(span) > 1e-6 ? (ty - minY) / span : 0;
+      } else if (motion.axis === 'press') {
+        progress = pressed ? 1 : 0;
+      } else {
+        const span = maxX - minX;
+        progress = Math.abs(span) > 1e-6 ? (tx - minX) / span : 0;
+      }
+      const screen = el.closest?.('[data-gfw-screen]') || document;
+      for (const b of bindings) {
+        const target = b.targetId ? screen.querySelector?.(`[data-gfw-vid="${b.targetId}"]`) : el;
+        if (!target) continue;
+        let inputVal = tx;
+        if (b.input === 'ty') inputVal = ty;
+        else if (b.input === 'progress') inputVal = progress;
+        else if (b.input === 'press') inputVal = pressed ? 1 : 0;
+        const out = evaluateMotionBinding(
+          inputVal,
+          Number(b.inputMin || 0),
+          Number(b.inputMax ?? 1),
+          Number(b.outputMin || 0),
+          Number(b.outputMax ?? 1),
+          !!b.clamp
+        );
+        if (b.property === 'opacity') {
+          setProp(target, 'opacity', String(Math.max(0, Math.min(1, out)).toFixed(3)));
+        } else if (b.property === 'scale') {
+          getTransform(target).scale = Math.max(0.05, out);
+        } else if (b.property === 'rotationDeg') {
+          getTransform(target).rot = out;
+        } else if (b.property === 'offsetX') {
+          const entry = getTransform(target);
+          entry.x = target === el ? tx + out : out;
+          entry.hasTranslate = true;
+        } else if (b.property === 'offsetY') {
+          const entry = getTransform(target);
+          entry.y = target === el ? ty + out : out;
+          entry.hasTranslate = true;
+        }
+      }
     }
-    const screen = el.closest?.('[data-gfw-screen]') || document;
-    for (const b of bindings) {
-      const target = b.targetId ? screen.querySelector?.(`[data-gfw-vid="${b.targetId}"]`) : el;
-      if (!target) continue;
-      let inputVal = tx;
-      if (b.input === 'ty') inputVal = ty;
-      else if (b.input === 'progress') inputVal = progress;
-      else if (b.input === 'press') inputVal = pressed ? 1 : 0;
-      const out = evaluateMotionBinding(
-        inputVal,
-        Number(b.inputMin || 0),
-        Number(b.inputMax ?? 1),
-        Number(b.outputMin || 0),
-        Number(b.outputMax ?? 1),
-        !!b.clamp
-      );
-      if (b.property === 'opacity') setProp(target, 'opacity', String(Math.max(0, Math.min(1, out)).toFixed(3)));
-      else if (b.property === 'scale') setProp(target, 'transform', `scale(${Math.max(0.05, out).toFixed(3)})`);
-      else if (b.property === 'rotationDeg') setProp(target, 'transform', `rotate(${out.toFixed(1)}deg)`);
-      else if (b.property === 'offsetX') setProp(target, 'transform', `translate3d(${out.toFixed(2)}px, 0, 0)`);
-      else if (b.property === 'offsetY') setProp(target, 'transform', `translate3d(0, ${out.toFixed(2)}px, 0)`);
+
+    for (const [target, entry] of transforms.entries()) {
+      const parts = [];
+      if (entry.hasTranslate) parts.push(`translate3d(${entry.x.toFixed(2)}px, ${entry.y.toFixed(2)}px, 0)`);
+      if (entry.rot !== null) parts.push(`rotate(${entry.rot.toFixed(1)}deg)`);
+      if (entry.scale !== null) parts.push(`scale(${entry.scale.toFixed(3)})`);
+      if (parts.length) setProp(target, 'transform', parts.join(' '));
     }
   };
 

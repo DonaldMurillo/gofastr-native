@@ -1,11 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"io/fs"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/haptics"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -397,6 +400,39 @@ func TestAndroidViewTreePatchAndMotionMath(t *testing.T) {
 	}
 	source := string(body)
 	pure := androidJavaSection(t, source, "    static double applyRubberBand(", "\n}")
+
+	beforeBtn := nativeui.ButtonNode("Old", "old-act", map[string]string{"item": "1"}).WithID("btn")
+	beforeBtn.AccessibilityLabel = "Old button"
+	before := nativeui.VStack(8,
+		nativeui.TextNode("DropZero", nil).WithID("drop0"),
+		nativeui.TextNode("40", nil).WithID("a"),
+		nativeui.SwitchNode("Mute", true, "toggle", map[string]string{"k": "v1"}).WithID("c"),
+		beforeBtn,
+	).WithID("root")
+
+	afterBtn := nativeui.ButtonNode("New", "new-act", map[string]string{"item": "2"}).WithID("btn")
+	afterBtn.AccessibilityLabel = "New button"
+	after := nativeui.VStack(8,
+		nativeui.TextNode("InsZero", nil).WithID("ins0"),
+		nativeui.SwitchNode("Mute", false, "toggle2", map[string]string{"k": "v2"}).WithID("c"),
+		nativeui.TextNode("39", nil).WithID("a"),
+		afterBtn,
+		nativeui.VectorNode("M0 0", "#FFFFFF", 24, 0).WithID("v"),
+	).WithID("root")
+
+	patch, changed := nativeui.DiffView(&before, &after)
+	if !changed || patch == nil {
+		t.Fatalf("expected Go DiffView patch")
+	}
+	baseRaw, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchRaw, err := json.Marshal(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	runAndroidJavaFixture(t, "ViewPatchMotionFixture", `import java.util.*;
 
 class ViewPatchMotionFixture {
@@ -411,6 +447,7 @@ class ViewPatchMotionFixture {
             if (!(parsed instanceof JSONObject)) throw new JSONException("expected object");
             map.putAll(((JSONObject) parsed).map);
         }
+        boolean has(String k) { return map.containsKey(k); }
         JSONObject put(String k, Object v) { map.put(k, v); return this; }
         void remove(String k) { map.remove(k); }
         String optString(String k, String fb) { Object v = map.get(k); return v instanceof String ? (String) v : fb; }
@@ -509,26 +546,19 @@ class ViewPatchMotionFixture {
         check(Math.abs(evaluateMotionBinding(2.0, 0, 1, 1.0, 0.4, true) - 0.4) < 1e-6, "binding clamp failed");
         check(chooseMotionSnapIndex(-90, 0, new double[][]{{0, 0}, {-120, 0}}) == 1, "snap selection failed");
 
-        JSONObject base = new JSONObject("{\"kind\":\"vstack\",\"id\":\"root\",\"children\":["
-            + "{\"kind\":\"text\",\"id\":\"a\",\"text\":\"40\"},"
-            + "{\"kind\":\"badge\",\"id\":\"b\",\"label\":\"OLD\"},"
-            + "{\"kind\":\"switch\",\"id\":\"c\",\"label\":\"Mute\"}"
-            + "]}");
-        JSONObject patch = new JSONObject("{\"ops\":["
-            + "{\"op\":\"set-text\",\"path\":[0],\"text\":\"39\"},"
-            + "{\"op\":\"set-label\",\"path\":[1],\"label\":\"NEW\"},"
-            + "{\"op\":\"set-checked\",\"path\":[2],\"checked\":true},"
-            + "{\"op\":\"reorder-children\",\"path\":[],\"order\":[2,0,1]},"
-            + "{\"op\":\"remove-child\",\"path\":[],\"index\":2},"
-            + "{\"op\":\"insert-child\",\"path\":[],\"index\":2,\"node\":{\"kind\":\"vector\",\"id\":\"v\",\"pathData\":\"M0 0\",\"tintHex\":\"#FFFFFF\"}}"
-            + "]}");
+        JSONObject base = new JSONObject(`+strconv.Quote(string(baseRaw))+`);
+        JSONObject patch = new JSONObject(`+strconv.Quote(string(patchRaw))+`);
         JSONObject next = applyPatchToNode(base, patch);
-        check(next != null, "patch returned null");
+        check(next != null, "Go-generated patch returned null");
         JSONArray kids = next.optJSONArray("children");
-        check(kids != null && kids.length() == 3, "unexpected child count");
-        check("c".equals(kids.optJSONObject(0).optString("id", "")) && kids.optJSONObject(0).optBoolean("checked", false), "reordered switch mismatch");
-        check("a".equals(kids.optJSONObject(1).optString("id", "")) && "39".equals(kids.optJSONObject(1).optString("text", "")), "patched text mismatch");
-        check("v".equals(kids.optJSONObject(2).optString("id", "")) && "M0 0".equals(kids.optJSONObject(2).optString("pathData", "")), "inserted vector mismatch");
+        check(kids != null && kids.length() == 5, "unexpected child count: " + (kids == null ? -1 : kids.length()));
+        check("ins0".equals(kids.optJSONObject(0).optString("id", "")) && "InsZero".equals(kids.optJSONObject(0).optString("text", "")), "index-0 insert mismatch");
+        check("c".equals(kids.optJSONObject(1).optString("id", "")) && !kids.optJSONObject(1).optBoolean("checked", false) && "toggle2".equals(kids.optJSONObject(1).optString("action", "")), "reordered switch action/checked mismatch");
+        check("a".equals(kids.optJSONObject(2).optString("id", "")) && "39".equals(kids.optJSONObject(2).optString("text", "")), "patched text mismatch");
+        JSONObject btn = kids.optJSONObject(3);
+        check("btn".equals(btn.optString("id", "")) && "New".equals(btn.optString("label", "")) && "new-act".equals(btn.optString("action", ""))
+            && "2".equals(btn.optJSONObject("values").optString("item", "")) && "New button".equals(btn.optString("accessibilityLabel", "")), "set-gestures/accessibility button mismatch: " + btn);
+        check("v".equals(kids.optJSONObject(4).optString("id", "")) && "M0 0".equals(kids.optJSONObject(4).optString("pathData", "")), "inserted vector mismatch");
 
         JSONObject badPatch = new JSONObject("{\"ops\":[{\"op\":\"set-text\",\"path\":[9],\"text\":\"oops\"}]}");
         check(applyPatchToNode(base, badPatch) == null, "out-of-range path did not return null");
