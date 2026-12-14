@@ -671,7 +671,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
                 frame.richText.clear(frame.richTextView);frame.richTextView=null;
-                if(frame.viewTree!=null){frame.viewTree.clear();frame.viewTree=null;}
                 frame.controls.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
                 frame.deferredResponse=null;frame.deferredReply=null;
                 frame.screen=JSON.object("route",protection.optString("lockRoute"),"title","Locked","text","Protected note locked.");
@@ -2393,7 +2392,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { if(viewTree!=null){viewTree.clear();viewTree=null;} gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;
