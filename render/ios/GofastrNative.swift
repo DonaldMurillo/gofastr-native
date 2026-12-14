@@ -872,6 +872,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var pendingFocusRowID: String?
     private var listHeaderLabel: UILabel?
     private var listLoading = false
+    private var viewLoading = false
     private var loadingFooterRevision: Int?
     private var listNeedsRefresh = false
     private var liveVisible = false
@@ -1403,8 +1404,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         revision += 1
         let current = revision
         let query = values
+        viewLoading = true
         if openReadOnlyRefresh(keeping: \.view, values: query, completion: { [weak self] result in
             guard let self else { return }
+            self.viewLoading = false
             if case .success(let reply) = result, let error = reply.error {
                 self.liveContentReadFailed(error.message)
                 return
@@ -1419,6 +1422,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.instance = replacement
             self.liveVersion = reply.dataVersion ?? model.live?.version
             self.screen = model
+            self.liveReadRecovery.reset()
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyTheme()
             self.applyChrome()
@@ -1427,6 +1431,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }) { return }
         host.render(screen.route, values: query) { [weak self] result in
             guard let self, current == self.revision else { return }
+            self.viewLoading = false
             if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
                 self.screen = model
                 self.renderedMutationRevision = self.host.mutationRevision
@@ -1790,7 +1795,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func startWatch() {
         guard liveVisible, host.active, UIApplication.shared.applicationState == .active, !watchPaused, !readFailed,
-              !busy, !listLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
+              !busy, !listLoading, !viewLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
               screen.form == nil, (screen.list != nil || screen.view != nil), screen.live != nil,
               let instance, let version = liveVersion, !version.isEmpty, watchOperation == nil else { return }
         let token = watchGeneration.begin()
@@ -3077,6 +3082,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current) {
         guard !navigationBlocked, !listLoading, presentedViewController == nil else { return }
         cancelWatch()
+        viewLoading = false
         actionValues = extraValues
         pendingSearch?.cancel()
         revision += 1
