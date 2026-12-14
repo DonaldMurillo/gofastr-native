@@ -19,6 +19,7 @@ final class MobileViewTreeHost: UIView {
     private var rootRenderedView: UIView?
     private var rootMounted: MountedNode?
     private var mountedByID: [String: MountedNode] = [:]
+    private var motionNodes: [MountedNode] = []
     private var slotHostsByID: [String: MobileComponentViews] = [:]
     private var mountedSlotIDs = Set<String>()
     private var dropZones: [(id: String, view: UIView, zone: MobileViewDropZone, highlightView: UIView, bannerLabel: UILabel)] = []
@@ -204,6 +205,7 @@ final class MobileViewTreeHost: UIView {
         mountedSlotIDs.removeAll()
         seenOneShotAnimIDs.removeAll()
         mountedByID.removeAll()
+        motionNodes.removeAll()
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
 
@@ -223,6 +225,11 @@ final class MobileViewTreeHost: UIView {
             }
             rootMounted = nextRoot
             rootRenderedView = nextRoot.rootView
+            for mn in motionNodes {
+                if let motion = mn.node.gestures?.motion {
+                    applyMotionTransformAndBindings(mn, motion: motion, tx: mn.motionTX, ty: mn.motionTY, press: mn.motionPressActive ? 1.0 : 0.0)
+                }
+            }
             // Restore saved offsets only for newly allocated scroll views; retained scroll views keep live momentum.
             var restoredAny = false
             for (scrollID, sv) in scrollViewsByID where previousScrollViews[scrollID] !== sv {
@@ -268,6 +275,7 @@ final class MobileViewTreeHost: UIView {
         mountedOneShotAnims.removeAll()
         seenOneShotAnimIDs.removeAll()
         mountedByID.removeAll()
+        motionNodes.removeAll()
         dropZones.removeAll()
         disposeSlots()
         rootMounted?.rootView.removeFromSuperview()
@@ -426,6 +434,9 @@ final class MobileViewTreeHost: UIView {
             if let drop = node.gestures?.dropTarget, let hl = m.dropHighlight, let banner = m.dropBanner {
                 dropZones.append((id: node.id ?? ObjectIdentifier(wrapper).debugDescription, view: wrapper, zone: drop, highlightView: hl, bannerLabel: banner))
             }
+        }
+        if node.gestures?.motion != nil {
+            motionNodes.append(m)
         }
     }
 
