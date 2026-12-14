@@ -399,8 +399,13 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 			if len(node.Children) != 0 {
 				return errors.New("nativeui: button node cannot have children")
 			}
-			if strings.TrimSpace(node.Label) == "" && node.Icon == "" {
-				return errors.New("nativeui: button node requires a label or icon")
+			if strings.TrimSpace(node.Label) == "" {
+				if node.Icon == "" {
+					return errors.New("nativeui: button node requires a label or icon")
+				}
+				if strings.TrimSpace(node.AccessibilityLabel) == "" {
+					return errors.New("nativeui: icon-only view button requires an accessibilityLabel")
+				}
 			}
 			if node.Action != "" && node.Destination != "" {
 				return errors.New("nativeui: button node cannot set both action and destination")

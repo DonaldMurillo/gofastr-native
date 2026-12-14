@@ -214,7 +214,17 @@ func TestValidation(t *testing.T) {
 		"path stray":       func(s *canvas.Scene) { s.Layers[3].Shapes[0].Commands[0].X2 = 4 },
 		"close stray":      func(s *canvas.Scene) { s.Layers[3].Shapes[0].Commands[4].X = 4 },
 		"too many commands": func(s *canvas.Scene) {
-			s.Layers[3].Shapes[0].Commands = append(s.Layers[3].Shapes[0].Commands, make([]canvas.PathCmd, 256)...)
+			path := &s.Layers[3].Shapes[0]
+			for len(path.Commands) <= canvas.MaxPathCommands {
+				path.Commands = append(path.Commands, canvas.LineTo(1, 1))
+			}
+		},
+		"too many gradient stops": func(s *canvas.Scene) {
+			gradient := &canvas.Gradient{Kind: "linear", X2: 1}
+			for i := 0; i <= canvas.MaxStops; i++ {
+				gradient.Stops = append(gradient.Stops, canvas.At(float64(i)/canvas.MaxStops, "#000000"))
+			}
+			s.Layers[5].Shapes[0].Fill = &canvas.Fill{Gradient: gradient}
 		},
 		"empty text":   func(s *canvas.Scene) { s.Layers[6].Shapes[0].Text = "" },
 		"long text":    func(s *canvas.Scene) { s.Layers[6].Shapes[0].Text = strings.Repeat("9", 257) },
