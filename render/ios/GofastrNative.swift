@@ -149,9 +149,9 @@ struct MobileReply: Decodable {
     let serviceId: String?
     let dataVersion: String?
     let changed: Bool?
-    let viewPatch: MobileViewPatch?
-    let components: [MobileComponent]?
-    let componentsUpdated: Bool?
+    var viewPatch: MobileViewPatch? = nil
+    var components: [MobileComponent]? = nil
+    var componentsUpdated: Bool? = nil
     let appEvents: Bool?
     let draftNumbers: Bool?
 
