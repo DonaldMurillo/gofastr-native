@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -357,7 +358,13 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	snapshot := func(component extension.Component) map[string]any {
 		return map[string]any{"payload": component.Payload, "destinations": component.Destinations}
 	}
-	fixture, err := json.Marshal(map[string]any{"first": snapshot(first), "second": snapshot(second)})
+	cycle := canvas.Cycle([]string{"First frame", "", "Final frame"}, 72, true, true)
+	reduced, err := canvas.Block("still", canvas.NewScene(100, 100).WithLabel("Result").
+		AddLayer(canvas.NewLayer("text", canvas.Text("Original text", 10, 20, 12).Filled("#FFFFFF")).Animated(cycle)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := json.Marshal(map[string]any{"first": snapshot(first), "second": snapshot(second), "reduced": snapshot(reduced)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +387,8 @@ func TestWebViewAdapterRuns(t *testing.T) {
 		Aspect         string         `json:"aspect"`
 		Detached       bool           `json:"detached"`
 		Backing        []int          `json:"backing"`
+		ReducedText    []string       `json:"reducedText"`
+		ReducedFrames  int            `json:"reducedFrames"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
 		t.Fatalf("decode %s: %v", output, err)
@@ -404,6 +413,157 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	}
 	if result.Aspect != "200 / 200" || !result.Detached || !reflect.DeepEqual(result.Backing, []int{960, 720}) {
 		t.Errorf("layout = %q, detached = %v, backing = %v", result.Aspect, result.Detached, result.Backing)
+	}
+	if len(result.ReducedText) == 0 || slices.ContainsFunc(result.ReducedText, func(s string) bool { return s != "Final frame" }) || result.ReducedFrames > 1 {
+		t.Errorf("reduced motion drew %q with %d frames, want only the final frame", result.ReducedText, result.ReducedFrames)
+	}
+}
+
+func TestDashedAndCycleAnimationsValidate(t *testing.T) {
+	spin := &canvas.Animation{
+		Kind:           canvas.AnimationSpin,
+		From:           0,
+		To:             720,
+		DurationMs:     860,
+		Easing:         "decelerate",
+		ScalePeak:      1.18,
+		IdleDurationMs: 28000,
+		Trigger:        "roll-1",
+	}
+	cyc := canvas.Cycle([]string{"4", "17", "9", "20"}, 78, true, true)
+	cyc.Trigger = "roll-1"
+	cyc.TickHaptic = "light"
+	cyc.EndHaptic = "success"
+
+	scene := canvas.NewScene(200, 200).
+		WithLabel("Animated die").
+		AddLayer(canvas.NewLayer("ring", canvas.Circle(100, 100, 70).Stroked("#F59E0B", 4).Dashed(5, 5)).Animated(spin)).
+		AddLayer(canvas.NewLayer("val", canvas.Text("20", 100, 100, 48).Weighted("heavy").Aligned("center").Filled("#FFFFFF")).Animated(cyc))
+
+	if _, err := canvas.Block("die", scene, nil); err != nil {
+		t.Fatalf("Block dashed+cycle: %v", err)
+	}
+
+	badDash := canvas.NewScene(100, 100).WithLabel("Bad").AddLayer(canvas.NewLayer("l", canvas.Circle(50, 50, 20).Stroked("#FFFFFF", 2).Dashed(-1, 5)))
+	if _, err := canvas.Block("bad", badDash, nil); err == nil {
+		t.Fatalf("expected error for negative dash segment")
+	}
+}
+
+func TestCanvasDashAndAnimationBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		anim canvas.Animation
+		want string
+	}{
+		{"negative delay", canvas.Animation{Kind: canvas.AnimationSpin, DelayMs: -1}, "delayMs"},
+		{"oversized delay", canvas.Animation{Kind: canvas.AnimationSpin, DelayMs: 10001}, "delayMs"},
+		{"trigger", canvas.Animation{Kind: canvas.AnimationSpin, Trigger: strings.Repeat("a", 65)}, "trigger"},
+		{"easing", canvas.Animation{Kind: canvas.AnimationSpin, Easing: "bounce"}, "unknown easing"},
+		{"scale peak", canvas.Animation{Kind: canvas.AnimationSpin, ScalePeak: 3.01}, "scalePeak"},
+		{"idle time", canvas.Animation{Kind: canvas.AnimationSpin, IdleDurationMs: 499}, "idleDurationMs"},
+		{"empty cycle", canvas.Animation{Kind: canvas.AnimationCycle}, "cycle requires"},
+		{"cycle count", canvas.Animation{Kind: canvas.AnimationCycle, Frames: make([]string, 33)}, "cycle requires"},
+		{"cycle frame", canvas.Animation{Kind: canvas.AnimationCycle, Frames: []string{strings.Repeat("a", 65)}}, "cycle frame exceeds"},
+		{"cycle step", canvas.Animation{Kind: canvas.AnimationCycle, Frames: []string{"A"}, StepMs: 2001}, "stepMs"},
+		{"opacity count", canvas.Animation{Kind: canvas.AnimationCycle, OpacityFrames: make([]float64, 33)}, "opacityFrames"},
+		{"opacity value", canvas.Animation{Kind: canvas.AnimationCycle, OpacityFrames: []float64{1.01}}, "opacityFrames"},
+		{"opacity step", canvas.Animation{Kind: canvas.AnimationCycle, OpacityFrames: []float64{1}, StepMs: 15}, "stepMs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layer := canvas.NewLayer("dial", canvas.Text("0", 50, 50, 12).Filled("#FFFFFF")).Animated(&tc.anim)
+			scene := canvas.NewScene(100, 100).WithLabel("Dial").AddLayer(layer)
+			if _, err := canvas.Block("dial", scene, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	for name, pattern := range map[string][]float64{
+		"dash count": {1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+		"odd dash":   {1, 2, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shape := canvas.Circle(50, 50, 20).Stroked("#FFFFFF", 2).Dashed(pattern...)
+			scene := canvas.NewScene(100, 100).WithLabel("Ring").AddLayer(canvas.NewLayer("ring", shape))
+			if _, err := canvas.Block("ring", scene, nil); err == nil || !strings.Contains(err.Error(), "lineDash") {
+				t.Errorf("got %v, want lineDash error", err)
+			}
+		})
+	}
+}
+
+func TestAndroidCanvasAnimationOnJVM(t *testing.T) {
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	body, err := os.ReadFile("GofastrCanvas.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := func(start, end string) string {
+		_, tail, ok := strings.Cut(string(body), start)
+		section, _, complete := strings.Cut(tail, end)
+		if !ok || !complete {
+			t.Fatalf("missing Java source between %q and %q", start, end)
+		}
+		return start + section
+	}
+	source := `import java.util.Map;
+
+class CanvasAnimationFixture {
+    static class JSONException extends Exception {
+        JSONException(String message) { super(message); }
+    }
+    static class JSONObject {
+        final Map<String, Object> values;
+        JSONObject(Map<String, Object> values) { this.values = values; }
+        String getString(String key) { return (String) values.get(key); }
+        String optString(String key, String fallback) { return (String) values.getOrDefault(key, fallback); }
+        int optInt(String key, int fallback) { return ((Number) values.getOrDefault(key, fallback)).intValue(); }
+        double optDouble(String key, double fallback) { return ((Number) values.getOrDefault(key, fallback)).doubleValue(); }
+        boolean optBoolean(String key) { return Boolean.TRUE.equals(values.get(key)); }
+        JSONArray optJSONArray(String key) { return (JSONArray) values.get(key); }
+    }
+    static class JSONArray {
+        final Object[] values;
+        JSONArray(Object... values) { this.values = values; }
+        int length() { return values.length; }
+        String getString(int index) { return (String) values[index]; }
+        double optDouble(int index, double fallback) { return ((Number) values[index]).doubleValue(); }
+    }
+    static void check(boolean result, String message) {
+        if (!result) throw new AssertionError(message);
+    }
+    public static void main(String[] args) throws Exception {
+        Animation cycle = new Animation(new JSONObject(Map.of("kind", "cycle", "delayMs", 50, "stepMs", 100,
+            "frames", new JSONArray("START", "", "LAND"), "opacityFrames", new JSONArray(1.0, 0.5, 0.0))));
+        boolean[] live = {false};
+        check(cycle.cycleFrame(40, live).equals("START") && live[0], "delay must retain first text frame");
+        check(cycle.cycleFrame(150, live).equals(""), "empty intermediate text frame was skipped");
+        check(cycle.opacityFrame(150, live, false) == 0.5, "wrong intermediate opacity");
+        check(cycle.finalCycleFrame().equals("LAND"), "reduce motion must use final text frame");
+        check(cycle.opacityFrame(0, live, true) == 0.0, "reduce motion must use final opacity");
+        live[0] = false;
+        check(cycle.cycleFrame(350, live).equals("LAND") && !live[0], "completed text cycle must stop");
+        check(cycle.opacityFrame(350, live, false) == 0.0 && !live[0], "completed opacity cycle must stop");
+
+        Animation spin = new Animation(new JSONObject(Map.of("kind", "spin", "delayMs", 100,
+            "durationMs", 1000, "scalePeak", 1.2, "idleDurationMs", 2000)));
+        check(spin.value(99, live) == 0.0, "spin started before delay");
+        check(Math.abs(spin.swellScale(500) - 1.2) < 0.000001, "spin did not reach peak scale");
+        live[0] = false;
+        check(spin.value(2100, live) == 540.0 && live[0] && spin.endless(), "idle spin stopped after the finite spin");
+        check(spin.swellScale(2100) == 1.0, "idle spin retained the peak scale");
+    }
+` + methods("    static double finite(", "    static final class Fill") +
+		methods("    static final class Animation", "    static final class Rest") + "}\n"
+	path := filepath.Join(t.TempDir(), "CanvasAnimationFixture.java")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(java, path).CombinedOutput(); err != nil {
+		t.Fatalf("canvas animation JVM fixture: %v\n%s", err, output)
 	}
 }
 

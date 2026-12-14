@@ -190,18 +190,94 @@
     }
     const fallback = { spin: 1000, pulse: 1200, stroke: 800 }[animation.kind] || 600;
     const ratio = num(animation.damping);
+    const frames = Array.isArray(animation.frames) ? animation.frames : null;
+    let frameTimes = null, cycleTotalMs = 0;
+    if (frames && frames.length > 0) {
+      const baseStep = Math.max(16, num(animation.stepMs, 72));
+      frameTimes = [];
+      let acc = 0;
+      for (let i = 0; i < frames.length; i++) {
+        frameTimes.push(acc);
+        const p = frames.length > 1 ? i / (frames.length - 1) : 1;
+        acc += animation.decelerate ? baseStep * (0.72 + p * p * 1.95) : baseStep;
+      }
+      cycleTotalMs = acc;
+    }
+    const opacityFrames = Array.isArray(animation.opacityFrames) ? animation.opacityFrames : null;
+    let opacityTimes = null, opacityTotalMs = 0;
+    if (opacityFrames && opacityFrames.length > 0) {
+      const baseStep = Math.max(16, num(animation.stepMs, 72));
+      opacityTimes = [];
+      let acc = 0;
+      for (let i = 0; i < opacityFrames.length; i++) {
+        opacityTimes.push(acc);
+        const p = opacityFrames.length > 1 ? i / (opacityFrames.length - 1) : 1;
+        acc += animation.decelerate ? baseStep * (0.72 + p * p * 1.95) : baseStep;
+      }
+      opacityTotalMs = acc;
+    }
     return { ...animation, from, to, duration: animation.durationMs > 0 ? animation.durationMs : fallback,
-      repeat: num(animation.repeatCount), reverse: !!animation.autoReverse, damping: ratio > 0 && ratio <= 1 ? ratio : 0.6 };
+      delayMs: Math.max(0, num(animation.delayMs)), scalePeak: num(animation.scalePeak),
+      idleDurationMs: num(animation.idleDurationMs),
+      repeat: num(animation.repeatCount), reverse: !!animation.autoReverse, damping: ratio > 0 && ratio <= 1 ? ratio : 0.6,
+      frames, frameTimes, cycleTotalMs, opacityFrames, opacityTimes, opacityTotalMs };
   };
-  const ease = f => 0.5 - 0.5 * Math.cos(Math.PI * f);
+  const ease = (f, a) => {
+    if (a.easing === 'linear') return f;
+    if (a.easing === 'decelerate' || a.easing === 'ease-out') { const inv = 1 - f; return 1 - inv * inv * inv; }
+    if (a.easing === 'ease-in-out') return 0.5 - 0.5 * Math.cos(Math.PI * f);
+    return a.kind === 'spin' ? f : 0.5 - 0.5 * Math.cos(Math.PI * f);
+  };
   const valueAt = (a, elapsed, state) => {
+    const t = elapsed - a.delayMs;
+    if (t < 0) { state.live = true; return a.from; }
     const cycle = a.reverse ? 2 * a.duration : a.duration;
     const total = a.repeat < 0 ? Infinity : cycle * (a.repeat + 1);
-    if (elapsed >= total) return a.reverse ? a.from : a.to;
+    if (t >= total) {
+      if (a.kind === 'spin' && a.idleDurationMs > 0) {
+        state.live = true;
+        return a.to + 360 * (((t - total) % a.idleDurationMs) / a.idleDurationMs);
+      }
+      return a.reverse ? a.from : a.to;
+    }
     state.live = true;
-    const local = Math.max(0, elapsed) % cycle;
+    const local = Math.max(0, t) % cycle;
     const f = local < a.duration ? local / a.duration : 2 - local / a.duration;
-    return a.from + (a.to - a.from) * (a.kind === 'spin' ? f : ease(f));
+    return a.from + (a.to - a.from) * ease(f, a);
+  };
+  const swellScale = (a, elapsed) => {
+    if (!a.scalePeak) return 1;
+    const t = elapsed - a.delayMs;
+    if (t <= 0 || t >= a.duration) return 1;
+    const f = t / a.duration;
+    return f < 0.4 ? 0.88 + (a.scalePeak - 0.88) * (f / 0.4) : a.scalePeak + (1 - a.scalePeak) * ((f - 0.4) / 0.6);
+  };
+  const cycleAt = (a, elapsed, state) => {
+    if (!a.frames || !a.frames.length) return { text: null, scale: 1 };
+    const t = elapsed - a.delayMs;
+    if (t < 0) { state.live = true; return { text: a.frames[0], scale: 1 }; }
+    let idx = a.frames.length - 1;
+    for (let i = 0; i < a.frameTimes.length; i++) if (t >= a.frameTimes[i]) idx = i;
+    if (t < a.cycleTotalMs + (a.endSpring ? 260 : 0)) state.live = true;
+    let sc = 1;
+    if (a.endSpring) {
+      const dt = t - a.frameTimes[a.frameTimes.length - 1];
+      if (dt > 0 && dt < 260) {
+        const p = dt / 260;
+        sc = 1 + 0.24 * Math.exp(-5 * p) * Math.cos(Math.PI * 2 * p);
+      }
+    }
+    return { text: a.frames[idx], scale: sc };
+  };
+  const opacityFrameAt = (a, elapsed, state, still) => {
+    if (!a.opacityFrames || !a.opacityFrames.length) return 1;
+    if (still) return a.opacityFrames[a.opacityFrames.length - 1];
+    const t = elapsed - a.delayMs;
+    if (t < 0) { state.live = true; return a.opacityFrames[0]; }
+    let idx = a.opacityFrames.length - 1;
+    for (let i = 0; i < a.opacityTimes.length; i++) if (t >= a.opacityTimes[i]) idx = i;
+    if (t < a.opacityTotalMs) state.live = true;
+    return a.opacityFrames[idx];
   };
   const stillValue = a => (a.repeat < 0 || a.reverse ? a.from : a.to);
   const springRemaining = (a, elapsed, state) => {
@@ -305,7 +381,7 @@
       scene = next;
     };
 
-    const drawShape = (shape, strokeEnd, alpha, scale) => {
+    const drawShape = (shape, strokeEnd, alpha, scale, textOverride) => {
       context.globalAlpha = alpha * num(shape.opacity, 1);
       const shadow = shape.shadow;
       const shade = () => {
@@ -323,7 +399,7 @@
         context.textBaseline = 'middle';
         context.fillStyle = shape.fill ? rgba(shape.fill.color) : ink;
         shade();
-        context.fillText(shape.text || '', num(shape.x), num(shape.y));
+        context.fillText(textOverride != null ? textOverride : (shape.text || ''), num(shape.x), num(shape.y));
         plain();
         return;
       }
@@ -340,8 +416,10 @@
         context.lineWidth = shape.strokeWidth;
         context.lineCap = shape.lineCap || 'butt';
         context.lineJoin = shape.lineJoin || 'miter';
+        context.setLineDash(Array.isArray(shape.lineDash) ? shape.lineDash : []);
         const start = num(shape.strokeStart), end = strokeEnd ?? num(shape.strokeEnd, 1);
         if (end > start) context.stroke(start === 0 && end >= 1 ? shape.path : trimmed(shape, start, end));
+        context.setLineDash([]);
         plain();
       }
     };
@@ -364,18 +442,28 @@
         const motion = layer.motion, layerState = states.get(layer.id) || { start: now };
         const elapsed = now - layerState.start;
         const spring = motion?.kind === 'spring';
-        const value = motion && !spring ? (still ? stillValue(motion) : valueAt(motion, elapsed, state)) : 0;
+        const cycle = motion?.kind === 'cycle';
+        const value = motion && !spring && !cycle ? (still ? stillValue(motion) : valueAt(motion, elapsed, state)) : 0;
+        const cyc = !cycle ? { text: null, scale: 1 }
+          : still ? { text: motion.frames?.[motion.frames.length - 1] ?? null, scale: 1 } : cycleAt(motion, elapsed, state);
         const remaining = spring && !still ? springRemaining(motion, elapsed, state) : 0;
         let rest = restOf(layer);
         if (spring && layerState.springFrom) rest = toward(layerState.springFrom, rest, remaining);
         presented.set(layer.id, rest);
         const px = num(layer.pivotX, scene.width / 2), py = num(layer.pivotY, scene.height / 2);
         let alpha = num(layer.opacity, 1);
+        if (motion?.opacityFrames) alpha *= opacityFrameAt(motion, elapsed, state, still);
         context.save();
         context.translate(px, py);
-        if (motion?.kind === 'spin') context.rotate(radians(value));
-        else if (motion?.kind === 'flip-y') context.scale(Math.cos(radians(value)), 1);
-        else if (motion?.kind === 'pulse') {
+        if (motion?.kind === 'spin') {
+          if (!still && motion.scalePeak) { const sw = swellScale(motion, elapsed); context.scale(sw, sw); }
+          context.rotate(radians(value));
+        } else if (motion?.kind === 'flip-y') {
+          if (!still && motion.scalePeak) { const sw = swellScale(motion, elapsed); context.scale(sw, sw); }
+          context.scale(Math.cos(radians(value)), 1);
+        } else if (cycle && !still) {
+          context.scale(cyc.scale, cyc.scale);
+        } else if (motion?.kind === 'pulse') {
           if (motion.property === 'opacity') alpha *= value; else context.scale(value, value);
         } else if (spring && layerState.mountSpring && !still) {
           const from = motion.from;
@@ -394,7 +482,7 @@
           context.clip();
         }
         const strokeEnd = motion?.kind === 'stroke' ? value : undefined;
-        for (const shape of layer.shapes) drawShape(shape, strokeEnd, Math.max(0, alpha), scale);
+        for (const shape of layer.shapes) drawShape(shape, strokeEnd, Math.max(0, alpha), scale, cyc.text);
         context.restore();
       }
       if (state.live && !still && !suspended) schedule();

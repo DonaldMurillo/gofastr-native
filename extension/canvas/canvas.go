@@ -74,6 +74,7 @@ const (
 	AnimationPulse  = "pulse"
 	AnimationSpring = "spring"
 	AnimationStroke = "stroke"
+	AnimationCycle  = "cycle"
 )
 
 // Point is a position in the scene's logical coordinate space.
@@ -185,15 +186,16 @@ type Shape struct {
 	Tabular  bool    `json:"tabular,omitempty"`
 	Align    string  `json:"align,omitempty"` // left, center, right
 
-	Fill        *Fill    `json:"fill,omitempty"`
-	Stroke      string   `json:"stroke,omitempty"`
-	StrokeWidth float64  `json:"strokeWidth,omitempty"`
-	LineCap     string   `json:"lineCap,omitempty"`  // butt, round, square
-	LineJoin    string   `json:"lineJoin,omitempty"` // miter, round, bevel
-	StrokeStart *float64 `json:"strokeStart,omitempty"`
-	StrokeEnd   *float64 `json:"strokeEnd,omitempty"`
-	Shadow      *Shadow  `json:"shadow,omitempty"`
-	Opacity     *float64 `json:"opacity,omitempty"`
+	Fill        *Fill     `json:"fill,omitempty"`
+	Stroke      string    `json:"stroke,omitempty"`
+	StrokeWidth float64   `json:"strokeWidth,omitempty"`
+	LineCap     string    `json:"lineCap,omitempty"`  // butt, round, square
+	LineJoin    string    `json:"lineJoin,omitempty"` // miter, round, bevel
+	LineDash    []float64 `json:"lineDash,omitempty"` // Alternating dash and gap lengths, up to four pairs.
+	StrokeStart *float64  `json:"strokeStart,omitempty"`
+	StrokeEnd   *float64  `json:"strokeEnd,omitempty"`
+	Shadow      *Shadow   `json:"shadow,omitempty"`
+	Opacity     *float64  `json:"opacity,omitempty"`
 }
 
 // Animation runs natively on a layer.
@@ -218,14 +220,26 @@ type Shape struct {
 // back. When the system asks for reduced motion, renderers show the final
 // state of a finite animation and the starting state of an endless one.
 type Animation struct {
-	Kind        string  `json:"kind"`
-	Property    string  `json:"property,omitempty"`
-	DurationMs  int     `json:"durationMs,omitempty"`
-	RepeatCount int     `json:"repeatCount,omitempty"`
-	AutoReverse bool    `json:"autoReverse,omitempty"`
-	From        float64 `json:"from,omitempty"`
-	To          float64 `json:"to,omitempty"`
-	Damping     float64 `json:"damping,omitempty"`
+	Kind           string    `json:"kind"`
+	Property       string    `json:"property,omitempty"`
+	DurationMs     int       `json:"durationMs,omitempty"`
+	DelayMs        int       `json:"delayMs,omitempty"`
+	RepeatCount    int       `json:"repeatCount,omitempty"`
+	AutoReverse    bool      `json:"autoReverse,omitempty"`
+	From           float64   `json:"from,omitempty"`
+	To             float64   `json:"to,omitempty"`
+	Damping        float64   `json:"damping,omitempty"`
+	Trigger        string    `json:"trigger,omitempty"`
+	Easing         string    `json:"easing,omitempty"` // "", "linear", "ease-in-out", "ease-out", "decelerate"
+	ScalePeak      float64   `json:"scalePeak,omitempty"`
+	IdleDurationMs int       `json:"idleDurationMs,omitempty"`
+	Frames         []string  `json:"frames,omitempty"`
+	OpacityFrames  []float64 `json:"opacityFrames,omitempty"`
+	StepMs         int       `json:"stepMs,omitempty"`
+	Decelerate     bool      `json:"decelerate,omitempty"`
+	EndSpring      bool      `json:"endSpring,omitempty"`
+	TickHaptic     string    `json:"tickHaptic,omitempty"`
+	EndHaptic      string    `json:"endHaptic,omitempty"`
 }
 
 // Layer groups shapes under one transform, clip, opacity and animation.
@@ -446,14 +460,42 @@ func checkAnimation(animation Animation) error {
 	if animation.DurationMs != 0 && (animation.DurationMs < 16 || animation.DurationMs > MaxDurationMs) {
 		return errors.New("durationMs must be 0 or in [16, 60000]")
 	}
+	if animation.DelayMs < 0 || animation.DelayMs > 10000 {
+		return errors.New("delayMs must be in [0, 10000]")
+	}
 	if animation.RepeatCount < -1 || animation.RepeatCount > MaxRepeatCount {
 		return errors.New("repeatCount must be -1 or in [0, 10000]")
 	}
 	if !coordinate(animation.From) || !coordinate(animation.To) {
 		return errors.New("invalid from or to")
 	}
+	if animation.Trigger != "" && len(animation.Trigger) > MaxIDBytes {
+		return errors.New("trigger exceeds 64 bytes")
+	}
+	switch animation.Easing {
+	case "", "linear", "ease-in-out", "ease-out", "decelerate":
+	default:
+		return fmt.Errorf("unknown easing %q", animation.Easing)
+	}
+	if animation.ScalePeak != 0 && !bounded(animation.ScalePeak, 0.5, 3.0) {
+		return errors.New("scalePeak must be 0 or in [0.5, 3.0]")
+	}
+	if animation.IdleDurationMs != 0 && (animation.IdleDurationMs < 500 || animation.IdleDurationMs > MaxDurationMs) {
+		return errors.New("idleDurationMs must be 0 or in [500, 60000]")
+	}
 	if animation.Damping != 0 && animation.Kind != AnimationSpring {
 		return errors.New("damping applies only to spring")
+	}
+	if len(animation.OpacityFrames) > 32 {
+		return errors.New("opacityFrames accepts at most 32 frames")
+	}
+	for _, op := range animation.OpacityFrames {
+		if !bounded(op, 0, 1) {
+			return errors.New("opacityFrames values must be in [0, 1]")
+		}
+	}
+	if len(animation.OpacityFrames) > 0 && animation.StepMs != 0 && (animation.StepMs < 16 || animation.StepMs > 2000) {
+		return errors.New("cycle stepMs must be 0 or in [16, 2000]")
 	}
 	switch animation.Kind {
 	case AnimationSpin, AnimationFlipY:
@@ -494,6 +536,18 @@ func checkAnimation(animation Animation) error {
 		}
 		if !bounded(animation.From, 0, 1) || !bounded(animation.To, 0, 1) {
 			return errors.New("stroke fractions must be in [0, 1]")
+		}
+	case AnimationCycle:
+		if (len(animation.Frames) == 0 && len(animation.OpacityFrames) == 0) || len(animation.Frames) > 32 {
+			return errors.New("cycle requires 1 to 32 frames")
+		}
+		for _, f := range animation.Frames {
+			if len(f) > 64 {
+				return errors.New("cycle frame exceeds 64 bytes")
+			}
+		}
+		if animation.StepMs != 0 && (animation.StepMs < 16 || animation.StepMs > 2000) {
+			return errors.New("cycle stepMs must be 0 or in [16, 2000]")
 		}
 	default:
 		return fmt.Errorf("unknown kind %q", animation.Kind)
@@ -604,6 +658,17 @@ func checkShape(shape Shape) error {
 		}
 		if shape.Stroke != "" || shape.StrokeWidth != 0 || shape.StrokeStart != nil || shape.StrokeEnd != nil || shape.LineCap != "" || shape.LineJoin != "" {
 			return errors.New("text takes no stroke")
+		}
+	}
+	if len(shape.LineDash) > 8 {
+		return errors.New("lineDash allows at most 8 segments")
+	}
+	if len(shape.LineDash)%2 != 0 {
+		return errors.New("lineDash requires dash and gap pairs")
+	}
+	for _, seg := range shape.LineDash {
+		if !positive(seg, MaxCoordinate) {
+			return errors.New("lineDash segments must be positive")
 		}
 	}
 	return checkPaint(shape)

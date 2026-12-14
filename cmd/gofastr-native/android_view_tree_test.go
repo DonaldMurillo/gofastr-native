@@ -20,6 +20,7 @@ func TestAndroidViewTreeTapHoldUsesOnlyOneTouchPath(t *testing.T) {
 	hold := androidJavaSection(t, source, "    private static final class ActiveHold", "    private static final class DropEntry")
 	button := androidJavaSection(t, source, "    private View buildButton(", "    private View buildBadge(")
 	animation := androidJavaSection(t, source, "    private void applyAnimation(", "    private void applyFill(")
+	vectorPath := androidJavaSection(t, source, "    private static android.graphics.Path parseSvgPath(", "    private View buildSlot(")
 	runAndroidJavaFixture(t, "ViewTree", `import java.util.*;
 import java.util.function.*;
 
@@ -32,7 +33,7 @@ class ViewTree {
         boolean optBoolean(String key, boolean fallback) { return fallback; }
         int optInt(String key, int fallback) { return fallback; }
         double optDouble(String key, double fallback) { return key.equals("guardInset") ? 12 : fallback; }
-        long optLong(String key, long fallback) { return fallback; }
+        long optLong(String key, long fallback) { return Long.parseLong(values.getOrDefault(key, Long.toString(fallback))); }
         JSONObject optJSONObject(String key) { return null; }
     }
     static class Context { Object getContentResolver() { return this; } }
@@ -44,20 +45,55 @@ class ViewTree {
         }
     }
     static class LinearInterpolator {}
-    static class ValueAnimator { static final int INFINITE=-1, REVERSE=2; }
-    static class ObjectAnimator {
-        static ObjectAnimator ofFloat(View view, String property, float... values) { return new ObjectAnimator(); }
+    static class ValueAnimator extends Animator {
+        static final int INFINITE=-1, REVERSE=2;
+        Consumer<ValueAnimator> update;
+        AnimatorListenerAdapter listener;
+        static ValueAnimator ofInt(int from, int to) { return new ValueAnimator(); }
+        void addUpdateListener(Consumer<ValueAnimator> callback) { update = callback; }
+        void addListener(AnimatorListenerAdapter callback) { listener = callback; }
+        Object getAnimatedValue() { return 0; }
+        void finish() {
+            update.accept(this);
+            listener.onAnimationEnd(this);
+        }
+    }
+    static class ObjectAnimator extends ValueAnimator {
+        String property;
+        float[] values;
+        long delay;
+        static ObjectAnimator ofFloat(View view, String property, float... values) {
+            ObjectAnimator animation = new ObjectAnimator();
+            animation.property = property;
+            animation.values = values;
+            return animation;
+        }
         void setInterpolator(LinearInterpolator interpolator) {}
         void setRepeatMode(int mode) {}
-        void setDuration(long duration) {}
         void setRepeatCount(int count) {}
-        void start() {}
+        void setStartDelay(long delay) { this.delay = delay; }
     }
     static class Animator {
         Animator scaleX(float scale) { return this; }
         Animator scaleY(float scale) { return this; }
         Animator setDuration(long duration) { return this; }
         void start() {}
+    }
+    static class AnimatorListenerAdapter { public void onAnimationEnd(Animator animation) {} }
+    static class Color {
+        static final int TRANSPARENT = 0;
+        static int alpha(int color) { return color >>> 24; }
+    }
+    static class ColorDrawable {
+        int alpha;
+        ColorDrawable(int color) { alpha = Color.alpha(color); }
+        void setBounds(int left, int top, int right, int bottom) {}
+        void setAlpha(int value) { alpha = value; }
+    }
+    static class Overlay {
+        final List<ColorDrawable> layers = new ArrayList<>();
+        void add(ColorDrawable drawable) { layers.add(drawable); }
+        void remove(ColorDrawable drawable) { layers.remove(drawable); }
     }
     static class GofastrActivity { static void identify(View view, String id) {} }
     static class MotionEvent {
@@ -77,6 +113,8 @@ class ViewTree {
         OnTouchListener touch;
         Consumer<View> click;
         Predicate<View> longClick;
+        final Overlay overlay = new Overlay();
+        float alpha = 1f;
         void setFocusable(boolean enabled) {}
         void setClickable(boolean enabled) {}
         void setLongClickable(boolean enabled) {}
@@ -88,6 +126,8 @@ class ViewTree {
         boolean performHapticFeedback(int feedback) { return true; }
         void setScaleX(float scale) {}
         void setScaleY(float scale) {}
+        void setAlpha(float value) { alpha = value; }
+        Overlay getOverlay() { return overlay; }
         Animator animate() { return new Animator(); }
     }
     static class FrameLayout extends View {
@@ -100,21 +140,43 @@ class ViewTree {
         void setText(String value) {}
         void setEnabled(boolean value) {}
     }
-    static class android { static class R { static class attr { static int borderlessButtonStyle; } } }
+    static class android {
+        static class R { static class attr { static int borderlessButtonStyle; } }
+        static class graphics {
+            static class Path {
+                final List<String> ops = new ArrayList<>();
+                void moveTo(float x, float y) { ops.add("M " + x + " " + y); }
+                void lineTo(float x, float y) { ops.add("L " + x + " " + y); }
+                void quadTo(float x1, float y1, float x, float y) { ops.add("Q " + x1 + " " + y1 + " " + x + " " + y); }
+                void cubicTo(float x1, float y1, float x2, float y2, float x, float y) {
+                    ops.add("C " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + x + " " + y);
+                }
+                void close() { ops.add("Z"); }
+            }
+        }
+    }
 
     static final String VIEW_ID = "native.view";
+    static class Handler {
+        final List<Runnable> posted = new ArrayList<>();
+        void postDelayed(Runnable r, long ms) { posted.add(r); }
+    }
     final Context context;
     final FrameLayout root;
+    final Handler handler = new Handler();
+    final Map<String, MountedOneShotAnim> mountedOneShotAnims = new HashMap<>();
+    final Set<String> seenOneShotAnimIds = new HashSet<>();
     ActiveHold activeHold;
     boolean dragActive, rebuilding;
     long lastDragEndMs, lastHoldEndMs;
     final List<String> actions = new ArrayList<>();
     final List<String> destinations = new ArrayList<>();
-    final List<ObjectAnimator> animators = new ArrayList<>();
+    final List<ValueAnimator> animators = new ArrayList<>();
     final BiConsumer<String, Map<String,String>> onAction = (name, values) -> actions.add(name);
     Consumer<String> onDestination = destinations::add;
 
     float dpFloat(double n) { return (float)n; }
+    int parseHexColor(String hex, int fallback) { return hex.equals("#FFFFFF40") ? 0x40FFFFFF : fallback; }
     Map<String,String> decodeValues(JSONObject value) { return Map.of(); }
     void applyTypography(View view, JSONObject typography) {}
     void beginHold(float x, float y, float cancelPx, long delay, long repeat, String action, Map<String,String> values) {
@@ -179,8 +241,36 @@ class ViewTree {
         Settings.Global.scale = 1;
         tree.applyAnimation(card, spin);
         check(tree.animators.size() == 1, "normal mode did not register an animation");
+        JSONObject fade = new JSONObject(Map.of("kind", "fade-out", "delayMs", "200"));
+        tree.applyAnimation(card, fade);
+        ObjectAnimator fadeOut = (ObjectAnimator) tree.animators.get(1);
+        check(card.alpha == 1f && fadeOut.delay == 200 && fadeOut.property.equals("alpha")
+            && Arrays.equals(fadeOut.values, new float[] {1f, 0f}), "delayed fade-out did not animate to zero alpha");
+
+        View dialog = new View();
+        JSONObject delayedEase = new JSONObject(Map.of("kind", "ease-out", "delayMs", "600", "durationMs", "200"));
+        tree.applyAnimation(dialog, delayedEase, "modal-panel");
+        check(dialog.alpha == 0f, "first mount of delayed ease-out did not start hidden");
+        View rebuiltDialog = new View();
+        rebuiltDialog.alpha = 1f;
+        tree.applyAnimation(rebuiltDialog, delayedEase, "modal-panel");
+        check(rebuiltDialog.alpha == 0f, "in-flight delayed ease-out did not stay hidden on re-render");
+
+        View flashing = new View();
+        tree.attachTapHoldGesture(flashing, new JSONObject(Map.of("action", "tap", "flashHex", "#FFFFFF40")), null);
+        flashing.touch.onTouch(flashing, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+        check(flashing.overlay.layers.size() == 1, "press wash was not added");
+        ColorDrawable wash = flashing.overlay.layers.get(0);
+        check(wash.alpha == 64, "press wash did not preserve color alpha");
+        tree.animators.get(tree.animators.size() - 1).finish();
+        check(wash.alpha == 0 && flashing.overlay.layers.isEmpty(), "press wash was not cleared at animation end");
+
+        android.graphics.Path path = parseSvgPath("M1-2 3,4 Q.5 6 7 8 C1 2 3 4 5 6 Z M0 0");
+        check(path.ops.equals(List.of("M 1.0 -2.0", "L 3.0 4.0", "Q 0.5 6.0 7.0 8.0",
+            "C 1.0 2.0 3.0 4.0 5.0 6.0", "Z", "M 0.0 0.0")), "vector operands parsed incorrectly");
+        check(parseSvgPath("M1 2 L3").ops.equals(List.of("M 1.0 2.0")), "incomplete path added a line");
     }
-`+strings.Join([]string{hold, root, touch, button, animation}, "\n")+"\n}")
+`+strings.Join([]string{hold, root, touch, button, animation, vectorPath}, "\n")+"\n}")
 }
 
 func TestAndroidViewTreeHostCallbacksRequireCurrentFrame(t *testing.T) {
