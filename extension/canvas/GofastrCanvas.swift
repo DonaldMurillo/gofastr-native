@@ -747,6 +747,7 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             return button
         }
         let label = scene.accessibilityLabel ?? ""
+        host.isUserInteractionEnabled = !regions.isEmpty
         if regions.isEmpty {
             host.isAccessibilityElement = true
             host.accessibilityLabel = label
