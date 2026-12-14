@@ -112,8 +112,16 @@ func TestIOSLocalNetworkExtensionMerge(t *testing.T) {
 	if !reflect.DeepEqual(merged.IOSExtensionUsage, want) {
 		t.Fatalf("usage = %q, want %q", merged.IOSExtensionUsage, want)
 	}
-	if want := []string{"example.b/v1 also declares NSBluetoothAlwaysUsageDescription; Info.plist uses the text from example.a/v1"}; !reflect.DeepEqual(notes, want) {
-		t.Fatalf("notes = %q, want %q", notes, want)
+	wantNotes := []string{
+		"example.a/v1 adds _a._tcp to NSBonjourServices",
+		"example.a/v1 adds _b._tcp to NSBonjourServices",
+		"example.a/v1 adds NSBluetoothAlwaysUsageDescription to Info.plist",
+		"example.a/v1 adds NSMotionUsageDescription to Info.plist",
+		"example.b/v1 also declares NSBluetoothAlwaysUsageDescription; Info.plist uses the text from example.a/v1",
+		"example.b/v1 adds NSLocalNetworkUsageDescription to Info.plist",
+	}
+	if !reflect.DeepEqual(notes, wantNotes) {
+		t.Fatalf("notes = %q, want %q", notes, wantNotes)
 	}
 	if merged.CameraUsage != a.CameraUsage || !reflect.DeepEqual(a.IOSBonjourServices, []string{"_cli._tcp", "_SHARED._udp"}) {
 		t.Fatal("merge changed the app's own values")
@@ -129,7 +137,7 @@ func TestIOSLocalNetworkExtensionMerge(t *testing.T) {
 			t.Fatalf("extension overrode the app's %s", entry.Key)
 		}
 	}
-	if len(notes) != 1 {
+	if !reflect.DeepEqual(notes, wantNotes[:len(wantNotes)-1]) {
 		t.Fatalf("notes = %q", notes)
 	}
 
@@ -165,7 +173,11 @@ func TestIOSLocalNetworkExtensionOnlyPlist(t *testing.T) {
 		"NSLocalNetworkUsageDescription": `Find "friends" on this network.`,
 	})}
 	merged, notes := mergeIOSExtensionPlist(a)
-	if len(notes) != 0 {
+	if want := []string{
+		"example.nearby/v1 adds _nearby._udp to NSBonjourServices",
+		"example.nearby/v1 adds _nearby._tcp to NSBonjourServices",
+		"example.nearby/v1 adds NSLocalNetworkUsageDescription to Info.plist",
+	}; !reflect.DeepEqual(notes, want) {
 		t.Fatalf("notes = %q", notes)
 	}
 	plist := renderIOSPlist(t, merged)
@@ -182,6 +194,24 @@ func TestIOSLocalNetworkExtensionOnlyPlist(t *testing.T) {
 	merged, _ = mergeIOSExtensionPlist(plistApp())
 	if plist := renderIOSPlist(t, merged); strings.Contains(plist, "NSLocalNetworkUsageDescription") || strings.Contains(plist, "NSBonjourServices") {
 		t.Fatal("default Info.plist has local network keys")
+	}
+}
+
+func TestIOSExtensionCannotEnableDisabledCameraOrMicrophone(t *testing.T) {
+	a := plistApp()
+	a.Extensions = []compiledExtension{plistExtension(t, "example.capture/v1", nil, map[string]string{
+		"NSCameraUsageDescription":     "Capture a photo.",
+		"NSMicrophoneUsageDescription": "Record a voice note.",
+	})}
+	merged, notes := mergeIOSExtensionPlist(a)
+	plist := renderIOSPlist(t, merged)
+	for _, key := range []string{"NSCameraUsageDescription", "NSMicrophoneUsageDescription"} {
+		if strings.Contains(plist, key) {
+			t.Errorf("Info.plist unexpectedly enables %s", key)
+		}
+		if !strings.Contains(strings.Join(notes, "\n"), key) {
+			t.Errorf("missing build note for ignored %s", key)
+		}
 	}
 }
 

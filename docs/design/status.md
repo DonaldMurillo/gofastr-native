@@ -44,12 +44,13 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   and WebView (`render/webview/view.go`) support Go-authored composable layout
   stacks (`vstack`, `hstack`, `zstack`, `scroll`, `box`, `spacer`), visual
   styling tokens (solid/linear/radial gradients, blur, borders, shadows,
-  padding, flex sizing, rotation/scale transforms, typography), themed
-  full-bleed screens (`ScreenTheme`), direct-manipulation gestures (`onTap`
-  with edge `guardInset`, `onHold` repeat with drag-cancel, `draggable` +
-  `dropTarget` with multi-touch remove and swirl multiplier), declarative node
-  animations (`spring`, `ease-out`, `pulse`, `spin`, `flip-y`), and keyed
-  compiled component slots (`ViewSlot`).
+  padding, flex sizing, rotation/scale transforms, typography), declarative
+  node animations (`spring`, `ease-out`,
+  `pulse`, `spin`, `flip-y`), and compiled component slots (`ViewSlot`). UIKit
+  implements `ScreenTheme` and full-bleed screens. UIKit and Android implement
+  guarded taps and hold gestures. WebView dispatches buttons and switches
+  and implements pointer-based guarded taps, hold, and drag and drop.
+  The Android and WebView drag and drop fixes still need interactive retesting.
 - **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
   Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
   `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,
@@ -66,17 +67,17 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   - `extension.IOS` supports optional `bonjourServices` and allowlisted
     `usageDescriptions` in `gofastr-native.extension.json`, merged into the
     generated iOS `Info.plist` by `cmd/gofastr-native` with explicit CLI flags
-    taking precedence.
+    taking precedence. Camera and microphone access require app-supplied
+    purpose text. Builds report additions from extensions.
   - `extension/extgen` and `gofastr-native extension gen` generate Swift
     `Codable`/`Equatable` and Java JSON DTOs (plus optional adapter skeletons)
     directly from Go structs, with `--check` for CI drift detection.
 
-Checks: `GOWORK=off go test` covers Go unit/validation/contract tests,
-`extensiontest.Check`, `extensionlint.Static`, iOS 16 simulator SDK Swift
-typechecking, Android API 35 `javac` compilation, Node WebView harness runs,
-and `internal/repocheck`. Live on-device/simulator/emulator interactive UI,
-animation smoothness, haptics feel, LAN discovery on hardware, and
-VoiceOver/TalkBack checks are NOT RUN.
+The Go suites cover validation, renderer contracts, extension checks, and
+repository checks. WebView JavaScript fixtures run with Node. Simulator SDK
+typechecking and Android host compilation require Xcode or an Android SDK,
+respectively. Physical-device haptics, LAN discovery, and VoiceOver and
+TalkBack checks are NOT RUN.
 
 ## Android streamed outgoing file shares
 

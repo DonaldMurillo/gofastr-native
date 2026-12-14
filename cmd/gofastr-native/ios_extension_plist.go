@@ -37,9 +37,9 @@ func parseIOSBonjourServices(raw string) ([]string, error) {
 // extensions declare. Bonjour services are the union of the app's and every
 // extension's, sorted, with case-insensitive duplicates removed in favor of
 // the app's spelling. A purpose key the app already supplies (camera,
-// microphone, local network) keeps the app's text. Otherwise the first
-// extension by name supplies it, and every other extension that declares
-// different text for the key gets a note.
+// microphone, local network) keeps the app's text. Only the app can enable
+// camera and microphone access. For other keys, the first extension by name
+// supplies the text. The build reports additions and conflicting declarations.
 func mergeIOSExtensionPlist(a app) (app, []string) {
 	appUsage := map[string]string{
 		"NSCameraUsageDescription":       a.CameraUsage,
@@ -55,10 +55,19 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 	var notes []string
 	for _, definition := range definitions {
 		ios := definition.manifest.IOS
-		services = append(services, ios.BonjourServices...)
+		for _, service := range ios.BonjourServices {
+			if !slices.ContainsFunc(services, func(existing string) bool { return strings.EqualFold(existing, service) }) {
+				services = append(services, service)
+				notes = append(notes, fmt.Sprintf("%s adds %s to NSBonjourServices", definition.manifest.Name, service))
+			}
+		}
 		for _, key := range slices.Sorted(maps.Keys(ios.UsageDescriptions)) {
 			text := ios.UsageDescriptions[key]
 			if appUsage[key] != "" {
+				continue
+			}
+			if key == "NSCameraUsageDescription" || key == "NSMicrophoneUsageDescription" {
+				notes = append(notes, fmt.Sprintf("%s declares %s; camera and microphone access require app-supplied purpose text", definition.manifest.Name, key))
 				continue
 			}
 			if existing, taken := chosen[key]; taken {
@@ -68,6 +77,7 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 				continue
 			}
 			chosen[key], owners[key] = text, definition.manifest.Name
+			notes = append(notes, fmt.Sprintf("%s adds %s to Info.plist", definition.manifest.Name, key))
 		}
 	}
 	a.IOSBonjourServices = uniqueBonjourServices(services)

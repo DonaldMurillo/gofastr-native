@@ -112,8 +112,9 @@ type IOS struct {
 	BonjourServices []string `json:"bonjourServices,omitempty"`
 	// UsageDescriptions maps an Info.plist purpose key from IOSUsageKeys to
 	// the text iOS shows when the adapter asks for that permission. iOS builds
-	// add each key the app does not already supply; an app's own text always
-	// wins. At most len(IOSUsageKeys) entries of at most MaxIOSUsageBytes.
+	// add each key the app does not already supply, except camera and
+	// microphone, which require app-supplied text. At most len(IOSUsageKeys)
+	// entries of at most MaxIOSUsageBytes.
 	UsageDescriptions map[string]string `json:"usageDescriptions,omitempty"`
 }
 
