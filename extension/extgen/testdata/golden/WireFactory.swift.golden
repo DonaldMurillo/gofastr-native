@@ -1,0 +1,28 @@
+// Adapter skeleton from gofastr-native extension gen. Edit it freely: gen
+// writes it only when the file does not exist.
+
+#if canImport(UIKit)
+import UIKit
+
+enum WireFactory: MobileServiceExtensionFactory {
+    static let name = "example.wire/v1"
+
+    static func capabilities() -> [String: String] {
+        [name: "available"]
+    }
+
+    static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        let request: WireWire.Request
+        do {
+            request = try WireWire.decode(WireWire.Request.self, from: payload)
+        } catch {
+            respond(.failed("The request is not valid."))
+            return
+        }
+        _ = request
+        // Do the device work, then respond once with the result, for example:
+        // respond(.completed(try WireWire.encode(WireWire.Result(...))))
+        respond(.unsupported(nil))
+    }
+}
+#endif

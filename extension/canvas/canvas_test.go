@@ -1,0 +1,634 @@
+package canvas_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/canvas"
+	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
+	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
+)
+
+func TestContract(t *testing.T) {
+	definition := canvas.Definition()
+	extensiontest.Check(t, definition)
+	if problems := extensionlint.Errors(extensionlint.Static(definition.Manifest, definition.Assets)); len(problems) != 0 {
+		t.Fatalf("extensionlint: %v", problems)
+	}
+	manifest := definition.Manifest
+	if manifest.Name != canvas.Name || manifest.Kind != extension.ComponentKind || manifest.API != extension.APIVersion {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+	if !manifest.HasIOS() || manifest.Android == nil || !manifest.HasWebView() {
+		t.Fatal("expected iOS, Android and WebView adapters")
+	}
+}
+
+// rich is a meter with every shape kind, both gradient kinds, shadows, every
+// animation kind and two hit regions.
+func rich() canvas.Scene {
+	return canvas.NewScene(200, 200).
+		WithFit("contain").
+		WithMinHeight(120).
+		WithLabel("Speed 72 percent").
+		WithBackground(canvas.LinearGradient(0, 0, 0, 200, canvas.At(0, "#0F172A"), canvas.At(1, "#1E293BCC"))).
+		AddLayer(
+			canvas.NewLayer("track",
+				canvas.Circle(100, 100, 80).Stroked("#334155", 14),
+				canvas.Ellipse(100, 186, 60, 6).FilledWith(canvas.RadialGradient(100, 186, 60, canvas.At(0, "#00000066"), canvas.At(1, "#00000000"))),
+			),
+			canvas.NewLayer("ring",
+				canvas.Arc(100, 100, 80, -90, 270, true).Stroked("#38BDF8", 14).Cap("round").Trim(0, 0.72).
+					WithShadow(canvas.Shadow{Color: "#38BDF8", Blur: 8, Opacity: canvas.Float(0.6)}),
+			).Animated(canvas.Stroke(0, 0.72, 900)),
+			canvas.NewLayer("needle",
+				canvas.Polygon(canvas.Point{X: 98, Y: 100}, canvas.Point{X: 100, Y: 34}, canvas.Point{X: 102, Y: 100}).Filled("#F43F5E"),
+				canvas.Circle(100, 100, 6).Filled("#F8FAFC"),
+			).Rotated(40).Pivot(100, 100).Animated(canvas.Spring(0.5)),
+			canvas.NewLayer("spinner",
+				canvas.Path(canvas.MoveTo(170, 20), canvas.QuadTo(180, 10, 190, 20), canvas.CubicTo(195, 25, 185, 35, 180, 30), canvas.LineTo(170, 20), canvas.Close()).
+					Filled("#FACC15").Stroked("#A16207", 1).Join("round"),
+			).Pivot(180, 22).Animated(canvas.Spin(1200)),
+			canvas.NewLayer("badge",
+				canvas.RoundRect(10, 10, 48, 24, 8).Filled("#22C55E").WithOpacity(0.9),
+				canvas.Text("LIVE", 34, 22, 11).Weighted("bold").Aligned("center").Filled("#FFFFFF"),
+			).Animated(canvas.Pulse(1, 1.08, 900)),
+			canvas.NewLayer("card",
+				canvas.Rect(150, 150, 40, 40).Filled("#6366F1").Join("bevel"),
+			).Clipped(150, 150, 40, 30).Animated(canvas.FlipY(0, 180, 600)),
+			canvas.NewLayer("label",
+				canvas.Text("72", 100, 110, 36).Weighted("heavy").Aligned("center").TabularDigits(),
+				canvas.Line(60, 140, 140, 140).Stroked("#64748B", 1).Cap("square"),
+				canvas.Polyline(canvas.Point{X: 60, Y: 150}, canvas.Point{X: 100, Y: 145}, canvas.Point{X: 140, Y: 150}).Stroked("#64748B", 1),
+			).Faded(0.95).Scaled(1, 1).Offset(0, 2),
+		).
+		AddHitRegion("details", 20, 20, 160, 160, "Open speed details").
+		AddHitRegion("badge", 10, 10, 48, 24, "Live status")
+}
+
+func destinations() map[string]string {
+	return map[string]string{"details": "/speed", "badge": "/status"}
+}
+
+func TestRichSceneRoundTrip(t *testing.T) {
+	scene := rich()
+	block, err := canvas.Block("meter", scene, destinations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := extension.New(canvas.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.ValidateComponent(block); err != nil {
+		t.Fatal(err)
+	}
+	var decoded canvas.Scene
+	if err := extension.DecodeComponent(block.Payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, scene) {
+		t.Fatalf("round trip changed the scene\nwant %+v\ngot  %+v", scene, decoded)
+	}
+	if !reflect.DeepEqual(block.Destinations, destinations()) {
+		t.Fatalf("destinations = %v", block.Destinations)
+	}
+
+	unknown := block
+	unknown.Payload = strings.Replace(block.Payload, `"width":200`, `"width":200,"script":"x"`, 1)
+	if err := registry.ValidateComponent(unknown); err == nil {
+		t.Fatal("unknown payload field accepted")
+	}
+	forged := block
+	forged.Destinations = map[string]string{"details": "/speed", "badge": "/status", "extra": "/elsewhere"}
+	if err := registry.ValidateComponent(forged); err == nil {
+		t.Fatal("destination without a hit region accepted")
+	}
+	missing := block
+	missing.Destinations = map[string]string{"details": "/speed"}
+	if err := registry.ValidateComponent(missing); err == nil {
+		t.Fatal("hit region without a destination accepted")
+	}
+	renamed := block
+	renamed.Name = "gofastr.other/v1"
+	if err := canvas.Definition().ValidateComponent(renamed); err == nil {
+		t.Fatal("foreign component name accepted")
+	}
+}
+
+func TestStaticSceneWithoutRegions(t *testing.T) {
+	scene := canvas.NewScene(24, 24).WithLabel("Settings").AddLayer(canvas.NewLayer("icon",
+		canvas.Circle(12, 12, 9).Stroked("#111827", 2),
+	))
+	block, err := canvas.Block("icon", scene, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(block.Destinations) != 0 {
+		t.Fatalf("destinations = %v", block.Destinations)
+	}
+	scene.AccessibilityLabel = ""
+	if _, err := canvas.Block("icon", scene, nil); err == nil {
+		t.Fatal("unlabelled scene without hit regions accepted")
+	}
+}
+
+func TestColor(t *testing.T) {
+	for value, want := range map[string]bool{
+		"#000000": true, "#abcdef": true, "#ABCDEF80": true,
+		"": false, "#fff": false, "000000": false, "#00000": false, "#0000000": false,
+		"#GGGGGG": false, "#12345678 ": false, "red": false, "#ffffff\x00": false,
+	} {
+		if got := canvas.Color(value); got != want {
+			t.Errorf("Color(%q) = %v", value, got)
+		}
+	}
+}
+
+func TestValidation(t *testing.T) {
+	for name, change := range map[string]func(*canvas.Scene){
+		"zero width":      func(s *canvas.Scene) { s.Width = 0 },
+		"huge height":     func(s *canvas.Scene) { s.Height = 10001 },
+		"nan width":       func(s *canvas.Scene) { s.Width = math.NaN() },
+		"fit":             func(s *canvas.Scene) { s.Fit = "fill" },
+		"min height":      func(s *canvas.Scene) { s.MinHeight = -1 },
+		"label control":   func(s *canvas.Scene) { s.AccessibilityLabel = "bad\x00label" },
+		"no layers":       func(s *canvas.Scene) { s.Layers = nil },
+		"too many layers": func(s *canvas.Scene) { s.Layers = layers(65, 1) },
+		"too many shapes": func(s *canvas.Scene) { s.Layers = layers(2, 257) },
+		"too many regions": func(s *canvas.Scene) {
+			for len(s.HitRegions) < canvas.MaxHitRegions+1 {
+				s.HitRegions = append(s.HitRegions, canvas.HitRegion{Key: "details", W: 1, H: 1, Label: "Details"})
+			}
+		},
+		"duplicate layer":   func(s *canvas.Scene) { s.Layers[1].ID = s.Layers[0].ID },
+		"unsafe layer ID":   func(s *canvas.Scene) { s.Layers[0].ID = "../track" },
+		"long layer ID":     func(s *canvas.Scene) { s.Layers[0].ID = strings.Repeat("l", 65) },
+		"background colour": func(s *canvas.Scene) { s.Background = &canvas.Fill{Color: "#12"} },
+		"background both": func(s *canvas.Scene) {
+			s.Background = &canvas.Fill{Color: "#000000", Gradient: &canvas.Gradient{Kind: "linear", X2: 1, Stops: []canvas.Stop{canvas.At(0, "#000000"), canvas.At(1, "#FFFFFF")}}}
+		},
+		"fill hex":       func(s *canvas.Scene) { s.Layers[2].Shapes[0].Fill.Color = "#F43F5Z" },
+		"stroke hex":     func(s *canvas.Scene) { s.Layers[0].Shapes[0].Stroke = "rgb(0,0,0)" },
+		"shadow hex":     func(s *canvas.Scene) { s.Layers[1].Shapes[0].Shadow.Color = "#38BDF" },
+		"stop hex":       func(s *canvas.Scene) { s.Background.Gradient.Stops[0].Color = "#0F172" },
+		"one stop":       func(s *canvas.Scene) { s.Background.Gradient.Stops = s.Background.Gradient.Stops[:1] },
+		"too many stops": func(s *canvas.Scene) { s.Background.Gradient.Stops = make([]canvas.Stop, 9) },
+		"falling stops": func(s *canvas.Scene) {
+			s.Background.Gradient.Stops[0].Offset = 0.9
+			s.Background.Gradient.Stops[1].Offset = 0.1
+		},
+		"gradient kind":       func(s *canvas.Scene) { s.Background.Gradient.Kind = "conic" },
+		"degenerate linear":   func(s *canvas.Scene) { s.Background.Gradient.Y2 = 0 },
+		"radial no radius":    func(s *canvas.Scene) { s.Layers[0].Shapes[1].Fill.Gradient.R = 0 },
+		"shape kind":          func(s *canvas.Scene) { s.Layers[0].Shapes[0].Kind = "star" },
+		"stray field":         func(s *canvas.Scene) { s.Layers[0].Shapes[0].W = 10 },
+		"negative radius":     func(s *canvas.Scene) { s.Layers[0].Shapes[0].R = -1 },
+		"infinite coordinate": func(s *canvas.Scene) { s.Layers[0].Shapes[0].CX = math.Inf(1) },
+		"far coordinate":      func(s *canvas.Scene) { s.Layers[0].Shapes[0].CX = 1e6 },
+		"no paint":            func(s *canvas.Scene) { s.Layers[2].Shapes[1].Fill = nil },
+		"width without color": func(s *canvas.Scene) { s.Layers[0].Shapes[0].Stroke = "" },
+		"line fill only": func(s *canvas.Scene) {
+			s.Layers[6].Shapes[1].Stroke, s.Layers[6].Shapes[1].StrokeWidth = "", 0
+			s.Layers[6].Shapes[1].Fill = &canvas.Fill{Color: "#000000"}
+		},
+		"line cap":         func(s *canvas.Scene) { s.Layers[1].Shapes[0].LineCap = "arrow" },
+		"line join":        func(s *canvas.Scene) { s.Layers[3].Shapes[0].LineJoin = "sharp" },
+		"stroke end":       func(s *canvas.Scene) { s.Layers[1].Shapes[0].StrokeEnd = canvas.Float(1.5) },
+		"stroke order":     func(s *canvas.Scene) { s.Layers[1].Shapes[0].StrokeStart = canvas.Float(0.8) },
+		"shape opacity":    func(s *canvas.Scene) { s.Layers[4].Shapes[0].Opacity = canvas.Float(-0.1) },
+		"shadow opacity":   func(s *canvas.Scene) { s.Layers[1].Shapes[0].Shadow.Opacity = canvas.Float(2) },
+		"roundrect radius": func(s *canvas.Scene) { s.Layers[4].Shapes[0].Radius = 0 },
+		"one point":        func(s *canvas.Scene) { s.Layers[2].Shapes[0].Points = s.Layers[2].Shapes[0].Points[:1] },
+		"too many points":  func(s *canvas.Scene) { s.Layers[2].Shapes[0].Points = make([]canvas.Point, 257) },
+		"path start":       func(s *canvas.Scene) { s.Layers[3].Shapes[0].Commands[0].Op = "L" },
+		"path op":          func(s *canvas.Scene) { s.Layers[3].Shapes[0].Commands[1].Op = "A" },
+		"path stray":       func(s *canvas.Scene) { s.Layers[3].Shapes[0].Commands[0].X2 = 4 },
+		"close stray":      func(s *canvas.Scene) { s.Layers[3].Shapes[0].Commands[4].X = 4 },
+		"too many commands": func(s *canvas.Scene) {
+			path := &s.Layers[3].Shapes[0]
+			for len(path.Commands) <= canvas.MaxPathCommands {
+				path.Commands = append(path.Commands, canvas.LineTo(1, 1))
+			}
+		},
+		"too many gradient stops": func(s *canvas.Scene) {
+			gradient := &canvas.Gradient{Kind: "linear", X2: 1}
+			for i := 0; i <= canvas.MaxStops; i++ {
+				gradient.Stops = append(gradient.Stops, canvas.At(float64(i)/canvas.MaxStops, "#000000"))
+			}
+			s.Layers[5].Shapes[0].Fill = &canvas.Fill{Gradient: gradient}
+		},
+		"empty text":   func(s *canvas.Scene) { s.Layers[6].Shapes[0].Text = "" },
+		"long text":    func(s *canvas.Scene) { s.Layers[6].Shapes[0].Text = strings.Repeat("9", 257) },
+		"text control": func(s *canvas.Scene) { s.Layers[6].Shapes[0].Text = "7\n2" },
+		"font size":    func(s *canvas.Scene) { s.Layers[6].Shapes[0].FontSize = 0 },
+		"weight":       func(s *canvas.Scene) { s.Layers[6].Shapes[0].Weight = "black" },
+		"align":        func(s *canvas.Scene) { s.Layers[6].Shapes[0].Align = "justify" },
+		"text gradient": func(s *canvas.Scene) {
+			s.Layers[6].Shapes[0].Fill = &canvas.Fill{Gradient: &canvas.Gradient{Kind: "radial", R: 1, Stops: []canvas.Stop{canvas.At(0, "#000000"), canvas.At(1, "#FFFFFF")}}}
+		},
+		"text stroke":        func(s *canvas.Scene) { s.Layers[6].Shapes[0].Stroke, s.Layers[6].Shapes[0].StrokeWidth = "#000000", 1 },
+		"text on rect":       func(s *canvas.Scene) { s.Layers[5].Shapes[0].Text = "x" },
+		"clockwise on rect":  func(s *canvas.Scene) { s.Layers[5].Shapes[0].Clockwise = true },
+		"layer opacity":      func(s *canvas.Scene) { s.Layers[6].Opacity = canvas.Float(1.1) },
+		"layer scale":        func(s *canvas.Scene) { s.Layers[6].ScaleX = canvas.Float(101) },
+		"layer rotation":     func(s *canvas.Scene) { s.Layers[6].RotationDeg = math.NaN() },
+		"clip size":          func(s *canvas.Scene) { s.Layers[5].Clip.W = 0 },
+		"animation kind":     func(s *canvas.Scene) { s.Layers[3].Animation.Kind = "wobble" },
+		"animation duration": func(s *canvas.Scene) { s.Layers[3].Animation.DurationMs = 5 },
+		"animation long":     func(s *canvas.Scene) { s.Layers[3].Animation.DurationMs = 60001 },
+		"animation repeat":   func(s *canvas.Scene) { s.Layers[3].Animation.RepeatCount = -2 },
+		"spin property":      func(s *canvas.Scene) { s.Layers[3].Animation.Property = "scale" },
+		"spin damping":       func(s *canvas.Scene) { s.Layers[3].Animation.Damping = 0.5 },
+		"pulse property":     func(s *canvas.Scene) { s.Layers[4].Animation.Property = "color" },
+		"pulse opacity": func(s *canvas.Scene) {
+			s.Layers[4].Animation.Property = "opacity"
+		},
+		"spring to":        func(s *canvas.Scene) { s.Layers[2].Animation.To = 1 },
+		"spring repeat":    func(s *canvas.Scene) { s.Layers[2].Animation.RepeatCount = -1 },
+		"spring damping":   func(s *canvas.Scene) { s.Layers[2].Animation.Damping = 1.5 },
+		"spring property":  func(s *canvas.Scene) { s.Layers[2].Animation.Property = "opacity" },
+		"spring bare from": func(s *canvas.Scene) { s.Layers[2].Animation.From = 0.5 },
+		"stroke fraction":  func(s *canvas.Scene) { s.Layers[1].Animation.To = 2 },
+		"region key":       func(s *canvas.Scene) { s.HitRegions[0].Key = "bad key" },
+		"region size":      func(s *canvas.Scene) { s.HitRegions[0].W = 0 },
+		"region label":     func(s *canvas.Scene) { s.HitRegions[0].Label = "" },
+		"region nan":       func(s *canvas.Scene) { s.HitRegions[0].X = math.NaN() },
+		"missing region":   func(s *canvas.Scene) { s.HitRegions = s.HitRegions[:1] },
+		"undeclared region": func(s *canvas.Scene) {
+			s.HitRegions = append(s.HitRegions, canvas.HitRegion{Key: "more", W: 1, H: 1, Label: "More"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scene := rich()
+			change(&scene)
+			_, err := canvas.Block("meter", scene, destinations())
+			if err == nil {
+				t.Fatal("invalid scene accepted")
+			}
+			t.Log(err)
+		})
+	}
+	if _, err := canvas.Block("../meter", rich(), destinations()); err == nil {
+		t.Fatal("unsafe component ID accepted")
+	}
+	if _, err := canvas.Block("meter", rich(), map[string]string{"details": "/speed", "badge": strings.Repeat("x", 4097)}); err == nil {
+		t.Fatal("overlong destination accepted")
+	}
+}
+
+func layers(count, shapes int) []canvas.Layer {
+	result := make([]canvas.Layer, count)
+	for i := range result {
+		result[i] = canvas.Layer{ID: fmt.Sprintf("l%d", i)}
+		for j := 0; j < shapes; j++ {
+			result[i].Shapes = append(result[i].Shapes, canvas.Rect(0, 0, 1, 1).Filled("#000000"))
+		}
+	}
+	return result
+}
+
+func TestLimitsAreInclusive(t *testing.T) {
+	scene := canvas.NewScene(100, 100).WithLabel("Grid")
+	scene.Layers = layers(canvas.MaxLayers, canvas.MaxShapes/canvas.MaxLayers)
+	points := make([]canvas.Point, canvas.MaxPoints)
+	scene.Layers[0].Shapes[0] = canvas.Polygon(points...).Filled("#000000")
+	commands := []canvas.PathCmd{canvas.MoveTo(0, 0)}
+	for len(commands) < canvas.MaxPathCommands {
+		commands = append(commands, canvas.LineTo(1, 1))
+	}
+	scene.Layers[1].Shapes[0] = canvas.Path(commands...).Stroked("#000000", 1)
+	scene.Layers[2].Animation = &canvas.Animation{Kind: canvas.AnimationPulse, Property: "opacity", From: 1, To: 0.2, RepeatCount: -1, AutoReverse: true, DurationMs: 60000}
+	scene.Layers[3].Animation = &canvas.Animation{Kind: canvas.AnimationSpring, Property: "scale", From: 0, Damping: 1, DurationMs: 16}
+	scene.Layers[4].Animation = &canvas.Animation{Kind: canvas.AnimationSpin, RepeatCount: canvas.MaxRepeatCount}
+	for i := 0; i < canvas.MaxHitRegions; i++ {
+		scene = scene.AddHitRegion(fmt.Sprintf("r%d", i), 0, 0, 1, 1, "Cell")
+	}
+	routes := map[string]string{}
+	for i := 0; i < canvas.MaxHitRegions; i++ {
+		routes[fmt.Sprintf("r%d", i)] = "/cell"
+	}
+	block, err := canvas.Block("grid", scene, routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := extension.New(canvas.Definition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.ValidateComponent(block); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildersDoNotShareSlices(t *testing.T) {
+	base := canvas.NewScene(10, 10).WithLabel("Base").AddLayer(canvas.NewLayer("a", canvas.Rect(0, 0, 1, 1).Filled("#000000")))
+	one := base.AddLayer(canvas.NewLayer("b", canvas.Rect(0, 0, 1, 1).Filled("#000000")))
+	two := base.AddLayer(canvas.NewLayer("c", canvas.Rect(0, 0, 1, 1).Filled("#000000")))
+	if one.Layers[1].ID != "b" || two.Layers[1].ID != "c" || len(base.Layers) != 1 {
+		t.Fatalf("builder aliasing: %v %v %v", base.Layers, one.Layers, two.Layers)
+	}
+}
+
+func TestWebViewAdapterRuns(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	first, err := canvas.Block("meter", rich(), destinations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := rich()
+	next.Layers[2].RotationDeg = 120 // springs the needle
+	next.Layers[1].Animation = canvas.Stroke(0.72, 0.9, 600)
+	second, err := canvas.Block("meter", next, destinations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func(component extension.Component) map[string]any {
+		return map[string]any{"payload": component.Payload, "destinations": component.Destinations}
+	}
+	cycle := canvas.Cycle([]string{"First frame", "", "Final frame"}, 72, true, true)
+	reduced, err := canvas.Block("still", canvas.NewScene(100, 100).WithLabel("Result").
+		AddLayer(canvas.NewLayer("text", canvas.Text("Original text", 10, 20, 12).Filled("#FFFFFF")).Animated(cycle)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := json.Marshal(map[string]any{"first": snapshot(first), "second": snapshot(second), "reduced": snapshot(reduced)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "fixture.json")
+	if err := os.WriteFile(path, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command(node, filepath.Join("testdata", "mount.cjs"), "canvas.js", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run WebView adapter: %v\n%s", err, output)
+	}
+	var result struct {
+		Capability     string         `json:"capability"`
+		Calls          map[string]int `json:"calls"`
+		Opened         []string       `json:"opened"`
+		RanFirst       int            `json:"ranFirst"`
+		RanSecond      int            `json:"ranSecond"`
+		StillAnimating bool           `json:"stillAnimating"`
+		Buttons        []string       `json:"buttons"`
+		Aspect         string         `json:"aspect"`
+		Detached       bool           `json:"detached"`
+		Backing        []int          `json:"backing"`
+		ReducedText    []string       `json:"reducedText"`
+		ReducedFrames  int            `json:"reducedFrames"`
+	}
+	if err := json.Unmarshal(output, &result); err != nil {
+		t.Fatalf("decode %s: %v", output, err)
+	}
+	if result.Capability != "available" {
+		t.Errorf("capability = %q", result.Capability)
+	}
+	for _, call := range []string{"fill", "stroke", "fillText", "clip", "createLinearGradient", "createRadialGradient", "rotate", "scale"} {
+		if result.Calls[call] == 0 {
+			t.Errorf("never called %s: %v", call, result.Calls)
+		}
+	}
+	if !reflect.DeepEqual(result.Opened, []string{"details"}) {
+		t.Errorf("opened = %v", result.Opened)
+	}
+	if !reflect.DeepEqual(result.Buttons, []string{"Open speed details", "Live status"}) {
+		t.Errorf("hit region labels = %v", result.Buttons)
+	}
+	// The spinner and pulse repeat forever, so frames keep coming.
+	if result.RanFirst != 240 || result.RanSecond != 240 || !result.StillAnimating {
+		t.Errorf("frames = %d, %d, animating = %v", result.RanFirst, result.RanSecond, result.StillAnimating)
+	}
+	if result.Aspect != "200 / 200" || !result.Detached || !reflect.DeepEqual(result.Backing, []int{960, 720}) {
+		t.Errorf("layout = %q, detached = %v, backing = %v", result.Aspect, result.Detached, result.Backing)
+	}
+	if len(result.ReducedText) == 0 || slices.ContainsFunc(result.ReducedText, func(s string) bool { return s != "Final frame" }) || result.ReducedFrames > 1 {
+		t.Errorf("reduced motion drew %q with %d frames, want only the final frame", result.ReducedText, result.ReducedFrames)
+	}
+}
+
+func TestDashedAndCycleAnimationsValidate(t *testing.T) {
+	spin := &canvas.Animation{
+		Kind:           canvas.AnimationSpin,
+		From:           0,
+		To:             720,
+		DurationMs:     860,
+		Easing:         "decelerate",
+		ScalePeak:      1.18,
+		IdleDurationMs: 28000,
+		Trigger:        "roll-1",
+	}
+	cyc := canvas.Cycle([]string{"4", "17", "9", "20"}, 78, true, true)
+	cyc.Trigger = "roll-1"
+	cyc.TickHaptic = "light"
+	cyc.EndHaptic = "success"
+
+	scene := canvas.NewScene(200, 200).
+		WithLabel("Animated die").
+		AddLayer(canvas.NewLayer("ring", canvas.Circle(100, 100, 70).Stroked("#F59E0B", 4).Dashed(5, 5)).Animated(spin)).
+		AddLayer(canvas.NewLayer("val", canvas.Text("20", 100, 100, 48).Weighted("heavy").Aligned("center").Filled("#FFFFFF")).Animated(cyc))
+
+	if _, err := canvas.Block("die", scene, nil); err != nil {
+		t.Fatalf("Block dashed+cycle: %v", err)
+	}
+
+	badDash := canvas.NewScene(100, 100).WithLabel("Bad").AddLayer(canvas.NewLayer("l", canvas.Circle(50, 50, 20).Stroked("#FFFFFF", 2).Dashed(-1, 5)))
+	if _, err := canvas.Block("bad", badDash, nil); err == nil {
+		t.Fatalf("expected error for negative dash segment")
+	}
+}
+
+func TestCanvasDashAndAnimationBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		anim canvas.Animation
+		want string
+	}{
+		{"negative delay", canvas.Animation{Kind: canvas.AnimationSpin, DelayMs: -1}, "delayMs"},
+		{"oversized delay", canvas.Animation{Kind: canvas.AnimationSpin, DelayMs: 10001}, "delayMs"},
+		{"trigger", canvas.Animation{Kind: canvas.AnimationSpin, Trigger: strings.Repeat("a", 65)}, "trigger"},
+		{"easing", canvas.Animation{Kind: canvas.AnimationSpin, Easing: "bounce"}, "unknown easing"},
+		{"scale peak", canvas.Animation{Kind: canvas.AnimationSpin, ScalePeak: 3.01}, "scalePeak"},
+		{"idle time", canvas.Animation{Kind: canvas.AnimationSpin, IdleDurationMs: 499}, "idleDurationMs"},
+		{"empty cycle", canvas.Animation{Kind: canvas.AnimationCycle}, "cycle requires"},
+		{"cycle count", canvas.Animation{Kind: canvas.AnimationCycle, Frames: make([]string, 33)}, "cycle requires"},
+		{"cycle frame", canvas.Animation{Kind: canvas.AnimationCycle, Frames: []string{strings.Repeat("a", 65)}}, "cycle frame exceeds"},
+		{"cycle step", canvas.Animation{Kind: canvas.AnimationCycle, Frames: []string{"A"}, StepMs: 2001}, "stepMs"},
+		{"opacity count", canvas.Animation{Kind: canvas.AnimationCycle, OpacityFrames: make([]float64, 33)}, "opacityFrames"},
+		{"opacity value", canvas.Animation{Kind: canvas.AnimationCycle, OpacityFrames: []float64{1.01}}, "opacityFrames"},
+		{"opacity step", canvas.Animation{Kind: canvas.AnimationCycle, OpacityFrames: []float64{1}, StepMs: 15}, "stepMs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layer := canvas.NewLayer("dial", canvas.Text("0", 50, 50, 12).Filled("#FFFFFF")).Animated(&tc.anim)
+			scene := canvas.NewScene(100, 100).WithLabel("Dial").AddLayer(layer)
+			if _, err := canvas.Block("dial", scene, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	for name, pattern := range map[string][]float64{
+		"dash count": {1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+		"odd dash":   {1, 2, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shape := canvas.Circle(50, 50, 20).Stroked("#FFFFFF", 2).Dashed(pattern...)
+			scene := canvas.NewScene(100, 100).WithLabel("Ring").AddLayer(canvas.NewLayer("ring", shape))
+			if _, err := canvas.Block("ring", scene, nil); err == nil || !strings.Contains(err.Error(), "lineDash") {
+				t.Errorf("got %v, want lineDash error", err)
+			}
+		})
+	}
+}
+
+func TestAndroidCanvasAnimationOnJVM(t *testing.T) {
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	body, err := os.ReadFile("GofastrCanvas.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := func(start, end string) string {
+		_, tail, ok := strings.Cut(string(body), start)
+		section, _, complete := strings.Cut(tail, end)
+		if !ok || !complete {
+			t.Fatalf("missing Java source between %q and %q", start, end)
+		}
+		return start + section
+	}
+	source := `import java.util.Map;
+
+class CanvasAnimationFixture {
+    static class JSONException extends Exception {
+        JSONException(String message) { super(message); }
+    }
+    static class JSONObject {
+        final Map<String, Object> values;
+        JSONObject(Map<String, Object> values) { this.values = values; }
+        String getString(String key) { return (String) values.get(key); }
+        String optString(String key, String fallback) { return (String) values.getOrDefault(key, fallback); }
+        int optInt(String key, int fallback) { return ((Number) values.getOrDefault(key, fallback)).intValue(); }
+        double optDouble(String key, double fallback) { return ((Number) values.getOrDefault(key, fallback)).doubleValue(); }
+        boolean optBoolean(String key) { return Boolean.TRUE.equals(values.get(key)); }
+        JSONArray optJSONArray(String key) { return (JSONArray) values.get(key); }
+    }
+    static class JSONArray {
+        final Object[] values;
+        JSONArray(Object... values) { this.values = values; }
+        int length() { return values.length; }
+        String getString(int index) { return (String) values[index]; }
+        double optDouble(int index, double fallback) { return ((Number) values[index]).doubleValue(); }
+    }
+    static void check(boolean result, String message) {
+        if (!result) throw new AssertionError(message);
+    }
+    public static void main(String[] args) throws Exception {
+        Animation cycle = new Animation(new JSONObject(Map.of("kind", "cycle", "delayMs", 50, "stepMs", 100,
+            "frames", new JSONArray("START", "", "LAND"), "opacityFrames", new JSONArray(1.0, 0.5, 0.0))));
+        boolean[] live = {false};
+        check(cycle.cycleFrame(40, live).equals("START") && live[0], "delay must retain first text frame");
+        check(cycle.cycleFrame(150, live).equals(""), "empty intermediate text frame was skipped");
+        check(cycle.opacityFrame(150, live, false) == 0.5, "wrong intermediate opacity");
+        check(cycle.finalCycleFrame().equals("LAND"), "reduce motion must use final text frame");
+        check(cycle.opacityFrame(0, live, true) == 0.0, "reduce motion must use final opacity");
+        live[0] = false;
+        check(cycle.cycleFrame(350, live).equals("LAND") && !live[0], "completed text cycle must stop");
+        check(cycle.opacityFrame(350, live, false) == 0.0 && !live[0], "completed opacity cycle must stop");
+
+        Animation spin = new Animation(new JSONObject(Map.of("kind", "spin", "delayMs", 100,
+            "durationMs", 1000, "scalePeak", 1.2, "idleDurationMs", 2000)));
+        check(spin.value(99, live) == 0.0, "spin started before delay");
+        check(Math.abs(spin.swellScale(500) - 1.2) < 0.000001, "spin did not reach peak scale");
+        live[0] = false;
+        check(spin.value(2100, live) == 540.0 && live[0] && spin.endless(), "idle spin stopped after the finite spin");
+        check(spin.swellScale(2100) == 1.0, "idle spin retained the peak scale");
+    }
+` + methods("    static double finite(", "    static final class Fill") +
+		methods("    static final class Animation", "    static final class Rest") + "}\n"
+	path := filepath.Join(t.TempDir(), "CanvasAnimationFixture.java")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(java, path).CombinedOutput(); err != nil {
+		t.Fatalf("canvas animation JVM fixture: %v\n%s", err, output)
+	}
+}
+
+func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	jar := androidJar()
+	if jar == "" {
+		t.Skip("Android SDK platform android.jar unavailable")
+	}
+	// The adapter may use only the API 2 seams, so compile it against just those.
+	renderer := filepath.Join("..", "..", "render", "android")
+	args := []string{"--release", "11", "-encoding", "UTF-8", "-Xlint:all", "-Xlint:-options", "-Werror",
+		"-classpath", jar, "-d", t.TempDir(),
+		filepath.Join(renderer, "ExtensionHost.java"), filepath.Join(renderer, "Extensions.java"), "GofastrCanvas.java"}
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("javac against %s: %v\n%s", filepath.Base(filepath.Dir(jar)), err, output)
+	}
+}
+
+func androidJar() string {
+	var roots []string
+	for _, name := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if value := os.Getenv(name); value != "" {
+			roots = append(roots, value)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, filepath.Join(home, "Library", "Android", "sdk"), filepath.Join(home, "Android", "Sdk"))
+	}
+	for _, root := range roots {
+		jars, _ := filepath.Glob(filepath.Join(root, "platforms", "android-*", "android.jar"))
+		if len(jars) > 0 {
+			return jars[len(jars)-1]
+		}
+	}
+	return ""
+}
+
+func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow: typechecks the UIKit renderer")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("Xcode unavailable")
+	}
+	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
+	if err != nil {
+		t.Skipf("iOS simulator SDK unavailable: %v", err)
+	}
+	host, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
+	if err != nil || len(host) == 0 {
+		t.Fatalf("locate UIKit sources: %v", err)
+	}
+	dir := t.TempDir()
+	catalog := filepath.Join(dir, "CanvasCatalog.swift")
+	if err := os.WriteFile(catalog, []byte("func installCanvas() { MobileComponentExtensions.install([GofastrCanvasComponent.self]) }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-typecheck",
+		"-target", "arm64-apple-ios16.0-simulator", "-sdk", strings.TrimSpace(string(sdk)),
+		"-module-cache-path", filepath.Join(dir, "module-cache"), catalog, "GofastrCanvas.swift"}, host...)
+	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("typecheck UIKit adapter with renderer: %v\n%s", err, output)
+	}
+}

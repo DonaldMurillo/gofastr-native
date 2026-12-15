@@ -1,0 +1,513 @@
+package nativeui
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
+)
+
+func testViewComponentDef() extension.Definition {
+	return extension.Definition{
+		Manifest: extension.Manifest{
+			Name:         "example.widget/v1",
+			API:          extension.APIVersion,
+			Kind:         extension.ComponentKind,
+			Capabilities: []string{"example.widget/v1"},
+			IOS:          extension.IOS{Factory: "ExampleWidget", Sources: []string{"ExampleWidget.swift"}},
+		},
+		Assets: fstest.MapFS{
+			extension.ManifestName: {Data: []byte(`{"name":"example.widget/v1","api":2,"kind":"component","capabilities":["example.widget/v1"],"ios":{"factory":"ExampleWidget","sources":["ExampleWidget.swift"]}}`)},
+			"ExampleWidget.swift":  {Data: []byte(`// fixture`)},
+		},
+		ValidateComponent: func(c extension.Component) error { return nil },
+	}
+}
+
+func TestViewAdmissionRejectsInvalidControlsAndBounds(t *testing.T) {
+	deep := Box()
+	for range maxViewDepth {
+		deep = Box(deep)
+	}
+	children := make([]View, maxViewNodes)
+	for i := range children {
+		children[i] = Spacer(1)
+	}
+	stops := make([]ColorStop, maxGradientStops+1)
+	for i := range stops {
+		stops[i] = ColorStop{ColorHex: "#112233", Location: float64(i) / maxGradientStops}
+	}
+	values := make(map[string]string)
+	for i := 0; i <= maxActionValueKeys; i++ {
+		values["arg"+strconv.Itoa(i)] = "valid"
+	}
+	tests := []struct {
+		name string
+		view View
+		want string
+	}{
+		{"node count", Box(children...), "nodes"},
+		{"tree depth", deep, "maximum depth"},
+		{"text size", TextNode(strings.Repeat("x", 8193), nil), "exceeds 8192 bytes"},
+		{"gradient stops", Box().WithStyle(ViewStyle{Background: LinearGradientFill(0, stops...)}), "color stops"},
+		{"undeclared button", ButtonNode("Go", "other", nil), "undeclared view button"},
+		{"undeclared switch", SwitchNode("Go", false, "other", nil), "undeclared view switch"},
+		{"undeclared hold", Box().WithGestures(ViewGestures{OnHold: &HoldAction{Action: "other"}}), "undeclared onHold"},
+		{"undeclared drop", Box().WithGestures(ViewGestures{DropTarget: &DropZone{Action: "other"}}), "undeclared dropTarget"},
+		{"drag payload", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: strings.Repeat("x", 257)}}), "bounded non-empty payload"},
+		{"action values", ButtonNode("Go", "act", values), "too many view action values"},
+		{"two routes", View{Kind: ViewButton, Label: "Go", Action: "act", Destination: "/test"}, "both action and destination"},
+		{"unknown destination", View{Kind: ViewButton, Label: "Go", Destination: "/missing"}, "invalid view destination"},
+		{"missing icon name", View{Kind: ViewButton, Icon: IconInfo, Action: "act"}, "requires an accessibilityLabel"},
+		{"invalid accessibility label", View{Kind: ViewButton, Label: "Go", AccessibilityLabel: "Go\nthere"}, "invalid accessibilityLabel"},
+		{"animation duration", Box().WithAnimation(ViewAnimation{Kind: "pulse", DurationMs: 30001}), "durationMs"},
+		{"animation repeat", Box().WithAnimation(ViewAnimation{Kind: "pulse", RepeatCount: 1001}), "repeatCount"},
+		{"animation damping", Box().WithAnimation(ViewAnimation{Kind: "spring", Damping: 2}), "animation damping"},
+		{"empty drag payload", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: " "}}), "bounded non-empty payload"},
+		{"hold timing", Box().WithGestures(ViewGestures{OnHold: &HoldAction{Action: "act", DelayMs: 5001}}), "onHold timing"},
+		{"invalid accessibility hint", View{Kind: ViewButton, Label: "Go", AccessibilityHint: "Go\nthere"}, "invalid accessibilityHint"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := New("/test", Route{
+				Path: "/test",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Controls", View: &tc.view}, nil
+				},
+				Actions: map[string]Handle{"act": func(context.Context, Request) (Result, error) { return Result{}, nil }},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = app.Render(context.Background(), "/test", nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Render error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDisabledViewButtonCannotDispatch(t *testing.T) {
+	view := View{Kind: ViewButton, Icon: IconInfo, AccessibilityLabel: "Details", Action: "details", Disabled: true}
+	app, err := New("/test", Route{
+		Path: "/test",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Controls", View: &view}, nil
+		},
+		Actions: map[string]Handle{"details": func(context.Context, Request) (Result, error) {
+			t.Fatal("disabled button action was dispatched")
+			return Result{}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Render(t.Context(), "/test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Dispatch(t.Context(), "/test", "details", nil); err == nil {
+		t.Fatal("dispatch accepted a disabled button action")
+	}
+}
+
+func TestViewScreenRenderDispatchAndSlots(t *testing.T) {
+	var gotActionValues map[string]string
+	var gotDropValues map[string]string
+
+	app, err := NewWithExtensions("/board", []extension.Definition{testViewComponentDef()},
+		Route{
+			Path: "/board",
+			Screen: func(context.Context, Request) (Screen, error) {
+				root := ZStack(
+					VStack(8,
+						HStack(8,
+							Box(
+								TextNode("40", &TextStyle{Size: 56, Weight: "bold", ColorHex: "#F8FAFC", Tabular: true, Align: "center"}),
+							).WithID("seat-1").WithStyle(ViewStyle{
+								Background: LinearGradientFill(180,
+									ColorStop{ColorHex: "#1E3A8A", Location: 0},
+									ColorStop{ColorHex: "#0B0D14", Location: 1},
+								),
+								Border:      &BorderStyle{ColorHex: "#38BDF8", Width: 2, Radius: 20},
+								Shadow:      &ShadowStyle{ColorHex: "#2F81F7", Radius: 12, Opacity: 0.6},
+								Padding:     UniformPadding(12),
+								Flex:        1,
+								RotationDeg: 180,
+								MultiTouch:  true,
+							}).WithGestures(ViewGestures{
+								OnTap:  &ViewAction{Action: "tap", Values: map[string]string{"seat": "p1"}, Haptic: "light", GuardInset: 20},
+								OnHold: &HoldAction{Action: "tap", Values: map[string]string{"seat": "p1", "delta": "5"}, DelayMs: 380, RepeatMs: 300, DragCancelPt: 20, Haptic: "medium"},
+								DropTarget: &DropZone{
+									Action:           "drop",
+									Values:           map[string]string{"seat": "p1"},
+									HighlightTintHex: "#7AE038",
+									Banner:           "+N COUNTER",
+								},
+							}),
+							SlotNode("main-widget"),
+						),
+						HStack(8,
+							BadgeNode("TOKEN", &ViewStyle{Background: Solid("#090B11"), Border: &BorderStyle{ColorHex: "#7AE038", Width: 1.2, Radius: 12}}, &TextStyle{Size: 11, Weight: "heavy", ColorHex: "#F8FAFC"}).
+								WithID("drag-token").
+								WithGestures(ViewGestures{
+									Draggable: &DragSource{
+										Payload:          "token-a",
+										MultiTouchRemove: true,
+										SwirlMultiply:    true,
+										SwirlMax:         20,
+										PreviewLabel:     "TOK",
+										PreviewTintHex:   "#7AE038",
+									},
+								}),
+							ButtonNode("Details", "", nil),
+							SwitchNode("Keep Awake", true, "toggle", map[string]string{"key": "awake"}),
+							DividerNode("#FFFFFF24", 1),
+							Spacer(1),
+						),
+					),
+				).WithID("root").WithAnimation(ViewAnimation{Kind: "spring", DurationMs: 220, Damping: 0.72})
+
+				return Screen{
+					Title: "Board",
+					Theme: &ScreenTheme{
+						Appearance: "dark",
+						Background: Solid("#06070B"),
+						AccentHex:  "#F59E0B",
+						FullBleed:  true,
+						SheetStyle: "frosted-dark",
+					},
+					Components: []extension.Component{
+						{ID: "main-widget", Name: "example.widget/v1", Payload: `{"ok":true}`},
+					},
+					View: &root,
+				}, nil
+			},
+			Actions: map[string]Handle{
+				"tap": func(_ context.Context, req Request) (Result, error) {
+					gotActionValues = req.Values
+					return Result{Haptic: "light"}, nil
+				},
+				"drop": func(_ context.Context, req Request) (Result, error) {
+					gotDropValues = req.Values
+					return Result{Haptic: "heavy"}, nil
+				},
+				"toggle": func(_ context.Context, req Request) (Result, error) {
+					return Result{}, nil
+				},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("new app: %v", err)
+	}
+
+	screen, err := app.Render(context.Background(), "/board", nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	hasViewCap := false
+	for _, req := range screen.Requires {
+		if req.Capability == CapabilityView && !req.AllowFallback {
+			hasViewCap = true
+		}
+	}
+	if !hasViewCap {
+		t.Fatalf("expected screen.Requires to include strict %q, got %+v", CapabilityView, screen.Requires)
+	}
+
+	// JSON round-trip check
+	raw, err := json.Marshal(screen)
+	if err != nil {
+		t.Fatalf("marshal screen: %v", err)
+	}
+	var decoded Screen
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal screen: %v", err)
+	}
+	if decoded.View == nil || decoded.Theme == nil || !decoded.Theme.FullBleed {
+		t.Fatalf("round-trip lost view or theme: %+v", decoded)
+	}
+
+	// Dispatch view-declared tap action
+	if _, err := app.Dispatch(context.Background(), "/board", "tap", map[string]string{"seat": "p1", "delta": "5"}); err != nil {
+		t.Fatalf("dispatch tap: %v", err)
+	}
+	if gotActionValues["seat"] != "p1" || gotActionValues["delta"] != "5" {
+		t.Fatalf("unexpected tap values: %+v", gotActionValues)
+	}
+
+	// Dispatch view-declared drop action with swirl count
+	if _, err := app.Dispatch(context.Background(), "/board", "drop", map[string]string{"seat": "p1", "dragPayload": "token-a", "count": "3", "remove": "false"}); err != nil {
+		t.Fatalf("dispatch drop: %v", err)
+	}
+	if gotDropValues["dragPayload"] != "token-a" || gotDropValues["count"] != "3" {
+		t.Fatalf("unexpected drop values: %+v", gotDropValues)
+	}
+
+	// Capability negotiation must include view/v1
+	contract, err := Negotiate(Hello{
+		Minimum:  1,
+		Maximum:  1,
+		Renderer: "uikit",
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable,
+			CapabilityEditor:     SupportAvailable,
+			CapabilityView:       SupportAvailable,
+		},
+	})
+	if err != nil {
+		t.Fatalf("negotiate with view/v1: %v", err)
+	}
+	if err := contract.Check([]Requirement{{Capability: CapabilityView}}); err != nil {
+		t.Fatalf("expected view/v1 supported: %v", err)
+	}
+}
+
+func TestViewValidationRejectsInvalidDefinitions(t *testing.T) {
+	tests := []struct {
+		name   string
+		screen Screen
+		want   string
+	}{
+		{
+			name: "unknown slot componentId",
+			screen: Screen{
+				Title: "Bad Slot",
+				View:  &View{Kind: ViewSlot, ComponentID: "missing"},
+			},
+			want: "unknown componentId",
+		},
+		{
+			name: "undeclared tap action",
+			screen: Screen{
+				Title: "Bad Tap",
+				View: &View{
+					Kind:     ViewBox,
+					Gestures: &ViewGestures{OnTap: &ViewAction{Action: "nope"}},
+				},
+			},
+			want: "undeclared onTap action",
+		},
+		{
+			name: "invalid hex color",
+			screen: Screen{
+				Title: "Bad Color",
+				View: &View{
+					Kind:  ViewBox,
+					Style: &ViewStyle{Background: Solid("not-a-hex")},
+				},
+			},
+			want: "invalid fill solidHex",
+		},
+		{
+			name: "rotation out of bounds",
+			screen: Screen{
+				Title: "Bad Rotation",
+				View: &View{
+					Kind:  ViewBox,
+					Style: &ViewStyle{RotationDeg: 999},
+				},
+			},
+			want: "rotationDeg",
+		},
+		{
+			name: "duplicate node IDs",
+			screen: Screen{
+				Title: "Dup ID",
+				View: &View{
+					Kind: ViewVStack,
+					Children: []View{
+						{ID: "same", Kind: ViewText, Text: "A"},
+						{ID: "same", Kind: ViewText, Text: "B"},
+					},
+				},
+			},
+			want: "duplicate view id",
+		},
+		{
+			name: "unsupported animation kind",
+			screen: Screen{
+				Title: "Bad Anim",
+				View: &View{
+					Kind:      ViewBox,
+					Animation: &ViewAnimation{Kind: "explode"},
+				},
+			},
+			want: "unsupported animation kind",
+		},
+		{
+			name: "invalid theme appearance",
+			screen: Screen{
+				Title: "Bad Theme",
+				Theme: &ScreenTheme{Appearance: "neon"},
+				View:  &View{Kind: ViewBox},
+			},
+			want: "unsupported theme appearance",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := New("/test", Route{
+				Path:   "/test",
+				Screen: func(context.Context, Request) (Screen, error) { return tc.screen, nil },
+			})
+			if err != nil {
+				t.Fatalf("new: %v", err)
+			}
+			_, err = app.Render(context.Background(), "/test", nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got err=%v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestViewVectorAndExtendedPrimitives(t *testing.T) {
+	icon := VectorNode("M12 2 L22 20 L2 20 Z", "#F59E0B", 1.5, 20).WithID("tri")
+	corner := ZStack(icon).WithStyle(ViewStyle{
+		OffsetX:  4,
+		OffsetY:  -6,
+		SafeArea: true,
+	}).WithAnimation(ViewAnimation{Kind: "fade-out", DurationMs: 350, DelayMs: 2600})
+	corner.Align = "top-trailing"
+
+	tapBox := Box(
+		TextNode("40", &TextStyle{
+			Size:   60,
+			Weight: "bold",
+			Shadow: &ShadowStyle{ColorHex: "#000000", Radius: 4, Opacity: 0.8, DY: 1},
+		}),
+	).WithGestures(ViewGestures{
+		OnTap: &ViewAction{
+			Action:      "hit",
+			GuardInsets: &EdgeInsets{Top: 22, Bottom: 8},
+			FlashHex:    "#FFFFFF14",
+		},
+		Draggable: &DragSource{
+			Payload:         "token",
+			DropBanner:      "CLAIM",
+			RemoveBanner:    "REMOVE",
+			ExcludeTargetID: "self",
+		},
+	})
+	root := VStack(8, corner, tapBox).WithID("root")
+
+	app, err := New("/ext", Route{
+		Path:   "/ext",
+		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Ext", View: &root}, nil },
+		Actions: map[string]Handle{
+			"hit": func(context.Context, Request) (Result, error) { return Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if _, err := app.Render(context.Background(), "/ext", nil); err != nil {
+		t.Fatalf("render valid extended view: %v", err)
+	}
+
+	// Invalid SVG character in vector pathData must be rejected.
+	bad := VectorNode("M0 0 <script>", "#FFFFFF", 0, 16)
+	badApp, err := New("/bad", Route{
+		Path:   "/bad",
+		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Bad", View: &bad}, nil },
+	})
+	if err != nil {
+		t.Fatalf("new bad: %v", err)
+	}
+	if _, err := badApp.Render(context.Background(), "/bad", nil); err == nil {
+		t.Fatalf("expected error for invalid vector pathData")
+	}
+}
+
+func TestViewVectorPathGrammar(t *testing.T) {
+	for _, path := range []string{"M12 2 L22 20 L2 20 Z", " M0,0 1,-1 Q.5 2 3 4 C5 6 7 8 9 10Z M1-2 L-1024 1024 "} {
+		if err := validateVectorPath(path); err != nil {
+			t.Errorf("valid path %q: %v", path, err)
+		}
+	}
+	for _, path := range []string{
+		"", " ", "M0 0" + strings.Repeat(" ", 1021), "12 2 L22 20", "L5 5", "M", "M0",
+		"M1.5.5 L3 3", "M2 2 l4 0 z m2 2 l1 0", "M0 0 L1", "M0 0 Q1 2 3",
+		"M0 0 C1 2 3 4 5 6 7", "M0 0 Z1 2", "M0,,0", "M0 0,", "M,0 0", "M0.0. 1",
+		"M0 0 L1024.01 -1024", "M0 0 L-1024.01 1024", "M0 0 L" + strings.Repeat("9", 40) + " 1",
+	} {
+		if err := validateVectorPath(path); err == nil {
+			t.Errorf("expected invalid path %q to be rejected", path)
+		}
+	}
+}
+
+func TestInteractiveViewVectorName(t *testing.T) {
+	actions := map[string]Handle{
+		"open": func(context.Context, Request) (Result, error) { return Result{}, nil },
+	}
+	icon := VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)
+	for name, gesture := range map[string]ViewGestures{
+		"tap":  {OnTap: &ViewAction{Action: "open"}},
+		"hold": {OnHold: &HoldAction{Action: "open"}},
+		"drag": {Draggable: &DragSource{Payload: "item"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, content := range []View{icon, Box(ZStack(icon))} {
+				node := content.WithGestures(gesture)
+				node.AccessibilityLabel = " "
+				if err := validateViewTree(node, actions, nil); err == nil || !strings.Contains(err.Error(), "accessibilityLabel") {
+					t.Errorf("unnamed %s: %v", node.Kind, err)
+				}
+				node.AccessibilityLabel = "Open"
+				if err := validateViewTree(node, actions, nil); err != nil {
+					t.Errorf("named %s: %v", node.Kind, err)
+				}
+			}
+			labeled := VStack(0, icon, TextNode("Open", nil)).WithGestures(gesture)
+			if err := validateViewTree(labeled, actions, nil); err != nil {
+				t.Errorf("vector next to text: %v", err)
+			}
+		})
+	}
+}
+
+func TestExtendedViewFieldBounds(t *testing.T) {
+	icon := VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)
+	actions := map[string]Handle{
+		"hit": func(context.Context, Request) (Result, error) { return Result{}, nil },
+	}
+	for _, tc := range []struct {
+		name string
+		view View
+		want string
+	}{
+		{"vector children", View{Kind: ViewVector, PathData: icon.PathData, Children: []View{Box()}}, "cannot have children"},
+		{"vector thickness", VectorNode(icon.PathData, "#FFFFFF", 13, 24), "invalid vector thickness"},
+		{"alignment", View{Kind: ViewZStack, Align: "bottom-right"}, "unsupported view align"},
+		{"horizontal offset", Box().WithStyle(ViewStyle{OffsetX: -2049}), "invalid view offset"},
+		{"vertical offset", Box().WithStyle(ViewStyle{OffsetY: 2049}), "invalid view offset"},
+		{"shadow color", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "black"}}), "invalid text shadow color"},
+		{"shadow radius", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", Radius: 65}}), "invalid text shadow parameters"},
+		{"shadow opacity", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", Opacity: 1.1}}), "invalid text shadow parameters"},
+		{"shadow horizontal offset", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", DX: -65}}), "invalid text shadow parameters"},
+		{"shadow vertical offset", TextNode("text", &TextStyle{Shadow: &ShadowStyle{ColorHex: "#000000", DY: 65}}), "invalid text shadow parameters"},
+		{"top guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Top: -1}}}), "invalid onTap guardInsets"},
+		{"leading guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Leading: 129}}}), "invalid onTap guardInsets"},
+		{"bottom guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Bottom: 129}}}), "invalid onTap guardInsets"},
+		{"trailing guard", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Trailing: 129}}}), "invalid onTap guardInsets"},
+		{"flash color", Box().WithGestures(ViewGestures{OnTap: &ViewAction{Action: "hit", FlashHex: "#xyzxyz"}}), "invalid onTap flashHex"},
+		{"drop banner", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", DropBanner: strings.Repeat("a", 65)}}), "invalid draggable dropBanner"},
+		{"remove banner", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", RemoveBanner: strings.Repeat("a", 65)}}), "invalid draggable removeBanner"},
+		{"excluded target", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExcludeTargetID: "in valid"}}), "invalid draggable excludeTargetId"},
+		{"negative animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: -1}), "animation delayMs"},
+		{"oversized animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: 30001}), "animation delayMs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

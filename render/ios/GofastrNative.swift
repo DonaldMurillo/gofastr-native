@@ -64,6 +64,8 @@ struct MobileScreen: Decodable {
     var text: String?
     var progress: MobileProgress?
     var richText: [MobileTextSpan]?
+    var view: MobileViewNode?
+    var theme: MobileScreenTheme?
     var filePreview: MobileFilePreview?
     var images: [MobileImage]?
     var attachments: [MobileAttachment]?
@@ -147,6 +149,10 @@ struct MobileReply: Decodable {
     let serviceId: String?
     let dataVersion: String?
     let changed: Bool?
+    var viewPatch: MobileViewPatch? = nil
+    var viewRevision: Int? = nil
+    var components: [MobileComponent]? = nil
+    var componentsUpdated: Bool? = nil
     let appEvents: Bool?
     let draftNumbers: Bool?
 
@@ -339,7 +345,7 @@ final class MobileHost {
             "share/v1": "available", "haptics/v1": "available", "sheets/v1": "available", "announcement/v1": "available",
             "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
-            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available",
+            "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "view/v1": "available", "view-patch/v1": "available",
             "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
@@ -838,6 +844,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var baseline: [String: String] = [:]
     private var secureStore = MobileSecureFieldStore()
     private var instance: String?
+    private var viewRevision = 0
     private var editor: MobileEditor?
     private var bufferRevision = 0
     private var pendingCheckpoint: DispatchWorkItem?
@@ -856,6 +863,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var pdfPreview: MobilePDFPreviewControl?
     private var mediaRefreshGeneration = MobileReadGeneration()
     private var componentViews: MobileComponentViews?
+    private var viewTreeHost: MobileViewTreeHost?
     private var fieldErrors: [String: UILabel] = [:]
     private var detailsGroup: MobileDisclosureGroup?
     private var renderedChromeActions: [MobileAction]?
@@ -869,6 +877,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var pendingFocusRowID: String?
     private var listHeaderLabel: UILabel?
     private var listLoading = false
+    private var viewLoading = false
     private var loadingFooterRevision: Int?
     private var listNeedsRefresh = false
     private var liveVisible = false
@@ -881,6 +890,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var readFailed = false
     private var filterHeader: UIStackView?
     private var loadMore: UIButton?
+    private struct QueuedViewAction {
+        let action: String
+        let extraValues: [String: String]
+    }
+    private static let maxQueuedViewActions = 128
+    private var queuedViewActions: [QueuedViewAction] = []
     private var actionValues: [String: String] = [:]
     private var operationUnconfirmed = false
     private var renderedMutationRevision: Int
@@ -912,6 +927,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         self.host = host
         protectionReturnRoute = screen.protection?.lockRoute
         instance = reply?.instance
+        viewRevision = reply?.viewRevision ?? 0
         editor = reply?.editor
         bufferRevision = reply?.revision ?? 0
         selection = MobileListSelectionState(screen.list?.selection)
@@ -934,8 +950,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidLoad()
         view.tintColor = MobileAppearance.accent
         view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
+        applyTheme()
         applyChrome()
-        if let list = screen.list { buildListContent(list) }
+        if let viewNode = screen.view { buildViewTree(viewNode) }
+        else if let list = screen.list { buildListContent(list) }
         else if let tableModel = screen.table { buildTable(tableModel) }
         else if let form = screen.form { buildForm(form) }
         else if let preview = screen.filePreview { buildFilePreview(preview) }
@@ -950,10 +968,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
-            if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+            viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            if appeared && screen.view != nil && (readFailed || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
+            else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
             else if appeared { refreshImages() }
+        }
+        if screen.theme?.fullBleed == true {
+            navigationController?.setNavigationBarHidden(true, animated: animated)
         }
         skipRefreshOnAppear = false
         appeared = true
@@ -979,6 +1002,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        queuedViewActions.removeAll()
         if busy, let navigation = navigationController, navigation.topViewController !== self {
             navigation.navigationBar.isUserInteractionEnabled = true
         }
@@ -992,6 +1016,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
         componentViews?.dispose()
+        viewTreeHost?.dispose()
+        if screen.theme?.fullBleed == true {
+            navigationController?.setNavigationBarHidden(false, animated: animated)
+        }
         if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
             host.foreground.cancelPrint(for: self)
             host.foreground.cancelPasskeys(for: self)
@@ -1332,6 +1360,161 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func applyTheme() {
+        guard let theme = screen.theme else { return }
+        switch theme.appearance {
+        case "dark": overrideUserInterfaceStyle = .dark
+        case "light": overrideUserInterfaceStyle = .light
+        default: overrideUserInterfaceStyle = .unspecified
+        }
+        if let hex = theme.accentHex {
+            view.tintColor = MobileViewTreeHost.color(hex: hex)
+        }
+        if let hex = theme.background?.solidHex {
+            view.backgroundColor = MobileViewTreeHost.color(hex: hex)
+        }
+    }
+
+    private func buildViewTree(_ rootNode: MobileViewNode) {
+        let hostView = MobileViewTreeHost()
+        hostView.translatesAutoresizingMaskIntoConstraints = false
+        hostView.onAction = { [weak self] action, values in
+            self?.performViewAction(action, extraValues: values)
+        }
+        hostView.onDestination = { [weak self] destination in
+            self?.openDestination(destination)
+        }
+        hostView.onComponentEvent = { [weak self] event in
+            guard let self, self.liveVisible, self.view.window != nil,
+                  let destination = event.destination else { return }
+            self.openDestination(destination)
+        }
+        view.addSubview(hostView)
+        if screen.theme?.fullBleed == true {
+            NSLayoutConstraint.activate([
+                hostView.topAnchor.constraint(equalTo: view.topAnchor),
+                hostView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                hostView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                hostView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                hostView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                hostView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+                hostView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+                hostView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            ])
+        }
+        hostView.reconcile(rootNode, components: screen.components ?? [])
+        viewTreeHost = hostView
+    }
+
+    private func refreshViewTree() {
+        guard host.active, UIApplication.shared.applicationState == .active, !privacyRevoked, !busy,
+              !hasUncertainEditor, !host.foreground.isActive, screen.view != nil else { return }
+        cancelWatch()
+        readFailed = false
+        revision += 1
+        let current = revision
+        let query = values
+        viewLoading = true
+        if instance != nil, host.supports("view-patch/v1") {
+            let sourceInstance = instance
+            let baseRevision = viewRevision
+            send("refresh-view", extra: ["viewRevision": baseRevision]) { [weak self] result in
+                guard let self, current == self.revision, self.instance == sourceInstance,
+                      self.viewRevision == baseRevision else { return }
+                switch result {
+                case .success(let reply) where reply.error == nil:
+                    if reply.changed == false, reply.viewRevision == baseRevision {
+                        self.viewLoading = false
+                        if let dv = reply.dataVersion { self.liveVersion = dv }
+                        self.liveReadRecovery.reset()
+                        self.renderedMutationRevision = self.host.mutationRevision
+                        self.startWatch()
+                        return
+                    }
+                    if let patch = reply.viewPatch, patch.baseRevision == baseRevision,
+                       let nextRevision = reply.viewRevision, nextRevision > baseRevision,
+                       let viewHost = self.viewTreeHost {
+                        let nextComps = (reply.componentsUpdated == true) ? (reply.components ?? []) : nil
+                        if viewHost.applyPatch(patch, components: nextComps) {
+                            self.viewRevision = nextRevision
+                            self.viewLoading = false
+                            if let dv = reply.dataVersion { self.liveVersion = dv }
+                            self.liveReadRecovery.reset()
+                            self.renderedMutationRevision = self.host.mutationRevision
+                            self.startWatch()
+                            return
+                        }
+                    }
+                    if let model = reply.screen, let rootNode = model.view {
+                        self.viewRevision = reply.viewRevision ?? 0
+                        self.viewLoading = false
+                        self.liveVersion = reply.dataVersion ?? model.live?.version
+                        self.screen = model
+                        self.liveReadRecovery.reset()
+                        self.renderedMutationRevision = self.host.mutationRevision
+                        self.applyTheme()
+                        self.applyChrome()
+                        self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                        self.startWatch()
+                        return
+                    }
+                case .success(let reply) where reply.error?.code == "pending":
+                    self.viewLoading = false
+                    self.startWatch()
+                    return
+                default:
+                    break
+                }
+                self.refreshViewTreeFull(current: current, query: query)
+            }
+            return
+        }
+        refreshViewTreeFull(current: current, query: query)
+    }
+
+    private func refreshViewTreeFull(current: Int, query: [String: String]) {
+        if openReadOnlyRefresh(keeping: \.view, values: query, completion: { [weak self] result in
+            guard let self else { return }
+            self.viewLoading = false
+            if case .success(let reply) = result, let error = reply.error {
+                self.liveContentReadFailed(error.message)
+                return
+            }
+            guard case .success(let reply) = result, let replacement = reply.instance,
+                  let model = reply.screen, let rootNode = model.view else {
+                self.liveContentReadFailed("The view could not be refreshed.")
+                return
+            }
+            self.cancelWatch()
+            self.send("close") { _ in }
+            self.instance = replacement
+            self.viewRevision = reply.viewRevision ?? 0
+            self.liveVersion = reply.dataVersion ?? model.live?.version
+            self.screen = model
+            self.liveReadRecovery.reset()
+            self.renderedMutationRevision = self.host.mutationRevision
+            self.applyTheme()
+            self.applyChrome()
+            self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+            self.startWatch()
+        }) { return }
+        host.render(screen.route, values: query) { [weak self] result in
+            guard let self, current == self.revision else { return }
+            self.viewLoading = false
+            if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
+                self.viewRevision = 0
+                self.screen = model
+                self.renderedMutationRevision = self.host.mutationRevision
+                self.applyTheme()
+                self.applyChrome()
+                self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+            }
+        }
+    }
+
     private func buildRichText(_ spans: [MobileTextSpan]) {
         let stack = contentStack()
         addImages(to: stack)
@@ -1525,7 +1708,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     @objc private func refresh() {
         liveReadRecovery.reset()
-        reloadList()
+        reloadLiveContent()
+    }
+
+    private func reloadLiveContent() {
+        if screen.list != nil { reloadList() }
+        else { refreshViewTree() }
     }
 
     private func reloadList() {
@@ -1641,6 +1829,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         UIAccessibility.post(notification: .announcement, argument: message)
     }
 
+    private func liveContentReadFailed(_ message: String) {
+        if screen.list != nil {
+            listReadFailed(message)
+        } else {
+            readFailed = true
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
+    }
+
     private func cancelListRead() {
         guard screen.list != nil, !busy, !host.foreground.isActive else { return }
         pendingSearch?.cancel()
@@ -1671,12 +1868,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func startWatch() {
         guard liveVisible, host.active, UIApplication.shared.applicationState == .active, !watchPaused, !readFailed,
-              !busy, !listLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
-              screen.form == nil, let list = screen.list, screen.live != nil,
+              !busy, !listLoading, !viewLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
+              screen.form == nil, (screen.list != nil || screen.view != nil), screen.live != nil,
               let instance, let version = liveVersion, !version.isEmpty, watchOperation == nil else { return }
         let token = watchGeneration.begin()
         let currentRevision = revision
-        let query = list.queryValues(values)
+        let query = screen.list?.queryValues(values) ?? [:]
         watchOperation = host.command(["kind": "watch", "instance": instance, "revision": bufferRevision,
                                        "values": query, "dataVersion": version]) { [weak self] result in
             guard let self, self.watchGeneration.accepts(token), self.instance == instance,
@@ -1684,11 +1881,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.watchOperation = nil
             switch result {
             case .failure:
-                self.listReadFailed("Live updates are unavailable. Retry to refresh the current query.")
+                if self.screen.list != nil {
+                    self.listReadFailed("Live updates are unavailable. Retry to refresh the current query.")
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
+                        guard let self, self.watchGeneration.accepts(token) else { return }
+                        self.startWatch()
+                    }
+                }
             case .success(let reply):
                 if let error = reply.error {
                     if self.liveReadRecovery.recover(error.code) {
-                        self.reloadList()
+                        self.reloadLiveContent()
                         return
                     }
                     if self.liveReadRecovery.retry(error.code) {
@@ -1698,7 +1902,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         }
                         return
                     }
-                    self.listReadFailed(error.code == "stale" || error.code == "expired" ? "This list changed. Retry to load current items." : error.message)
+                    let message = self.screen.list != nil && (error.code == "stale" || error.code == "expired")
+                        ? "This list changed. Retry to load current items." : error.message
+                    self.liveContentReadFailed(message)
                     return
                 }
                 self.liveReadRecovery.reset()
@@ -2124,6 +2330,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func closeInstance() {
+        queuedViewActions.removeAll()
         cancelWatch()
         attachmentList?.stop()
         pendingCheckpoint?.cancel()
@@ -2135,6 +2342,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
+        queuedViewActions.removeAll()
         clearSecureFields()
         host.foreground.cancel(ownedBy: self)
         suspendReads()
@@ -2201,6 +2409,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func suspendReads(preservePermissionPrompts: Bool = false) {
+        queuedViewActions.removeAll()
         guard isViewLoaded else { return }
         remaskSecureFields()
         cancelWatch()
@@ -2223,8 +2432,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         updateBack()
         progressView?.update(screen.progress, animated: false)
         componentViews?.activate(screen.components ?? [])
+        viewTreeHost?.activate(screen.view, components: screen.components ?? [])
         liveReadRecovery.reset()
-        if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
+        if screen.view != nil && (readFailed || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
+        else if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
         else if screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
         else if screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
         else if screen.list == nil && screen.progress != nil && readFailed { refreshProgress() }
@@ -2944,9 +3155,22 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    private func performViewAction(_ action: String, extraValues: [String: String] = [:]) {
+        if busy && screen.view != nil && screen.form == nil && !privacyRevoked && host.active &&
+           !operationUnconfirmed && !host.foreground.isActive && presentedViewController == nil &&
+           !listLoading && editor?.pending != true && editor?.unknown != true {
+            if queuedViewActions.count < Self.maxQueuedViewActions {
+                queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))
+            }
+            return
+        }
+        perform(action, extraValues: extraValues)
+    }
+
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current) {
         guard !navigationBlocked, !listLoading, presentedViewController == nil else { return }
         cancelWatch()
+        viewLoading = false
         actionValues = extraValues
         pendingSearch?.cancel()
         revision += 1
@@ -2995,12 +3219,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.apply(response)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
-                    if self.screen.list != nil { self.refresh() }
+                    if response.share == nil, response.screen == nil,
+                       !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
+                       !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
+                        let next = self.queuedViewActions.removeFirst()
+                        self.perform(next.action, extraValues: next.extraValues)
+                        return
+                    }
+                    self.queuedViewActions.removeAll()
+                    if self.screen.view != nil { self.refreshViewTree() }
+                    else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }
+                } else {
+                    self.queuedViewActions.removeAll()
                 }
             case .failure(let error):
+                self.queuedViewActions.removeAll()
                 self.pendingFocusRowID = nil
                 if self.screen.list != nil {
                     let anchor = self.listScrollAnchor()
@@ -3178,6 +3414,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
+        queuedViewActions.removeAll()
         pendingFocusRowID = nil
         if error.code == "unknown" || error.code == "internal" || error.code == "pending" { operationUnconfirmed = true }
         let message = failureMessage(error, editor: editor)
@@ -3288,10 +3525,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                            admittedAction: admittedAction, actionGeneration: actionGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
-                    if self.screen.list != nil { self.refresh() }
+                    if response.share == nil, response.screen == nil,
+                       !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
+                       !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
+                        let next = self.queuedViewActions.removeFirst()
+                        self.perform(next.action, extraValues: next.extraValues)
+                        return
+                    }
+                    self.queuedViewActions.removeAll()
+                    if self.screen.view != nil { self.refreshViewTree() }
+                    else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }
+                } else {
+                    self.queuedViewActions.removeAll()
                 }
             }
         }

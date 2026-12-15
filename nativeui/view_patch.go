@@ -1,0 +1,585 @@
+package nativeui
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+)
+
+// CapabilityViewPatch advertises incremental view/v1 patch refreshes over the
+// runtime command bridge instead of full-tree snapshot re-opens.
+const CapabilityViewPatch Capability = "view-patch/v1"
+
+const maxViewPatchOps = 256
+
+// ViewPatch encodes a minimal ordered sequence of in-place mutations from one
+// validated View tree to the next.
+type ViewPatch struct {
+	BaseRevision uint64        `json:"baseRevision,omitempty"`
+	Ops          []ViewPatchOp `json:"ops"`
+}
+
+// ViewPatchOp is one atomic tree mutation addressed by child-index Path from the root.
+type ViewPatchOp struct {
+	// Op selects "set-text", "set-label", "set-checked", "set-disabled",
+	// "set-style", "set-typography", "set-vector", "set-gestures",
+	// "set-animation", "set-accessibility", "replace", "insert", "remove", or "reorder".
+	Op    string `json:"op"`
+	Path  []int  `json:"path,omitempty"`
+	Index *int   `json:"index,omitempty"`
+	Order []int  `json:"order,omitempty"`
+	Node  *View  `json:"node,omitempty"`
+
+	Text               string            `json:"text,omitempty"`
+	Label              string            `json:"label,omitempty"`
+	Checked            *bool             `json:"checked,omitempty"`
+	Disabled           *bool             `json:"disabled,omitempty"`
+	Style              *ViewStyle        `json:"style,omitempty"`
+	ClearStyle         bool              `json:"clearStyle,omitempty"`
+	Typography         *TextStyle        `json:"typography,omitempty"`
+	ClearTypography    bool              `json:"clearTypography,omitempty"`
+	PathData           string            `json:"pathData,omitempty"`
+	TintHex            string            `json:"tintHex,omitempty"`
+	Thickness          float64           `json:"thickness,omitempty"`
+	Gestures           *ViewGestures     `json:"gestures,omitempty"`
+	ClearGestures      bool              `json:"clearGestures,omitempty"`
+	Action             string            `json:"action,omitempty"`
+	Values             map[string]string `json:"values,omitempty"`
+	Destination        string            `json:"destination,omitempty"`
+	Animation          *ViewAnimation    `json:"animation,omitempty"`
+	ClearAnimation     bool              `json:"clearAnimation,omitempty"`
+	AccessibilityLabel string            `json:"accessibilityLabel,omitempty"`
+	AccessibilityHint  string            `json:"accessibilityHint,omitempty"`
+	AccessibilityID    string            `json:"accessibilityId,omitempty"`
+}
+
+// DiffView computes an incremental ViewPatch transforming prev into next.
+// Returns (nil, false) when both trees are identical, (patch, true) when a
+// compact patch was produced, or (nil, true) when callers should send a full
+// screen snapshot instead (for example when one tree is nil or the diff exceeds
+// the patch budget).
+func DiffView(prev, next *View) (*ViewPatch, bool) {
+	if prev == nil && next == nil {
+		return nil, false
+	}
+	if prev == nil || next == nil {
+		return nil, true
+	}
+	if reflect.DeepEqual(*prev, *next) {
+		return nil, false
+	}
+	var ops []ViewPatchOp
+	tooLarge := false
+	diffViewNode(*prev, *next, nil, &ops, &tooLarge)
+	if tooLarge || len(ops) > maxViewPatchOps {
+		return nil, true
+	}
+	if len(ops) == 0 {
+		return nil, false
+	}
+	return &ViewPatch{Ops: ops}, true
+}
+
+func intPtr(v int) *int { return &v }
+
+func screenMetadataEqualForViewPatch(a, b Screen) bool {
+	a.View = nil
+	b.View = nil
+	a.Components = nil
+	b.Components = nil
+	if a.Live != nil {
+		cp := *a.Live
+		cp.Version = ""
+		a.Live = &cp
+	}
+	if b.Live != nil {
+		cp := *b.Live
+		cp.Version = ""
+		b.Live = &cp
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func clonePath(p []int) []int {
+	if len(p) == 0 {
+		return nil
+	}
+	out := make([]int, len(p))
+	copy(out, p)
+	return out
+}
+
+func canPatchInPlace(a, b View) bool {
+	if a.Kind != b.Kind || a.ID != b.ID {
+		return false
+	}
+	// Structural container/leaf fields that require rebuilding layout constraints.
+	if a.Axis != b.Axis || a.Spacing != b.Spacing || a.Align != b.Align ||
+		a.Justify != b.Justify || a.MaxLines != b.MaxLines ||
+		a.Icon != b.Icon || a.ComponentID != b.ComponentID {
+		return false
+	}
+	aSafe := a.Style != nil && a.Style.SafeArea
+	bSafe := b.Style != nil && b.Style.SafeArea
+	if aSafe != bSafe {
+		return false
+	}
+	aWrap := a.Style != nil || a.Gestures != nil
+	bWrap := b.Style != nil || b.Gestures != nil
+	return aWrap == bWrap
+}
+
+func diffViewNode(prev, next View, path []int, ops *[]ViewPatchOp, tooLarge *bool) {
+	if *tooLarge {
+		return
+	}
+	if reflect.DeepEqual(prev, next) {
+		return
+	}
+	if !canPatchInPlace(prev, next) {
+		cp := cloneView(next)
+		*ops = append(*ops, ViewPatchOp{Op: "replace", Path: clonePath(path), Node: &cp})
+		if len(*ops) > maxViewPatchOps {
+			*tooLarge = true
+		}
+		return
+	}
+
+	if prev.Text != next.Text {
+		*ops = append(*ops, ViewPatchOp{Op: "set-text", Path: clonePath(path), Text: next.Text})
+	}
+	if prev.Label != next.Label {
+		*ops = append(*ops, ViewPatchOp{Op: "set-label", Path: clonePath(path), Label: next.Label})
+	}
+	if prev.Checked != next.Checked {
+		v := next.Checked
+		*ops = append(*ops, ViewPatchOp{Op: "set-checked", Path: clonePath(path), Checked: &v})
+	}
+	if prev.Disabled != next.Disabled {
+		v := next.Disabled
+		*ops = append(*ops, ViewPatchOp{Op: "set-disabled", Path: clonePath(path), Disabled: &v})
+	}
+	if !reflect.DeepEqual(prev.Style, next.Style) {
+		op := ViewPatchOp{Op: "set-style", Path: clonePath(path)}
+		if next.Style == nil {
+			op.ClearStyle = true
+		} else {
+			cp := cloneViewStyle(*next.Style)
+			op.Style = &cp
+		}
+		*ops = append(*ops, op)
+	}
+	if !reflect.DeepEqual(prev.Typography, next.Typography) {
+		op := ViewPatchOp{Op: "set-typography", Path: clonePath(path)}
+		if next.Typography == nil {
+			op.ClearTypography = true
+		} else {
+			cp := cloneTextStyle(*next.Typography)
+			op.Typography = &cp
+		}
+		*ops = append(*ops, op)
+	}
+	if prev.PathData != next.PathData || prev.TintHex != next.TintHex || prev.Thickness != next.Thickness {
+		*ops = append(*ops, ViewPatchOp{
+			Op:        "set-vector",
+			Path:      clonePath(path),
+			PathData:  next.PathData,
+			TintHex:   next.TintHex,
+			Thickness: next.Thickness,
+		})
+	}
+	if !reflect.DeepEqual(prev.Gestures, next.Gestures) || prev.Action != next.Action ||
+		prev.Destination != next.Destination || !maps.Equal(prev.Values, next.Values) {
+		op := ViewPatchOp{
+			Op:          "set-gestures",
+			Path:        clonePath(path),
+			Action:      next.Action,
+			Values:      maps.Clone(next.Values),
+			Destination: next.Destination,
+		}
+		if next.Gestures == nil {
+			op.ClearGestures = true
+		} else {
+			cp := cloneViewGestures(*next.Gestures)
+			op.Gestures = &cp
+		}
+		*ops = append(*ops, op)
+	}
+	if !reflect.DeepEqual(prev.Animation, next.Animation) {
+		op := ViewPatchOp{Op: "set-animation", Path: clonePath(path)}
+		if next.Animation == nil {
+			op.ClearAnimation = true
+		} else {
+			cp := *next.Animation
+			op.Animation = &cp
+		}
+		*ops = append(*ops, op)
+	}
+	if prev.AccessibilityLabel != next.AccessibilityLabel ||
+		prev.AccessibilityHint != next.AccessibilityHint ||
+		prev.AccessibilityID != next.AccessibilityID {
+		*ops = append(*ops, ViewPatchOp{
+			Op:                 "set-accessibility",
+			Path:               clonePath(path),
+			AccessibilityLabel: next.AccessibilityLabel,
+			AccessibilityHint:  next.AccessibilityHint,
+			AccessibilityID:    next.AccessibilityID,
+		})
+	}
+
+	if len(*ops) > maxViewPatchOps {
+		*tooLarge = true
+		return
+	}
+	diffChildren(prev.Children, next.Children, path, ops, tooLarge)
+}
+
+func uniqueNonEmptyKeys(children []View) bool {
+	if len(children) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(children))
+	for _, c := range children {
+		if c.ID == "" || seen[c.ID] {
+			return false
+		}
+		seen[c.ID] = true
+	}
+	return true
+}
+
+func diffChildren(prev, next []View, path []int, ops *[]ViewPatchOp, tooLarge *bool) {
+	if *tooLarge {
+		return
+	}
+	// Keyed child reconciliation when both lists have unique non-empty IDs.
+	if uniqueNonEmptyKeys(prev) && uniqueNonEmptyKeys(next) {
+		nextByID := make(map[string]int, len(next))
+		for i, c := range next {
+			nextByID[c.ID] = i
+		}
+		// 1. Remove departed children (highest index first to keep indices stable).
+		kept := make([]View, 0, len(prev))
+		for i := len(prev) - 1; i >= 0; i-- {
+			if _, ok := nextByID[prev[i].ID]; !ok {
+				*ops = append(*ops, ViewPatchOp{Op: "remove", Path: clonePath(path), Index: intPtr(i)})
+			}
+		}
+		for _, c := range prev {
+			if _, ok := nextByID[c.ID]; ok {
+				kept = append(kept, c)
+			}
+		}
+		// 2. Reorder kept children if their relative order changed.
+		if len(kept) > 1 {
+			keptIndex := make(map[string]int, len(kept))
+			for i, c := range kept {
+				keptIndex[c.ID] = i
+			}
+			order := make([]int, 0, len(kept))
+			needReorder := false
+			for _, c := range next {
+				if oldIdx, ok := keptIndex[c.ID]; ok {
+					if oldIdx != len(order) {
+						needReorder = true
+					}
+					order = append(order, oldIdx)
+				}
+			}
+			if needReorder {
+				*ops = append(*ops, ViewPatchOp{Op: "reorder", Path: clonePath(path), Order: order})
+				reordered := make([]View, len(kept))
+				for newIdx, oldIdx := range order {
+					reordered[newIdx] = kept[oldIdx]
+				}
+				kept = reordered
+			}
+		}
+		// 3. Insert newly added children at their final indices.
+		keptByID := make(map[string]View, len(kept))
+		for _, c := range kept {
+			keptByID[c.ID] = c
+		}
+		aligned := make([]View, 0, len(next))
+		for i, c := range next {
+			if old, ok := keptByID[c.ID]; ok {
+				aligned = append(aligned, old)
+			} else {
+				cp := cloneView(c)
+				*ops = append(*ops, ViewPatchOp{Op: "insert", Path: clonePath(path), Index: intPtr(i), Node: &cp})
+				aligned = append(aligned, cp)
+			}
+		}
+		// 4. Recursively diff each aligned child.
+		for i := range next {
+			childPath := append(clonePath(path), i)
+			diffViewNode(aligned[i], next[i], childPath, ops, tooLarge)
+		}
+		return
+	}
+
+	// Positional child diffing when children are not all uniquely keyed.
+	common := min(len(prev), len(next))
+	for i := len(prev) - 1; i >= common; i-- {
+		*ops = append(*ops, ViewPatchOp{Op: "remove", Path: clonePath(path), Index: intPtr(i)})
+	}
+	for i := common; i < len(next); i++ {
+		cp := cloneView(next[i])
+		*ops = append(*ops, ViewPatchOp{Op: "insert", Path: clonePath(path), Index: intPtr(i), Node: &cp})
+	}
+	for i := 0; i < common; i++ {
+		childPath := append(clonePath(path), i)
+		diffViewNode(prev[i], next[i], childPath, ops, tooLarge)
+	}
+}
+
+// ApplyViewPatch applies patch onto a deep copy of base and returns the resulting View.
+func ApplyViewPatch(base *View, patch *ViewPatch) (*View, error) {
+	if base == nil {
+		return nil, errors.New("nativeui: cannot patch nil base view")
+	}
+	if patch == nil || len(patch.Ops) == 0 {
+		cp := cloneView(*base)
+		return &cp, nil
+	}
+	if len(patch.Ops) > maxViewPatchOps {
+		return nil, errors.New("nativeui: view patch exceeds op limit")
+	}
+	root := cloneView(*base)
+	for i, op := range patch.Ops {
+		if op.Op == "replace" && len(op.Path) == 0 {
+			if op.Node == nil {
+				return nil, fmt.Errorf("nativeui: patch op %d replace missing node", i)
+			}
+			root = cloneView(*op.Node)
+			continue
+		}
+		target, err := resolveViewPath(&root, op.Path)
+		if err != nil {
+			return nil, fmt.Errorf("nativeui: patch op %d (%s): %w", i, op.Op, err)
+		}
+		switch op.Op {
+		case "set-text":
+			target.Text = op.Text
+		case "set-label":
+			target.Label = op.Label
+		case "set-checked":
+			if op.Checked == nil {
+				return nil, fmt.Errorf("nativeui: patch op %d set-checked missing value", i)
+			}
+			target.Checked = *op.Checked
+		case "set-disabled":
+			if op.Disabled == nil {
+				return nil, fmt.Errorf("nativeui: patch op %d set-disabled missing value", i)
+			}
+			target.Disabled = *op.Disabled
+		case "set-style":
+			if op.ClearStyle || op.Style == nil {
+				target.Style = nil
+			} else {
+				cp := cloneViewStyle(*op.Style)
+				target.Style = &cp
+			}
+		case "set-typography":
+			if op.ClearTypography || op.Typography == nil {
+				target.Typography = nil
+			} else {
+				cp := cloneTextStyle(*op.Typography)
+				target.Typography = &cp
+			}
+		case "set-vector":
+			target.PathData = op.PathData
+			target.TintHex = op.TintHex
+			target.Thickness = op.Thickness
+		case "set-gestures":
+			target.Action = op.Action
+			target.Values = maps.Clone(op.Values)
+			target.Destination = op.Destination
+			if op.ClearGestures || op.Gestures == nil {
+				target.Gestures = nil
+			} else {
+				cp := cloneViewGestures(*op.Gestures)
+				target.Gestures = &cp
+			}
+		case "set-animation":
+			if op.ClearAnimation || op.Animation == nil {
+				target.Animation = nil
+			} else {
+				cp := *op.Animation
+				target.Animation = &cp
+			}
+		case "set-accessibility":
+			target.AccessibilityLabel = op.AccessibilityLabel
+			target.AccessibilityHint = op.AccessibilityHint
+			target.AccessibilityID = op.AccessibilityID
+		case "replace":
+			if op.Node == nil {
+				return nil, fmt.Errorf("nativeui: patch op %d replace missing node", i)
+			}
+			*target = cloneView(*op.Node)
+		case "insert":
+			if op.Node == nil || op.Index == nil || *op.Index < 0 || *op.Index > len(target.Children) {
+				return nil, fmt.Errorf("nativeui: patch op %d invalid insert index", i)
+			}
+			cp := cloneView(*op.Node)
+			target.Children = slices.Insert(target.Children, *op.Index, cp)
+		case "remove":
+			if op.Index == nil || *op.Index < 0 || *op.Index >= len(target.Children) {
+				return nil, fmt.Errorf("nativeui: patch op %d invalid remove index", i)
+			}
+			target.Children = slices.Delete(target.Children, *op.Index, *op.Index+1)
+		case "reorder":
+			if len(op.Order) != len(target.Children) {
+				return nil, fmt.Errorf("nativeui: patch op %d reorder length mismatch", i)
+			}
+			seen := make([]bool, len(op.Order))
+			next := make([]View, len(op.Order))
+			for newIdx, oldIdx := range op.Order {
+				if oldIdx < 0 || oldIdx >= len(target.Children) || seen[oldIdx] {
+					return nil, fmt.Errorf("nativeui: patch op %d invalid reorder permutation", i)
+				}
+				seen[oldIdx] = true
+				next[newIdx] = target.Children[oldIdx]
+			}
+			target.Children = next
+		default:
+			return nil, fmt.Errorf("nativeui: unsupported view patch op %q", op.Op)
+		}
+	}
+	return &root, nil
+}
+
+func resolveViewPath(root *View, path []int) (*View, error) {
+	cur := root
+	for _, idx := range path {
+		if idx < 0 || idx >= len(cur.Children) {
+			return nil, fmt.Errorf("child index %d out of bounds (len %d)", idx, len(cur.Children))
+		}
+		cur = &cur.Children[idx]
+	}
+	return cur, nil
+}
+
+func cloneView(v View) View {
+	out := v
+	out.Values = maps.Clone(v.Values)
+	if v.Style != nil {
+		cp := cloneViewStyle(*v.Style)
+		out.Style = &cp
+	}
+	if v.Typography != nil {
+		cp := cloneTextStyle(*v.Typography)
+		out.Typography = &cp
+	}
+	if v.Gestures != nil {
+		cp := cloneViewGestures(*v.Gestures)
+		out.Gestures = &cp
+	}
+	if v.Animation != nil {
+		cp := *v.Animation
+		out.Animation = &cp
+	}
+	if len(v.Children) > 0 {
+		out.Children = make([]View, len(v.Children))
+		for i, c := range v.Children {
+			out.Children[i] = cloneView(c)
+		}
+	} else {
+		out.Children = nil
+	}
+	return out
+}
+
+func cloneViewStyle(s ViewStyle) ViewStyle {
+	out := s
+	if s.Background != nil {
+		cp := cloneFill(*s.Background)
+		out.Background = &cp
+	}
+	if s.Border != nil {
+		cp := *s.Border
+		if s.Border.Gradient != nil {
+			g := cloneGradient(*s.Border.Gradient)
+			cp.Gradient = &g
+		}
+		out.Border = &cp
+	}
+	if s.Shadow != nil {
+		cp := *s.Shadow
+		out.Shadow = &cp
+	}
+	if s.Padding != nil {
+		cp := *s.Padding
+		out.Padding = &cp
+	}
+	if s.Opacity != nil {
+		v := *s.Opacity
+		out.Opacity = &v
+	}
+	return out
+}
+
+func cloneFill(f Fill) Fill {
+	out := f
+	if f.Gradient != nil {
+		g := cloneGradient(*f.Gradient)
+		out.Gradient = &g
+	}
+	return out
+}
+
+func cloneGradient(g Gradient) Gradient {
+	out := g
+	out.Stops = slices.Clone(g.Stops)
+	return out
+}
+
+func cloneTextStyle(t TextStyle) TextStyle {
+	out := t
+	if t.Shadow != nil {
+		cp := *t.Shadow
+		out.Shadow = &cp
+	}
+	return out
+}
+
+func cloneViewGestures(g ViewGestures) ViewGestures {
+	out := g
+	if g.OnTap != nil {
+		cp := *g.OnTap
+		cp.Values = maps.Clone(g.OnTap.Values)
+		if g.OnTap.GuardInsets != nil {
+			gi := *g.OnTap.GuardInsets
+			cp.GuardInsets = &gi
+		}
+		out.OnTap = &cp
+	}
+	if g.OnHold != nil {
+		cp := *g.OnHold
+		cp.Values = maps.Clone(g.OnHold.Values)
+		out.OnHold = &cp
+	}
+	if g.Draggable != nil {
+		cp := *g.Draggable
+		out.Draggable = &cp
+	}
+	if g.DropTarget != nil {
+		cp := *g.DropTarget
+		cp.Values = maps.Clone(g.DropTarget.Values)
+		out.DropTarget = &cp
+	}
+	if g.Motion != nil {
+		cp := *g.Motion
+		cp.SnapPoints = slices.Clone(g.Motion.SnapPoints)
+		cp.Bindings = slices.Clone(g.Motion.Bindings)
+		if g.Motion.OnSnap != nil {
+			s := *g.Motion.OnSnap
+			s.Values = maps.Clone(g.Motion.OnSnap.Values)
+			cp.OnSnap = &s
+		}
+		out.Motion = &cp
+	}
+	return out
+}

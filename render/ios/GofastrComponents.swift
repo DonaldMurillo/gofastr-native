@@ -642,7 +642,8 @@ struct MobileHelloNegotiation {
         "progress/v1", "pdf-preview/v1", "print/v1",
         "table/v1", "grid/v1", "rich-text/v1",
         "sectioned-list/v1", "list-reorder/v1", "store-review/v1",
-        "notification-actions/v1", "passkeys/v1"
+        "notification-actions/v1", "passkeys/v1",
+        "view/v1", "view-patch/v1"
     ]
 
     private(set) var capabilities: [String: String]
@@ -1096,5 +1097,377 @@ struct MobileRichTextDocument: Equatable {
         }
         self.plainText = combined
         self.runs = computed
+    }
+}
+
+
+// MARK: - Composable View Tree Wire Models (view/v1)
+
+struct MobileScreenTheme: Decodable, Equatable {
+    let appearance: String?
+    let background: MobileViewFill?
+    let accentHex: String?
+    let fullBleed: Bool?
+    let sheetStyle: String?
+}
+
+struct MobileViewColorStop: Decodable, Equatable {
+    let colorHex: String
+    let location: Double
+}
+
+struct MobileViewGradient: Decodable, Equatable {
+    let kind: String
+    let angleDeg: Double?
+    let stops: [MobileViewColorStop]
+}
+
+struct MobileViewFill: Decodable, Equatable {
+    let solidHex: String?
+    let gradient: MobileViewGradient?
+}
+
+struct MobileViewBorder: Decodable, Equatable {
+    let colorHex: String?
+    let gradient: MobileViewGradient?
+    let width: Double?
+    let radius: Double?
+}
+
+struct MobileViewShadow: Decodable, Equatable {
+    let colorHex: String
+    let radius: Double?
+    let opacity: Double?
+    let dx: Double?
+    let dy: Double?
+}
+
+struct MobileViewEdgeInsets: Decodable, Equatable {
+    let top: Double?
+    let leading: Double?
+    let bottom: Double?
+    let trailing: Double?
+}
+
+struct MobileViewStyle: Decodable, Equatable {
+    let background: MobileViewFill?
+    let blur: String?
+    let border: MobileViewBorder?
+    let shadow: MobileViewShadow?
+    let padding: MobileViewEdgeInsets?
+    let flex: Double?
+    let width: Double?
+    let height: Double?
+    let minWidth: Double?
+    let minHeight: Double?
+    let maxWidth: Double?
+    let maxHeight: Double?
+    let opacity: Double?
+    let rotationDeg: Double?
+    let scale: Double?
+    let offsetX: Double?
+    let offsetY: Double?
+    let safeArea: Bool?
+    let showsIndicator: Bool?
+    let clipToBounds: Bool?
+    let multiTouch: Bool?
+}
+
+struct MobileViewTextStyle: Decodable, Equatable {
+    let size: Double?
+    let weight: String?
+    let colorHex: String?
+    let align: String?
+    let tabular: Bool?
+    let monospace: Bool?
+    let adjustsToFit: Bool?
+    let shadow: MobileViewShadow?
+}
+
+struct MobileViewAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let haptic: String?
+    let guardInset: Double?
+    let guardInsets: MobileViewEdgeInsets?
+    let flashHex: String?
+}
+
+struct MobileViewHoldAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let delayMs: Int?
+    let repeatMs: Int?
+    let dragCancelPt: Double?
+    let haptic: String?
+}
+
+struct MobileViewDragSource: Decodable, Equatable {
+    let payload: String
+    let multiTouchRemove: Bool?
+    let swirlMultiply: Bool?
+    let swirlMax: Int?
+    let previewLabel: String?
+    let previewTintHex: String?
+    let dropBanner: String?
+    let removeBanner: String?
+    let excludeTargetId: String?
+    let snapshotSource: Bool?
+}
+
+struct MobileViewDropZone: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let highlightTintHex: String?
+    let banner: String?
+}
+
+struct MobileMotionSnap: Decodable, Equatable {
+    let id: String
+    let x: Double?
+    let y: Double?
+}
+
+struct MobileMotionBinding: Decodable, Equatable {
+    let targetId: String?
+    let input: String
+    let property: String
+    let inputMin: Double
+    let inputMax: Double
+    let outputMin: Double
+    let outputMax: Double
+    let clamp: Bool?
+}
+
+struct MobileViewMotion: Decodable, Equatable {
+    let axis: String
+    let minX: Double?
+    let maxX: Double?
+    let minY: Double?
+    let maxY: Double?
+    let rubberBand: Bool?
+    let snapPoints: [MobileMotionSnap]?
+    let initialSnapId: String?
+    let onSnap: MobileViewAction?
+    let bindings: [MobileMotionBinding]?
+    let springDamping: Double?
+    let springDurationMs: Int?
+}
+
+struct MobileViewGestures: Decodable, Equatable {
+    let onTap: MobileViewAction?
+    let onHold: MobileViewHoldAction?
+    let draggable: MobileViewDragSource?
+    let dropTarget: MobileViewDropZone?
+    let motion: MobileViewMotion?
+}
+
+struct MobileViewAnimation: Decodable, Equatable {
+    let kind: String
+    let durationMs: Int?
+    let delayMs: Int?
+    let damping: Double?
+    let repeatCount: Int?
+    let autoReverse: Bool?
+}
+
+struct MobileViewNode: Decodable, Equatable {
+    var id: String?
+    var kind: String
+    var spacing: Double?
+    var align: String?
+    var justify: String?
+    var axis: String?
+    var text: String?
+    var label: String?
+    var icon: String?
+    var maxLines: Int?
+    var checked: Bool?
+    var disabled: Bool?
+    var action: String?
+    var values: [String: String]?
+    var destination: String?
+    var tintHex: String?
+    var thickness: Double?
+    var pathData: String?
+    var componentId: String?
+    var style: MobileViewStyle?
+    var typography: MobileViewTextStyle?
+    var gestures: MobileViewGestures?
+    var animation: MobileViewAnimation?
+    var accessibilityLabel: String?
+    var accessibilityHint: String?
+    var accessibilityId: String?
+    var children: [MobileViewNode]?
+
+    func applying(_ patch: MobileViewPatch) -> MobileViewNode? {
+        var root = self
+        for op in patch.ops {
+            let path = op.path ?? []
+            if op.op == "replace" && path.isEmpty {
+                guard let node = op.node else { return nil }
+                root = node
+                continue
+            }
+            if !root.applyOp(op, path: path[...]) {
+                return nil
+            }
+        }
+        return root
+    }
+
+    private mutating func applyOp(_ op: MobileViewPatchOp, path: ArraySlice<Int>) -> Bool {
+        if let idx = path.first {
+            guard var list = children, idx >= 0, idx < list.count else { return false }
+            let ok = list[idx].applyOp(op, path: path.dropFirst())
+            if ok { children = list }
+            return ok
+        }
+        switch op.op {
+        case "set-text":
+            text = op.text
+        case "set-label":
+            label = op.label
+        case "set-checked":
+            guard let v = op.checked else { return false }
+            checked = v ? true : nil
+        case "set-disabled":
+            guard let v = op.disabled else { return false }
+            disabled = v ? true : nil
+        case "set-style":
+            style = (op.clearStyle == true) ? nil : op.style
+        case "set-typography":
+            typography = (op.clearTypography == true) ? nil : op.typography
+        case "set-vector":
+            pathData = op.pathData
+            tintHex = op.tintHex
+            thickness = op.thickness
+        case "set-gestures":
+            action = op.action
+            values = op.values
+            destination = op.destination
+            gestures = (op.clearGestures == true) ? nil : op.gestures
+        case "set-animation":
+            animation = (op.clearAnimation == true) ? nil : op.animation
+        case "set-accessibility":
+            accessibilityLabel = op.accessibilityLabel
+            accessibilityHint = op.accessibilityHint
+            accessibilityId = op.accessibilityId
+        case "replace":
+            guard let node = op.node else { return false }
+            self = node
+        case "insert":
+            guard let node = op.node, let idx = op.index else { return false }
+            var list = children ?? []
+            guard idx >= 0, idx <= list.count else { return false }
+            list.insert(node, at: idx)
+            children = list
+        case "remove":
+            guard let idx = op.index, var list = children, idx >= 0, idx < list.count else { return false }
+            list.remove(at: idx)
+            children = list.isEmpty ? nil : list
+        case "reorder":
+            guard let order = op.order, let list = children, order.count == list.count else { return false }
+            var seen = Array(repeating: false, count: list.count)
+            var next: [MobileViewNode] = []
+            next.reserveCapacity(list.count)
+            for oldIdx in order {
+                guard oldIdx >= 0, oldIdx < list.count, !seen[oldIdx] else { return false }
+                seen[oldIdx] = true
+                next.append(list[oldIdx])
+            }
+            children = next
+        default:
+            return false
+        }
+        return true
+    }
+}
+
+struct MobileViewPatch: Decodable, Equatable {
+    let ops: [MobileViewPatchOp]
+    var baseRevision: Int? = nil
+}
+
+struct MobileViewPatchOp: Decodable, Equatable {
+    let op: String
+    let path: [Int]?
+    let index: Int?
+    let order: [Int]?
+    let node: MobileViewNode?
+    let text: String?
+    let label: String?
+    let checked: Bool?
+    let disabled: Bool?
+    let style: MobileViewStyle?
+    let clearStyle: Bool?
+    let typography: MobileViewTextStyle?
+    let clearTypography: Bool?
+    let pathData: String?
+    let tintHex: String?
+    let thickness: Double?
+    let gestures: MobileViewGestures?
+    let clearGestures: Bool?
+    let action: String?
+    let values: [String: String]?
+    let destination: String?
+    let animation: MobileViewAnimation?
+    let clearAnimation: Bool?
+    let accessibilityLabel: String?
+    let accessibilityHint: String?
+    let accessibilityId: String?
+}
+
+struct MobileSwirlTracker {
+    private(set) var count: Int = 1
+    private var lastPoint: (x: Double, y: Double)?
+    private var prevVector: (x: Double, y: Double)?
+    private var accumulatedAngle: Double = 0
+    let maxCount: Int
+
+    init(maxCount: Int = 20) {
+        self.maxCount = max(1, maxCount)
+    }
+
+    var progress: Double {
+        min(1.0, abs(accumulatedAngle) / 5.4)
+    }
+
+    mutating func reset() {
+        count = 1
+        lastPoint = nil
+        prevVector = nil
+        accumulatedAngle = 0
+    }
+
+    mutating func step(x: Double, y: Double) -> Bool {
+        guard let last = lastPoint else {
+            lastPoint = (x, y)
+            return false
+        }
+        let vx = x - last.x
+        let vy = y - last.y
+        guard hypot(vx, vy) >= 7.0 else { return false }
+        lastPoint = (x, y)
+        let cur = (vx, vy)
+        defer { prevVector = cur }
+        guard let prev = prevVector else { return false }
+
+        let dTheta = atan2(prev.x * cur.1 - prev.y * cur.0, prev.x * cur.0 + prev.y * cur.1)
+        if abs(dTheta) >= 1.8 {
+            accumulatedAngle *= 0.5
+        } else if abs(dTheta) < 0.05 {
+            accumulatedAngle *= 0.82
+        } else {
+            accumulatedAngle += dTheta
+        }
+        if abs(accumulatedAngle) >= 5.4 {
+            accumulatedAngle = 0
+            if count < maxCount {
+                count += 1
+                return true
+            }
+        }
+        return false
     }
 }

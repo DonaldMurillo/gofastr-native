@@ -39,6 +39,52 @@ func TestLibraryContract(t *testing.T) {
 	if def.Manifest.Android == nil || def.Manifest.Android.Factory != "GofastrNearby" {
 		t.Fatalf("unexpected android manifest: %+v", def.Manifest.Android)
 	}
+	if !def.Manifest.HasIOS() || def.Manifest.IOS.Factory != "GofastrNearbyService" ||
+		len(def.Manifest.IOS.Sources) != 1 || def.Manifest.IOS.Sources[0] != "GofastrNearby.swift" {
+		t.Fatalf("unexpected ios manifest: %+v", def.Manifest.IOS)
+	}
+	if def.Manifest.HasWebView() {
+		t.Fatalf("nearby has no WebView adapter, got %+v", def.Manifest.WebView)
+	}
+	for _, source := range append(append([]string{}, def.Manifest.IOS.Sources...), def.Manifest.Android.Sources...) {
+		if content, err := def.Assets.ReadFile(source); err != nil || len(content) == 0 {
+			t.Fatalf("adapter source %s is not embedded: %v", source, err)
+		}
+	}
+}
+
+// TestIOSAdapterMirrorsPolicy checks that the Swift adapter carries the same
+// bounds, ID formats and Info.plist keys as the Go validators.
+func TestIOSAdapterMirrorsPolicy(t *testing.T) {
+	content, err := nearby.Definition().Assets.ReadFile("GofastrNearby.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	swift := string(content)
+	for _, want := range []string{
+		`static let name = "gofastr.nearby/v1"`,
+		fmt.Sprintf("static let defaultDurationMillis = %d", nearby.DefaultDurationMillis),
+		fmt.Sprintf("static let maxDurationMillis = %d", nearby.MaxDurationMillis),
+		fmt.Sprintf("static let defaultMaxPeers = %d", nearby.DefaultMaxPeers),
+		fmt.Sprintf("static let maxPeers = %d", nearby.MaxPeers),
+		fmt.Sprintf("static let maxNameBytes = %d", nearby.MaxNameBytes),
+		fmt.Sprintf("static let maxAttributes = %d", nearby.MaxAttributes),
+		fmt.Sprintf("static let maxAttributeKeyBytes = %d", nearby.MaxAttributeKeyBytes),
+		fmt.Sprintf("static let maxAttributeValueBytes = %d", nearby.MaxAttributeValueBytes),
+		fmt.Sprintf("static let maxPort = %d", nearby.MaxPort),
+		`#"^_[a-z0-9][a-z0-9-]{0,14}\._(tcp|udp)\.$"#`,
+		`#"^adv-[0-9a-f]{32}$"#`,
+		`"peer-" + hex(Array(code).prefix(16))`,
+		`"NSBonjourServices"`,
+		`"NSLocalNetworkUsageDescription"`,
+		"NetServiceBrowser()",
+		"guard context.canPresent else",
+		`case "discover":`, `case "advertise":`, `case "stop-advertise":`,
+	} {
+		if !strings.Contains(swift, want) {
+			t.Errorf("GofastrNearby.swift is missing %q", want)
+		}
+	}
 }
 
 func TestServiceDefaultsAndValidRequests(t *testing.T) {
@@ -481,7 +527,41 @@ func TestNativeUIServiceExtensionAdmission(t *testing.T) {
 		t.Fatalf("cancelled settlement failed: %+v outcome=%+v", cancelDone, lastOutcome)
 	}
 
-	// 5. Renderer without gofastr.nearby/v1 settles as unsupported without payload.
+	// 5. A UIKit renderer that reports gofastr.nearby/v1 runs the same flow.
+	iosSession := nativeuitest.Open(t, app, "/peers", "uikit", nearby.Name)
+	iosIssued := iosSession.Action("discover", nil)
+	if iosIssued.Error != nil || iosIssued.ServiceID == "" || iosIssued.Response == nil || iosIssued.Response.Service == nil ||
+		iosIssued.Response.Service.Extension == nil || iosIssued.Response.Service.Extension.Name != nearby.Name {
+		t.Fatalf("uikit discover did not issue service extension request: %+v", iosIssued)
+	}
+	iosDone := iosSession.ServiceResult(iosIssued, nativeui.ServiceResult{
+		Status: nativeui.EffectCompleted,
+		Extension: fmt.Sprintf(
+			`{"operation":"discover","peers":[{"attributes":{"v":"1"},"id":%q,"name":"Pixel Studio","port":5150,"serviceType":"_gofastr._tcp."}]}`,
+			validPeerID2,
+		),
+	})
+	if iosDone.Error != nil || len(lastDecoded.Peers) != 1 || lastDecoded.Peers[0].ID != validPeerID2 {
+		t.Fatalf("uikit discover completion failed: %+v decoded=%+v", iosDone, lastDecoded)
+	}
+	iosAdv := iosSession.Action("advertise", nil)
+	iosAdvDone := iosSession.ServiceResult(iosAdv, nativeui.ServiceResult{
+		Status:    nativeui.EffectCompleted,
+		Extension: fmt.Sprintf(`{"name":"ChordHarp Studio","operation":"advertise","registrationId":%q}`, validAdvID2),
+	})
+	if iosAdvDone.Error != nil || lastDecoded.RegistrationID != validAdvID2 {
+		t.Fatalf("uikit advertise completion failed: %+v decoded=%+v", iosAdvDone, lastDecoded)
+	}
+	iosStop := iosSession.Action("stop", nil)
+	iosStopDone := iosSession.ServiceResult(iosStop, nativeui.ServiceResult{
+		Status:    nativeui.EffectCompleted,
+		Extension: fmt.Sprintf(`{"operation":"stop-advertise","registrationId":%q,"stopped":false}`, validAdvID1),
+	})
+	if iosStopDone.Error != nil || lastDecoded.Stopped {
+		t.Fatalf("uikit stop completion failed: %+v decoded=%+v", iosStopDone, lastDecoded)
+	}
+
+	// 6. Renderer without gofastr.nearby/v1 settles as unsupported without payload.
 	unsupportedSession := nativeuitest.Open(t, app, "/peers", "uikit")
 	unsupportedIssued := unsupportedSession.Action("discover", nil)
 	if unsupportedIssued.Error != nil || unsupportedIssued.ServiceID == "" {
@@ -502,7 +582,7 @@ func TestNativeUIServiceExtensionAdmission(t *testing.T) {
 		t.Fatalf("unsupported settlement failed: %+v outcome=%+v", unsupportedDone, lastOutcome)
 	}
 
-	// 6. An app that did not register nearby.Definition() rejects nearby service operations.
+	// 7. An app that did not register nearby.Definition() rejects nearby service operations.
 	unregisteredApp, err := nativeui.New("/peers", nativeui.Route{
 		Path: "/peers",
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {

@@ -102,7 +102,7 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 	arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-module-cache-path", filepath.Join(directory, "module-cache")}, pre...)
 	executable := filepath.Join(directory, name)
 	arguments = append(arguments, checksPath, "-o", executable)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if output, err := exec.CommandContext(ctx, "xcrun", arguments...).CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s", compileErr, err, output)

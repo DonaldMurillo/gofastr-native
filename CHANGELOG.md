@@ -5,6 +5,37 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+- Add Go-authored `view/v1` layout trees, styled controls, animations, and compiled
+  component slots for UIKit, Android, and WebView. Gesture support varies by renderer.
+- Add `ViewVector` icons, corner alignment, and layout offsets to `view/v1`, and
+  raise the tree limit from 512 to 1024 nodes. UIKit adds live watch for view
+  screens, safe-area layout, content-sized scroll regions, directional tap guards,
+  simultaneous holds, and drag feedback. UIKit, Android, and WebView support
+  press feedback, delayed fade-out, nested scroll-offset restoration, and text shadows.
+- Add keyed in-place `view/v1` reconciliation, Go-side incremental view-tree
+  diffing and `view-patch/v1` (`refresh-view`) patching, and UI-thread declarative
+  `ViewMotion` gesture-to-property bindings (`x`, `y`, `both`, `press`) with
+  bounds, rubber-banding, velocity-aware spring snap points, and cross-node
+  property bindings across UIKit, native Android, and WebView.
+- Keep long-lived view screens responsive past 64 actions by reclaiming settled
+  receipts. Refuse recent duplicate request IDs even after their replies are reclaimed.
+- Queue view inputs made during settlement on UIKit and Android, and allow
+  simultaneous touches on UIKit view content when `MultiTouch` is enabled.
+- Add `gofastr.canvas/v1` for layered vector scenes, animation, and hit regions.
+- Add canvas stroke dashes, text and opacity cycles, and animation timing controls
+  across UIKit, Android, and WebView.
+- Add `gofastr.haptics/v1` for impact, selection, and notification feedback.
+- Add `gofastr.qr/v1` for rendering Go-encoded QR codes.
+- Add an iOS Bonjour browsing and advertising adapter for `gofastr.nearby/v1`.
+- Merge extension `bonjourServices` and allowlisted `usageDescriptions` into
+  generated iOS property lists. Apps can set `--ios-bonjour-services` and
+  `--ios-local-network-usage`. Camera and microphone access remain controlled
+  by the app's own purpose strings.
+- Add `gofastr-native extension gen` for Swift and Java types from Go schemas,
+  with `--check` to detect generated-file drift.
+
 ## v0.5.0 (2026-12-13)
 
 ### Shared screens and runtime
