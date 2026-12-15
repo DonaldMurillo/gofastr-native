@@ -864,34 +864,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     JSONObject command(JSONObject request) throws Exception {
         request.put("version",1);
-        boolean hello = "hello".equals(request.optString("kind"));
-        if (hello) attachHelloViewport(request.optJSONObject("hello"));
         JSONObject reply=new JSONObject(backend.command(request.toString()));
         if(reply.optInt("version")!=1) throw new IllegalStateException("Incompatible mobile protocol");
-        if (hello && dropRejectedViewport(request.optJSONObject("hello"), reply)) return command(request);
         return reply;
-    }
-    /** A hello that advertises viewport/v1 carries the window's size. */
-    private void attachHelloViewport(JSONObject hello) {
-        JSONObject capabilities = hello == null ? null : hello.optJSONObject("capabilities");
-        ScreenViewport initial = screenViewport;
-        if (capabilities == null || initial == null || !"available".equals(capabilities.optString(ScreenViewport.CAPABILITY))) {
-            if (hello != null) hello.remove("viewport");
-            return;
-        }
-        put(hello, "viewport", initial.wire());
-        reportedViewport = initial;
-    }
-    /** An older Go runtime rejects viewport/v1; the hello is sent again without it. */
-    private boolean dropRejectedViewport(JSONObject hello, JSONObject reply) {
-        JSONObject error = reply.optJSONObject("error");
-        JSONObject capabilities = hello == null ? null : hello.optJSONObject("capabilities");
-        if (error == null || capabilities == null || !capabilities.has(ScreenViewport.CAPABILITY)
-                || !("nativeui: invalid capability \"" + ScreenViewport.CAPABILITY + "\"").equals(error.optString("message"))) return false;
-        capabilities.remove(ScreenViewport.CAPABILITY);
-        hello.remove("viewport");
-        reportedViewport = null;
-        return true;
     }
     private static boolean hasOperation(JSONArray operations, String operation) {
         if (operations == null) return false;
@@ -1079,6 +1054,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, VideoPlayer.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, RichText.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "view/v1", message)) continue;
+                if (omitUnknownCapability(hello, "viewport/v1", message)) continue;
                 if (omitUnknownCapability(hello, "number-field/v1", message)) continue;
                 if (omitUnknownCapability(hello, "secure-text-field/v1", message)) continue;
                 if (omitUnknownCapability(hello, "slider/v1", message)) continue;
@@ -1179,6 +1155,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (initialPhotoOps != null && !initialPhotoOps.contains(PhotoLibrary.LIBRARY)) {
                 advertised.put(PhotoLibrary.CAPABILITY, "unavailable");
             }
+            advertised.remove("viewport/v1");
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }

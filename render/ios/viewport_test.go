@@ -2,6 +2,7 @@ package ios
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,20 @@ func TestViewportSwiftContract(t *testing.T) {
 			`command(["kind": "viewport", "viewport": viewport.wire])`,
 		},
 	}, "%s lost viewport/v1 wiring")
+	app, err := nativeui.New("/", nativeui.Route{Path: "/", Screen: func(_ context.Context, request nativeui.Request) (nativeui.Screen, error) {
+		if !request.Viewport.IsZero() {
+			return nativeui.Screen{}, errors.New("legacy open received a viewport")
+		}
+		return nativeui.Screen{Title: "Legacy"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyHellos int
 	runUIKitCatalystCommandChecks(t, viewportCatalystChecks, func(line string) (string, error) {
 		decoder := json.NewDecoder(bytes.NewReader([]byte(line)))
 		decoder.DisallowUnknownFields()
@@ -37,10 +52,26 @@ func TestViewportSwiftContract(t *testing.T) {
 		if err := decoder.Decode(&command); err != nil {
 			return "", fmt.Errorf("decode %s: %w", line, err)
 		}
-		reported := command.Viewport
 		if command.Hello != nil {
-			reported = command.Hello.Viewport
+			legacyHellos++
+			if command.Hello.Viewport != nil {
+				return "", errors.New("legacy runtime could not decode hello.viewport")
+			}
+			if _, advertised := command.Hello.Capabilities[nativeui.CapabilityViewport]; advertised {
+				receipt := nativeui.Reply{Version: nativeui.ProtocolVersion,
+					Error: &nativeui.ActionError{Code: "protocol", Message: `nativeui: invalid capability "viewport/v1"`}}
+				raw, err := json.Marshal(receipt)
+				return string(raw), err
+			}
+			return runtime.CommandJSON(t.Context(), line)
 		}
+		if command.Connection != "" {
+			if command.Kind != "open" || command.Viewport != nil {
+				return "", fmt.Errorf("unexpected command for legacy runtime: %s", line)
+			}
+			return runtime.CommandJSON(t.Context(), line)
+		}
+		reported := command.Viewport
 		if reported == nil {
 			return "", errors.New("command has no viewport: " + line)
 		}
@@ -53,17 +84,32 @@ func TestViewportSwiftContract(t *testing.T) {
 		}
 		return "ok", nil
 	})
+	if legacyHellos != 2 {
+		t.Fatalf("legacy runtime received %d hellos, want two", legacyHellos)
+	}
 }
 
 const viewportCatalystChecks = `
 import UIKit
 
 @main enum ViewportChecks {
-    static func send(_ object: [String: Any]) -> String {
-        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        print(String(decoding: data, as: UTF8.self))
+    static func send(_ wire: String) -> String {
+        print(wire)
         fflush(stdout)
         return readLine() ?? ""
+    }
+
+    static func send(_ object: [String: Any]) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        return send(String(decoding: data, as: UTF8.self))
+    }
+
+    static func wait(_ ready: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !ready() && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(ready(), "The command did not finish")
     }
 
     static func main() {
@@ -84,21 +130,34 @@ import UIKit
         precondition(MobileViewport(size: CGSize(width: 100, height: 100), scale: 9, idiom: .phone)!.scale == 6)
         precondition(MobileViewport(width: 100, height: 100, scale: 2, deviceClass: "watch") == nil)
 
-        var hello: [String: Any] = ["kind": "hello", "version": 1, "hello": [
-            "minimum": 1, "maximum": 1, "renderer": "uikit",
-            "capabilities": ["navigation/v1": "available", "editor/v1": "available", "viewport/v1": "available"],
-        ]]
-        precondition(MobileViewport.attach(phone, to: &hello, negotiated: nil))
-        precondition(send(hello) == "ok")
-
-        var legacy: [String: Any] = ["kind": "hello", "hello": ["capabilities": ["navigation/v1": "available"]]]
-        precondition(!MobileViewport.attach(phone, to: &legacy, negotiated: nil))
-        precondition((legacy["hello"] as! [String: Any])["viewport"] == nil, "a hello without viewport/v1 has no viewport")
+        let negotiation = MobileHelloNegotiation(capabilities: [
+            "navigation/v1": "available", "editor/v1": "available", "viewport/v1": "available",
+        ], operations: [:])
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: { send($0) }))
+        host.viewport = phone
+        var connected = false
+        host.connect(negotiation) { result in
+            precondition(try! result.get().error == nil)
+            precondition(host.isConnected && !host.supports(MobileViewport.capability))
+            connected = true
+        }
+        wait { connected }
+        var opened = false
+        host.command(["kind": "open", "route": "/"]) { result in
+            precondition(try! result.get().screen?.title == "Legacy")
+            opened = true
+        }
+        wait { opened }
 
         var open: [String: Any] = ["kind": "open", "version": 1, "route": "/"]
         precondition(!MobileViewport.attach(rotated, to: &open, negotiated: [:]), "open waits for Go to accept viewport/v1")
         precondition(MobileViewport.attach(rotated, to: &open, negotiated: ["viewport/v1": "available"]))
         precondition(send(open) == "ok")
+        var collection: [String: Any] = ["kind": "open-collection", "version": 1, "route": "/"]
+        precondition(MobileViewport.attach(rotated, to: &collection, negotiated: ["viewport/v1": "available"]))
+        precondition(send(collection) == "ok")
 
         var action: [String: Any] = ["kind": "action"]
         precondition(!MobileViewport.attach(pad, to: &action, negotiated: ["viewport/v1": "available"]))

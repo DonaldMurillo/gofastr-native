@@ -643,7 +643,7 @@ struct MobileHelloNegotiation {
         "table/v1", "grid/v1", "rich-text/v1",
         "sectioned-list/v1", "list-reorder/v1", "store-review/v1",
         "notification-actions/v1", "passkeys/v1",
-        "view/v1", "view-patch/v1"
+        "view/v1", "view-patch/v1", "viewport/v1"
     ]
 
     private(set) var capabilities: [String: String]

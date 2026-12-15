@@ -13,8 +13,8 @@ const ViewportDelay = 150 * time.Millisecond
 
 // SetViewport takes the window's logical size. Call it on the window's
 // thread whenever the size or scale changes; repeated and sub-point
-// changes are ignored. Before the window connects, the size goes with the
-// hello. After it connects, the latest size is sent once the window has
+// changes are ignored. The initial size goes with open after the runtime
+// accepts viewport/v1. Later, the latest size is sent once the window has
 // held still for ViewportDelay, and each pane showing a view is laid out
 // again in place from the runtime's patch.
 func (c *Controller) SetViewport(viewport nativeui.Viewport) {
@@ -52,8 +52,7 @@ func (c *Controller) stopViewport() {
 	}
 }
 
-// reportedViewport is the viewport to send with a hello or open that
-// advertises capabilities, or nil.
+// reportedViewport returns the latest size for open after negotiation.
 func (c *Controller) reportedViewport(capabilities map[nativeui.Capability]nativeui.Support) *nativeui.Viewport {
 	if capabilities[nativeui.CapabilityViewport] != nativeui.SupportAvailable || c.viewport.IsZero() {
 		return nil
