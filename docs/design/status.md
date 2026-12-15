@@ -109,6 +109,31 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   elements, labels, traits, custom actions, the values they send, and Reduce Motion changes.
   `TestUIKitViewAccessibilitySourceContracts` pins the decoration and Reduce Motion rules. VoiceOver runs
   on a simulator or device are **NOT RUN**.
+- **Composable views in the GPU desktop window (`view/v1`, `view-patch/v1`)**:
+  `render/desktop` advertises both capabilities on Windows, macOS and Linux
+  and draws a screen's view tree in one view host node (`render/desktop/view_*.go`),
+  with the shared controller (`render/nativeframe/view.go`) refreshing it in place.
+
+  | Feature | GPU desktop window |
+  | --- | --- |
+  | Layout | `vstack`, `hstack`, `zstack` (edge and corner alignment), `box`, `spacer`, `scroll` (vertical and horizontal, shrink to content up to `MaxHeight`); `Spacing`, `Align`, `Justify` (including `equal` and `space-between`), padding, `Flex`, fixed, minimum and maximum sizes |
+  | Leaves | `text` (size, weight, color, alignment, `MaxLines`, `AdjustsToFit`, shadow), `button` (action, destination, icon), `badge`, `switch` (sends `checked`), `divider`, `vector` (24×24 `M`/`L`/`Q`/`C`/`Z`, fill or round-capped stroke), `slot` |
+  | Slots | A slot naming a shared media component draws that component's cards in place; any other slot draws only its own style |
+  | Styles | Solid, linear and radial gradient fills, border width, color, gradient and radius, drop shadow with blur, `Opacity`, `OffsetX`/`OffsetY`, `RotationDeg`, `Scale`, `ClipToBounds`, `ShowsIndicator`, `ScreenTheme` background, accent and appearance. `Blur` draws a translucent tint without blurring what is behind it. Opacity multiplies down the tree per node rather than as a group. |
+  | Input | Mouse taps with `GuardInset`/`GuardInsets` and the `FlashHex` wash, holds with delay, repeat and `DragCancelPt`, drag and drop with hover highlight, preview, `ExcludeTargetID`, swirl counts and Alt for `MultiTouchRemove`, wheel scrolling, Tab, arrow keys, Enter and Space over the view's targets, and accessibility elements with invoke, toggle and focus actions |
+  | `ViewMotion` | `x`, `y`, `both` and `press` drivers on the window thread, bounds, rubber-banding, velocity-projected spring snapping with `OnSnap`, and cross-node bindings to opacity, scale, rotation and offsets |
+  | Animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y` with duration, delay, repeat count and auto-reverse; the window draws every frame only while one runs |
+  | `view-patch/v1` | After an action and on a live update of a view screen, `refresh-view` patches the tree in the same screen instance. Scroll offsets, motion positions and started animations stay with nodes that keep their ID, or their position under the same parent, so one-shot animations do not replay. A stale revision takes the runtime's full snapshot in place; a refused refresh opens the screen again. |
+  | Ignored | `SafeArea`, `MultiTouch`, haptics, `DropBanner`, `RemoveBanner`, `SnapshotSource`, `Tabular`, `AccessibilityID` |
+
+  Verification: Go tests for layout, patches, motion, input, rasterized fills,
+  gradients, shadows and vectors, accessibility and the controller's
+  `refresh-view` handling (`render/desktop`, `render/nativeframe`); an opt-in
+  Windows DirectX fixture (`GOFASTR_DESKTOP_VIEW_TEST=1`) read a solid box, a
+  gradient, a rotated box, a filled vector and text back from the frame and
+  pressed a view button through the window's input path. macOS and Linux GPU
+  runs, touch or pen input, interactive use and screen-reader acceptance are
+  **NOT RUN**.
 - **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
   Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
   `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,
@@ -5087,6 +5112,10 @@ on macOS and `$XDG_DATA_HOME/<ID>` on Linux (see
   heading and its actions. Actions with an icon are icon buttons, the
   rest are in a More menu, and the primary action comes last. Back and
   More are icon buttons too.
+- A screen's composable view (`view/v1`) fills the pane below its toolbar,
+  and a full-bleed `ScreenTheme` drops the pane's padding and, without Back
+  or actions, its toolbar. Actions refresh it with `view-patch/v1` in place;
+  see [Composable views in the GPU desktop window](#composable-views-reusable-native-primitives-and-extension-codegen).
 - A list beside the selected item is a split view. Its rows are two
   lines, as on macOS: the title over the subtitle in a smaller, muted
   face, with the metadata (a state or a size) at the right, read by a

@@ -189,6 +189,9 @@ func inspectProfiles() []inspectProfile {
 		} else {
 			setSupport(caps, "available", "live")
 		}
+		if renderer == "gpu" {
+			setSupport(caps, "available", "view", "view-patch")
+		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "appkit" {
 			profile.Operations = map[string][]string{
