@@ -1,10 +1,19 @@
 # Status
 
-## v0.5.0 renderer coverage
+## v0.6.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See
 [verification](#what-has-been-verified), [remaining checks](#not-verified-yet)
 and the [implementation log](agent-notes.md).
+
+| Renderer | Added in v0.6.0 |
+|---|---|
+| UIKit, native Android, and WebView | Composable Go view trees (`view/v1`, up to 1024 nodes, `ViewVector`, `ViewSlot`, animations, press/scroll/shadow parity), keyed in-place reconciliation, `view-patch/v1` incremental refreshes, UI-thread `ViewMotion` bindings and spring snap points, long-lived action receipt reclamation past 64 actions, `gofastr.canvas/v1`, `gofastr.haptics/v1`, and `gofastr.qr/v1`. |
+| UIKit and native Android | Bounded serial queuing (128 entries) of distinct `view/v1` actions during settlement. |
+| UIKit | Live watch for `view/v1` screens, safe-area layout, content-sized scroll regions, directional tap guards, simultaneous holds, drag banners/snapshots, `MultiTouch` content pass-through, iOS Bonjour adapter for `gofastr.nearby/v1`, and CLI/extension Info.plist merging (`--ios-bonjour-services`, `--ios-local-network-usage`). |
+| CLI (`cmd/gofastr-native`) | `gofastr-native extension gen` (Swift and Java codegen from Go schemas, with `--check`). |
+
+### v0.5.0 renderer coverage
 
 - iOS UIKit, native Android, macOS AppKit, Win32, Windows GPU, Linux GTK 4
   and WebView support numeric and secure fields, sliders, progress, rich text,
