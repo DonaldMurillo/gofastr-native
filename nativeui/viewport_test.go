@@ -377,6 +377,15 @@ func TestRuntimeViewportValidation(t *testing.T) {
 		t.Fatalf("open carrying a viewport without viewport/v1: %+v", reply)
 	}
 
+	legacyOpen := runtime.Handle(ctx, Command{Version: 1, Kind: "open", Connection: legacy.Connection, Route: "/"})
+	if legacyOpen.Error != nil {
+		t.Fatalf("legacy open: %+v", legacyOpen.Error)
+	}
+	if reply := runtime.Handle(ctx, Command{Version: 1, Kind: "viewport", Connection: legacy.Connection,
+		Instance: legacyOpen.Instance, Revision: legacyOpen.Revision, ViewRevision: legacyOpen.ViewRevision}); reply.Error == nil || reply.Error.Code != "unsupported" {
+		t.Fatalf("viewport command without viewport/v1 or a size: %+v", reply)
+	}
+
 	hello := viewportHello(t, runtime, &phone, true)
 	for _, invalid := range []Viewport{{Width: -1}, {Width: 100, Scale: 9}, {Width: 100, Orientation: "up"}} {
 		reply := runtime.Handle(ctx, Command{Version: 1, Kind: "viewport", Connection: hello.Connection, Viewport: &invalid})

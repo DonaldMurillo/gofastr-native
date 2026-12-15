@@ -67,7 +67,7 @@ func TestScreensReportViewportAndRelayOnResize(t *testing.T) {
 		return func() bool { return true }
 	}
 	h.w = newScreens(app, t.TempDir(), inline, after, nil, nil)
-	// The window lays out before its first view, so the hello has its size.
+	// The window lays out before its first view, so open has its size.
 	h.w.viewportChanged(700, 760, 2)
 	h.refresh()
 	first := seen()
@@ -115,19 +115,33 @@ func TestScreensReportViewportAndRelayOnResize(t *testing.T) {
 func TestGPUWindowReportsViewportOnlyOnChange(t *testing.T) {
 	var reports []image.Point
 	var scales []float64
-	w := &gpuWindow{deviceScale: 1.5, layoutSize: image.Pt(800, 600)}
-	w.current.viewport = func(width, height int, scale float64) {
-		reports = append(reports, image.Pt(width, height))
-		scales = append(scales, scale)
+	t.Setenv("NO_AT_BRIDGE", "1")
+	w, err := newGPUWindow(t.Context(), func() View {
+		return View{viewport: func(width, height int, scale float64) {
+			reports = append(reports, image.Pt(width, height))
+			scales = append(scales, scale)
+		}}
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	w.reportViewport()
-	w.reportViewport()
+	w.windowVisible = func() bool { return false }
+	update := func() {
+		t.Helper()
+		if err := w.Update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.deviceScale = 1.5
+	w.layoutSize = image.Pt(800, 600)
+	update()
+	update()
 	w.layoutSize = image.Pt(800, 640)
-	w.reportViewport()
+	update()
 	w.deviceScale = 2
-	w.reportViewport()
+	update()
 	w.layoutSize = image.Point{}
-	w.reportViewport()
+	update()
 	if len(reports) != 3 || reports[1] != image.Pt(800, 640) || scales[2] != 2 {
 		t.Fatalf("reports = %v, scales = %v", reports, scales)
 	}

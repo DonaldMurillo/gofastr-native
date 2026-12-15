@@ -132,6 +132,9 @@ public class ClipboardHelloDowngradeCheck {
         JSONObject hello = request.getJSONObject("hello");
         if (mode == 0 && hello.has("operations")) throw new Exception("nativeui: invalid command");
         JSONObject caps = hello.getJSONObject("capabilities");
+        if ((mode == 0 || mode == 6) && caps.has("viewport/v1")) {
+            return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"viewport/v1\""));
+        }
         if (mode == 1 && caps.has("lifecycle/v1")) {
             return JSON.object("error", JSON.object("message", "nativeui: invalid capability \"lifecycle/v1\""));
         }
@@ -197,6 +200,16 @@ public class ClipboardHelloDowngradeCheck {
         JSONObject r0 = legacy.connect(caps, ops);
         check(legacy.attempts == 2, "mode 0 attempts=" + legacy.attempts);
         check(!r0.has("operations") && "available".equals(r0.getJSONObject("capabilities").get("clipboard/v1")), "mode 0=" + r0);
+
+        // Both legacy hello paths retain clipboard support when viewport/v1 is rejected.
+        Map<String, String> withViewport = Map.of("navigation/v1", "available", "clipboard/v1", "available", "viewport/v1", "available");
+        for (int m : new int[]{0, 5, 6}) {
+            ClipboardHelloDowngradeCheck peer = new ClipboardHelloDowngradeCheck(m);
+            JSONObject reply = peer.connect(withViewport, ops);
+            JSONObject accepted = reply.getJSONObject("capabilities");
+            check(!reply.has("error") && peer.attempts == (m == 5 ? 1 : 2), "viewport hello mode " + m + ": " + reply);
+            check(accepted.has("viewport/v1") == (m == 5) && accepted.has("clipboard/v1"), "viewport contract " + accepted);
+        }
     }
 ` + connectMethod + "\n}\n"
 

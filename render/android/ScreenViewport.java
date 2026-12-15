@@ -8,7 +8,7 @@ import java.util.Objects;
 
 /**
  * viewport/v1: the window's logical size in dp and its layout class. The
- * activity sends it with hello and open, and sends a viewport command once
+ * activity sends it with open after negotiation and reports changes when
  * a rotation, resize or fold change settles, so Go screens can choose a
  * phone, tablet, foldable or landscape layout. Sizes are whole dp so layout
  * passes that move by a fraction of a dp are not reported.

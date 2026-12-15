@@ -1,8 +1,8 @@
 import UIKit
 
 /// viewport/v1: the window's logical size and layout class. The host sends
-/// it with hello and open, and a screen sends a viewport command once a
-/// rotation or resize settles, so Go screens can choose a phone, tablet or
+/// it with open after negotiation. A screen reports changes after a rotation
+/// or resize settles, so Go screens can choose a phone, tablet or
 /// landscape layout. Sizes are rounded to whole points so layout passes
 /// that only move by a fraction of a point are not reported.
 struct MobileViewport: Equatable {
@@ -59,24 +59,13 @@ struct MobileViewport: Equatable {
                               idiom: UIDevice.current.userInterfaceIdiom)
     }
 
-    /// Adds the viewport to an outgoing command: to the hello when it
-    /// advertises viewport/v1, and to open commands once Go accepted it.
+    /// Adds the viewport to screen opens once Go accepts viewport/v1.
     static func attach(_ viewport: MobileViewport?, to payload: inout [String: Any], negotiated: [String: String]?) -> Bool {
-        guard let viewport, let kind = payload["kind"] as? String else { return false }
-        switch kind {
-        case "hello":
-            guard var hello = payload["hello"] as? [String: Any],
-                  (hello["capabilities"] as? [String: String])?[capability] == "available" else { return false }
-            hello["viewport"] = viewport.wire
-            payload["hello"] = hello
-            return true
-        case "open", "open-collection":
-            guard negotiated?[capability] == "available" else { return false }
-            payload["viewport"] = viewport.wire
-            return true
-        default:
-            return false
-        }
+        guard let viewport, let kind = payload["kind"] as? String,
+              kind == "open" || kind == "open-collection",
+              negotiated?[capability] == "available" else { return false }
+        payload["viewport"] = viewport.wire
+        return true
     }
 }
 

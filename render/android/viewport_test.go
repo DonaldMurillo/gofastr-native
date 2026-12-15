@@ -34,12 +34,22 @@ func TestAndroidScreenViewportJVM(t *testing.T) {
 		"addOnLayoutChangeListener(",
 		"observeViewport();",
 		`viewport == null ? "refresh-view" : "viewport"`,
-		"attachHelloViewport(request.optJSONObject(\"hello\"))",
-		"dropRejectedViewport(",
-		`put(request, "viewport", openViewport.wire())`,
+		`omitUnknownCapability(hello, "viewport/v1", message)`,
+		`advertised.remove("viewport/v1");`,
+		`if (viewportEnabled && openViewport != null) { put(request, "viewport", openViewport.wire());`,
+		`destroyed || !viewportEnabled || connection.isEmpty() || next == null || next.equals(reportedViewport)`,
+		`foreground && !navigationPending`,
+		`next.equals(screenViewport)`,
+		"main.removeCallbacks(viewportReport);",
+		"main.postDelayed(viewportReport, ScreenViewport.SETTLE_MILLIS);",
 	} {
 		if !strings.Contains(string(activity), token) {
 			t.Errorf("GofastrActivity.java lost viewport/v1 wiring: %s", token)
+		}
+	}
+	for _, token := range []string{`put(hello, "viewport"`, "attachHelloViewport("} {
+		if strings.Contains(string(activity), token) {
+			t.Errorf("GofastrActivity.java puts viewport data in hello before negotiation: %s", token)
 		}
 	}
 	dir := t.TempDir()

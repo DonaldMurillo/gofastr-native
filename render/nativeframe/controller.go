@@ -449,8 +449,7 @@ func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(s
 			attempt.Operations[capability] = slices.Clone(operations)
 		}
 	}
-	// A runtime that refused viewport/v1 rejects a hello with a viewport.
-	attempt.Viewport = c.reportedViewport(hello.Capabilities)
+	// Older runtimes must be able to decode hello before negotiating viewport/v1.
 	c.command(nativeui.Command{Kind: "hello", Hello: &attempt}, func(reply nativeui.Reply, err error) {
 		// Retry only a decoding rejection. A lost or malformed reply can
 		// follow a successful hello.
@@ -479,8 +478,8 @@ func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(s
 		}
 		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 		c.connection = reply.Connection
-		if attempt.Viewport != nil {
-			c.sentViewport = *attempt.Viewport
+		if reply.Contract == nil || reply.Contract.Capabilities[nativeui.CapabilityViewport] != nativeui.SupportAvailable {
+			delete(c.renderer.Capabilities, nativeui.CapabilityViewport)
 		}
 		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
 			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
