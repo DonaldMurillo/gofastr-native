@@ -630,3 +630,36 @@ func TestViewBuilderLocalStateAndSequence(t *testing.T) {
 		t.Fatalf("AnimOnCompleteAction = %q %v, want save map[source:seq]", anim.OnCompleteAction, anim.OnCompleteValues)
 	}
 }
+
+func TestAnimateSequenceIsolatesCustomOption(t *testing.T) {
+	opacity := 0.85
+	cycle := []string{"a", "b"}
+	steps := []ViewAnimationStep{{
+		Kind: "ease-out", DurationMs: 120, Scale: 1.08, Opacity: &opacity,
+		OnComplete: &LocalMutation{Key: "mode", Op: "cycle", Cycle: cycle},
+	}}
+	values := map[string]string{"source": "option"}
+	var configured *ViewAnimation
+	view := Box(Text("Pulse")).AnimateSequence(steps, func(animation *ViewAnimation) {
+		configured = animation
+		animation.Sequence[0].Scale = 1.25
+		*animation.Sequence[0].Opacity = 0.5
+		animation.Sequence[0].OnComplete.Cycle[0] = "c"
+		animation.OnCompleteValues = values
+	})
+	if steps[0].Scale != 1.08 || opacity != 0.85 || cycle[0] != "a" {
+		t.Fatalf("custom option changed caller steps: scale=%v opacity=%v cycle=%v", steps[0].Scale, opacity, cycle)
+	}
+
+	configured.Sequence[0].Scale = 2
+	*configured.Sequence[0].Opacity = 1
+	configured.Sequence[0].OnComplete.Cycle[0] = "d"
+	values["source"] = "changed"
+	got := view.Animation.Sequence[0]
+	if got.Scale != 1.25 || *got.Opacity != 0.5 || got.OnComplete.Cycle[0] != "c" {
+		t.Fatalf("sequence changed after the option returned: scale=%v opacity=%v cycle=%v", got.Scale, *got.Opacity, got.OnComplete.Cycle)
+	}
+	if got := view.Animation.OnCompleteValues["source"]; got != "option" {
+		t.Fatalf("completion value = %q, want option", got)
+	}
+}

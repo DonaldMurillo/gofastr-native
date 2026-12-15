@@ -693,14 +693,18 @@ func (v View) Animate(kind string, durationMs int, opts ...AnimOption) View {
 // sequence. Configure completion mutations, actions or trigger keys with
 // AnimOnComplete, AnimOnCompleteAction and AnimTriggerKey.
 func (v View) AnimateSequence(steps []ViewAnimationStep, opts ...AnimOption) View {
-	anim := ViewAnimation{
+	anim := &ViewAnimation{
 		Kind:     "sequence",
 		Sequence: steps,
 	}
-	for _, opt := range opts {
-		opt(&anim)
+	if len(opts) != 0 {
+		// Give options private steps to edit, then copy what they leave behind.
+		anim = cloneViewAnimation(anim)
+		for _, opt := range opts {
+			opt(anim)
+		}
 	}
-	v.Animation = cloneViewAnimation(&anim)
+	v.Animation = cloneViewAnimation(anim)
 	return v
 }
 
