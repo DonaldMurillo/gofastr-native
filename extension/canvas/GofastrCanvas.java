@@ -608,6 +608,13 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
             super(host.activity());
             this.host = host;
             drawing = new Drawing(host.activity(), this);
+            // A labeled scene reads as one image, matching the UIKit and WebView adapters.
+            drawing.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.setClassName("android.widget.ImageView");
+                }
+            });
             host.identifyView(this, "native.canvas");
             addView(drawing);
         }
@@ -624,9 +631,12 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
             regionViews.clear();
             drawing.setContentDescription(scene.label.isEmpty() ? null : scene.label);
             drawing.setImportantForAccessibility(scene.label.isEmpty() ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
+            // One focusable, clickable virtual button per hit region, in declaration order
+            // after the optional summary image. TalkBack, Switch Access and keyboards reach each one.
             for (Region region : scene.regions) {
                 View view = new View(getContext());
                 view.setContentDescription(region.label);
+                view.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
                 view.setFocusable(true);
                 view.setClickable(true);
                 view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -709,6 +719,7 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
         private Scene scene;
         private final Map<String, Rest> presented = new HashMap<>();
         private boolean suspended, disposed;
+        private Object scaleListener;
 
         Drawing(Context context, Stage stage) {
             super(context);
@@ -765,6 +776,7 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
 
         void dispose() {
             disposed = true;
+            unwatchAnimatorScale();
             ticker.removeAllUpdateListeners();
             ticker.cancel();
             scene = null;
@@ -772,12 +784,31 @@ public final class GofastrCanvas implements Extensions.ComponentFactory {
 
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
+            watchAnimatorScale();
             if (!suspended) play();
         }
 
         @Override protected void onDetachedFromWindow() {
+            unwatchAnimatorScale();
             ticker.cancel();
             super.onDetachedFromWindow();
+        }
+
+        /** Redraws with final frames, or restarts the clock, when the system animator scale changes. */
+        private void watchAnimatorScale() {
+            if (Build.VERSION.SDK_INT < 33 || scaleListener != null || disposed) return;
+            ValueAnimator.DurationScaleChangeListener listener = scale -> post(() -> {
+                if (disposed) return;
+                if (!suspended) play();
+                invalidate();
+            });
+            if (ValueAnimator.registerDurationScaleChangeListener(listener)) scaleListener = listener;
+        }
+
+        private void unwatchAnimatorScale() {
+            if (Build.VERSION.SDK_INT < 33 || scaleListener == null) return;
+            ValueAnimator.unregisterDurationScaleChangeListener((ValueAnimator.DurationScaleChangeListener) scaleListener);
+            scaleListener = null;
         }
 
         @Override protected void onDraw(Canvas canvas) {
