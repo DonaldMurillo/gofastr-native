@@ -149,6 +149,30 @@ enum ViewAccessibilityChecks {
         host.reconcile(node(tree), components: [])
         precondition(find("card", in: host).accessibilityLabel == "Title, Subtitle", "removed explicit label must fall back to text")
         precondition(names(find("chip", in: host)).count == 4, "actions must survive reconcile")
+
+        // A draggable wrapper containing a button with an ease-out entrance stays a
+        // container while the button starts transparent, and exposes the button as
+        // soon as its alpha rises without needing another reconciliation.
+        let animHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+        animHost.reducesMotion = { false }
+        let animJSON = #"""
+        {"id":"drag_wrap","kind":"hstack","gestures":{"draggable":{"payload":"card"}},"children":[
+          {"kind":"text","text":"Item"},
+          {"id":"reveal_btn","kind":"button","label":"Inspect","action":"inspect","animation":{"kind":"ease-out","durationMs":200}}
+        ]}
+        """#
+        animHost.reconcile(node(animJSON), components: [])
+        animHost.layoutIfNeeded()
+        let dragWrap = find("drag_wrap", in: animHost)
+        let revealBtn = find("reveal_btn", in: animHost)
+        precondition(!dragWrap.isAccessibilityElement, "draggable wrapper with animated child button must stay a container")
+        precondition(revealBtn.alpha < 0.01, "ease-out button should start transparent before animation completes")
+        precondition((dragWrap.accessibilityElements?.count ?? 0) == 1, "transparent animated button must wait until visible")
+        revealBtn.alpha = 1
+        guard let revealed = dragWrap.accessibilityElements, revealed.count == 2 else {
+            fatalError("animated button must appear once visible without re-reconcile: \(String(describing: dragWrap.accessibilityElements))")
+        }
+        precondition(revealed[1] as AnyObject === revealBtn, "revealed button must follow the wrapper proxy")
         print("PASS: view/v1 accessibility")
     }
 }

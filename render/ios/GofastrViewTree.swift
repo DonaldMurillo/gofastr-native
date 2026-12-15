@@ -2321,11 +2321,24 @@ private final class MobileInteractiveNodeView: UIView {
         }
     }
 
+    override var accessibilityElements: [Any]? {
+        get {
+            guard providesAccessibilityActions, !isAccessibilityElement, let proxy = accessibilityProxy else {
+                return super.accessibilityElements
+            }
+            return [proxy] + Self.interactiveAccessibilityDescendants(in: contentHolder, includeTransparent: false)
+        }
+        set {
+            super.accessibilityElements = newValue
+        }
+    }
+
     /// An actionable node with no nested controls is one VoiceOver element
     /// whose label reads its text children once. One with nested controls stays
     /// a container: a proxy element carries its own actions, followed by each
-    /// nested control, so neither is hidden or read twice. Other wrappers are
-    /// plain containers.
+    /// visible nested control, so neither is hidden or read twice. Structural
+    /// membership ignores transient alpha so controls animated in via ease-out
+    /// or ViewMotion appear dynamically once visible without another reconcile.
     func refreshAccessibility() {
         var traits: UIAccessibilityTraits = []
         if tapAction != nil || holdAction != nil { traits.insert(.button) }
@@ -2350,8 +2363,8 @@ private final class MobileInteractiveNodeView: UIView {
             accessibilityProxy = nil
             return
         }
-        let nested = Self.interactiveAccessibilityDescendants(in: contentHolder)
-        if nested.isEmpty {
+        let structuralNested = Self.interactiveAccessibilityDescendants(in: contentHolder, includeTransparent: true)
+        if structuralNested.isEmpty {
             accessibilityProxy = nil
             accessibilityElements = nil
             isAccessibilityElement = true
@@ -2368,11 +2381,11 @@ private final class MobileInteractiveNodeView: UIView {
         proxy.accessibilityIdentifier = accessibilityIdentifier
         proxy.accessibilityHint = accessibilityHint
         accessibilityProxy = proxy
-        accessibilityElements = [proxy] + nested
+        accessibilityElements = nil
     }
 
-    static func isAccessibilityHidden(_ view: UIView) -> Bool {
-        view.isHidden || view.alpha < 0.01 || view.accessibilityElementsHidden
+    static func isAccessibilityHidden(_ view: UIView, ignoreAlpha: Bool = false) -> Bool {
+        view.isHidden || (!ignoreAlpha && view.alpha < 0.01) || view.accessibilityElementsHidden
     }
 
     /// Controls, scroll views, component slots and actionable nodes keep their own VoiceOver stops.
@@ -2382,13 +2395,13 @@ private final class MobileInteractiveNodeView: UIView {
         return false
     }
 
-    static func interactiveAccessibilityDescendants(in view: UIView) -> [UIView] {
+    static func interactiveAccessibilityDescendants(in view: UIView, includeTransparent: Bool = false) -> [UIView] {
         var out: [UIView] = []
-        for sub in view.subviews where !isAccessibilityHidden(sub) {
+        for sub in view.subviews where !isAccessibilityHidden(sub, ignoreAlpha: includeTransparent) {
             if isInteractiveForAccessibility(sub) {
                 out.append(sub)
             } else {
-                out.append(contentsOf: interactiveAccessibilityDescendants(in: sub))
+                out.append(contentsOf: interactiveAccessibilityDescendants(in: sub, includeTransparent: includeTransparent))
             }
         }
         return out
