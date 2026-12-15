@@ -116,15 +116,35 @@ const resize = async (fixture, width, height) => {
   await flush();
 };
 
-test('WebView advertises viewport/v1 and sends the viewport with hello and open', async () => {
+test('WebView negotiates viewport/v1 in hello and sends the viewport with open', async () => {
   const fixture = await viewportHarness(async () => ({}));
   const [hello, open] = fixture.commands;
   assert.equal(hello.kind, 'hello');
   assert.equal(hello.hello.capabilities['viewport/v1'], 'available');
-  assert.deepEqual(hello.hello.viewport, { width: 390, height: 844, orientation: 'portrait', sizeClass: 'compact', deviceClass: 'phone', scale: 3 });
+  assert.equal(hello.hello.viewport, undefined, 'hello negotiates viewport/v1 before sending a viewport payload');
   assert.equal(open.kind, 'open');
-  assert.deepEqual(open.viewport, hello.hello.viewport);
+  assert.deepEqual(open.viewport, { width: 390, height: 844, orientation: 'portrait', sizeClass: 'compact', deviceClass: 'phone', scale: 3 });
   assert.match(fixture.document.cookie, /^gfw_viewport=390x844x3xphone;/);
+  fixture.depart();
+});
+
+test('first-visit viewport-aware open reconciles the initial view DOM', async () => {
+  const fixture = await viewportHarness(async () => ({}), {
+    beforeRuntime: inner => {
+      const viewRoot = inner.document.createElement('div');
+      viewRoot.style = {};
+      viewRoot.setAttribute('data-gfw-view', '');
+      const initial = inner.document.createElement('span');
+      initial.textContent = 'Default';
+      viewRoot.append(initial);
+      inner.root.append(viewRoot);
+    },
+    openScreen: { route: '/items', view: { kind: 'vstack', children: [{ kind: 'text', text: 'Measured Phone' }] } },
+    openReply: { viewRevision: 1 },
+  });
+  const text = fixture.root.querySelector('[data-gfw-view]').textContent;
+  assert.match(text, /Measured Phone/);
+  assert.doesNotMatch(text, /Default/);
   fixture.depart();
 });
 
@@ -190,7 +210,31 @@ test('an editor keeps its page when the window resizes', async () => {
   fixture.depart();
 });
 
-test('a runtime that refuses viewport/v1 gets a hello without a viewport', async () => {
+test('a view screen falls back to a full reload on same-class resize when refresh-view returns no patch', async () => {
+  const fixture = await viewportHarness(async command => {
+    if (command.kind === 'viewport') return {};
+    if (command.kind === 'refresh-view') {
+      return { changed: true, viewRevision: 2, screen: { route: '/items', title: 'Width 410', view: { kind: 'vstack', children: [{ kind: 'text', text: '410' }] } } };
+    }
+    return {};
+  }, {
+    beforeRuntime: inner => {
+      const viewRoot = inner.document.createElement('div');
+      viewRoot.style = {};
+      viewRoot.setAttribute('data-gfw-view', '');
+      inner.root.append(viewRoot);
+    },
+    openScreen: { route: '/items', title: 'Width 390', view: { kind: 'vstack', children: [{ kind: 'text', text: '390' }] } },
+    openReply: { viewRevision: 1 },
+  });
+  // 390 -> 410 stays portrait + compact + phone (reclassified is false).
+  await resize(fixture, 410, 844);
+  assert.equal(fixture.navigations.length, 1, 'a view screen without a patch reloads even within the same layout class');
+  assert.equal(fixture.navigations[0][0], '/items');
+  fixture.depart();
+});
+
+test('a runtime that refuses viewport/v1 downgrades hello and sends no viewport', async () => {
   const fixture = await viewportHarness(async () => ({}), {
     beforeRuntime: inner => {
       const transport = inner.window.__gofastr_transport;
@@ -208,7 +252,8 @@ test('a runtime that refuses viewport/v1 gets a hello without a viewport', async
   });
   const hellos = fixture.commands.filter(command => command.kind === 'hello');
   assert.equal(hellos.length, 2);
-  assert.ok(hellos[0].hello.viewport);
+  assert.equal(hellos[0].hello.viewport, undefined);
+  assert.equal(hellos[0].hello.capabilities['viewport/v1'], 'available');
   assert.equal(hellos[1].hello.capabilities['viewport/v1'], undefined);
   assert.equal(hellos[1].hello.viewport, undefined);
   const open = fixture.commands.find(command => command.kind === 'open');

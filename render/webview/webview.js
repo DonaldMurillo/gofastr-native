@@ -236,15 +236,15 @@
   ];
   const sendHello = async (root, hello) => {
     const capabilities = { ...hello.capabilities };
-    // A runtime without viewport/v1 rejects a hello that carries a viewport.
-    const advertise = () => ({ ...hello, capabilities, viewport: capabilities['viewport/v1'] ? hello.viewport : undefined });
-    let reply = await request(root, { kind: 'hello', hello: advertise() });
+    // Negotiate viewport/v1 before sending any viewport object: an older
+    // runtime rejects unknown JSON fields in hello before checking capabilities.
+    let reply = await request(root, { kind: 'hello', hello: { ...hello, capabilities } });
     while (reply.error?.code === 'protocol') {
       const missing = /^nativeui: invalid capability "([^"]+)"$/.exec(reply.error.message || '')?.[1];
       const group = legacyCapabilityGroups.find(names => names.includes(missing));
       if (!group || !Object.hasOwn(capabilities, missing)) break;
       for (const name of group) delete capabilities[name];
-      reply = await request(root, { kind: 'hello', hello: advertise() });
+      reply = await request(root, { kind: 'hello', hello: { ...hello, capabilities } });
     }
     reply.viewport = capabilities['viewport/v1'] === 'available' && reply.contract?.capabilities?.['viewport/v1'] !== 'unavailable';
     if (reply.error) throw new Error(reply.error.message);
@@ -273,7 +273,6 @@
       ...discovered.capabilities,
     },
     operations: discovered.operations,
-    viewport: viewportWatch?.current || undefined,
   }));
 
   const command = async (root, state, kind, extra = {}, options = {}) => {
@@ -372,9 +371,10 @@
     state.hasEditor = !!reply.screen?.form;
     state.viewModel = reply.screen?.view || null;
     state.viewRevision = reply.viewRevision || 0;
-    // Go's first paint shows declared local values; from here the store
-    // owns them, and sequences start.
-    if (viewUsesLocal(state.viewModel)) renderLocalView(root, state);
+    // Reconcile the initial view DOM against the viewport-aware open screen
+    // (and start local state / sequences) so the mounted DOM matches the
+    // patch baseline even on a first visit before the viewport cookie exists.
+    if (state.viewModel && (viewUsesLocal(state.viewModel) || hello.viewport)) renderLocalView(root, state);
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
     if (live && reply.screen?.list && !state.hasEditor) {
@@ -1415,8 +1415,9 @@
     for (const state of screens) {
       if (!current(state) || !state.root.isConnected || state.busy || state.uncertain || state.hasEditor ||
           state.composing.size || modalOpen() || historyBarrier?.pending) continue;
-      if (state.viewModel && state.root.querySelector('[data-gfw-view]') && await refreshViewPatch(state.root, state)) continue;
-      if (reclassified && current(state) && state.root.isConnected && !state.busy) {
+      const hasView = Boolean(state.viewModel && state.root.querySelector('[data-gfw-view]'));
+      if (hasView && await refreshViewPatch(state.root, state)) continue;
+      if ((hasView || reclassified) && current(state) && state.root.isConnected && !state.busy) {
         navigate(state.root, state, state.config.route, { replace: true, force: true });
       }
     }
