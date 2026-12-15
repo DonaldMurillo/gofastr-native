@@ -190,6 +190,7 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 	drag := androidJavaSection(t, source, "    private void attachDragGesture(", "    private void applyAnimation(View view, JSONObject anim) {")
 	a11y := androidJavaSection(t, source, "    private void applyAccessibility(", "    // MARK: - Reduce Motion")
 	reduce := androidJavaSection(t, source, "    // MARK: - Reduce Motion", "    private void applyExplicitSize(")
+	watchScale := androidJavaSection(t, reduce, "    private void watchAnimatorScale() {", "    private void unwatchAnimatorScale() {")
 	bind := androidJavaSection(t, source, "    void bind(", "    boolean applyPatch(")
 	clear := androidJavaSection(t, source, "    void clear() {", "    private void beginHold(")
 
@@ -204,7 +205,10 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"sw.setContentDescription(name.isEmpty() ? null : name)",
 		}},
 		{"gestures", gestures, []string{
-			`node.optBoolean("disabled", false)`,
+			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || drag != null || motion != null);",
+			"if (drag != null) {\n                wantsFocus = true;",
+			"wantsFocus = tap != null || hold != null || offersSnaps;",
+			"else if (tap != null || hold != null) {\n                wantsFocus = true;",
 			"if (!\"scroll\".equals(mounted.kind) && !wantsFocus) {\n                view.setFocusable(false);",
 			"view.setEnabled(!mounted.actionsDisabled);",
 			"view.setEnabled(false);\n            view.setClickable(true);",
@@ -212,7 +216,7 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 		}},
 		{"motion", motion, []string{
 			"view.setFocusable(tap != null || hold != null || offersSnaps);",
-			"JSONObject primary = tap != null ? tap : hold;",
+			"view.setOnClickListener(v -> {\n                    if (!v.isEnabled()) return;\n                    JSONObject primary = tap != null ? tap : hold;",
 			"view.setOnLongClickListener(v -> {\n                    if (!v.isEnabled()) return false;",
 		}},
 		{"drag", drag, []string{
@@ -225,7 +229,7 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"view.setContentDescription(label.isEmpty() ? null : label);",
 			"View.IMPORTANT_FOR_ACCESSIBILITY_NO\n                        : View.IMPORTANT_FOR_ACCESSIBILITY_YES",
 			"m.switchControl.setAccessibilityDelegate(m.accessibilityDelegate);",
-			"info.setHintText(m.hint);",
+			"if (!m.hint.isEmpty() && !switchRow && Build.VERSION.SDK_INT >= 26) {\n                info.setHintText(m.hint);",
 			"info.setClassName(Button.class.getName());",
 			`info.setClassName("android.widget.ImageView");`,
 			"info.setSelected(true);",
@@ -235,12 +239,15 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"if (dz.view == m.view || dz.disabled) continue;",
 		}},
 		{"reduce motion", reduce, []string{
-			"Build.VERSION.SDK_INT < 33",
-			"ValueAnimator.registerDurationScaleChangeListener(listener)",
 			"ValueAnimator.unregisterDurationScaleChangeListener(",
 			"if (reduced == lastReducedMotion) return;",
 			"((ObjectAnimator) a).getTarget() == m.view",
 			`applyAnimation(m.view, anim, m.node.optString("id", ""));`,
+			"for (MountedNode child : m.children) {\n            refreshRepeatingAnimations(child);",
+		}},
+		{"animator scale registration", watchScale, []string{
+			"if (Build.VERSION.SDK_INT < 33 || animatorScaleListener != null) return;",
+			"ValueAnimator.registerDurationScaleChangeListener(listener)",
 		}},
 		{"bind", bind, []string{"watchAnimatorScale();"}},
 		{"clear", clear, []string{"unwatchAnimatorScale();"}},
