@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"time"
 
@@ -172,7 +173,7 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 		state := h.states[it.key]
 		if a := it.view.Animation; a != nil {
 			state = h.nodeState(it.key)
-			if !state.hasAnim || state.animSpec != *a {
+			if !state.hasAnim || !reflect.DeepEqual(state.animSpec, *a) {
 				state.animStart, state.animSpec, state.hasAnim = now, *a, true
 			}
 		} else if state != nil {

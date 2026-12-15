@@ -176,6 +176,18 @@ type View struct {
 	OverlayStyle  string `json:"overlayStyle,omitempty"`
 	BackdropHex   string `json:"backdropHex,omitempty"`
 	DismissAction string `json:"dismissAction,omitempty"`
+	// DismissLocalMutation changes client-side local state when the scrim
+	// is tapped or Escape or Back is pressed, with or without DismissAction.
+	DismissLocalMutation *LocalMutation `json:"dismissLocalMutation,omitempty"`
+
+	// LocalState declares client-side values scoped to this node's subtree;
+	// see LocalStateVar. LocalMutation changes one of them on the UI thread
+	// when a button is pressed or a switch, picker or slider changes, before
+	// Action (if any) reaches Go. Bindings read them to show or hide nodes,
+	// fill text and drive switches, pickers, overlays and active styles.
+	LocalState    map[string]LocalStateVar `json:"localState,omitempty"`
+	LocalMutation *LocalMutation           `json:"localMutation,omitempty"`
+	Bindings      *ViewBindings            `json:"bindings,omitempty"`
 
 	Style      *ViewStyle     `json:"style,omitempty"`
 	Typography *TextStyle     `json:"typography,omitempty"`
@@ -305,6 +317,9 @@ type ViewAction struct {
 	GuardInsets *EdgeInsets `json:"guardInsets,omitempty"`
 	// FlashHex triggers an immediate translucent touch-down wash fading out over 220ms.
 	FlashHex string `json:"flashHex,omitempty"`
+	// LocalMutation changes client-side local state on the tap, before
+	// Action reaches Go. With a LocalMutation, Action may be empty.
+	LocalMutation *LocalMutation `json:"localMutation,omitempty"`
 }
 
 // HoldAction dispatches a registered route action on press-and-hold with optional
@@ -316,6 +331,9 @@ type HoldAction struct {
 	RepeatMs     int               `json:"repeatMs,omitempty"`
 	DragCancelPt float64           `json:"dragCancelPt,omitempty"`
 	Haptic       string            `json:"haptic,omitempty"`
+	// LocalMutation changes client-side local state each time the hold
+	// fires, before Action reaches Go. With a LocalMutation, Action may be empty.
+	LocalMutation *LocalMutation `json:"localMutation,omitempty"`
 }
 
 // DragSource marks a node as draggable onto any View node with a DropTarget.
@@ -343,13 +361,28 @@ type DropZone struct {
 
 // ViewAnimation declares a native transition or continuous animation on a View node.
 type ViewAnimation struct {
-	// Kind selects "spring", "ease-out", "fade-out", "pulse", "spin", or "flip-y".
+	// Kind selects "spring", "ease-out", "fade-out", "pulse", "spin", or
+	// "flip-y". With a Sequence, Kind is "" or "sequence".
 	Kind        string  `json:"kind"`
 	DurationMs  int     `json:"durationMs,omitempty"`
 	DelayMs     int     `json:"delayMs,omitempty"`
 	Damping     float64 `json:"damping,omitempty"`
 	RepeatCount int     `json:"repeatCount,omitempty"` // 0 = once, -1 = infinite
 	AutoReverse bool    `json:"autoReverse,omitempty"`
+
+	// Sequence chains 1..16 steps that run one after another; see
+	// ViewAnimationStep. A sequence runs once when its node appears, or,
+	// with TriggerKey, each time that local-state value changes.
+	Sequence []ViewAnimationStep `json:"sequence,omitempty"`
+	// OnComplete changes client-side local state when the sequence ends.
+	OnComplete *LocalMutation `json:"onComplete,omitempty"`
+	// OnCompleteAction, when set, sends this declared action with
+	// OnCompleteValues once when the sequence ends.
+	OnCompleteAction string            `json:"onCompleteAction,omitempty"`
+	OnCompleteValues map[string]string `json:"onCompleteValues,omitempty"`
+	// TriggerKey names an enclosing local-state key; each change of its
+	// value restarts the sequence from the node's resting pose.
+	TriggerKey string `json:"triggerKey,omitempty"`
 }
 
 // --- Fluent Go Constructors ---
@@ -534,8 +567,8 @@ func validateScreenTheme(theme ScreenTheme) error {
 func validateViewTree(root View, actions map[string]Handle, componentIDs map[string]bool) error {
 	count := 0
 	seenIDs := map[string]bool{}
-	var walk func(node View, depth int) error
-	walk = func(node View, depth int) error {
+	var walk func(node View, depth int, scopes localScopes) error
+	walk = func(node View, depth int, scopes localScopes) error {
 		count++
 		if count > maxViewNodes {
 			return fmt.Errorf("nativeui: view tree exceeds maximum %d nodes", maxViewNodes)
@@ -548,6 +581,15 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 				return fmt.Errorf("nativeui: invalid or duplicate view id %q", node.ID)
 			}
 			seenIDs[node.ID] = true
+		}
+		if len(node.LocalState) > 0 {
+			if err := validateLocalState(node.LocalState); err != nil {
+				return err
+			}
+			scopes = scopes.with(node.LocalState)
+		}
+		if err := validateViewLocal(node, depth == 1, scopes); err != nil {
+			return err
 		}
 		switch node.Kind {
 		case ViewVStack, ViewHStack, ViewZStack, ViewBox:
@@ -686,6 +728,11 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 			if node.DismissAction != "" && (!behavior.SafeToken(node.DismissAction) || actions[node.DismissAction] == nil) {
 				return fmt.Errorf("nativeui: undeclared overlay dismissAction %q", node.DismissAction)
 			}
+			if node.DismissLocalMutation != nil {
+				if err := validateLocalMutation(*node.DismissLocalMutation, scopes, ""); err != nil {
+					return err
+				}
+			}
 			if err := validateActionValues(node.Values); err != nil {
 				return err
 			}
@@ -734,14 +781,20 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 			if err := validateViewGestures(*node.Gestures, actions); err != nil {
 				return err
 			}
+			if err := validateGestureLocalMutations(*node.Gestures, scopes); err != nil {
+				return err
+			}
 		}
 		if node.Animation != nil {
 			if err := validateViewAnimation(*node.Animation); err != nil {
 				return err
 			}
+			if err := validateAnimationLocal(*node.Animation, scopes, actions); err != nil {
+				return err
+			}
 		}
 		for _, child := range node.Children {
-			if err := walk(child, depth+1); err != nil {
+			if err := walk(child, depth+1, scopes); err != nil {
 				return err
 			}
 		}
@@ -753,7 +806,7 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 		}
 		return nil
 	}
-	return walk(root, 1)
+	return walk(root, 1, nil)
 }
 
 var imageAssetName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -1105,7 +1158,7 @@ func validateVectorPath(path string) error {
 
 func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 	if g.OnTap != nil {
-		if !behavior.SafeToken(g.OnTap.Action) || actions[g.OnTap.Action] == nil {
+		if (g.OnTap.Action != "" || g.OnTap.LocalMutation == nil) && (!behavior.SafeToken(g.OnTap.Action) || actions[g.OnTap.Action] == nil) {
 			return fmt.Errorf("nativeui: undeclared onTap action %q", g.OnTap.Action)
 		}
 		if err := validateActionValues(g.OnTap.Values); err != nil {
@@ -1128,7 +1181,7 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		}
 	}
 	if g.OnHold != nil {
-		if !behavior.SafeToken(g.OnHold.Action) || actions[g.OnHold.Action] == nil {
+		if (g.OnHold.Action != "" || g.OnHold.LocalMutation == nil) && (!behavior.SafeToken(g.OnHold.Action) || actions[g.OnHold.Action] == nil) {
 			return fmt.Errorf("nativeui: undeclared onHold action %q", g.OnHold.Action)
 		}
 		if err := validateActionValues(g.OnHold.Values); err != nil {
@@ -1184,6 +1237,12 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 }
 
 func validateViewAnimation(a ViewAnimation) error {
+	if len(a.Sequence) > 0 || a.Kind == "sequence" {
+		return validateAnimationSequence(a)
+	}
+	if a.OnComplete != nil || a.OnCompleteAction != "" || len(a.OnCompleteValues) > 0 || a.TriggerKey != "" {
+		return errors.New("nativeui: onComplete, onCompleteAction and triggerKey need an animation sequence")
+	}
 	switch a.Kind {
 	case "spring", "ease-out", "fade-out", "pulse", "spin", "flip-y":
 	default:
@@ -1285,9 +1344,13 @@ func validRange(v, minVal, maxVal float64) bool {
 }
 
 func viewHasAction(node View, action string) bool {
-	if node.Kind == ViewOverlay && !node.Open {
+	if node.Kind == ViewOverlay && !node.Open && (node.Bindings == nil || node.Bindings.OpenKey == "") {
 		// A closed overlay shows nothing, so neither it nor its content acts.
+		// One bound to local state may be open on the client.
 		return false
+	}
+	if node.Animation != nil && node.Animation.OnCompleteAction == action {
+		return true
 	}
 	if !node.Disabled {
 		switch node.Kind {
