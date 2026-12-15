@@ -200,3 +200,70 @@ func TestGPUViewMountsSlotNodesThatTakeInput(t *testing.T) {
 		t.Fatal("the slot's button did not take the click")
 	}
 }
+
+func TestGPUViewSlotInheritsOpacityAndHidesWhenZeroOrFadedOut(t *testing.T) {
+	zero := 0.0
+	half := 0.5
+
+	// An ancestor with Opacity=0 excludes the mounted slot from scene placement and hit testing.
+	pressed := 0
+	hiddenRoot := nativeui.VStack(8,
+		nativeui.TextNode("Above", nil),
+		nativeui.VStack(0, nativeui.SlotNode("slot").WithID("slot")).WithStyle(nativeui.ViewStyle{Opacity: &zero}),
+	)
+	wHidden, _, _ := viewWindow(t, hiddenRoot, PushButton("slotted", Button{Label: "Inside", Press: func() { pressed++ }}).Height(34))
+	if _, ok := wHidden.scene.find("slotted"); ok {
+		t.Fatal("slot under Opacity=0 ancestor was placed in scene")
+	}
+	viewHidden, _ := wHidden.scene.find("view")
+	slotHidden := viewHidden.state.view.items["#slot"]
+	hiddenCenter := viewHidden.box.Min.Add(image.Pt(int(slotHidden.frame.X+slotHidden.frame.W/2), int(slotHidden.frame.Y+slotHidden.frame.H/2)))
+	wHidden.click(hiddenCenter)
+	if pressed != 0 {
+		t.Fatal("hidden slot button received a click")
+	}
+
+	// Partial ancestor opacity propagates to the mounted slot node.
+	partialRoot := nativeui.VStack(8,
+		nativeui.TextNode("Above", nil),
+		nativeui.VStack(0, nativeui.SlotNode("slot").WithID("slot")).WithStyle(nativeui.ViewStyle{Opacity: &half}),
+	)
+	wPartial, _, _ := viewWindow(t, partialRoot, PushButton("slotted", Button{Label: "Inside", Press: func() { pressed++ }}).Height(34))
+	button, ok := wPartial.scene.find("slotted")
+	if !ok {
+		t.Fatal("partially transparent slot was not placed")
+	}
+	if button.alpha != 0.5 {
+		t.Fatalf("mounted slot alpha = %v, want 0.5", button.alpha)
+	}
+
+	// A fade-out animation on an ancestor updates the mounted slot's alpha and removes it once finished.
+	fadePressed := 0
+	fadeRoot := nativeui.VStack(8,
+		nativeui.TextNode("Above", nil),
+		nativeui.VStack(0, nativeui.SlotNode("slot").WithID("slot")).WithAnimation(nativeui.ViewAnimation{Kind: "fade-out", DurationMs: 200}),
+	)
+	wFade, clock, _ := viewWindow(t, fadeRoot, PushButton("slotted", Button{Label: "Inside", Press: func() { fadePressed++ }}).Height(34))
+	btnStart, ok := wFade.scene.find("slotted")
+	if !ok {
+		t.Fatal("fading slot should be placed at t=0")
+	}
+	btnCenter := center(btnStart.controlBox())
+
+	clock.advance(100 * time.Millisecond)
+	wFade.viewTick(clock.now())
+	btnMid, ok := wFade.scene.find("slotted")
+	if !ok || btnMid.alpha <= 0 || btnMid.alpha >= 1 {
+		t.Fatalf("mid-fade slot should have partial alpha, got ok=%v alpha=%v", ok, btnMid.alpha)
+	}
+
+	clock.advance(150 * time.Millisecond)
+	wFade.viewTick(clock.now())
+	if _, ok := wFade.scene.find("slotted"); ok {
+		t.Fatal("slot remained placed after ancestor fade-out finished")
+	}
+	wFade.click(btnCenter)
+	if fadePressed != 0 {
+		t.Fatal("faded-out slot button received a click")
+	}
+}

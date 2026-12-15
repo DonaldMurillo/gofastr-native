@@ -299,7 +299,7 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 				wash(flash.color.withAlpha(max(0, 1-t)))
 			}
 		}
-		if press != nil && press.dragging && press.hover == it.key {
+		if press != nil && press.dragging && press.hover == it.key && v.Gestures != nil && v.Gestures.DropTarget != nil {
 			c := h.accent().withAlpha(0.25)
 			if hex := v.Gestures.DropTarget.HighlightTintHex; hex != "" {
 				if parsed, ok := parseViewColor(hex); ok {
@@ -356,7 +356,7 @@ func (h *viewHost) indicator(it *viewItem, base viewOp) (viewOp, bool) {
 // circling multiplied it.
 func (h *viewHost) dragPreview(press *viewPress) []viewOp {
 	source := h.items[press.drag]
-	if source == nil {
+	if source == nil || source.view.Disabled || source.view.Gestures == nil || source.view.Gestures.Draggable == nil {
 		return nil
 	}
 	drag := source.view.Gestures.Draggable

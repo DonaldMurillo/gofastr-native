@@ -37,7 +37,10 @@ type placedNode struct {
 	// scroll area.
 	scroll string
 	clip   image.Rectangle
-	grid   *placedGridTile
+	// alpha is the inherited opacity for nodes mounted inside a view slot;
+	// 0 means fully opaque.
+	alpha float64
+	grid  *placedGridTile
 }
 
 type scene struct {
@@ -53,7 +56,10 @@ type scene struct {
 	// inScroll and scrollClip describe the scroll area being placed.
 	inScroll   string
 	scrollClip image.Rectangle
-	fileDrops  []fileDropArea
+	// inOpacity is the inherited opacity for nodes mounted inside a view
+	// slot; 0 means fully opaque.
+	inOpacity float64
+	fileDrops []fileDropArea
 	// viewText measures view text, and viewClock tells view hosts the
 	// time; nil uses estimated widths and time.Now.
 	viewText  viewTextMeasurer
@@ -304,7 +310,7 @@ func (s *scene) place(node Node, box image.Rectangle) {
 	if box.Empty() && node.kind != dialogNode {
 		return
 	}
-	item := placedNode{node: node, box: box, state: s.states[node.key], dialog: s.inDialog, scroll: s.inScroll, clip: s.scrollClip}
+	item := placedNode{node: node, box: box, state: s.states[node.key], dialog: s.inDialog, scroll: s.inScroll, clip: s.scrollClip, alpha: s.inOpacity}
 	switch node.kind {
 	case horizontalNode, verticalNode:
 		s.placeStack(node, box)
@@ -565,6 +571,9 @@ func (p placedNode) copyBox() image.Rectangle {
 }
 
 func (p placedNode) focusable() bool {
+	if p.alpha > 0 && p.alpha <= 0.01 {
+		return false
+	}
 	switch p.node.kind {
 	case buttonNode:
 		b := p.node.value.(Button)

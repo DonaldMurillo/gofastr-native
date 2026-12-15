@@ -38,16 +38,36 @@ func (s *scene) placeView(item placedNode) {
 		if !ok || index < 0 || index >= len(item.node.children) {
 			continue
 		}
-		rect, clip := viewPixels(box.Min, frame[0]), viewPixels(box.Min, frame[1]).Intersect(box)
-		scroll, scrollClip := s.inScroll, s.scrollClip
+		rect, clip := viewPixels(box.Min, frame.box), viewPixels(box.Min, frame.clip).Intersect(box)
+		if clip.Empty() {
+			continue
+		}
+		scroll, scrollClip, opacity := s.inScroll, s.scrollClip, s.inOpacity
 		if s.inScroll == "" {
 			s.inScroll = item.node.key
 		} else {
 			clip = clip.Intersect(s.scrollClip)
 		}
+		if clip.Empty() {
+			s.inScroll, s.scrollClip, s.inOpacity = scroll, scrollClip, opacity
+			continue
+		}
+		slotAlpha := frame.alpha
+		if opacity > 0 {
+			slotAlpha *= opacity
+		}
+		if slotAlpha <= 0.003 {
+			s.inScroll, s.scrollClip, s.inOpacity = scroll, scrollClip, opacity
+			continue
+		}
 		s.scrollClip = clip
+		if slotAlpha < 0.999 {
+			s.inOpacity = slotAlpha
+		} else {
+			s.inOpacity = 0
+		}
 		s.place(item.node.children[index], rect)
-		s.inScroll, s.scrollClip = scroll, scrollClip
+		s.inScroll, s.scrollClip, s.inOpacity = scroll, scrollClip, opacity
 	}
 }
 

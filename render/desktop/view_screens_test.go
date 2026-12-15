@@ -157,11 +157,11 @@ func TestScreensMountMediaComponentsInViewSlots(t *testing.T) {
 		t.Fatal("the slot has no frame")
 	}
 	card, found := s.find(paneKey(pane) + "-media/component/files/file/a")
-	want := viewPixels(item.box.Min, slot[0])
+	want := viewPixels(item.box.Min, slot.box)
 	if !found || card.box.Min != want.Min || card.box.Dy() != 58 || card.scroll != item.node.key {
 		t.Fatalf("mounted card %+v, want at %v", card.box, want)
 	}
-	if slot[0].H != 58 {
-		t.Fatalf("slot height %v, want the card's", slot[0].H)
+	if slot.box.H != 58 {
+		t.Fatalf("slot height %v, want the card's", slot.box.H)
 	}
 }
