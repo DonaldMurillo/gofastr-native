@@ -37,6 +37,10 @@ type Options struct {
 	PermissionsPolicy string
 	// MapTiles enables same-origin raster tiles for an app using maps.Definition.
 	MapTiles *screenweb.MapTiles
+	// Origin is the scheme://host the page is loaded from. Default:
+	// mobilehost.DefaultOrigin. A development server on a loopback address
+	// sets its own, so same-origin checks agree with the browser.
+	Origin string
 }
 
 // Build hosts app for platform in dataDir, which must be an absolute
@@ -62,6 +66,7 @@ func Build(dataDir string, app *nativeui.App, platform mobileui.Platform, runtim
 			option.PermissionsPolicy = options[0].PermissionsPolicy
 		}
 		option.MapTiles = options[0].MapTiles
+		option.Origin = options[0].Origin
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, nil, err
@@ -97,7 +102,7 @@ func Build(dataDir string, app *nativeui.App, platform mobileui.Platform, runtim
 	web.Router().Post(screenweb.ActionPath, renderer.Actions())
 	renderer.MountMapTiles(web.Router())
 	web.Mount(renderer.UIHost())
-	host, err := mobilehost.New(web, mobilehost.Config{Data: data})
+	host, err := mobilehost.New(web, mobilehost.Config{Data: data, Origin: option.Origin})
 	if err != nil {
 		_ = web.Shutdown(context.Background())
 		return nil, nil, err

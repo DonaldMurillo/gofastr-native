@@ -123,6 +123,12 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	if err != nil {
 		return "", err
 	}
+	// Unchanged copies keep their timestamps. Files a removed extension or
+	// an earlier renderer left behind are deleted, so the copied directories
+	// hold exactly what swiftc compiles.
+	if err := pruneGeneratedSources(r, []string{filepath.Join(work, "ios", "renderer"), filepath.Join(work, "ios", "host")}, sources); err != nil {
+		return "", err
+	}
 	appDir := filepath.Join(out, a.Exe+".app")
 	if err := r.do("create "+appDir, func() error {
 		if err := os.RemoveAll(appDir); err != nil {

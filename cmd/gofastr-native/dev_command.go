@@ -15,15 +15,16 @@ import (
 )
 
 const devUsage = `Usage:
-  gofastr-native dev --platform android-emu|android-device|ios-sim|go --pkg <bind package> [app flags]
+  gofastr-native dev --platform android-emu|android-device|ios-sim|go|preview --pkg <bind package> [app flags]
                      [--poll 500ms] [--settle 400ms] [--test] [--no-checkpoint] [--dry-run]
 
 dev builds, installs, and launches the app, then watches the Go packages it
 imports. After a change it rebuilds and restarts the app. It is not hot
 reload: navigation starts again at the root screen.
 
-  --platform       android-emu, android-device or ios-sim (like run), or
-                   go: go vet and go build on every change, no device
+  --platform       android-emu, android-device or ios-sim (like run),
+                   go: go vet and go build on every change, no device, or
+                   preview: the browser preview (see gofastr-native preview --help)
   --test           also run go test ./... in the module before each build;
                    a failure skips the install
   --no-checkpoint  do not background the app before reinstalling it
