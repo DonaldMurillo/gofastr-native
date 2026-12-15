@@ -19,6 +19,10 @@ This repository holds two Go modules, tagged separately:
   `ViewMotion` gesture-to-property bindings (`x`, `y`, `both`, `press`) with
   bounds, rubber-banding, velocity-aware spring snap points, and cross-node
   property bindings across UIKit, native Android, and WebView.
+- Keep long-lived view screens responsive past 64 actions by reclaiming settled
+  receipts. Refuse recent duplicate request IDs even after their replies are reclaimed.
+- Queue view inputs made during settlement on UIKit and Android, and allow
+  simultaneous touches on UIKit view content when `MultiTouch` is enabled.
 - Add `gofastr.canvas/v1` for layered vector scenes, animation, and hit regions.
 - Add canvas stroke dashes, text and opacity cycles, and animation timing controls
   across UIKit, Android, and WebView.
