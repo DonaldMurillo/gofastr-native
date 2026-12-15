@@ -343,11 +343,17 @@
     // screen readers announce a labeled button. Buttons are kept by key across
     // updates: replacing the one that has focus would drop keyboard focus.
     const buildRegions = () => {
-      const previous = new Map(buttons.map(button => [button.getAttribute('data-gfw-canvas-region'), button]));
+      // Multiple regions can open the same destination. Reuse their buttons
+      // in occurrence order so each region consumes exactly one button.
+      const previous = new Map();
+      for (const button of buttons) {
+        const key = button.getAttribute('data-gfw-canvas-region');
+        if (!previous.has(key)) previous.set(key, []);
+        previous.get(key).push(button);
+      }
       const focused = buttons.find(button => button === document.activeElement);
       buttons = (scene.hitRegions || []).map(region => {
-        let button = previous.get(region.key);
-        previous.delete(region.key);
+        let button = previous.get(region.key)?.shift();
         if (!button) {
           button = document.createElement('button');
           button.type = 'button';
@@ -362,7 +368,9 @@
         button.setAttribute('aria-label', region.label);
         return button;
       });
-      previous.forEach(button => button.remove());
+      for (const unused of previous.values()) {
+        for (const button of unused) button.remove();
+      }
       // Append in declaration order (tab order); appending a connected node moves it.
       const ordered = buttons.every((button, i) => button.parentNode === stage && stage.children[i + 1] === button);
       if (!ordered) buttons.forEach(button => stage.append(button));

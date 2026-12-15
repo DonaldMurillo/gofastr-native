@@ -197,4 +197,9 @@ func TestUIKitViewAccessibilitySourceContracts(t *testing.T) {
 		"let dur = reducesMotion() ? 0.0",
 		"animateMotion(0.22, damping: 0.68",
 	)
+	requireTokens(t, strings.Join(strings.Fields(source), " "), "view tree Reduce Motion paths",
+		"m.motionPressActive = pressed let dur = self.reducesMotion() ? 0.0",
+		"if !reducesMotion() { dragPuck.transform = CGAffineTransform(scaleX: 1.30, y: 1.30)",
+		"completion: ((Bool) -> Void)? = nil) { if reducesMotion() { changes() completion?(true)",
+	)
 }
