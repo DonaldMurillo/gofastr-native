@@ -1167,17 +1167,30 @@ final class ViewTree {
         boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind);
         mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
                 && (tap != null || hold != null || drag != null || motion != null);
+        boolean wantsFocus = false;
+        if (gestures != null) {
+            if (drag != null) {
+                wantsFocus = true;
+            } else if (motion != null) {
+                JSONArray snaps = motion.optJSONArray("snapPoints");
+                boolean offersSnaps = !"press".equals(motion.optString("axis", "x"))
+                        && snaps != null && snaps.length() > 0;
+                wantsFocus = tap != null || hold != null || offersSnaps;
+            } else if (tap != null || hold != null) {
+                wantsFocus = true;
+            }
+        }
         if (!(view instanceof Button)) {
             view.setOnTouchListener(null);
             view.setOnClickListener(null);
             view.setOnLongClickListener(null);
             view.setClickable(false);
             view.setLongClickable(false);
-            if (!"scroll".equals(mounted.kind)) {
+            if (!"scroll".equals(mounted.kind) && !wantsFocus) {
                 view.setFocusable(false);
             }
             if (!ownsControl) {
-                view.setEnabled(true);
+                view.setEnabled(!mounted.actionsDisabled);
             }
         }
         if (gestures == null) {

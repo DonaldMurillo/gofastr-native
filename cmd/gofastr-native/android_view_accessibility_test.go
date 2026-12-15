@@ -205,8 +205,8 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 		}},
 		{"gestures", gestures, []string{
 			`node.optBoolean("disabled", false)`,
-			"view.setEnabled(true);",
-			"view.setFocusable(false);",
+			"if (!\"scroll\".equals(mounted.kind) && !wantsFocus) {\n                view.setFocusable(false);",
+			"view.setEnabled(!mounted.actionsDisabled);",
 			"view.setEnabled(false);\n            view.setClickable(true);",
 			"attachDragGesture(view, drag);\n            if (!(view instanceof Button)) {\n                // Keyboard and TalkBack reach the \"Drop on\" actions from here.\n                view.setFocusable(true);",
 		}},

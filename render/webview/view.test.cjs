@@ -655,10 +655,12 @@ test('view/v1 group hosts expose keyboard actions for tap, hold, drop, remove an
   const seatB = el(doc, 'div', { 'data-gfw-droptarget': 'seat', 'data-gfw-drop-id': 'seat_b' });
   const trash = el(doc, 'div', { 'data-gfw-droptarget': 'discard', 'data-gfw-drop-id': 'trash' });
   const closed = el(doc, 'div', { 'data-gfw-droptarget': 'seat', 'data-gfw-drop-id': 'closed', 'data-gfw-vdisabled': '' });
+  const lockedBtn = el(doc, 'button', { type: 'button', disabled: '', 'data-gfw-droptarget': 'seat', 'data-gfw-drop-id': 'locked_btn', 'data-gfw-drop-banner': 'Locked button' }, 'Locked button');
   seatA.getBoundingClientRect = () => ({ left: 0, top: 200, right: 100, bottom: 260, width: 100, height: 60 });
   seatB.getBoundingClientRect = () => ({ left: 0, top: 300, right: 100, bottom: 360, width: 100, height: 60 });
   trash.getBoundingClientRect = () => ({ left: 0, top: 400, right: 100, bottom: 460, width: 100, height: 60 });
   closed.getBoundingClientRect = () => ({ left: 0, top: 500, right: 100, bottom: 560, width: 100, height: 60 });
+  lockedBtn.getBoundingClientRect = () => ({ left: 0, top: 600, right: 100, bottom: 660, width: 100, height: 60 });
   const drawer = el(doc, 'div', {
     'data-gfw-vid': 'drawer', role: 'group', 'data-gfw-a11y-host': '', 'aria-label': 'Row',
     'data-gfw-motion': JSON.stringify({
@@ -668,7 +670,7 @@ test('view/v1 group hosts expose keyboard actions for tap, hold, drop, remove an
     }),
   });
   drawer.style = {};
-  viewRoot.append(card, seatA, seatB, trash, closed, drawer);
+  viewRoot.append(card, seatA, seatB, trash, closed, lockedBtn, drawer);
   fixture.root.append(viewRoot);
   fixture.mutate();
   await flush();
@@ -708,13 +710,13 @@ test('view/v1 group hosts expose keyboard actions for tap, hold, drop, remove an
   await flush();
   assert.deepEqual(card.children[0].children, before);
 
-  // The pointer path skips the ExcludeTargetID and disabled targets, and outlines the hovered target.
+  // The pointer path skips the ExcludeTargetID and disabled targets (including native disabled buttons), and outlines the hovered target.
   actions.length = 0;
-  for (const [y, expectHover] of [[430, false], [530, false], [330, true]]) {
+  for (const [y, expectHover] of [[430, false], [530, false], [630, false], [330, true]]) {
     fixture.document.dispatchEvent({ type: 'pointerdown', target: card.children[1], pointerId: 4, button: 0, clientX: 50, clientY: 20, preventDefault() {} });
     fixture.document.dispatchEvent({ type: 'pointermove', target: card.children[1], pointerId: 4, clientX: 50, clientY: y, preventDefault() {} });
     assert.equal(seatB.hasAttribute('data-gfw-drop-hover'), expectHover);
-    assert.equal(trash.hasAttribute('data-gfw-drop-hover') || closed.hasAttribute('data-gfw-drop-hover'), false);
+    assert.equal(trash.hasAttribute('data-gfw-drop-hover') || closed.hasAttribute('data-gfw-drop-hover') || lockedBtn.hasAttribute('data-gfw-drop-hover'), false);
     fixture.document.dispatchEvent({ type: 'pointerup', target: card.children[1], pointerId: 4, clientX: 50, clientY: y, preventDefault() {} });
     assert.equal(seatB.hasAttribute('data-gfw-drop-hover'), false, 'drop hover should clear on release');
     fixture.timers.clear();
@@ -722,6 +724,12 @@ test('view/v1 group hosts expose keyboard actions for tap, hold, drop, remove an
     await flush();
   }
   assert.deepEqual(actions, [{ action: 'seat', values: { dragPayload: 'chip-7', dropTarget: 'seat_b', count: '1', remove: 'false' } }]);
+
+  // A drop button whose native control target becomes disabled before activation must not dispatch.
+  actions.length = 0;
+  seatA.setAttribute('disabled', '');
+  await run(barButton(card, 'Drop on Seat A'));
+  assert.deepEqual(actions, [], 'drop onto a natively disabled target must be rejected');
   fixture.depart();
 });
 
