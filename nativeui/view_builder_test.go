@@ -526,3 +526,45 @@ func TestDesignTokensMeetContrast(t *testing.T) {
 		}
 	}
 }
+
+func TestViewBuilderLocalStateAndSequence(t *testing.T) {
+	base := VStack(8,
+		Text("Idle").WithID("counter-label").WithBindings(ViewBindings{
+			TextTemplate: "Count: {{count}}",
+			ActiveWhen:   &LocalCondition{Key: "open", Op: "eq", Bool: true},
+			ActiveStyle:  &ViewStyle{Background: Solid("#2563EB")},
+		}),
+		Button("Increment", "").WithID("inc-btn").WithLocalMutation(LocalMutation{
+			Key:    "count",
+			Op:     "increment",
+			Number: 1,
+		}),
+		Box(Text("Tap")).WithID("tap-box").
+			OnTap("", TapLocal(LocalMutation{Key: "open", Op: "toggle"})).
+			OnHold("", HoldDelay(300), HoldLocal(LocalMutation{Key: "count", Op: "decrement", Number: 1})),
+		CenterModal(false, "", Text("Modal")).WithID("local-modal").
+			WithBindings(ViewBindings{OpenKey: "open"}).
+			WithDismissLocalMutation(LocalMutation{Key: "open", Op: "set", Bool: false}),
+		Box(Text("Pulse")).WithID("seq-box").AnimateSequence(
+			[]ViewAnimationStep{
+				{Kind: "ease-out", DurationMs: 120, Scale: 1.08},
+				{Kind: "spring", DurationMs: 160, Scale: 1.0},
+			},
+			AnimTriggerKey("count"),
+			AnimOnComplete(LocalMutation{Key: "open", Op: "set", Bool: false}),
+			AnimOnCompleteAction("save", map[string]string{"source": "seq"}),
+		),
+	).WithLocalState("count", LocalNumber(0)).WithLocalState("open", LocalBool(false))
+
+	if err := validateViewTree(base, builderActions(), nil); err != nil {
+		t.Fatalf("builder local-state + sequence tree invalid: %v", err)
+	}
+
+	// Copy-on-write check: mutating a caller-owned slice after AnimateSequence must not affect the node.
+	steps := []ViewAnimationStep{{Kind: "pulse", DurationMs: 100, Scale: 1.1}}
+	animated := Box(Text("Hi")).AnimateSequence(steps)
+	steps[0].Scale = 2.0
+	if animated.Animation.Sequence[0].Scale != 1.1 {
+		t.Fatalf("AnimateSequence shared caller slice: got %v, want 1.1", animated.Animation.Sequence[0].Scale)
+	}
+}

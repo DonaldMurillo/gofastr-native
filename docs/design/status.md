@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+Composable views (`view/v1` and `view-patch/v1`) add `ViewImage`,
+`ViewTextInput`, `ViewSlider`, `ViewPicker`, `ViewGrid` (fixed and adaptive
+`MinItemWidth`), `ViewOverlay` (`sheet`, `center`, `popover`, `fullscreen`),
+`AspectRatio`, `WidthFraction`, `HeightFraction`, `ClipShape`, and patch ops
+`set-image`, `set-value`, `set-slider`, `set-picker`, and `set-open` across
+UIKit, native Android, WebView, and the desktop GPU renderer. Hardware device
+acceptance and screen-reader walkthroughs for the new controls are **NOT RUN**.
+
+Go screens can also be authored with copy-on-write fluent modifiers and
+contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`) in
+`nativeui/view_builder.go`; see [view authoring](../view-authoring.md).
+
+UIKit, native Android, WebView, and the desktop GPU renderer support
+client-side `LocalState`, `LocalMutation`, and `ViewBindings` (optimistic
+toggles, counters, template text, visibility, active styles, and overlays on
+the UI thread) plus chained `ViewAnimation.Sequence` steps with `OnComplete`,
+`OnCompleteAction`, `TriggerKey`, and Reduce Motion handling. Verification
+covers Go validation/patch tests, WebView DOM tests, Android source/JVM checks,
+and desktop GPU tests; live simulator/emulator animation and Reduce Motion
+acceptance are **NOT RUN**.
+
 Compiled Android extensions can include Kotlin sources, and
 `gofastr-native extension gen --lang kotlin` generates Kotlin types from Go
 schemas. Swift and Kotlin adapters can use typed helpers, and Go apps can
