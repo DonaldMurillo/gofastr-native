@@ -561,6 +561,10 @@ public class JSONObject {
         return v == null ? fallback : String.valueOf(v);
     }
     public boolean optBoolean(String key) { return Boolean.TRUE.equals(fields.get(key)); }
+    public long optLong(String key) {
+        Object v = fields.get(key);
+        return v instanceof Number ? ((Number) v).longValue() : 0;
+    }
     public JSONObject optJSONObject(String key) {
         Object v = fields.get(key);
         return v instanceof JSONObject ? (JSONObject) v : null;
@@ -866,7 +870,7 @@ import java.util.function.Consumer;
 public class GofastrActivity {
     static class Frame {
         boolean busy, recovered, retired;
-        long revision;
+        long revision, viewRevision;
         String instance = "stock", dataVersion = "";
         JSONObject screen;
         Map<String, String> values;
@@ -899,6 +903,7 @@ public class GofastrActivity {
         openRequest = JSON.object("kind", "open", "route", route, "values", new JSONObject(values));
     }
     void toolbar() {}
+    private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) { return false; }
     void refreshCurrent() { refresh(current); }
 ` + refresh + `
     final Appearance appearance = new Appearance();

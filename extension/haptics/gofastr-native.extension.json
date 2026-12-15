@@ -1,0 +1,18 @@
+{
+  "name": "gofastr.haptics/v1",
+  "api": 2,
+  "kind": "service",
+  "capabilities": ["gofastr.haptics/v1"],
+  "ios": {
+    "factory": "GofastrHaptics",
+    "sources": ["GofastrHaptics.swift"]
+  },
+  "android": {
+    "factory": "GofastrHaptics",
+    "sources": ["GofastrHaptics.java"],
+    "permissions": ["android.permission.VIBRATE"]
+  },
+  "webview": {
+    "script": "haptics.js"
+  }
+}

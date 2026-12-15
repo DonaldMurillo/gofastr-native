@@ -547,6 +547,15 @@ struct MobileServiceResult: Codable {
     var extensionResult: String?
     var clipboard: MobileClipboardResult? = nil
 
+    private enum CodingKeys: String, CodingKey {
+        case status, message, permission, identifier, file, durationMillis
+        case incomingShare, secureStorage, location, calendar, widget, contacts
+        case scan, ar, authentication, passkey, refresh, push, iap
+        case network, deviceInfo, storeReview, audioRoute, transcript, speechCapabilities
+        case extensionResult = "extension"
+        case clipboard
+    }
+
     var wire: [String: Any] {
         var value: [String: Any] = ["status": status]
         if let message { value["message"] = Self.safeMessage(message) }

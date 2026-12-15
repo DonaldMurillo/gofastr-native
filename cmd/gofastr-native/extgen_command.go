@@ -1,0 +1,123 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/extension/extgen"
+)
+
+type extensionGenFlags struct {
+	pkg, out, lang, types, namespace, javaPackage string
+	skeleton, check, dryRun                       bool
+}
+
+// extensionGen runs "extension gen": it generates wire types for a Go
+// package directory and writes them, or with --check compares them.
+func extensionGen(flags extensionGenFlags, stdout, stderr io.Writer) int {
+	if flags.pkg == "" {
+		fmt.Fprintln(stderr, "extension gen requires --pkg <directory>")
+		return 2
+	}
+	if info, err := os.Stat(flags.pkg); err != nil || !info.IsDir() {
+		fmt.Fprintf(stderr, "extension gen: --pkg %s is not a directory\n", flags.pkg)
+		return 2
+	}
+	cfg := extgen.Config{Dir: flags.pkg, Namespace: flags.namespace, JavaPackage: flags.javaPackage, Skeleton: flags.skeleton}
+	switch flags.lang {
+	case "", "all":
+	case "swift":
+		cfg.Languages = []extgen.Language{extgen.Swift}
+	case "java":
+		cfg.Languages = []extgen.Language{extgen.Java}
+	default:
+		fmt.Fprintf(stderr, "extension gen: --lang must be swift, java or all, not %q\n", flags.lang)
+		return 2
+	}
+	for _, name := range strings.Split(flags.types, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			cfg.Types = append(cfg.Types, name)
+		}
+	}
+	files, err := extgen.Generate(cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	out := flags.out
+	if out == "" {
+		out = flags.pkg
+	}
+	if flags.check {
+		return checkGenerated(out, files, stdout)
+	}
+	if flags.dryRun {
+		for _, file := range files {
+			fmt.Fprintf(stdout, "would write %s\n", filepath.Join(out, file.Name))
+		}
+		fmt.Fprintln(stdout, "NOT RUN: writes (dry run)")
+		return 0
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	for _, file := range files {
+		path := filepath.Join(out, file.Name)
+		if file.Skeleton {
+			if _, err := os.Lstat(path); err == nil {
+				fmt.Fprintf(stdout, "kept %s (adapter skeletons never overwrite)\n", path)
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+		} else if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, file.Content) {
+			fmt.Fprintf(stdout, "unchanged %s\n", path)
+			continue
+		}
+		if err := os.WriteFile(path, file.Content, 0o644); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "wrote %s\n", path)
+	}
+	return 0
+}
+
+// checkGenerated reports each generated file that is missing or differs
+// from what gen would write. Skeletons are hand-edited and not compared.
+func checkGenerated(out string, files []extgen.File, stdout io.Writer) int {
+	stale := 0
+	for _, file := range files {
+		if file.Skeleton {
+			continue
+		}
+		path := filepath.Join(out, file.Name)
+		current, err := os.ReadFile(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			fmt.Fprintf(stdout, "FAIL: %s is missing\n", path)
+			stale++
+		case err != nil:
+			fmt.Fprintf(stdout, "FAIL: %s: %v\n", path, err)
+			stale++
+		case !bytes.Equal(current, file.Content):
+			fmt.Fprintf(stdout, "FAIL: %s is out of date\n", path)
+			stale++
+		default:
+			fmt.Fprintf(stdout, "ok %s\n", path)
+		}
+	}
+	if stale > 0 {
+		fmt.Fprintf(stdout, "FAIL: %d generated file(s) out of date; run gofastr-native extension gen with the same flags, without --check\n", stale)
+		return 1
+	}
+	fmt.Fprintln(stdout, "PASS: generated files are up to date")
+	return 0
+}

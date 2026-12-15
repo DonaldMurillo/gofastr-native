@@ -1,0 +1,1 @@
+{"name":"gofastr.canvas/v1","api":2,"kind":"component","capabilities":["gofastr.canvas/v1"],"ios":{"factory":"GofastrCanvasComponent","sources":["GofastrCanvas.swift"]},"android":{"factory":"dev.gofastr.canvas.GofastrCanvas","sources":["GofastrCanvas.java"]},"webview":{"script":"canvas.js"}}

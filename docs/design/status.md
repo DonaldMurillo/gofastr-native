@@ -36,6 +36,76 @@ cancellation and preservation of the original file under a persistent lock.
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
 
+## Composable views, reusable native primitives, and extension codegen
+
+- **Composable Go views (`view/v1`)**: `nativeui` (`nativeui/view.go`), iOS
+  UIKit (`render/ios/GofastrViewTree.swift`, `render/ios/GofastrNative.swift`),
+  native Android (`render/android/ViewTree.java`, `render/android/GofastrActivity.java`),
+  and WebView (`render/webview/view.go`) support Go-authored composable layout
+  stacks (`vstack`, `hstack`, `zstack`, `scroll`, `box`, `spacer`), visual
+  styling tokens (solid/linear/radial gradients, blur, borders, shadows,
+  padding, flex sizing, rotation/scale transforms, typography), compiled
+  component slots (`ViewSlot`), `OffsetX`/`OffsetY`, and ZStack edge and corner
+  alignment. The tree limit is 1024 nodes. `ViewVector` uses a 24×24 viewBox
+  and accepts absolute SVG `M`, `L`, `Q`, `C`, and `Z` with decimal
+  coordinates between −1024 and 1024. Vector-only tap, hold, and drag nodes
+  require an `AccessibilityLabel`.
+
+  | Feature | UIKit | Android | WebView |
+  | --- | --- | --- | --- |
+  | Node animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y`; keyed one-shot animations do not replay while mounted | Same | Same |
+  | `DelayMs` for `ease-out` and `fade-out` | Applied. With Reduce Motion, `fade-out` hides the view after the delay without a transition. | Applied. With system animations disabled, `fade-out` hides the view after the delay without a transition. | Applied. With reduced motion, `fade-out` hides the view after the delay without a transition. |
+  | `GuardInset`, `GuardInsets`, tap, hold, and drag and drop | Touch | Touch | Pointer |
+  | Concurrent holds on separate touches | Supported | Single active hold | Single active hold |
+  | `FlashHex` press wash | Supported | Supported | Supported |
+  | `DropBanner`, `RemoveBanner`, `ExcludeTargetID` | Supported | Ignored | Ignored |
+  | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | Ignored | Ignored |
+  | `ShowsIndicator` | Supported | Supported | Browser scrollbar behavior |
+  | Nested scroll offsets | Preserved in place on retained scroll views; restored when replaced | Preserved in place on retained scroll views; restored when replaced | Preserved in place on reconciled DOM; restored on full replacement |
+  | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity |
+  | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
+  | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
+
+  UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Moving items
+  by drag and drop requires touch or a pointer on all three renderers. Renderers acknowledge the mounted
+  view revision on refresh. A missing or stale revision triggers a full snapshot instead of an incremental
+  patch. A WebView snap action stays tied to the screen that started the gesture. Verification for `view-patch/v1`,
+  keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
+  patch round-trips and iOS Simulator SDK typechecking (`render/ios`), Android SDK compilation (`javac`
+  against `android-35`) and JVM unit tests (`cmd/gofastr-native`), and Node DOM + Go tests (`render/webview`).
+  Interactive simulator, emulator, physical-device 120Hz motion, and VoiceOver/TalkBack runs are **NOT RUN**.
+- **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
+  Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
+  `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,
+  dashed strokes (`LineDash` accepts up to four dash/gap pairs), native frame-clock animations (`spin`,
+  `flip-y`, `pulse`, `spring`, `stroke`, and text or opacity `cycle`),
+  and accessible hit regions across UIKit, Android, and WebView. Canvas
+  animations support delay and easing, with optional peak scale for rotation
+  and optional idle rotation after a finite spin. Reduced motion displays the
+  final cycle frame.
+- **Reusable platform extensions**:
+  - `extension/haptics` (`gofastr.haptics/v1`): typed impact/selection/notification
+    haptics on UIKit, Android, and WebView.
+  - `extension/qr` (`gofastr.qr/v1`): deterministic Go-encoded QR matrices
+    rendered crisply on UIKit, Android, and WebView.
+  - `extension/nearby` (`gofastr.nearby/v1`): adds an iOS `NetServiceBrowser` /
+    `NetService` adapter alongside the existing Android `NsdManager` adapter.
+- **Extension manifests and typed codegen**:
+  - `extension.IOS` supports optional `bonjourServices` and allowlisted
+    `usageDescriptions` in `gofastr-native.extension.json`, merged into the
+    generated iOS `Info.plist` by `cmd/gofastr-native` with explicit CLI flags
+    taking precedence. Camera and microphone access require app-supplied
+    purpose text. Builds report additions from extensions.
+  - `extension/extgen` and `gofastr-native extension gen` generate Swift
+    `Codable`/`Equatable` and Java JSON DTOs (plus optional adapter skeletons)
+    directly from Go structs, with `--check` for CI drift detection.
+
+The Go suites cover validation, renderer contracts, extension checks, and
+repository checks. WebView JavaScript fixtures run with Node. Simulator SDK
+typechecking and Android host compilation require Xcode or an Android SDK,
+respectively. Physical-device haptics, LAN discovery, and VoiceOver and
+TalkBack checks are NOT RUN.
+
 ## Android streamed outgoing file shares
 
 Native Android (`render/android`, `render/android/streambind`, `nativeui`, and
@@ -258,8 +328,10 @@ Locking a protected editor during service authorization expires the reply and
 clears the retained editor, even when authorization fails. Android dismisses
 the locked frame's presentation without sending a choice. UIKit cancels a
 streamed picker if the scene suspended after dispatch but resumed before the
-initial reply. The [runtime receipt limit](../mobile-runtime.md) leaves room
-to settle the final file or presentation task without evicting prior requests.
+initial reply. The runtime preserves unsettled and foreground-task receipts
+and reserves a slot for the final file or presentation result. It can reclaim
+older settled plain receipts at admission and still refuses recently reclaimed
+request IDs. See the [runtime receipt limits](../mobile-runtime.md).
 
 Go command tests, an Android JVM dialog fixture and a Mac Catalyst command
 test cover these cases. Interactive device and accessibility checks for these

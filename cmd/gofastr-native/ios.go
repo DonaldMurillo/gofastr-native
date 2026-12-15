@@ -231,7 +231,9 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 			return err
 		}
 		a.CameraUsage = a.iosCameraUsage()
-		return writeRendered("templates/ios/Info.plist.tmpl", filepath.Join(directory, "Info.plist"), a)
+		merged, notes := mergeIOSExtensionPlist(a)
+		printIOSPlistNotes(r.out, notes)
+		return writeRendered("templates/ios/Info.plist.tmpl", filepath.Join(directory, "Info.plist"), merged)
 	}); err != nil {
 		return nil, err
 	}

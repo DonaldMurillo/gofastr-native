@@ -13,11 +13,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 )
@@ -103,6 +106,87 @@ type IOS struct {
 	// Bind lists package-relative Go packages included in the native host's
 	// gomobile framework. The host supplies binding closures to Swift adapters.
 	Bind []string `json:"bind,omitempty"`
+	// BonjourServices lists DNS-SD service types, such as _example._tcp, that
+	// the adapter browses or advertises. iOS builds merge them into the
+	// app's NSBonjourServices. At most MaxIOSBonjourServices.
+	BonjourServices []string `json:"bonjourServices,omitempty"`
+	// UsageDescriptions maps an Info.plist purpose key from IOSUsageKeys to
+	// the text iOS shows when the adapter asks for that permission. iOS builds
+	// add each key the app does not already supply, except camera and
+	// microphone, which require app-supplied text. At most len(IOSUsageKeys)
+	// entries of at most MaxIOSUsageBytes.
+	UsageDescriptions map[string]string `json:"usageDescriptions,omitempty"`
+}
+
+// MaxIOSBonjourServices bounds IOS.BonjourServices.
+const MaxIOSBonjourServices = 8
+
+// MaxIOSUsageBytes bounds one IOS.UsageDescriptions value.
+const MaxIOSUsageBytes = 256
+
+// IOSUsageKeys are the Info.plist purpose keys an extension may declare in
+// IOS.UsageDescriptions.
+var IOSUsageKeys = []string{
+	"NSBluetoothAlwaysUsageDescription",
+	"NSCameraUsageDescription",
+	"NSLocalNetworkUsageDescription",
+	"NSMicrophoneUsageDescription",
+	"NSMotionUsageDescription",
+}
+
+// bonjourPattern matches an RFC 6335 service name (1 to 15 letters, digits
+// and single inner hyphens) with a _tcp or _udp protocol label.
+var bonjourPattern = regexp.MustCompile(`^_[A-Za-z0-9](?:-?[A-Za-z0-9]){0,14}\._(?:tcp|udp)$`)
+
+// ValidBonjourService reports whether service is a DNS-SD service type such
+// as _example._tcp: an RFC 6335 name with at least one letter, then _tcp or
+// _udp.
+func ValidBonjourService(service string) bool {
+	if !bonjourPattern.MatchString(service) {
+		return false
+	}
+	name := service[1:strings.IndexByte(service, '.')]
+	return len(name) <= 15 && strings.IndexFunc(name, func(r rune) bool { return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' }) >= 0
+}
+
+// ValidIOSUsageDescription reports whether text can be an Info.plist purpose
+// string: non-blank UTF-8 of at most MaxIOSUsageBytes with no control
+// characters, so it renders as one escaped XML string.
+func ValidIOSUsageDescription(text string) bool {
+	if strings.TrimSpace(text) == "" || len(text) > MaxIOSUsageBytes || !utf8.ValidString(text) {
+		return false
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) || r == '\uFFFE' || r == '\uFFFF' {
+			return false
+		}
+	}
+	return true
+}
+
+func (adapter IOS) validatePlist() error {
+	if len(adapter.BonjourServices) > MaxIOSBonjourServices {
+		return fmt.Errorf("extension: at most %d iOS Bonjour services", MaxIOSBonjourServices)
+	}
+	seen := map[string]bool{}
+	for _, service := range adapter.BonjourServices {
+		if !ValidBonjourService(service) || seen[strings.ToLower(service)] {
+			return fmt.Errorf("extension: invalid or duplicate iOS Bonjour service %q; use _name._tcp or _name._udp", service)
+		}
+		seen[strings.ToLower(service)] = true
+	}
+	if len(adapter.UsageDescriptions) > len(IOSUsageKeys) {
+		return errors.New("extension: too many iOS usage descriptions")
+	}
+	for key, text := range adapter.UsageDescriptions {
+		if !slices.Contains(IOSUsageKeys, key) {
+			return fmt.Errorf("extension: unsupported iOS usage description key %q; use one of %s", key, strings.Join(IOSUsageKeys, ", "))
+		}
+		if !ValidIOSUsageDescription(text) {
+			return fmt.Errorf("extension: iOS usage description %s must be 1 to %d bytes of text without control characters", key, MaxIOSUsageBytes)
+		}
+	}
+	return nil
 }
 
 // Android names ordinary Java sources compiled with the host, without Gradle.
@@ -255,6 +339,9 @@ func (manifest Manifest) Validate() error {
 	if err := validateBind("iOS", manifest.IOS.Bind); err != nil {
 		return err
 	}
+	if err := manifest.IOS.validatePlist(); err != nil {
+		return err
+	}
 	if hasWebView && !strings.HasSuffix(manifest.WebView.Script, ".js") {
 		return errors.New("extension: WebView asset must be JavaScript")
 	}
@@ -309,9 +396,12 @@ func (manifest Manifest) OffersService() bool {
 	return manifest.Kind == ServiceKind && slices.Contains(manifest.Capabilities, manifest.Name)
 }
 
-// HasIOS reports whether the library ships a UIKit adapter.
+// HasIOS reports whether the library ships a UIKit adapter. Info.plist
+// requirements count: they belong to an adapter, so declaring them without a
+// factory and sources fails Validate.
 func (manifest Manifest) HasIOS() bool {
-	return manifest.IOS.Factory != "" || len(manifest.IOS.Sources) > 0 || len(manifest.IOS.Bind) > 0
+	return manifest.IOS.Factory != "" || len(manifest.IOS.Sources) > 0 || len(manifest.IOS.Bind) > 0 ||
+		len(manifest.IOS.BonjourServices) > 0 || len(manifest.IOS.UsageDescriptions) > 0
 }
 
 // HasWebView reports whether the library ships a WebView adapter.
@@ -482,6 +572,8 @@ func New(definitions ...Definition) (*Registry, error) {
 		definition.Manifest.Replaces = append([]string(nil), manifest.Replaces...)
 		definition.Manifest.IOS.Sources = append([]string(nil), manifest.IOS.Sources...)
 		definition.Manifest.IOS.Bind = slices.Clone(manifest.IOS.Bind)
+		definition.Manifest.IOS.BonjourServices = slices.Clone(manifest.IOS.BonjourServices)
+		definition.Manifest.IOS.UsageDescriptions = maps.Clone(manifest.IOS.UsageDescriptions)
 		definition.Manifest.WebView.Permissions = append([]string(nil), manifest.WebView.Permissions...)
 		if manifest.Android != nil {
 			adapter := *manifest.Android
@@ -554,6 +646,8 @@ func (registry *Registry) Definitions() []Definition {
 		}
 		result[index].Manifest.IOS.Sources = append([]string(nil), result[index].Manifest.IOS.Sources...)
 		result[index].Manifest.IOS.Bind = slices.Clone(result[index].Manifest.IOS.Bind)
+		result[index].Manifest.IOS.BonjourServices = slices.Clone(result[index].Manifest.IOS.BonjourServices)
+		result[index].Manifest.IOS.UsageDescriptions = maps.Clone(result[index].Manifest.IOS.UsageDescriptions)
 	}
 	return result
 }
