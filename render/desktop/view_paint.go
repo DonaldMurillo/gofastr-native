@@ -48,24 +48,40 @@ type viewTextOp struct {
 }
 
 var (
-	viewInk        = viewRGB(234, 240, 247)
-	viewInkLight   = viewRGB(17, 24, 39)
-	viewAccent     = viewRGB(107, 219, 231)
-	viewControl    = viewRGB(42, 49, 58)
-	viewControlRim = viewRGB(63, 73, 86)
-	viewDividerInk = viewColor{1, 1, 1, 0.16}
-	viewVectorInk  = viewColor{0xF8 / 255.0, 0xFA / 255.0, 0xFC / 255.0, 1}
-	viewKnob       = viewRGB(248, 250, 252)
+	viewInk             = viewRGB(234, 240, 247)
+	viewInkLight        = viewRGB(17, 24, 39)
+	viewBgLight         = viewRGB(244, 246, 249)
+	viewAccent          = viewRGB(107, 219, 231)
+	viewAccentLight     = viewRGB(14, 116, 144)
+	viewControl         = viewRGB(42, 49, 58)
+	viewControlRim      = viewRGB(63, 73, 86)
+	viewControlLight    = viewRGB(255, 255, 255)
+	viewControlRimLight = viewRGB(203, 213, 225)
+	viewDividerInk      = viewColor{1, 1, 1, 0.16}
+	viewDividerInkLight = viewColor{0, 0, 0, 0.14}
+	viewVectorInk       = viewColor{0xF8 / 255.0, 0xFA / 255.0, 0xFC / 255.0, 1}
+	viewKnob            = viewRGB(248, 250, 252)
 )
 
 // viewDisabledAlpha dims a disabled control.
 const viewDisabledAlpha = 0.45
 
+func (h *viewHost) isLight() bool {
+	return h.content.theme != nil && h.content.theme.Appearance == "light"
+}
+
 func (h *viewHost) defaultInk() viewColor {
-	if t := h.content.theme; t != nil && t.Appearance == "light" {
+	if h.isLight() {
 		return viewInkLight
 	}
 	return viewInk
+}
+
+func (h *viewHost) defaultControl() (fill, rim viewColor) {
+	if h.isLight() {
+		return viewControlLight, viewControlRimLight
+	}
+	return viewControl, viewControlRim
 }
 
 func (h *viewHost) accent() viewColor {
@@ -73,6 +89,9 @@ func (h *viewHost) accent() viewColor {
 		if c, ok := parseViewColor(t.AccentHex); ok {
 			return c
 		}
+	}
+	if h.isLight() {
+		return viewAccentLight
 	}
 	return viewAccent
 }
@@ -115,9 +134,10 @@ func (h *viewHost) decoration(it *viewItem) viewBoxSpec {
 	}
 	spec.shadow = st.Shadow
 	if v.Kind == nativeui.ViewButton && st.Background == nil && st.Blur == "" {
-		spec.fill = viewPaint{solid: viewControl}
+		fill, rim := h.defaultControl()
+		spec.fill = viewPaint{solid: fill}
 		if spec.borderWidth == 0 {
-			spec.borderWidth, spec.border = 1, viewPaint{solid: viewControlRim}
+			spec.borderWidth, spec.border = 1, viewPaint{solid: rim}
 		}
 		if st.Border == nil {
 			spec.radius = 8
@@ -153,6 +173,9 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 	if t := h.content.theme; t != nil && t.Background != nil {
 		ops = append(ops, viewOp{kind: viewOpBox, m: viewIdentity(), alpha: 1, clip: viewRect{0, 0, h.size.W, h.size.H},
 			w: h.size.W, h: h.size.H, box: viewBoxSpec{w: h.size.W, h: h.size.H, fill: viewPaintOfFill(t.Background)}})
+	} else if h.isLight() {
+		ops = append(ops, viewOp{kind: viewOpBox, m: viewIdentity(), alpha: 1, clip: viewRect{0, 0, h.size.W, h.size.H},
+			w: h.size.W, h: h.size.H, box: viewBoxSpec{w: h.size.W, h: h.size.H, fill: viewPaint{solid: viewBgLight}}})
 	}
 	// Overlays (washes, highlights and the focus ring) go over a node's
 	// whole subtree, so they wait until its last descendant is drawn.
@@ -234,7 +257,7 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 			}
 		case nativeui.ViewSwitch:
 			track := viewRect{inner.X + inner.W - viewSwitchTrack, inner.Y + (inner.H-viewSwitchKnob)/2, viewSwitchTrack, viewSwitchKnob}
-			fill := viewControlRim
+			_, fill := h.defaultControl()
 			if v.Checked {
 				fill = h.accent()
 				if c, ok := parseViewColor(v.TintHex); ok {
@@ -260,6 +283,9 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 			}
 		case nativeui.ViewDivider:
 			ink := viewDividerInk
+			if h.isLight() {
+				ink = viewDividerInkLight
+			}
 			if c, ok := parseViewColor(v.TintHex); ok {
 				ink = c
 			}
@@ -268,6 +294,9 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 			ops = append(ops, op)
 		case nativeui.ViewVector:
 			ink := viewVectorInk
+			if h.isLight() {
+				ink = viewInkLight
+			}
 			if c, ok := parseViewColor(v.TintHex); ok {
 				ink = c
 			}
@@ -347,7 +376,11 @@ func (h *viewHost) indicator(it *viewItem, base viewOp) (viewOp, bool) {
 		return viewOp{}, false
 	}
 	op.clip = base.clip
-	op.box = viewBoxSpec{w: op.w, h: op.h, radius: thickness / 2, fill: viewPaint{solid: viewColor{1, 1, 1, 0.45}}}
+	fill := viewColor{1, 1, 1, 0.45}
+	if h.isLight() {
+		fill = viewColor{0, 0, 0, 0.35}
+	}
+	op.box = viewBoxSpec{w: op.w, h: op.h, radius: thickness / 2, fill: viewPaint{solid: fill}}
 	return op, true
 }
 

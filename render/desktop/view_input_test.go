@@ -585,3 +585,49 @@ func TestViewPatchCancelsRetainedPressTargetsWhenDisabledOrRemoved(t *testing.T)
 		t.Fatalf("removed gestures still fired: acted=%v calls=%+v", acted, vh.calls)
 	}
 }
+
+func TestViewLightAppearanceUsesReadablePalette(t *testing.T) {
+	root := nativeui.VStack(8,
+		nativeui.TextNode("Light heading", nil).WithID("heading"),
+		nativeui.ButtonNode("Continue", "go", nil).WithID("btn"),
+		nativeui.SwitchNode("Notifications", false, "toggle", nil).WithID("sw"),
+		nativeui.DividerNode("", 1).WithID("div"),
+		nativeui.VectorNode("M 2 2 L 18 18", "", 2, 20).WithID("vec"),
+	)
+	vh := newViewHarness(t, root, 320, 260)
+	vh.host.content.theme = &nativeui.ScreenTheme{Appearance: "light"}
+
+	ops := vh.host.paintOps(vh.clock.now(), false)
+	if len(ops) == 0 || ops[0].kind != viewOpBox || ops[0].key != "" || ops[0].box.fill.solid != viewBgLight {
+		t.Fatalf("expected light pane background as first op, got %+v", ops[0])
+	}
+	find := func(key string, kind viewOpKind) *viewOp {
+		for i := range ops {
+			if ops[i].key == key && ops[i].kind == kind {
+				return &ops[i]
+			}
+		}
+		return nil
+	}
+	if heading := find("#heading", viewOpText); heading == nil || heading.text.ink != viewInkLight {
+		t.Fatalf("light text op %+v, want dark ink %+v", heading, viewInkLight)
+	}
+	if btnBox := find("#btn", viewOpBox); btnBox == nil || btnBox.box.fill.solid != viewControlLight || btnBox.box.border.solid != viewControlRimLight {
+		t.Fatalf("light button box %+v, want light control fill/rim", btnBox)
+	}
+	if btnText := find("#btn", viewOpText); btnText == nil || btnText.text.ink != viewInkLight {
+		t.Fatalf("light button text %+v, want dark ink", btnText)
+	}
+	if swTrack := find("#sw", viewOpBox); swTrack == nil || swTrack.box.fill.solid != viewControlRimLight {
+		t.Fatalf("light unchecked switch track %+v, want %+v", swTrack, viewControlRimLight)
+	}
+	if swText := find("#sw", viewOpText); swText == nil || swText.text.ink != viewInkLight {
+		t.Fatalf("light switch text %+v, want dark ink", swText)
+	}
+	if div := find("#div", viewOpBox); div == nil || div.box.fill.solid != viewDividerInkLight {
+		t.Fatalf("light divider %+v, want %+v", div, viewDividerInkLight)
+	}
+	if vec := find("#vec", viewOpVector); vec == nil || vec.vector.color != viewInkLight {
+		t.Fatalf("light vector %+v, want %+v", vec, viewInkLight)
+	}
+}
