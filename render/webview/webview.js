@@ -489,6 +489,7 @@
         hydrateViewStyles(root);
         hydrateViewMotion(root);
         hydrateViewAccessibility(root);
+        hydrateViewControls(root);
         if (focused && (!existingView || !existingView.contains(document.activeElement))) {
           Array.from(root.querySelectorAll('button, a, input, select, textarea')).find(item => focusKey(item) === focused)?.focus({ preventScroll: true });
         }
@@ -911,8 +912,10 @@
     }
   };
 
-  const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest], [data-gfw-a11y-key]';
-  const viewFocusAction = (el) => el?.dataset?.gfwViewAction || el?.dataset?.gfwHoldAction || el?.dataset?.gfwViewSwitch || el?.dataset?.gfwViewDest || '';
+  const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest], [data-gfw-a11y-key], ' +
+    '[data-gfw-view-input], [data-gfw-view-slider], [data-gfw-view-select], [data-gfw-pick-value]';
+  const viewFocusAction = (el) => el?.dataset?.gfwViewAction || el?.dataset?.gfwHoldAction || el?.dataset?.gfwViewSwitch || el?.dataset?.gfwViewDest ||
+    el?.dataset?.gfwViewInput || el?.dataset?.gfwViewSlider || el?.dataset?.gfwViewSelect || el?.dataset?.gfwPickValue || '';
 
   const captureViewFocus = (root, route, opener) => {
     if (!root || !opener || !route) return null;
@@ -1245,6 +1248,7 @@
       hydrateViewStyles(root);
       hydrateViewMotion(root);
       hydrateViewAccessibility(root);
+      hydrateViewControls(root);
       const source = root.dataset.gfwConfig;
       const form = root.querySelector('[data-gfw-form]');
       const previous = initialized.get(root);
@@ -2283,6 +2287,12 @@
     return cur;
   };
 
+  // Mirrors Go's omitempty: zero values leave the model, as in a fresh snapshot.
+  const setOrDelete = (target, key, value) => {
+    if (value === undefined || value === null || value === '' || value === false || value === 0) delete target[key];
+    else target[key] = value;
+  };
+
   const applyViewPatch = (base, patch) => {
     if (!base || !patch || typeof patch !== 'object') return null;
     if (patch.replaceRoot) return cloneJSON(patch.replaceRoot);
@@ -2345,6 +2355,37 @@
           if (op.accessibilityHint) target.accessibilityHint = op.accessibilityHint; else delete target.accessibilityHint;
           if (op.accessibilityId) target.accessibilityId = op.accessibilityId; else delete target.accessibilityId;
           break;
+        case 'set-image':
+          setOrDelete(target, 'imageSource', op.imageSource);
+          setOrDelete(target, 'contentMode', op.contentMode);
+          setOrDelete(target, 'placeholderHex', op.placeholderHex);
+          break;
+        case 'set-value':
+          setOrDelete(target, 'value', op.value);
+          setOrDelete(target, 'placeholder', op.placeholder);
+          setOrDelete(target, 'secure', op.secure === true);
+          setOrDelete(target, 'keyboard', op.keyboard);
+          setOrDelete(target, 'maxLength', op.maxLength > 0 ? op.maxLength : 0);
+          setOrDelete(target, 'changeAction', op.changeAction);
+          break;
+        case 'set-slider':
+          for (const key of ['sliderValue', 'min', 'max', 'step']) {
+            const value = op[key] === undefined ? 0 : op[key];
+            if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+            setOrDelete(target, key, value);
+          }
+          break;
+        case 'set-picker':
+          if (op.options !== undefined && !Array.isArray(op.options)) return null;
+          setOrDelete(target, 'options', op.options?.length ? cloneJSON(op.options) : null);
+          setOrDelete(target, 'selected', op.selected);
+          break;
+        case 'set-open':
+          if (typeof op.open !== 'boolean') return null;
+          setOrDelete(target, 'open', op.open);
+          setOrDelete(target, 'backdropHex', op.backdropHex);
+          setOrDelete(target, 'dismissAction', op.dismissAction);
+          break;
         case 'remove':
           if (!Array.isArray(target.children) || !Number.isInteger(op.index) || op.index < 0 || op.index >= target.children.length) return null;
           target.children.splice(op.index, 1);
@@ -2397,8 +2438,9 @@
   // controls and no other actions is one role="button"; one that also holds
   // controls, or offers hold beside tap, drag and drop, or snap points, is a
   // role="group" host that hydrateViewAccessibility gives an actions bar.
+  const viewControlKinds = ['button', 'switch', 'text-input', 'slider', 'picker'];
   const viewHasNestedControl = (node) => (node.children || []).some((child) => {
-    if (['button', 'switch', 'slot', 'scroll'].includes(child.kind)) return true;
+    if (['button', 'switch', 'slot', 'scroll', 'text-input', 'slider', 'picker', 'overlay'].includes(child.kind)) return true;
     const g = child.gestures;
     if (g && (g.onTap || g.onHold || g.draggable || g.motion)) return true;
     return viewHasNestedControl(child);
@@ -2408,7 +2450,7 @@
 
   const applyViewAccessibilityAttrs = (node, kind, attrs) => {
     const g = node.gestures || {};
-    const control = kind === 'button' || kind === 'switch';
+    const control = viewControlKinds.includes(kind);
     const primary = !control && !!(g.onTap || g.onHold);
     const extra = !control && !!((g.onTap && g.onHold) || g.draggable || viewOffersSnaps(g.motion));
     const gestured = !!(g.onTap || g.onHold || g.draggable || g.motion || g.dropTarget);
@@ -2420,11 +2462,11 @@
     } else if (primary) {
       role = 'button';
       attrs.tabindex = '0';
-    } else if (kind === 'vector' && label) {
+    } else if ((kind === 'vector' || kind === 'image') && label) {
       role = 'img';
     }
     if (role) attrs.role = role;
-    if (kind === 'vector' && !label && !gestured) attrs['aria-hidden'] = 'true';
+    if ((kind === 'vector' || kind === 'image') && !label && !gestured) attrs['aria-hidden'] = 'true';
     if ((kind === 'divider' || kind === 'spacer') && !label) attrs['aria-hidden'] = 'true';
     if (node.disabled && !control && gestured) {
       attrs['data-gfw-vdisabled'] = '';
@@ -2480,6 +2522,20 @@
       if (node.axis === 'horizontal') styles.push('display:flex', 'flex-direction:row', 'overflow-x:auto');
       else styles.push('display:flex', 'flex-direction:column', 'overflow-y:auto');
       if (node.spacing > 0) styles.push(`gap:${Number(node.spacing).toFixed(2)}px`);
+    } else if (kind === 'grid') {
+      styles.push('display:grid');
+      if (node.columns > 0) styles.push(`grid-template-columns:repeat(${node.columns},minmax(0,1fr))`);
+      else styles.push(`grid-template-columns:repeat(auto-fill,minmax(min(${Number(node.minItemWidth || 0).toFixed(2)}px,100%),1fr))`);
+      const columnGap = node.columnSpacing > 0 ? node.columnSpacing : node.spacing;
+      if (node.spacing > 0) styles.push(`row-gap:${Number(node.spacing).toFixed(2)}px`);
+      if (columnGap > 0) styles.push(`column-gap:${Number(columnGap).toFixed(2)}px`);
+    } else if (kind === 'image') {
+      if (node.placeholderHex) styles.push(`--gfw-image-placeholder:${node.placeholderHex}`);
+      if (node.tintHex) styles.push(`--gfw-image-tint:${node.tintHex}`);
+    } else if (kind === 'slider' || kind === 'picker') {
+      if (node.tintHex) styles.push(`accent-color:${node.tintHex}`, `--gfw-control-tint:${node.tintHex}`);
+    } else if (kind === 'overlay') {
+      if (node.backdropHex) styles.push(`--gfw-overlay-backdrop:${node.backdropHex}`);
     } else if (kind === 'divider') {
       const t = node.thickness > 0 ? node.thickness : 1;
       styles.push(`height:${Number(t).toFixed(2)}px`, `background:${node.tintHex || 'rgba(255,255,255,0.16)'}`, 'width:100%');
@@ -2512,6 +2568,12 @@
       if (xforms.length) styles.push(`transform:${xforms.join(' ')}`);
       if (s.clipToBounds) styles.push('overflow:hidden');
       if (s.ignoreHitTest) styles.push('pointer-events:none');
+      if (s.aspectRatio > 0) styles.push(`aspect-ratio:${Number(s.aspectRatio).toFixed(4)}`);
+      if (s.widthFraction > 0) styles.push(`width:${(Number(s.widthFraction) * 100).toFixed(3)}%`);
+      if (s.heightFraction > 0) styles.push(`height:${(Number(s.heightFraction) * 100).toFixed(3)}%`);
+      if (s.clipShape === 'circle') styles.push('border-radius:50%', 'overflow:hidden');
+      else if (s.clipShape === 'capsule') styles.push('border-radius:9999px', 'overflow:hidden');
+      else if (s.clipShape === 'rounded-rect') styles.push(`border-radius:${Number(s.border?.radius > 0 ? s.border.radius : 12).toFixed(2)}px`, 'overflow:hidden');
     }
 
     if (node.typography) {
@@ -2592,6 +2654,8 @@
       el.textContent = node.text || '';
       return el;
     }
+    const built = buildViewControl(doc, node, kind, attrs, applyAttrs, compsById);
+    if (built) return built;
     if (kind === 'badge') {
       const el = applyAttrs(doc.createElement('span'), attrs);
       el.textContent = node.label || '';
@@ -2683,6 +2747,304 @@
     return el;
   };
 
+  // --- view/v1 images, text inputs, sliders, pickers and overlays ---
+  // Mirrors imageMarkup, textInputMarkup, sliderMarkup, pickerMarkup and
+  // overlayMarkup in view.go.
+
+  const viewControlName = (node) => String(node.accessibilityLabel || '').trim() || String(node.label || '').trim();
+  const viewImageURL = (source) => source.startsWith('asset:') ? 'assets/' + source.slice(6) : source;
+  const viewNumber = (value) => String(Number(value || 0));
+  const viewValuesAttr = (attrs, key, values) => {
+    if (values && Object.keys(values).length) attrs[key] = JSON.stringify(values);
+  };
+  const viewInputModes = { number: 'numeric', decimal: 'decimal', email: 'email', phone: 'tel', url: 'url', search: 'search' };
+  const viewInputTypes = { email: 'email', phone: 'tel', url: 'url', search: 'search' };
+
+  const buildViewControl = (doc, node, kind, attrs, applyAttrs, compsById) => {
+    if (kind === 'image') {
+      attrs['data-gfw-image-fit'] = node.contentMode || 'contain';
+      const source = node.imageSource || '';
+      if (!source) {
+        attrs['data-gfw-image-state'] = 'empty';
+        return applyAttrs(doc.createElement('div'), attrs);
+      }
+      attrs['data-gfw-image-state'] = 'loading';
+      if (node.tintHex) {
+        attrs['data-gfw-image-mask'] = viewImageURL(source);
+        const el = applyAttrs(doc.createElement('div'), attrs);
+        el.append(applyAttrs(doc.createElement('span'), { class: 'gfw-image-mask', 'aria-hidden': 'true' }));
+        return el;
+      }
+      const img = { src: viewImageURL(source), alt: '', decoding: 'async', draggable: 'false', 'data-gfw-image': '' };
+      if (!source.startsWith('data:')) {
+        img.loading = 'lazy';
+        img.referrerpolicy = 'no-referrer';
+      }
+      const el = applyAttrs(doc.createElement('div'), attrs);
+      el.append(applyAttrs(doc.createElement('img'), img));
+      return el;
+    }
+    if (kind === 'text-input') {
+      const name = viewControlName(node);
+      if (name) attrs['aria-label'] = name;
+      if (node.placeholder) attrs.placeholder = node.placeholder;
+      if (node.maxLength > 0) attrs.maxlength = String(node.maxLength);
+      if (node.disabled) attrs.disabled = '';
+      attrs['data-gfw-view-input'] = node.action || '';
+      if (node.changeAction) attrs['data-gfw-view-change'] = node.changeAction;
+      viewValuesAttr(attrs, 'data-gfw-view-values', node.values);
+      attrs.autocomplete = 'off';
+      if (viewInputModes[node.keyboard]) attrs.inputmode = viewInputModes[node.keyboard];
+      if (node.keyboard === 'search') attrs.enterkeyhint = 'search';
+      if (node.multiline) {
+        attrs.rows = '3';
+        const area = applyAttrs(doc.createElement('textarea'), attrs);
+        area.textContent = node.value || '';
+        area.value = node.value || '';
+        return area;
+      }
+      attrs.type = node.secure ? 'password' : (viewInputTypes[node.keyboard] || 'text');
+      if (node.secure) attrs.autocomplete = 'current-password';
+      if (node.value) attrs.value = node.value;
+      const input = applyAttrs(doc.createElement('input'), attrs);
+      input.value = node.value || '';
+      return input;
+    }
+    if (kind === 'slider') {
+      const name = viewControlName(node);
+      if (name) attrs['aria-label'] = name;
+      Object.assign(attrs, { type: 'range', min: viewNumber(node.min), max: viewNumber(node.max), value: viewNumber(node.sliderValue),
+        step: node.step > 0 ? viewNumber(node.step) : 'any' });
+      if (node.disabled) attrs.disabled = '';
+      attrs['data-gfw-view-slider'] = node.action || '';
+      viewValuesAttr(attrs, 'data-gfw-view-values', node.values);
+      const input = applyAttrs(doc.createElement('input'), attrs);
+      input.value = viewNumber(node.sliderValue);
+      return input;
+    }
+    if (kind === 'picker') {
+      const name = viewControlName(node);
+      const options = Array.isArray(node.options) ? node.options : [];
+      viewValuesAttr(attrs, 'data-gfw-view-values', node.values);
+      if (node.pickerStyle === 'menu') {
+        if (name) attrs['aria-label'] = name;
+        if (node.disabled) attrs.disabled = '';
+        attrs['data-gfw-view-select'] = node.action || '';
+        const select = applyAttrs(doc.createElement('select'), attrs);
+        if (!node.selected) {
+          const blank = applyAttrs(doc.createElement('option'), { value: '', selected: '', disabled: '' });
+          blank.textContent = 'Choose…';
+          select.append(blank);
+        }
+        for (const option of options) {
+          const optionAttrs = { value: option.value };
+          if (option.value === node.selected) optionAttrs.selected = '';
+          const el = applyAttrs(doc.createElement('option'), optionAttrs);
+          el.textContent = option.label;
+          select.append(el);
+        }
+        select.value = node.selected || '';
+        return select;
+      }
+      attrs.role = 'radiogroup';
+      if (name) attrs['aria-label'] = name;
+      if (node.disabled) attrs['aria-disabled'] = 'true';
+      attrs['data-gfw-view-picker'] = node.action || '';
+      const group = applyAttrs(doc.createElement('div'), attrs);
+      const focusable = node.selected || options[0]?.value;
+      for (const option of options) {
+        const b = { type: 'button', role: 'radio', class: 'gfw-v-segment', 'data-gfw-pick-value': option.value,
+          'aria-checked': option.value === node.selected ? 'true' : 'false', tabindex: option.value === focusable ? '0' : '-1' };
+        if (node.disabled) b.disabled = '';
+        const button = applyAttrs(doc.createElement('button'), b);
+        button.textContent = option.label;
+        group.append(button);
+      }
+      return group;
+    }
+    if (kind === 'overlay') {
+      const panel = { class: 'gfw-overlay-panel', 'data-gfw-overlay-panel': '', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' };
+      const name = viewControlName(node);
+      if (name) panel['aria-label'] = name;
+      delete attrs['aria-label'];
+      if (attrs['aria-description']) panel['aria-description'] = attrs['aria-description'];
+      delete attrs['aria-description'];
+      const rootStyles = [];
+      const panelStyles = [];
+      for (const decl of String(attrs['data-gfw-vstyle'] || '').split(';')) {
+        if (!decl) continue;
+        if (decl.startsWith('--gfw-overlay-backdrop:')) rootStyles.push(decl);
+        else panelStyles.push(decl);
+      }
+      delete attrs['data-gfw-vstyle'];
+      if (rootStyles.length) attrs['data-gfw-vstyle'] = rootStyles.join(';');
+      if (panelStyles.length) panel['data-gfw-vstyle'] = panelStyles.join(';');
+      attrs['data-gfw-overlay'] = node.overlayStyle || 'sheet';
+      if (node.open) attrs['data-gfw-open'] = '';
+      else {
+        attrs.inert = '';
+        attrs['aria-hidden'] = 'true';
+      }
+      if (node.dismissAction) {
+        attrs['data-gfw-overlay-dismiss'] = node.dismissAction;
+        viewValuesAttr(attrs, 'data-gfw-overlay-values', node.values);
+      }
+      const el = applyAttrs(doc.createElement('div'), attrs);
+      el.append(applyAttrs(doc.createElement('div'), { class: 'gfw-overlay-scrim', 'data-gfw-overlay-scrim': '', 'aria-hidden': 'true' }));
+      const panelEl = applyAttrs(doc.createElement('div'), panel);
+      for (const child of (node.children || [])) panelEl.append(buildViewElement(doc, child, compsById));
+      el.append(panelEl);
+      return el;
+    }
+    return null;
+  };
+
+  // A text input the person typed into since its value last came from Go
+  // keeps their text and caret until it is submitted, sent or blurred.
+  const viewInputDirty = new WeakSet();
+  const viewChangeTimers = new WeakMap();
+  const viewOverlayOpeners = new WeakMap();
+  const viewOverlayState = new WeakMap();
+  const viewChangeDelayMs = 200;
+
+  const syncViewInputValue = (cur, value) => {
+    if (cur.value === value) {
+      viewInputDirty.delete(cur);
+      return;
+    }
+    const focused = document.activeElement === cur;
+    if (focused && viewInputDirty.has(cur)) return;
+    let start = null;
+    let end = null;
+    if (focused) {
+      try {
+        start = cur.selectionStart;
+        end = cur.selectionEnd;
+      } catch (_) {}
+    }
+    cur.value = value;
+    if (focused && Number.isInteger(start) && typeof cur.setSelectionRange === 'function') {
+      try { cur.setSelectionRange(Math.min(start, value.length), Math.min(end, value.length)); } catch (_) {}
+    }
+  };
+
+  const syncViewControl = (cur, next) => {
+    if (cur.hasAttribute?.('data-gfw-view-input')) {
+      const value = cur.tagName === 'TEXTAREA' ? (next.value ?? next.textContent ?? '') : (next.getAttribute?.('value') ?? '');
+      syncViewInputValue(cur, String(value));
+      cur.disabled = next.hasAttribute?.('disabled');
+    } else if (cur.hasAttribute?.('data-gfw-view-slider')) {
+      const value = next.getAttribute?.('value') ?? '';
+      if (!cur.dataset?.gfwSliding && String(cur.value) !== value) cur.value = value;
+      cur.disabled = next.hasAttribute?.('disabled');
+    } else if (cur.hasAttribute?.('data-gfw-view-select')) {
+      cur.disabled = next.hasAttribute?.('disabled');
+    }
+  };
+
+  const viewTopOverlay = () => {
+    const open = Array.from(document.querySelectorAll('[data-gfw-overlay][data-gfw-open]'));
+    return open[open.length - 1] || null;
+  };
+
+  const dismissViewOverlay = (overlay) => {
+    const action = overlay?.dataset?.gfwOverlayDismiss;
+    if (!action || !overlay.hasAttribute?.('data-gfw-open')) return false;
+    const root = overlay.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return false;
+    void dispatchViewAction(root, state, action, parseViewValues(overlay.dataset.gfwOverlayValues), overlay);
+    return true;
+  };
+
+  const viewFocusables = (scope) => Array.from(scope.querySelectorAll('button, input, select, textarea, a[href], [tabindex]'))
+    .filter((el) => !el.disabled && el.getAttribute?.('tabindex') !== '-1' && !el.closest?.('[inert]'));
+
+  // Loads tinted image masks and moves focus into an overlay that opened,
+  // and back to what opened it when it closes.
+  const hydrateViewControls = (scope) => {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    for (const el of scope.querySelectorAll('[data-gfw-image-mask]')) {
+      const url = el.getAttribute('data-gfw-image-mask');
+      const mask = el.children?.[0];
+      if (!mask || el.dataset.gfwMaskApplied === url || /["\\\s]/.test(url)) continue;
+      mask.style ||= {};
+      const value = `url("${url}")`;
+      if (typeof mask.style.setProperty === 'function') {
+        mask.style.setProperty('-webkit-mask-image', value);
+        mask.style.setProperty('mask-image', value);
+      } else {
+        mask.style['mask-image'] = value;
+      }
+      el.dataset.gfwMaskApplied = url;
+      el.setAttribute('data-gfw-image-state', 'loaded');
+    }
+    for (const overlay of scope.querySelectorAll('[data-gfw-overlay]')) {
+      const open = overlay.hasAttribute('data-gfw-open');
+      const was = viewOverlayState.get(overlay) === true;
+      viewOverlayState.set(overlay, open);
+      if (open === was) continue;
+      const panel = overlay.querySelector('[data-gfw-overlay-panel]');
+      if (open) {
+        const active = document.activeElement;
+        if (active && !overlay.contains(active)) viewOverlayOpeners.set(overlay, active);
+        panel?.focus?.();
+      } else {
+        const opener = viewOverlayOpeners.get(overlay);
+        viewOverlayOpeners.delete(overlay);
+        const active = document.activeElement;
+        if (opener?.isConnected && (!active || overlay.contains(active) || active === document.body)) opener.focus?.();
+      }
+    }
+  };
+
+  const dispatchViewValue = (el, action, value) => {
+    if (!action) return;
+    const root = el.closest('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    void dispatchViewAction(root, state, action, { ...parseViewValues(el.dataset.gfwViewValues), value }, el);
+  };
+
+  const flushViewChange = (input) => {
+    const timer = viewChangeTimers.get(input);
+    if (timer) clearTimeout(timer);
+    viewChangeTimers.delete(input);
+  };
+
+  const scheduleViewChange = (input) => {
+    flushViewChange(input);
+    const send = () => {
+      viewChangeTimers.delete(input);
+      if (!input.isConnected || input.disabled) return;
+      const root = input.closest('[data-gfw-screen]');
+      const state = root && initialized.get(root);
+      if (!state) return;
+      if (state.busy) {
+        // Another action is settling; send the latest text after it.
+        viewChangeTimers.set(input, setTimeout(send, viewChangeDelayMs));
+        return;
+      }
+      viewInputDirty.delete(input);
+      dispatchViewValue(input, input.dataset.gfwViewChange, String(input.value ?? ''));
+    };
+    viewChangeTimers.set(input, setTimeout(send, viewChangeDelayMs));
+  };
+
+  const pickViewSegment = (segment, focus) => {
+    const group = segment.closest('[data-gfw-view-picker]');
+    if (!group || segment.disabled || group.getAttribute('aria-disabled') === 'true') return;
+    const radios = Array.from(group.querySelectorAll('[data-gfw-pick-value]'));
+    for (const radio of radios) {
+      radio.setAttribute('aria-checked', radio === segment ? 'true' : 'false');
+      radio.setAttribute('tabindex', radio === segment ? '0' : '-1');
+    }
+    if (focus) segment.focus?.();
+    if (group.dataset.gfwViewSelected === segment.dataset.gfwPickValue) return;
+    group.dataset.gfwViewSelected = segment.dataset.gfwPickValue;
+    dispatchViewValue(group, group.dataset.gfwViewPicker, segment.dataset.gfwPickValue);
+  };
+
   const viewNodeKey = (el) => el?.getAttribute?.('data-gfw-vid') || el?.dataset?.gfwVid || '';
   const isViewA11yBar = (el) => !!el?.hasAttribute?.('data-gfw-a11y');
 
@@ -2711,8 +3073,14 @@
     const nextVstyle = next.getAttribute?.('data-gfw-vstyle') || '';
     const curNames = cur.getAttributeNames ? cur.getAttributeNames() : [];
     const nextNames = next.getAttributeNames ? next.getAttributeNames() : [];
+    const runtimeOwned = (name) => name === 'style' || name === 'data-gfw-vstyle-applied' || name === 'data-gfw-mask-applied' ||
+      name === 'data-gfw-view-selected' || name === 'data-gfw-sliding' ||
+      (name === 'data-gfw-image-state' && cur.getAttribute?.(name) !== 'empty' && next.getAttribute?.(name) !== 'empty');
+    if (cur.tagName === 'IMG' && cur.getAttribute?.('src') !== next.getAttribute?.('src')) {
+      cur.parentElement?.setAttribute?.('data-gfw-image-state', 'loading');
+    }
     for (const name of curNames) {
-      if (name === 'style' || name === 'data-gfw-vstyle-applied') continue;
+      if (runtimeOwned(name)) continue;
       if (!next.hasAttribute?.(name)) {
         cur.removeAttribute?.(name);
         if (name.startsWith('data-') && cur.dataset) {
@@ -2721,7 +3089,7 @@
       }
     }
     for (const name of nextNames) {
-      if (name === 'style' || name === 'data-gfw-vstyle-applied') continue;
+      if (runtimeOwned(name)) continue;
       const val = next.getAttribute(name);
       if (cur.getAttribute?.(name) !== val) cur.setAttribute?.(name, val);
     }
@@ -2730,6 +3098,7 @@
       if (cur.checked !== nextChecked) cur.checked = nextChecked;
       cur.disabled = next.hasAttribute?.('disabled') || !!next.disabled;
     }
+    syncViewControl(cur, next);
     if (prevVstyle !== nextVstyle) {
       clearInlineVstyle(cur, prevVstyle);
       if (cur.dataset) delete cur.dataset.gfwVstyleApplied;
@@ -2762,6 +3131,7 @@
     }
     const curElems = Array.from(cur.children || []).filter(el => !isViewA11yBar(el));
     const nextElems = Array.from(next.children || []);
+    if (cur.tagName === 'TEXTAREA') return cur;
     if (curElems.length === 0 && nextElems.length === 0) {
       const nextText = next.textContent ?? '';
       if (bar) {
@@ -2815,6 +3185,12 @@
         cur.insertBefore(desired, currentAt || null);
       }
     }
+    if (cur.tagName === 'SELECT' && cur.hasAttribute?.('data-gfw-view-select')) {
+      const chosen = Array.from(next.children || []).find((option) => option.hasAttribute?.('selected'));
+      const value = chosen?.getAttribute?.('value') ?? '';
+      if (cur.value !== value) cur.value = value;
+    }
+    if (cur.hasAttribute?.('data-gfw-view-picker')) delete cur.dataset.gfwViewSelected;
     return cur;
   };
 
@@ -2872,6 +3248,7 @@
     hydrateViewStyles(viewRoot);
     hydrateViewMotion(viewRoot);
     hydrateViewAccessibility(viewRoot);
+    hydrateViewControls(viewRoot);
     state.viewRevision = reply.viewRevision;
     return true;
   };
@@ -3647,6 +4024,19 @@
       runViewA11yAction(a11yButton);
       return;
     }
+    const scrim = target.closest('[data-gfw-overlay-scrim]');
+    if (scrim) {
+      event.preventDefault();
+      if (!modalOpen()) dismissViewOverlay(scrim.closest('[data-gfw-overlay]'));
+      return;
+    }
+    const segment = target.closest('[data-gfw-pick-value]');
+    if (segment) {
+      event.preventDefault();
+      pickViewSegment(segment, false);
+      return;
+    }
+    if (target.closest('[data-gfw-view-input], [data-gfw-view-slider], [data-gfw-view-select]')) return;
     const destEl = target.closest('[data-gfw-view-dest]');
     if (destEl) {
       const root = destEl.closest('[data-gfw-screen]');
@@ -3703,12 +4093,100 @@
 
   document.addEventListener('change', (event) => {
     const target = event.target;
+    if (target && typeof target.hasAttribute === 'function' && !target.disabled) {
+      if (target.hasAttribute('data-gfw-view-slider')) {
+        delete target.dataset.gfwSliding;
+        dispatchViewValue(target, target.dataset.gfwViewSlider, String(target.value ?? ''));
+        return;
+      }
+      if (target.hasAttribute('data-gfw-view-select')) {
+        dispatchViewValue(target, target.dataset.gfwViewSelect, String(target.value ?? ''));
+        return;
+      }
+    }
     if (!target || typeof target.hasAttribute !== 'function' || !target.hasAttribute('data-gfw-view-switch') || target.disabled) return;
     const root = target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return;
     const extra = { ...parseViewValues(target.dataset.gfwViewValues), checked: String(!!target.checked) };
     void dispatchViewAction(root, state, target.dataset.gfwViewSwitch, extra, target);
+  });
+
+  document.addEventListener('input', (event) => {
+    const target = event.target;
+    if (!target || typeof target.hasAttribute !== 'function' || target.disabled) return;
+    if (target.hasAttribute('data-gfw-view-slider')) {
+      target.dataset.gfwSliding = '1';
+      return;
+    }
+    if (!target.hasAttribute('data-gfw-view-input')) return;
+    viewInputDirty.add(target);
+    if (target.dataset.gfwViewChange && !event.isComposing) scheduleViewChange(target);
+  });
+
+  document.addEventListener('compositionend', (event) => {
+    const target = event.target;
+    if (target?.dataset?.gfwViewChange && target.hasAttribute?.('data-gfw-view-input')) scheduleViewChange(target);
+  });
+
+  const viewLoadState = (event, state) => {
+    const img = event.target;
+    if (img?.tagName !== 'IMG' || !img.hasAttribute?.('data-gfw-image')) return;
+    img.parentElement?.setAttribute?.('data-gfw-image-state', state);
+  };
+  document.addEventListener('load', (event) => viewLoadState(event, 'loaded'), true);
+  document.addEventListener('error', (event) => viewLoadState(event, 'error'), true);
+
+  document.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
+    if (event.key === 'Escape') {
+      const overlay = viewTopOverlay();
+      if (overlay && !modalOpen() && dismissViewOverlay(overlay)) event.preventDefault();
+      return;
+    }
+    if (!target) return;
+    if (event.key === 'Tab') {
+      const overlay = target.closest('[data-gfw-overlay][data-gfw-open]');
+      if (!overlay || overlay !== viewTopOverlay()) return;
+      const stops = viewFocusables(overlay.querySelector('[data-gfw-overlay-panel]') || overlay);
+      if (!stops.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      if (event.shiftKey && (target === first || !stops.includes(target))) {
+        event.preventDefault();
+        last.focus?.();
+      } else if (!event.shiftKey && (target === last || !stops.includes(target))) {
+        event.preventDefault();
+        first.focus?.();
+      }
+      return;
+    }
+    if (event.key === 'Enter' && target.hasAttribute?.('data-gfw-view-input') && !target.disabled) {
+      if (target.tagName === 'TEXTAREA' && !event.metaKey && !event.ctrlKey) return;
+      event.preventDefault();
+      flushViewChange(target);
+      viewInputDirty.delete(target);
+      dispatchViewValue(target, target.dataset.gfwViewInput, String(target.value ?? ''));
+      return;
+    }
+    const segment = target.closest('[data-gfw-pick-value]');
+    if (segment && ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      const group = segment.closest('[data-gfw-view-picker]');
+      const radios = Array.from(group?.querySelectorAll('[data-gfw-pick-value]') || []).filter((radio) => !radio.disabled);
+      const at = radios.indexOf(segment);
+      if (at < 0) return;
+      event.preventDefault();
+      let next = at;
+      if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = radios.length - 1;
+      else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (at + 1) % radios.length;
+      else next = (at - 1 + radios.length) % radios.length;
+      pickViewSegment(radios[next], true);
+    }
   });
 
   new MutationObserver(() => scan()).observe(document.documentElement, {

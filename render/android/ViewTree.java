@@ -6,29 +6,54 @@ import android.animation.ObjectAnimator;
 import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.Spanned;
+import android.text.TextWatcher;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
+import android.view.inputmethod.EditorInfo;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.util.ArrayList;
@@ -82,6 +107,13 @@ final class ViewTree {
     private boolean rebuilding = false;
     private Object animatorScaleListener = null;
     private boolean lastReducedMotion = false;
+    /** Overlay layers in tree order, shown above the window content. */
+    private final List<OverlayLayer> overlayLayers = new ArrayList<>();
+    private final List<OverlayLayer> mountedOverlays = new ArrayList<>();
+    /** What an open overlay changed on the views it covers, to restore when it closes. */
+    private final Map<View, int[]> modalHidden = new HashMap<>();
+    /** Nodes with aspectRatio, widthFraction or heightFraction, sized after each layout. */
+    private final List<MountedNode> sizedNodes = new ArrayList<>();
     /** TalkBack custom action ids: outside the standard action bits and android.R.id ranges. */
     private static final int A11Y_ACTION_BASE = 0x7E5A0000;
 
@@ -109,6 +141,14 @@ final class ViewTree {
         boolean actionsDisabled = false;
         String hint = "";
         NodeAccessibilityDelegate accessibilityDelegate;
+        NodeImageView image;
+        TextInputControl textInput;
+        SliderControl slider;
+        PickerControl picker;
+        OverlayLayer overlay;
+        /** A native control's own background and padding, restored when its style goes away. */
+        Drawable nativeBackground;
+        int[] nativePadding;
 
         MountedNode(JSONObject node, String serialized, View view) {
             this.node = node;
@@ -214,6 +254,7 @@ final class ViewTree {
         this.onDestination = onDestination;
         this.onMountComponent = onMountComponent;
         watchAnimatorScale();
+        watchWindow();
         JSONObject viewNode = screen == null ? null : screen.optJSONObject("view");
         JSONObject theme = screen == null ? null : screen.optJSONObject("theme");
         String themeSer = theme == null ? "" : theme.toString();
@@ -268,6 +309,8 @@ final class ViewTree {
             mountedById.clear();
             motionNodes.clear();
             seenOneShotAnimIds.clear();
+            mountedOverlays.clear();
+            sizedNodes.clear();
 
             if (viewNode == null) {
                 cancelAllAnimators();
@@ -309,6 +352,7 @@ final class ViewTree {
                 }
             }
             mountedOneShotAnims.keySet().retainAll(seenOneShotAnimIds);
+            syncOverlays();
         } finally {
             rebuilding = false;
         }
@@ -343,6 +387,9 @@ final class ViewTree {
             scrollViewsById.clear();
             mountedById.clear();
             motionNodes.clear();
+            sizedNodes.clear();
+            mountedOverlays.clear();
+            syncOverlays();
             rootMounted = null;
             currentTree = null;
             currentTheme = null;
@@ -422,6 +469,11 @@ final class ViewTree {
         if ("scroll".equals(kind)) {
             if (!prev.optString("axis", "").equals(next.optString("axis", ""))) return false;
         }
+        if (prev.optBoolean("multiline", false) != next.optBoolean("multiline", false)
+                || !prev.optString("pickerStyle", "").equals(next.optString("pickerStyle", ""))
+                || !prev.optString("overlayStyle", "").equals(next.optString("overlayStyle", ""))) {
+            return false;
+        }
         if ("box".equals(kind) || kind.isEmpty()) {
             JSONArray pc = prev.optJSONArray("children");
             JSONArray nc = next.optJSONArray("children");
@@ -450,6 +502,14 @@ final class ViewTree {
             }
         } else if ("scroll".equals(m.kind)) {
             scrollViewsById.put("__scroll_" + scrollViewsById.size(), m.view);
+        }
+        if (m.overlay != null) {
+            mountedOverlays.add(m.overlay);
+        }
+        JSONObject sizing = node.optJSONObject("style");
+        if (sizing != null && (sizing.optDouble("aspectRatio", 0) > 0 || sizing.optDouble("widthFraction", 0) > 0
+                || sizing.optDouble("heightFraction", 0) > 0)) {
+            sizedNodes.add(m);
         }
         JSONObject gestures = node.optJSONObject("gestures");
         if (gestures != null) {
@@ -532,6 +592,57 @@ final class ViewTree {
             case "slot":
                 mounted = new MountedNode(node, serialized, buildSlot(node));
                 break;
+            case "image": {
+                NodeImageView iv = new NodeImageView(context);
+                mounted = new MountedNode(node, serialized, iv);
+                mounted.image = iv;
+                updateImage(iv, node);
+                break;
+            }
+            case "text-input": {
+                TextInputControl input = new TextInputControl(node.optBoolean("multiline", false));
+                mounted = new MountedNode(node, serialized, input.edit);
+                input.mounted = mounted;
+                mounted.textInput = input;
+                rememberNativeLook(mounted);
+                input.configure(node, true);
+                break;
+            }
+            case "slider": {
+                SliderControl slider = new SliderControl();
+                mounted = new MountedNode(node, serialized, slider.bar);
+                slider.mounted = mounted;
+                mounted.slider = slider;
+                rememberNativeLook(mounted);
+                slider.configure(node);
+                break;
+            }
+            case "picker": {
+                PickerControl picker = new PickerControl("menu".equals(node.optString("pickerStyle", "")));
+                mounted = new MountedNode(node, serialized, picker.view);
+                picker.mounted = mounted;
+                mounted.picker = picker;
+                rememberNativeLook(mounted);
+                picker.configure(node);
+                break;
+            }
+            case "grid": {
+                GridLayoutView grid = new GridLayoutView(context);
+                mounted = new MountedNode(node, serialized, grid);
+                mounted.container = grid;
+                patchGrid(mounted, grid, node);
+                break;
+            }
+            case "overlay": {
+                OverlayLayer layer = new OverlayLayer(node.optString("overlayStyle", ""));
+                mounted = new MountedNode(node, serialized, layer.anchor);
+                mounted.container = layer.content;
+                mounted.overlay = layer;
+                layer.mounted = mounted;
+                patchStackLayout(mounted, layer.content, node, LinearLayout.VERTICAL);
+                layer.configure(node);
+                break;
+            }
             default:
                 mounted = buildMountedBox(node, serialized);
                 break;
@@ -605,6 +716,30 @@ final class ViewTree {
                 updateSlotView((FrameLayout) m.view, prev, next);
                 break;
             case "spacer":
+                break;
+            case "image":
+                if (m.image != null) updateImage(m.image, next);
+                break;
+            case "text-input":
+                if (m.textInput != null) {
+                    // An unchanged value leaves the text and caret alone.
+                    m.textInput.configure(next, !prev.optString("value", "").equals(next.optString("value", "")));
+                }
+                break;
+            case "slider":
+                if (m.slider != null) m.slider.configure(next);
+                break;
+            case "picker":
+                if (m.picker != null) m.picker.configure(next);
+                break;
+            case "grid":
+                patchGrid(m, (GridLayoutView) m.view, next);
+                break;
+            case "overlay":
+                if (m.overlay != null) {
+                    patchStackLayout(m, m.overlay.content, next, LinearLayout.VERTICAL);
+                    m.overlay.configure(next);
+                }
                 break;
             default:
                 patchBoxLayout(m, (FrameLayout) m.view, next);
@@ -1096,6 +1231,12 @@ final class ViewTree {
     private void applyStyleAndGestures(MountedNode mounted, JSONObject node) {
         View view = mounted.view;
         JSONObject style = node.optJSONObject("style");
+        if (mounted.overlay != null) {
+            // An overlay's style dresses its panel; its place in the tree is an empty anchor.
+            mounted.overlay.applyPanelStyle(style);
+            return;
+        }
+        boolean nativeControl = isNativeControl(mounted.kind);
         if (!"divider".equals(mounted.kind)) {
             if (style != null) {
                 JSONObject border = style.optJSONObject("border");
@@ -1103,13 +1244,18 @@ final class ViewTree {
                 JSONObject bg = style.optJSONObject("background");
                 if (bg != null || border != null) {
                     applyFill(view, bg, radius, border);
+                } else if (nativeControl) {
+                    view.setBackground(mounted.nativeBackground);
                 } else if (!(view instanceof Button)) {
                     view.setBackground(null);
                 }
+            } else if (nativeControl) {
+                view.setBackground(mounted.nativeBackground);
             } else if (!(view instanceof Button)) {
                 view.setBackground(null);
             }
         }
+        applyClipShape(view, style);
         if (style != null) {
             JSONObject pad = style.optJSONObject("padding");
             if (pad != null) {
@@ -1118,6 +1264,9 @@ final class ViewTree {
                         dp(pad.optDouble("top", 0)),
                         dp(pad.optDouble("trailing", 0)),
                         dp(pad.optDouble("bottom", 0)));
+            } else if (nativeControl && mounted.nativePadding != null) {
+                int[] p = mounted.nativePadding;
+                view.setPadding(p[0], p[1], p[2], p[3]);
             } else if (!(view instanceof Button)) {
                 view.setPadding(0, 0, 0, 0);
             }
@@ -1141,7 +1290,10 @@ final class ViewTree {
             JSONObject shadow = style.optJSONObject("shadow");
             view.setElevation(shadow != null ? dpFloat(Math.max(1, shadow.optDouble("radius", 6) * 0.5)) : 0f);
         } else {
-            if (!(view instanceof Button)) {
+            if (nativeControl && mounted.nativePadding != null) {
+                int[] p = mounted.nativePadding;
+                view.setPadding(p[0], p[1], p[2], p[3]);
+            } else if (!(view instanceof Button)) {
                 view.setPadding(0, 0, 0, 0);
             }
             view.setAlpha(1f);
@@ -1164,7 +1316,7 @@ final class ViewTree {
         JSONObject hold = gestures == null ? null : gestures.optJSONObject("onHold");
         JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
         JSONObject motion = gestures == null ? null : gestures.optJSONObject("motion");
-        boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind);
+        boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind) || nativeControl;
         mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
                 && (tap != null || hold != null || drag != null || motion != null);
         boolean wantsFocus = false;
@@ -1179,6 +1331,10 @@ final class ViewTree {
             } else if (tap != null || hold != null) {
                 wantsFocus = true;
             }
+        }
+        if (nativeControl) {
+            // Text fields, sliders and pickers keep their own touch, focus and key handling.
+            return;
         }
         if (!(view instanceof Button)) {
             view.setOnTouchListener(null);
@@ -1698,9 +1854,29 @@ final class ViewTree {
         View view = m.view;
         String label = spokenName(node.optString("accessibilityLabel", ""));
         m.hint = spokenName(node.optString("accessibilityHint", ""));
+        if (isNativeControl(m.kind) && label.isEmpty()) {
+            // A slider, text input or picker is named by its visible label.
+            label = spokenName(node.optString("label", ""));
+        }
         if ("switch".equals(m.kind)) {
             // updateSwitchNode names the Switch itself; the row stays a plain container.
             view.setContentDescription(null);
+        } else if ("text-input".equals(m.kind)) {
+            // A content description would replace the typed text, so the name rides in the hint.
+            view.setContentDescription(null);
+            StringBuilder spoken = new StringBuilder(label);
+            for (String part : new String[] { spokenName(node.optString("placeholder", "")), m.hint }) {
+                if (part.isEmpty()) continue;
+                if (spoken.length() > 0) spoken.append(", ");
+                spoken.append(part);
+            }
+            m.hint = spoken.toString();
+        } else if ("overlay".equals(m.kind)) {
+            view.setContentDescription(null);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            if (m.overlay != null && Build.VERSION.SDK_INT >= 28) {
+                m.overlay.panel.setAccessibilityPaneTitle(label.isEmpty() ? null : label);
+            }
         } else {
             // An explicit label replaces the text TalkBack reads; removing it restores the text.
             view.setContentDescription(label.isEmpty() ? null : label);
@@ -1714,6 +1890,12 @@ final class ViewTree {
                         : View.IMPORTANT_FOR_ACCESSIBILITY_YES);
                 break;
             }
+            case "image":
+                // A labeled image is an image; an unlabeled one is decoration.
+                view.setImportantForAccessibility(label.isEmpty()
+                        ? View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        : View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                break;
             case "divider":
             case "spacer":
                 view.setImportantForAccessibility(label.isEmpty()
@@ -1780,6 +1962,12 @@ final class ViewTree {
                 info.setHintText(m.hint);
             }
             if (switchRow || host == m.switchControl || "button".equals(m.kind)) {
+                return;
+            }
+            if (isNativeControl(m.kind)) {
+                if (m.slider != null && Build.VERSION.SDK_INT >= 30) {
+                    info.setStateDescription(formatViewNumber(m.slider.value()));
+                }
                 return;
             }
             JSONObject g = m.node.optJSONObject("gestures");
@@ -2374,6 +2562,1134 @@ final class ViewTree {
         };
     }
 
+    // MARK: - Images, text inputs, sliders, pickers, grids and overlays
+
+    private View.OnAttachStateChangeListener windowWatch;
+    private final android.view.ViewTreeObserver.OnGlobalLayoutListener sizePass = this::applySizeRules;
+
+    /**
+     * Overlays live in the window's content frame, so they follow the tree in and out of
+     * its window; the size pass for aspectRatio and fractions runs after each layout there.
+     */
+    private void watchWindow() {
+        if (windowWatch != null) return;
+        windowWatch = new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                v.getViewTreeObserver().addOnGlobalLayoutListener(sizePass);
+                syncOverlays();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                v.getViewTreeObserver().removeOnGlobalLayoutListener(sizePass);
+                restoreModality();
+                for (OverlayLayer layer : overlayLayers) layer.detachFromHost();
+            }
+        };
+        root.addOnAttachStateChangeListener(windowWatch);
+        if (root.isAttachedToWindow()) root.getViewTreeObserver().addOnGlobalLayoutListener(sizePass);
+    }
+
+    static boolean isNativeControl(String kind) {
+        return "text-input".equals(kind) || "slider".equals(kind) || "picker".equals(kind);
+    }
+
+    private void rememberNativeLook(MountedNode m) {
+        m.nativeBackground = m.view.getBackground();
+        m.nativePadding = new int[] { m.view.getPaddingLeft(), m.view.getPaddingTop(), m.view.getPaddingRight(), m.view.getPaddingBottom() };
+    }
+
+    /** Sends a control's action with its value merged into the node's values. */
+    private void sendValue(MountedNode m, String action, String value) {
+        if (m == null || action == null || action.isEmpty() || onAction == null) return;
+        if (m.node.optBoolean("disabled", false)) return;
+        Map<String, String> values = new LinkedHashMap<>(decodeValues(m.node.optJSONObject("values")));
+        values.put("value", value);
+        onAction.accept(action, values);
+    }
+
+    private void applyClipShape(View view, JSONObject style) {
+        final String shape = style == null ? "" : style.optString("clipShape", "");
+        if (shape.isEmpty()) {
+            view.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+            view.setClipToOutline(false);
+            return;
+        }
+        JSONObject border = style.optJSONObject("border");
+        final float radius = border != null ? dpFloat(border.optDouble("radius", 0)) : 0f;
+        view.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline outline) {
+                // Half the shorter side: a circle when square, a capsule otherwise.
+                float r = "rounded-rect".equals(shape) ? radius : Math.min(v.getWidth(), v.getHeight()) / 2f;
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), r);
+            }
+        });
+        view.setClipToOutline(true);
+        view.invalidateOutline();
+    }
+
+    /**
+     * Sizes nodes with aspectRatio, widthFraction or heightFraction from their parent's
+     * and their own laid-out size, after each layout pass. A change asks for one more pass.
+     */
+    private void applySizeRules() {
+        for (MountedNode m : sizedNodes) {
+            JSONObject s = m.node.optJSONObject("style");
+            View v = m.view;
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (s == null || lp == null || !(v.getParent() instanceof View)) continue;
+            View parent = (View) v.getParent();
+            int pw = parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight();
+            int ph = parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom();
+            double wf = s.optDouble("widthFraction", 0), hf = s.optDouble("heightFraction", 0), ratio = s.optDouble("aspectRatio", 0);
+            int w = lp.width, h = lp.height;
+            if (wf > 0 && pw > 0) w = (int) Math.round(pw * wf);
+            if (hf > 0 && ph > 0) h = (int) Math.round(ph * hf);
+            if (ratio > 0) {
+                boolean fixedW = wf > 0 || s.optDouble("width", 0) > 0;
+                boolean fixedH = hf > 0 || s.optDouble("height", 0) > 0;
+                if (fixedH && !fixedW) {
+                    int base = h > 0 ? h : v.getHeight();
+                    if (base > 0) w = (int) Math.round(base * ratio);
+                } else {
+                    int base = w > 0 ? w : v.getWidth();
+                    if (base > 0) h = (int) Math.round(base / ratio);
+                }
+            }
+            if (w != lp.width || h != lp.height) {
+                lp.width = w;
+                lp.height = h;
+                if (lp instanceof LinearLayout.LayoutParams && (wf > 0 || hf > 0)) {
+                    ((LinearLayout.LayoutParams) lp).weight = 0f;
+                }
+                v.setLayoutParams(lp);
+            }
+        }
+    }
+
+    // Images
+
+    private static final int IMAGE_MAX_BYTES = 8 << 20;
+    private static final int IMAGE_MAX_SIDE = 4096;
+    private static final java.util.concurrent.ExecutorService IMAGE_LOADER = java.util.concurrent.Executors.newFixedThreadPool(2, runnable -> {
+        Thread thread = new Thread(runnable, "gofastr-view-image");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final LruCache<String, Bitmap> IMAGE_CACHE = new LruCache<String, Bitmap>(
+            (int) Math.max(4L << 20, Math.min(64L << 20, Runtime.getRuntime().maxMemory() / 16))) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getByteCount() + key.length() * 2;
+        }
+    };
+
+    /** An image node: its source, the load it waits for, and what it shows meanwhile. */
+    private static final class NodeImageView extends ImageView {
+        String source = "";
+        int generation = 0;
+        int placeholder = 0x1F808080;
+        Integer tint;
+        boolean loaded;
+
+        NodeImageView(Context context) {
+            super(context);
+        }
+
+        void show(Bitmap bitmap) {
+            loaded = bitmap != null;
+            if (bitmap == null) {
+                clearColorFilter();
+                setImageDrawable(new ColorDrawable(placeholder));
+                return;
+            }
+            setImageBitmap(bitmap);
+            if (tint != null) setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+            else clearColorFilter();
+        }
+    }
+
+    private void updateImage(NodeImageView iv, JSONObject node) {
+        switch (node.optString("contentMode", "")) {
+            case "cover": iv.setScaleType(ImageView.ScaleType.CENTER_CROP); break;
+            case "fill": iv.setScaleType(ImageView.ScaleType.FIT_XY); break;
+            case "center": iv.setScaleType(ImageView.ScaleType.CENTER); break;
+            default: iv.setScaleType(ImageView.ScaleType.FIT_CENTER); break;
+        }
+        iv.setAdjustViewBounds(true);
+        String tint = node.optString("tintHex", "");
+        iv.tint = tint.isEmpty() ? null : parseHexColor(tint, Color.WHITE);
+        iv.placeholder = parseHexColor(node.optString("placeholderHex", ""), 0x1F808080);
+        String source = node.optString("imageSource", "");
+        if (source.equals(iv.source) && iv.loaded) {
+            Drawable shown = iv.getDrawable();
+            if (shown instanceof android.graphics.drawable.BitmapDrawable) {
+                iv.show(((android.graphics.drawable.BitmapDrawable) shown).getBitmap());
+            }
+            return;
+        }
+        if (!source.equals(iv.source)) {
+            iv.source = source;
+            iv.generation++;
+        }
+        iv.show(null);
+        loadImage(iv, source);
+    }
+
+    /**
+     * Shows a cached image at once, or decodes data and asset images and fetches HTTPS
+     * images off the main thread. A newer source replaces an older load's result.
+     */
+    private void loadImage(NodeImageView iv, String source) {
+        if (source.isEmpty()) return;
+        final String key = source;
+        Bitmap cached = IMAGE_CACHE.get(key);
+        if (cached != null) {
+            iv.show(cached);
+            return;
+        }
+        final int generation = iv.generation;
+        final Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        IMAGE_LOADER.execute(() -> {
+            Bitmap bitmap = null;
+            try {
+                byte[] bytes = imageBytes(app, source);
+                if (bytes != null) bitmap = decodeBounded(bytes);
+            } catch (Throwable ignored) {
+                bitmap = null;
+            }
+            final Bitmap result = bitmap;
+            if (result != null) IMAGE_CACHE.put(key, result);
+            handler.post(() -> {
+                if (iv.generation == generation && source.equals(iv.source)) iv.show(result);
+            });
+        });
+    }
+
+    private static byte[] imageBytes(Context ctx, String source) throws java.io.IOException {
+        if (source.startsWith("data:image/")) {
+            int marker = source.indexOf(";base64,");
+            if (marker < 0) return null;
+            return android.util.Base64.decode(source.substring(marker + 8), android.util.Base64.DEFAULT);
+        }
+        if (source.startsWith("asset:")) {
+            String name = source.substring(6);
+            try (java.io.InputStream in = ctx.getAssets().open(name)) {
+                return readBounded(in);
+            } catch (java.io.IOException missing) {
+                int id = ctx.getResources().getIdentifier(name, "drawable", ctx.getPackageName());
+                if (id == 0) return null;
+                try (java.io.InputStream in = ctx.getResources().openRawResource(id)) {
+                    return readBounded(in);
+                }
+            }
+        }
+        if (source.startsWith("https://")) {
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(source).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            try {
+                if (conn.getResponseCode() / 100 != 2 || conn.getContentLengthLong() > IMAGE_MAX_BYTES) return null;
+                try (java.io.InputStream in = conn.getInputStream()) {
+                    return readBounded(in);
+                }
+            } finally {
+                conn.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private static byte[] readBounded(java.io.InputStream in) throws java.io.IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+            if (out.size() > IMAGE_MAX_BYTES) return null;
+        }
+        return out.toByteArray();
+    }
+
+    private static Bitmap decodeBounded(byte[] bytes) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = 1;
+        while (bounds.outWidth / opts.inSampleSize > IMAGE_MAX_SIDE || bounds.outHeight / opts.inSampleSize > IMAGE_MAX_SIDE) {
+            opts.inSampleSize *= 2;
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+    }
+
+    // Text inputs
+
+    /** Limits text to max Unicode code points, as Go counts runes. */
+    static final class CodePointLengthFilter implements InputFilter {
+        final int max;
+
+        CodePointLengthFilter(int max) {
+            this.max = max;
+        }
+
+        @Override
+        public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
+            int kept = Character.codePointCount(dest, 0, dest.length()) - Character.codePointCount(dest, dstart, dend);
+            int room = max - kept;
+            if (room <= 0) return "";
+            if (Character.codePointCount(source, start, end) <= room) return null;
+            return source.subSequence(start, Character.offsetByCodePoints(source, start, room));
+        }
+    }
+
+    /**
+     * An EditText for a text-input node. Return (or Ctrl+Enter in a multiline field)
+     * submits; typing sends the change action after a short pause; a value from the app
+     * does not replace text the person is still typing.
+     */
+    private final class TextInputControl {
+        static final long CHANGE_DELAY_MS = 150L;
+        final EditText edit;
+        final boolean multiline;
+        MountedNode mounted;
+        boolean dirty;
+        boolean updating;
+        boolean changePending;
+        final Runnable changeTask = this::sendChange;
+
+        TextInputControl(boolean multiline) {
+            this.multiline = multiline;
+            edit = new EditText(context);
+            if (multiline) {
+                edit.setMinLines(3);
+                edit.setGravity(Gravity.TOP | Gravity.START);
+            } else {
+                edit.setSingleLine(true);
+            }
+            edit.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                    if (updating) return;
+                    dirty = true;
+                    scheduleChange();
+                }
+            });
+            edit.setOnEditorActionListener((v, actionId, event) -> {
+                // Hardware Enter arrives through the key listener; this is the soft keyboard's action key.
+                if (multiline || event != null) return false;
+                if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_SEARCH
+                        || actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEND) {
+                    submit();
+                    return true;
+                }
+                return false;
+            });
+            edit.setOnKeyListener((v, keyCode, event) -> {
+                boolean enter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER;
+                if (!enter || (multiline && !event.isCtrlPressed() && !event.isMetaPressed())) return false;
+                if (event.getAction() == KeyEvent.ACTION_UP) submit();
+                return true;
+            });
+            edit.setOnFocusChangeListener((v, hasFocus) -> {
+                if (!hasFocus) flushChange();
+            });
+        }
+
+        void configure(JSONObject node, boolean valueChanged) {
+            String keyboard = node.optString("keyboard", "");
+            boolean secure = node.optBoolean("secure", false);
+            int type;
+            switch (keyboard) {
+                case "email": type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; break;
+                case "number": type = InputType.TYPE_CLASS_NUMBER; break;
+                case "decimal": type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED; break;
+                case "phone": type = InputType.TYPE_CLASS_PHONE; break;
+                case "url": type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI; break;
+                default: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES; break;
+            }
+            boolean numeric = (type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER;
+            if (secure) {
+                type = numeric ? InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                        : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            } else if (multiline && (type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT) {
+                type |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            }
+            if (edit.getInputType() != type) {
+                int start = edit.getSelectionStart(), end = edit.getSelectionEnd();
+                edit.setInputType(type);
+                if (!multiline) edit.setSingleLine(true);
+                int len = edit.length();
+                if (start >= 0 && end >= 0) edit.setSelection(Math.min(start, len), Math.min(end, len));
+            }
+            edit.setImeOptions("search".equals(keyboard) ? EditorInfo.IME_ACTION_SEARCH
+                    : multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE);
+            String placeholder = node.optString("placeholder", "");
+            edit.setHint(placeholder.isEmpty() ? null : placeholder);
+            int max = node.optInt("maxLength", 0);
+            edit.setFilters(max > 0 ? new InputFilter[] { new CodePointLengthFilter(max) } : new InputFilter[0]);
+            edit.setEnabled(!node.optBoolean("disabled", false));
+            applyTypography(edit, node.optJSONObject("typography"));
+            if (node.optString("changeAction", "").isEmpty() && changePending) {
+                handler.removeCallbacks(changeTask);
+                changePending = false;
+            }
+            if (valueChanged) setValue(node.optString("value", ""));
+        }
+
+        /** Shows the app's value. Equal text keeps the caret; unsent typing in a focused field stays. */
+        void setValue(String value) {
+            String current = edit.getText().toString();
+            if (current.equals(value)) {
+                dirty = false;
+                return;
+            }
+            if (edit.hasFocus() && dirty) return;
+            int caret = edit.getSelectionStart();
+            updating = true;
+            try {
+                edit.setText(value);
+            } finally {
+                updating = false;
+            }
+            if (edit.hasFocus()) edit.setSelection(Math.max(0, Math.min(caret, edit.length())));
+            dirty = false;
+        }
+
+        String text() {
+            return edit.getText().toString();
+        }
+
+        void scheduleChange() {
+            if (mounted == null || mounted.node.optString("changeAction", "").isEmpty()) return;
+            handler.removeCallbacks(changeTask);
+            changePending = true;
+            handler.postDelayed(changeTask, CHANGE_DELAY_MS);
+        }
+
+        void sendChange() {
+            handler.removeCallbacks(changeTask);
+            changePending = false;
+            dirty = false;
+            if (mounted != null) sendValue(mounted, mounted.node.optString("changeAction", ""), text());
+        }
+
+        /** Sends a pending change now, as leaving the field does. */
+        void flushChange() {
+            if (changePending) sendChange();
+        }
+
+        void submit() {
+            handler.removeCallbacks(changeTask);
+            changePending = false;
+            dirty = false;
+            if (mounted != null) sendValue(mounted, mounted.node.optString("action", ""), text());
+        }
+    }
+
+    // Sliders
+
+    /**
+     * A SeekBar over [min, max]: one position per step, or 1000 for a continuous slider.
+     * It sends its value when a drag ends, and at once for keys and TalkBack.
+     */
+    private final class SliderControl implements SeekBar.OnSeekBarChangeListener {
+        final SeekBar bar;
+        MountedNode mounted;
+        double min;
+        double max;
+        double step;
+        int positions = 1000;
+        boolean tracking;
+        boolean updating;
+        Double lastSent;
+
+        SliderControl() {
+            bar = new SeekBar(context);
+            bar.setOnSeekBarChangeListener(this);
+        }
+
+        void configure(JSONObject node) {
+            min = node.optDouble("min", 0);
+            max = node.optDouble("max", 0);
+            step = node.optDouble("step", 0);
+            positions = step > 0 ? (int) Math.max(1, Math.min(100000, Math.round((max - min) / step))) : 1000;
+            double value = snapViewSlider(node.optDouble("sliderValue", 0), min, max, step);
+            lastSent = value;
+            updating = true;
+            try {
+                bar.setMax(positions);
+                if (!tracking) bar.setProgress(progressFor(value));
+            } finally {
+                updating = false;
+            }
+            bar.setEnabled(!node.optBoolean("disabled", false));
+            String tint = node.optString("tintHex", "");
+            ColorStateList tintList = tint.isEmpty() ? null : ColorStateList.valueOf(parseHexColor(tint, Color.WHITE));
+            bar.setProgressTintList(tintList);
+            bar.setThumbTintList(tintList);
+        }
+
+        int progressFor(double value) {
+            return max > min ? (int) Math.round((value - min) / (max - min) * positions) : 0;
+        }
+
+        double value() {
+            return snapViewSlider(min + (max - min) * bar.getProgress() / positions, min, max, step);
+        }
+
+        @Override
+        public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            if (updating || !fromUser || tracking) return;
+            commit();
+        }
+
+        @Override
+        public void onStartTrackingTouch(SeekBar seekBar) {
+            tracking = true;
+        }
+
+        @Override
+        public void onStopTrackingTouch(SeekBar seekBar) {
+            tracking = false;
+            commit();
+        }
+
+        void commit() {
+            double value = value();
+            if (lastSent != null && lastSent == value) return;
+            lastSent = value;
+            sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), formatViewNumber(value));
+        }
+    }
+
+    // Pickers
+
+    /** A segmented row of radio buttons, or a Spinner for the menu style. */
+    private final class PickerControl {
+        final RadioGroup group;
+        final Spinner spinner;
+        final View view;
+        MountedNode mounted;
+        final List<String> values = new ArrayList<>();
+        final List<String> labels = new ArrayList<>();
+        String selected = "";
+        int shownPosition = -1;
+        boolean updating;
+        int tint = 0xFF3B82F6;
+
+        PickerControl(boolean menu) {
+            if (menu) {
+                spinner = new Spinner(context);
+                group = null;
+                spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                    @Override
+                    public void onItemSelected(AdapterView<?> parent, View item, int position, long id) {
+                        // Ignores the selection the Spinner reports after an update.
+                        if (updating || position == shownPosition || position < 0 || position >= values.size()) return;
+                        shownPosition = position;
+                        choose(values.get(position));
+                    }
+
+                    @Override
+                    public void onNothingSelected(AdapterView<?> parent) {}
+                });
+                view = spinner;
+            } else {
+                group = new RadioGroup(context);
+                spinner = null;
+                group.setOrientation(LinearLayout.HORIZONTAL);
+                group.setOnCheckedChangeListener((g, checkedId) -> {
+                    if (updating || checkedId == View.NO_ID) return;
+                    View button = g.findViewById(checkedId);
+                    int index = button == null ? -1 : g.indexOfChild(button);
+                    if (index >= 0 && index < values.size()) choose(values.get(index));
+                });
+                view = group;
+            }
+        }
+
+        void configure(JSONObject node) {
+            List<String> nextValues = new ArrayList<>();
+            List<String> nextLabels = new ArrayList<>();
+            JSONArray options = node.optJSONArray("options");
+            for (int i = 0; options != null && i < options.length(); i++) {
+                JSONObject option = options.optJSONObject(i);
+                if (option == null) continue;
+                nextValues.add(option.optString("value", ""));
+                nextLabels.add(option.optString("label", ""));
+            }
+            String tintHex = node.optString("tintHex", "");
+            int nextTint = tintHex.isEmpty() ? 0xFF3B82F6 : parseHexColor(tintHex, 0xFF3B82F6);
+            boolean rebuild = !nextValues.equals(values) || !nextLabels.equals(labels) || nextTint != tint;
+            values.clear();
+            values.addAll(nextValues);
+            labels.clear();
+            labels.addAll(nextLabels);
+            tint = nextTint;
+            selected = node.optString("selected", "");
+            int index = values.indexOf(selected);
+            boolean enabled = !node.optBoolean("disabled", false);
+            updating = true;
+            try {
+                if (spinner != null) {
+                    if (rebuild) {
+                        ArrayAdapter<String> adapter = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, new ArrayList<>(labels));
+                        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                        spinner.setAdapter(adapter);
+                    }
+                    shownPosition = Math.max(0, index);
+                    if (index >= 0 && spinner.getSelectedItemPosition() != index) spinner.setSelection(index, false);
+                    spinner.setEnabled(enabled);
+                } else {
+                    if (rebuild) buildSegments();
+                    if (index >= 0) group.check(group.getChildAt(index).getId());
+                    else group.clearCheck();
+                    for (int i = 0; i < group.getChildCount(); i++) group.getChildAt(i).setEnabled(enabled);
+                }
+            } finally {
+                updating = false;
+            }
+        }
+
+        private void buildSegments() {
+            group.removeAllViews();
+            GradientDrawable frame = new GradientDrawable();
+            frame.setCornerRadius(dpFloat(9));
+            frame.setStroke(Math.max(1, dp(1)), 0x33808080);
+            group.setBackground(frame);
+            group.setPadding(dp(2), dp(2), dp(2), dp(2));
+            for (String label : labels) {
+                RadioButton segment = new RadioButton(context);
+                segment.setId(View.generateViewId());
+                segment.setButtonDrawable((Drawable) null);
+                segment.setText(label);
+                segment.setGravity(Gravity.CENTER);
+                segment.setMinHeight(dp(36));
+                segment.setPadding(dp(12), dp(6), dp(12), dp(6));
+                GradientDrawable on = new GradientDrawable();
+                on.setCornerRadius(dpFloat(7));
+                on.setColor(tint);
+                StateListDrawable background = new StateListDrawable();
+                background.addState(new int[] { android.R.attr.state_checked }, on);
+                background.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+                segment.setBackground(background);
+                int normal = segment.getCurrentTextColor();
+                segment.setTextColor(new ColorStateList(
+                        new int[][] { new int[] { android.R.attr.state_checked }, new int[0] },
+                        new int[] { contrastInk(tint), normal }));
+                group.addView(segment, new RadioGroup.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+        }
+
+        private void choose(String value) {
+            if (value.equals(selected)) return;
+            selected = value;
+            sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), value);
+        }
+    }
+
+    private static int contrastInk(int color) {
+        double luminance = 0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color);
+        return luminance < 158 ? Color.WHITE : Color.BLACK;
+    }
+
+    // Grids
+
+    /**
+     * Rows of equal columns: a fixed count, or as many columns of at least minItemWidth as
+     * fit. Each row is as tall as its tallest child, and every child fills its cell.
+     */
+    private static final class GridLayoutView extends ViewGroup {
+        int columns;
+        int minItemWidth;
+        int rowGap;
+        int columnGap;
+
+        GridLayoutView(Context context) {
+            super(context);
+        }
+
+        int columnCount(int width) {
+            if (columns > 0) return columns;
+            if (minItemWidth <= 0 || width <= 0) return Math.max(1, getChildCount());
+            return Math.max(1, (width + columnGap) / (minItemWidth + columnGap));
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int n = getChildCount();
+            int padH = getPaddingLeft() + getPaddingRight();
+            int width;
+            if (MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED) {
+                int widest = 0;
+                for (int i = 0; i < n; i++) {
+                    View child = getChildAt(i);
+                    child.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
+                    widest = Math.max(widest, child.getMeasuredWidth());
+                }
+                int cols = columns > 0 ? columns : Math.max(1, n);
+                int cell = columns > 0 ? widest : Math.max(widest, minItemWidth);
+                width = cell * cols + columnGap * (cols - 1) + padH;
+            } else {
+                width = MeasureSpec.getSize(widthSpec);
+            }
+            int inner = Math.max(0, width - padH);
+            int cols = columnCount(inner);
+            int colW = Math.max(0, (inner - columnGap * (cols - 1)) / cols);
+            int height = 0;
+            for (int start = 0; start < n; start += cols) {
+                int rowH = 0;
+                int end = Math.min(n, start + cols);
+                for (int i = start; i < end; i++) {
+                    getChildAt(i).measure(MeasureSpec.makeMeasureSpec(colW, MeasureSpec.EXACTLY), MeasureSpec.UNSPECIFIED);
+                    rowH = Math.max(rowH, getChildAt(i).getMeasuredHeight());
+                }
+                for (int i = start; i < end; i++) {
+                    getChildAt(i).measure(MeasureSpec.makeMeasureSpec(colW, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(rowH, MeasureSpec.EXACTLY));
+                }
+                height += rowH + (start > 0 ? rowGap : 0);
+            }
+            height += getPaddingTop() + getPaddingBottom();
+            setMeasuredDimension(resolveSize(width, widthSpec), resolveSize(height, heightSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int n = getChildCount();
+            int inner = Math.max(0, r - l - getPaddingLeft() - getPaddingRight());
+            int cols = columnCount(inner);
+            int colW = Math.max(0, (inner - columnGap * (cols - 1)) / cols);
+            boolean rtl = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            int y = getPaddingTop();
+            for (int start = 0; start < n; start += cols) {
+                int end = Math.min(n, start + cols);
+                int rowH = 0;
+                for (int i = start; i < end; i++) rowH = Math.max(rowH, getChildAt(i).getMeasuredHeight());
+                for (int i = start; i < end; i++) {
+                    int col = i - start;
+                    int x = getPaddingLeft() + col * (colW + columnGap);
+                    if (rtl) x = r - l - getPaddingRight() - (col + 1) * colW - col * columnGap;
+                    getChildAt(i).layout(x, y, x + colW, y + rowH);
+                }
+                y += rowH + rowGap;
+            }
+        }
+    }
+
+    private void patchGrid(MountedNode mounted, GridLayoutView grid, JSONObject node) {
+        grid.columns = node.optInt("columns", 0);
+        grid.minItemWidth = dp(node.optDouble("minItemWidth", 0));
+        grid.rowGap = dp(node.optDouble("spacing", 0));
+        grid.columnGap = dp(node.has("columnSpacing") ? node.optDouble("columnSpacing", 0) : node.optDouble("spacing", 0));
+        List<MountedNode> nextChildren = reconcileChildList(mounted.children, node.optJSONArray("children"));
+        mounted.children.clear();
+        mounted.children.addAll(nextChildren);
+        syncContainerChildren(grid, nextChildren, i -> new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        grid.requestLayout();
+    }
+
+    // Overlays
+
+    /** The window content frame that hosts overlay layers, or null while the tree is detached. */
+    private ViewGroup overlayHost() {
+        if (!root.isAttachedToWindow()) return null;
+        View content = root.getRootView().findViewById(android.R.id.content);
+        return content instanceof ViewGroup ? (ViewGroup) content : null;
+    }
+
+    /**
+     * Mounts each overlay's layer above the window content in tree order, so a later
+     * overlay covers an earlier one, and removes layers whose overlay left the tree.
+     */
+    private void syncOverlays() {
+        Set<OverlayLayer> keep = new HashSet<>(mountedOverlays);
+        Set<OverlayLayer> previous = new HashSet<>(overlayLayers);
+        for (OverlayLayer layer : overlayLayers) {
+            if (!keep.contains(layer)) layer.detachFromHost();
+        }
+        overlayLayers.clear();
+        overlayLayers.addAll(mountedOverlays);
+        ViewGroup host = overlayHost();
+        Set<OverlayLayer> newlyMounted = new HashSet<>();
+        Set<OverlayLayer> newlyAttached = new HashSet<>();
+        for (OverlayLayer layer : overlayLayers) {
+            if (!previous.contains(layer)) newlyMounted.add(layer);
+            if (host == null) {
+                layer.detachFromHost();
+                continue;
+            }
+            if (layer.getParent() != host) {
+                if (layer.getParent() instanceof ViewGroup) ((ViewGroup) layer.getParent()).removeView(layer);
+                host.addView(layer, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                newlyAttached.add(layer);
+            } else {
+                layer.bringToFront();
+            }
+        }
+        syncOverlayVisibility(rootMounted, true, newlyMounted);
+        for (OverlayLayer layer : newlyAttached) {
+            if (layer.open) layer.claimFocus();
+        }
+        updateModality();
+    }
+
+    /** Applies effective open state in tree order so closing a parent hides nested overlays. */
+    private void syncOverlayVisibility(MountedNode m, boolean ancestorsOpen, Set<OverlayLayer> newlyMounted) {
+        if (m == null) return;
+        boolean nextAncestorsOpen = ancestorsOpen;
+        if (m.overlay != null) {
+            boolean effectiveOpen = ancestorsOpen && m.node.optBoolean("open", false);
+            m.overlay.setOpen(effectiveOpen, !newlyMounted.contains(m.overlay));
+            nextAncestorsOpen = effectiveOpen;
+        }
+        for (MountedNode child : m.children) {
+            syncOverlayVisibility(child, nextAncestorsOpen, newlyMounted);
+        }
+    }
+
+    /** Hides everything under the top open overlay from TalkBack and keyboard focus. */
+    private void updateModality() {
+        restoreModality();
+        OverlayLayer top = null;
+        for (OverlayLayer layer : overlayLayers) {
+            if (layer.open && layer.getParent() instanceof ViewGroup) top = layer;
+        }
+        if (top == null) return;
+        ViewGroup host = (ViewGroup) top.getParent();
+        for (int i = 0; i < host.getChildCount(); i++) {
+            View sibling = host.getChildAt(i);
+            if (sibling == top) continue;
+            int focus = sibling instanceof ViewGroup ? ((ViewGroup) sibling).getDescendantFocusability() : -1;
+            modalHidden.put(sibling, new int[] { sibling.getImportantForAccessibility(), focus });
+            sibling.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if (sibling instanceof ViewGroup) {
+                ((ViewGroup) sibling).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            }
+        }
+    }
+
+    private void restoreModality() {
+        for (Map.Entry<View, int[]> entry : modalHidden.entrySet()) {
+            View view = entry.getKey();
+            view.setImportantForAccessibility(entry.getValue()[0]);
+            if (view instanceof ViewGroup && entry.getValue()[1] >= 0) {
+                ((ViewGroup) view).setDescendantFocusability(entry.getValue()[1]);
+            }
+        }
+        modalHidden.clear();
+    }
+
+    /** An overlay panel's size: a width cap, a share of the height, or the whole layer. */
+    private static final class PanelFrame extends FrameLayout {
+        int widthCap = Integer.MAX_VALUE;
+        float heightShare = 1f;
+        boolean fill;
+
+        PanelFrame(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = MeasureSpec.getSize(widthSpec);
+            int h = MeasureSpec.getSize(heightSpec);
+            if (fill) {
+                super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+                return;
+            }
+            super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(w, widthCap), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec((int) (h * heightShare), MeasureSpec.AT_MOST));
+        }
+    }
+
+    /**
+     * A view/v1 overlay above the window content: a scrim and a panel that slides up as a
+     * sheet, appears centered or at the top end corner as a popover, or fills the window.
+     * The overlay's place in the tree holds only a hidden anchor. While open it hides the
+     * content beneath from TalkBack and keyboard focus; the scrim, Escape and Back (a key
+     * event before Android 13, a window callback after) send the dismiss action when the
+     * overlay has one.
+     */
+    private final class OverlayLayer extends FrameLayout {
+        final View anchor;
+        final View scrim;
+        final PanelFrame panel;
+        final ScrollView scroll;
+        final LinearLayout content;
+        final String style;
+        MountedNode mounted;
+        boolean open;
+        boolean dismissible;
+        int transition;
+        int insetTop;
+        int insetBottom;
+        int[] padding = new int[4];
+        View restoreFocus;
+        /** The Android 13+ Back callback while a dismissible overlay is open. */
+        Object backCallback;
+
+        OverlayLayer(String requested) {
+            super(context);
+            style = "center".equals(requested) || "popover".equals(requested) || "fullscreen".equals(requested) ? requested : "sheet";
+            anchor = new View(context);
+            anchor.setVisibility(View.GONE);
+            anchor.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            scrim = new View(context);
+            scrim.setOnClickListener(v -> dismiss());
+            addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            panel = new PanelFrame(context);
+            panel.setClickable(true);
+            scroll = new ScrollView(context);
+            content = new LinearLayout(context);
+            content.setOrientation(LinearLayout.VERTICAL);
+            scroll.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            panel.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            switch (style) {
+                case "center":
+                    plp.gravity = Gravity.CENTER;
+                    plp.setMargins(dp(16), dp(16), dp(16), dp(16));
+                    panel.widthCap = dp(420);
+                    break;
+                case "popover":
+                    plp.gravity = Gravity.TOP | Gravity.END;
+                    plp.setMargins(dp(8), dp(8), dp(8), dp(8));
+                    panel.widthCap = dp(320);
+                    break;
+                case "fullscreen":
+                    plp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    panel.fill = true;
+                    break;
+                default:
+                    plp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                    panel.widthCap = dp(720);
+                    panel.heightShare = 0.9f;
+                    break;
+            }
+            addView(panel, plp);
+            setVisibility(View.GONE);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+            setClickable(true);
+            setOnApplyWindowInsetsListener((v, insets) -> {
+                insetTop = insets.getSystemWindowInsetTop();
+                insetBottom = insets.getSystemWindowInsetBottom();
+                applyPadding();
+                return insets;
+            });
+            applyPanelStyle(null);
+        }
+
+        void configure(JSONObject node) {
+            scrim.setBackgroundColor(parseHexColor(node.optString("backdropHex", "#00000066"), 0x66000000));
+            dismissible = !node.optString("dismissAction", "").isEmpty();
+            syncBack();
+            scrim.setContentDescription(dismissible ? "Dismiss" : null);
+            scrim.setImportantForAccessibility(dismissible ? View.IMPORTANT_FOR_ACCESSIBILITY_YES : View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        /** The node's style dresses the panel; otherwise a rounded surface. Padding defaults to 16dp. */
+        void applyPanelStyle(JSONObject s) {
+            JSONObject border = s == null ? null : s.optJSONObject("border");
+            JSONObject bg = s == null ? null : s.optJSONObject("background");
+            float radius = border != null && border.has("radius") ? dpFloat(border.optDouble("radius", 0))
+                    : "fullscreen".equals(style) ? 0f : dpFloat(16);
+            if (bg != null) {
+                applyFill(panel, bg, radius, border);
+            } else {
+                applyFill(panel, null, radius, border);
+                ((GradientDrawable) panel.getBackground()).setColor(surfaceColor());
+            }
+            if ("sheet".equals(style) && panel.getBackground() instanceof GradientDrawable) {
+                ((GradientDrawable) panel.getBackground()).setCornerRadii(new float[] { radius, radius, radius, radius, 0, 0, 0, 0 });
+            }
+            panel.setClipToOutline(true);
+            panel.setElevation("fullscreen".equals(style) ? 0f : dpFloat(8));
+            JSONObject pad = s == null ? null : s.optJSONObject("padding");
+            padding = new int[] {
+                dp(pad == null ? 16 : pad.optDouble("leading", 0)), dp(pad == null ? 16 : pad.optDouble("top", 0)),
+                dp(pad == null ? 16 : pad.optDouble("trailing", 0)), dp(pad == null ? 16 : pad.optDouble("bottom", 0)),
+            };
+            applyPadding();
+        }
+
+        private void applyPadding() {
+            boolean top = "fullscreen".equals(style);
+            boolean bottom = "fullscreen".equals(style) || "sheet".equals(style);
+            content.setPadding(padding[0], padding[1] + (top ? insetTop : 0), padding[2], padding[3] + (bottom ? insetBottom : 0));
+            if ("popover".equals(style)) {
+                FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+                plp.topMargin = dp(8) + insetTop;
+                panel.setLayoutParams(plp);
+            }
+        }
+
+        private int surfaceColor() {
+            TypedValue value = new TypedValue();
+            if (context.getTheme().resolveAttribute(android.R.attr.colorBackground, value, true)
+                    && value.type >= TypedValue.TYPE_FIRST_COLOR_INT && value.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+                return value.data;
+            }
+            return Color.WHITE;
+        }
+
+        /** Opens or closes the overlay. With animations off, it appears and goes at once. */
+        void setOpen(boolean next, boolean animate) {
+            if (next == open) return;
+            open = next;
+            final int token = ++transition;
+            boolean slides = "sheet".equals(style) || "fullscreen".equals(style);
+            boolean reduced = isReducedMotion();
+            boolean animated = animate && isAttachedToWindow() && !reduced;
+            scrim.animate().cancel();
+            panel.animate().cancel();
+            if (next) {
+                setVisibility(View.VISIBLE);
+                if (animated) {
+                    scrim.setAlpha(0f);
+                    scrim.animate().alpha(1f).setDuration(220L).start();
+                    if (slides) {
+                        panel.setAlpha(1f);
+                        panel.setTranslationY(Math.max(getHeight(), dp(400)));
+                        panel.animate().translationY(0f).setDuration(320L).setInterpolator(new DecelerateInterpolator(2f)).start();
+                    } else {
+                        panel.setAlpha(0f);
+                        panel.setScaleX(0.94f);
+                        panel.setScaleY(0.94f);
+                        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(new DecelerateInterpolator()).start();
+                    }
+                } else {
+                    resetTransforms();
+                }
+                claimFocus();
+            } else {
+                Runnable done = () -> {
+                    if (transition != token || open) return;
+                    setVisibility(View.GONE);
+                    resetTransforms();
+                };
+                releaseFocus();
+                if (animated) {
+                    scrim.animate().alpha(0f).setDuration(200L).start();
+                    if (slides) {
+                        panel.animate().translationY(Math.max(panel.getHeight(), dp(200))).setDuration(220L).withEndAction(done).start();
+                    } else {
+                        panel.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(180L).withEndAction(done).start();
+                    }
+                } else {
+                    done.run();
+                }
+            }
+            syncBack();
+            updateModality();
+        }
+
+        /**
+         * Android 13+ sends Back to the window's callbacks instead of the focused view, so an
+         * open, dismissible overlay takes Back ahead of the screen's own handling.
+         */
+        void syncBack() {
+            if (Build.VERSION.SDK_INT < 33) return;
+            boolean wants = open && dismissible && isAttachedToWindow();
+            if (wants == (backCallback != null)) return;
+            android.window.OnBackInvokedDispatcher dispatcher = findOnBackInvokedDispatcher();
+            if (wants && dispatcher != null) {
+                android.window.OnBackInvokedCallback callback = () -> dismiss();
+                dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback);
+                backCallback = callback;
+            } else if (!wants) {
+                if (dispatcher != null) dispatcher.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback);
+                backCallback = null;
+            }
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            syncBack();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+                android.window.OnBackInvokedDispatcher dispatcher = findOnBackInvokedDispatcher();
+                if (dispatcher != null) dispatcher.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback);
+                backCallback = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        private void resetTransforms() {
+            scrim.setAlpha(1f);
+            panel.setAlpha(1f);
+            panel.setTranslationY(0f);
+            panel.setScaleX(1f);
+            panel.setScaleY(1f);
+        }
+
+        /** Takes keyboard focus so Escape and Back reach the overlay, and moves TalkBack in. */
+        void claimFocus() {
+            if (!open || !isAttachedToWindow()) return;
+            View focused = getRootView().findFocus();
+            if (focused != null && !isDescendant(focused)) restoreFocus = focused;
+            if (!hasFocus()) requestFocus();
+            final View first = content.getChildCount() > 0 ? content.getChildAt(0) : panel;
+            first.post(() -> {
+                if (open) first.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+            });
+        }
+
+        private void releaseFocus() {
+            if (hasFocus()) clearFocus();
+            View back = restoreFocus;
+            restoreFocus = null;
+            if (back != null && back.isAttachedToWindow()) back.requestFocus();
+        }
+
+        private boolean isDescendant(View view) {
+            for (View v = view; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
+                if (v == this) return true;
+            }
+            return false;
+        }
+
+        void detachFromHost() {
+            if (getParent() instanceof ViewGroup) {
+                releaseFocus();
+                ((ViewGroup) getParent()).removeView(this);
+            }
+        }
+
+        boolean dismiss() {
+            if (!open || !dismissible || mounted == null || onAction == null) return false;
+            onAction.accept(mounted.node.optString("dismissAction", ""), new LinkedHashMap<>(decodeValues(mounted.node.optJSONObject("values"))));
+            return true;
+        }
+
+        @Override
+        public boolean dispatchKeyEvent(KeyEvent event) {
+            int code = event.getKeyCode();
+            if (open && dismissible && (code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_BACK)) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) dismiss();
+                return true;
+            }
+            return super.dispatchKeyEvent(event);
+        }
+
+    }
+
     // MARK: - Pure Static Motion Math & JSON View Patch Helpers
 
     static double applyRubberBand(double value, double min, double max, boolean rubberBand) {
@@ -2388,6 +3704,28 @@ final class ViewTree {
             return max + (1.0 - 1.0 / (1.0 + over / 120.0)) * 72.0;
         }
         return value;
+    }
+
+    /** Formats a number as Go's strconv.FormatFloat(v, 'f', -1, 64) does. */
+    static String formatViewNumber(double v) {
+        if (v == Math.rint(v) && Math.abs(v) < 1e15) return Long.toString((long) v);
+        return new java.math.BigDecimal(Double.toString(v)).stripTrailingZeros().toPlainString();
+    }
+
+    /** Clamps a slider value to [min, max] and its step, rounding away the step's float noise. */
+    static double snapViewSlider(double value, double min, double max, double step) {
+        double v = Math.max(min, Math.min(max, value));
+        if (step <= 0) return v;
+        v = min + Math.round((v - min) / step) * step;
+        v = Math.max(min, Math.min(max, v));
+        double scale = Math.pow(10, Math.max(viewDecimalPlaces(step), viewDecimalPlaces(min)));
+        return Math.signum(v) * Math.round(Math.abs(v) * scale) / scale;
+    }
+
+    static int viewDecimalPlaces(double x) {
+        String text = formatViewNumber(x);
+        int dot = text.indexOf('.');
+        return dot < 0 ? 0 : text.length() - dot - 1;
     }
 
     static double evaluateMotionBinding(double inputVal, double inMin, double inMax, double outMin, double outMax, boolean clamp) {
@@ -2497,6 +3835,53 @@ final class ViewTree {
                         putOrRemoveString(target, "accessibilityLabel", op.optString("accessibilityLabel", ""));
                         putOrRemoveString(target, "accessibilityHint", op.optString("accessibilityHint", ""));
                         putOrRemoveString(target, "accessibilityId", op.optString("accessibilityId", ""));
+                        break;
+                    case "set-image":
+                        putOrRemoveString(target, "imageSource", op.optString("imageSource", ""));
+                        putOrRemoveString(target, "contentMode", op.optString("contentMode", ""));
+                        putOrRemoveString(target, "placeholderHex", op.optString("placeholderHex", ""));
+                        break;
+                    case "set-value":
+                        putOrRemoveString(target, "value", op.optString("value", ""));
+                        putOrRemoveString(target, "placeholder", op.optString("placeholder", ""));
+                        if (op.optBoolean("secure", false)) target.put("secure", true);
+                        else target.remove("secure");
+                        putOrRemoveString(target, "keyboard", op.optString("keyboard", ""));
+                        int maxLength = op.optInt("maxLength", 0);
+                        if (maxLength > 0) target.put("maxLength", maxLength);
+                        else target.remove("maxLength");
+                        putOrRemoveString(target, "changeAction", op.optString("changeAction", ""));
+                        break;
+                    case "set-slider":
+                        for (String key : new String[] { "sliderValue", "min", "max", "step" }) {
+                            double number = op.optDouble(key, 0.0);
+                            if (Double.isNaN(number) || Double.isInfinite(number)) return null;
+                            if (number != 0.0) target.put(key, number);
+                            else target.remove(key);
+                        }
+                        break;
+                    case "set-picker": {
+                        JSONArray options = op.optJSONArray("options");
+                        if (options == null || options.length() == 0) {
+                            target.remove("options");
+                        } else {
+                            JSONArray copy = new JSONArray();
+                            for (int c = 0; c < options.length(); c++) {
+                                JSONObject option = options.optJSONObject(c);
+                                if (option == null) return null;
+                                copy.put(new JSONObject(option.toString()));
+                            }
+                            target.put("options", copy);
+                        }
+                        putOrRemoveString(target, "selected", op.optString("selected", ""));
+                        break;
+                    }
+                    case "set-open":
+                        if (!op.has("open")) return null;
+                        if (op.optBoolean("open", false)) target.put("open", true);
+                        else target.remove("open");
+                        putOrRemoveString(target, "backdropHex", op.optString("backdropHex", ""));
+                        putOrRemoveString(target, "dismissAction", op.optString("dismissAction", ""));
                         break;
                     case "remove": {
                         JSONArray children = target.optJSONArray("children");

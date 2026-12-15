@@ -1077,3 +1077,183 @@ test('same-route navigation restores an actions bar button by its host and actio
   assert.ok(doc.activeElement === barButton(second.children[1], 'Hold'), 'focus should return to Hold on the target host, even after it moves');
   fixture.depart();
 });
+
+test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch values and patch in place', async () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const sizes = [{ value: 's', label: 'Small' }, { value: 'l', label: 'Large' }];
+  const view = {
+    kind: 'vstack', id: 'root', children: [
+      { kind: 'text-input', id: 'name', label: 'Name', value: 'Ada', placeholder: 'Your name', maxLength: 40,
+        action: 'save', changeAction: 'draft', values: { form: 'profile' } },
+      { kind: 'slider', id: 'vol', label: 'Volume', sliderValue: 0.5, min: 0, max: 1, step: 0.25, action: 'vol', tintHex: '#00AA00' },
+      { kind: 'picker', id: 'range', label: 'Range', selected: 'week', action: 'pick',
+        options: [{ value: 'day', label: 'Day' }, { value: 'week', label: 'Week' }, { value: 'month', label: 'Month' }] },
+      { kind: 'picker', id: 'size', label: 'Size', pickerStyle: 'menu', options: sizes, action: 'size' },
+      { kind: 'image', id: 'pic', imageSource: png, contentMode: 'cover', accessibilityLabel: 'Photo' },
+      { kind: 'overlay', id: 'sheet', open: true, overlayStyle: 'center', dismissAction: 'close', backdropHex: '#00000080',
+        accessibilityLabel: 'Details', style: { background: { solidHex: '#FFFFFF' } },
+        children: [{ kind: 'button', id: 'ok', label: 'OK', action: 'close' }] },
+      { kind: 'grid', id: 'tiles', columns: 2, spacing: 6, children: [{ kind: 'text', id: 't1', text: 'A' }] },
+    ],
+  };
+  const actions = [];
+  const patches = [{ op: 'replace', path: [], node: view }];
+  let revision = 1;
+  const fixture = await connected(async (cmd, fx) => {
+    if (cmd.kind === 'refresh-view') {
+      const op = patches.shift();
+      if (!op) return { changed: false, viewRevision: revision };
+      revision++;
+      return { changed: true, viewRevision: revision, viewPatch: { baseRevision: revision - 1, ops: Array.isArray(op) ? op : [op] } };
+    }
+    return actionResponder(actions)(cmd, fx);
+  }, {
+    config: { route: '/form', routes: [{ path: '/form', actions: ['go', 'save', 'draft', 'vol', 'pick', 'size', 'close'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [{ kind: 'button', id: 'go', label: 'Go', action: 'go' }] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  const go = el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-vid': 'go', 'data-gfw-view-action': 'go' }, 'Go');
+  stack.append(go);
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  const opener = doc.activeElement;
+  go.click();
+  await flush();
+  await flush();
+  const settle = async () => { await flush(); await flush(); };
+
+  // The builder emits the attributes the Go markup does.
+  const byId = (id) => viewRoot.querySelector(`[data-gfw-vid="${id}"]`);
+  const input = byId('name');
+  assert.equal(input.tagName, 'INPUT');
+  for (const [name, value] of [['type', 'text'], ['aria-label', 'Name'], ['placeholder', 'Your name'], ['maxlength', '40'],
+    ['data-gfw-view-input', 'save'], ['data-gfw-view-change', 'draft'], ['value', 'Ada'], ['autocomplete', 'off']]) {
+    assert.equal(input.getAttribute(name), value, `text input ${name}`);
+  }
+  assert.equal(input.hasAttribute('role'), false);
+  const slider = byId('vol');
+  for (const [name, value] of [['type', 'range'], ['min', '0'], ['max', '1'], ['value', '0.5'], ['step', '0.25'], ['data-gfw-view-slider', 'vol']]) {
+    assert.equal(slider.getAttribute(name), value, `slider ${name}`);
+  }
+  assert.match(slider.getAttribute('data-gfw-vstyle'), /accent-color:#00AA00/);
+  const group = byId('range');
+  assert.equal(group.getAttribute('role'), 'radiogroup');
+  assert.equal(group.getAttribute('aria-label'), 'Range');
+  const segments = group.children;
+  assert.deepEqual(segments.map((b) => b.getAttribute('aria-checked')), ['false', 'true', 'false']);
+  assert.deepEqual(segments.map((b) => b.getAttribute('tabindex')), ['-1', '0', '-1']);
+  const select = byId('size');
+  assert.equal(select.tagName, 'SELECT');
+  assert.deepEqual(select.children.map((o) => o.textContent), ['Choose…', 'Small', 'Large']);
+  const pic = byId('pic');
+  assert.equal(pic.getAttribute('role'), 'img');
+  assert.equal(pic.getAttribute('data-gfw-image-fit'), 'cover');
+  assert.equal(pic.children[0].getAttribute('src'), png);
+  assert.equal(pic.children[0].hasAttribute('loading'), false, 'a data image loads at once');
+  const overlay = byId('sheet');
+  const [scrim, panel] = overlay.children;
+  assert.ok(overlay.hasAttribute('data-gfw-open'));
+  assert.equal(overlay.hasAttribute('aria-label'), false);
+  assert.equal(overlay.getAttribute('data-gfw-vstyle'), '--gfw-overlay-backdrop:#00000080');
+  assert.ok(scrim.hasAttribute('data-gfw-overlay-scrim'));
+  assert.equal(panel.getAttribute('role'), 'dialog');
+  assert.equal(panel.getAttribute('aria-modal'), 'true');
+  assert.equal(panel.getAttribute('aria-label'), 'Details');
+  assert.match(panel.getAttribute('data-gfw-vstyle'), /background/);
+  assert.equal(doc.activeElement, panel, 'an overlay that opens takes focus');
+  assert.match(byId('tiles').getAttribute('data-gfw-vstyle'), /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+
+  // Typing sends the change action once the person pauses; Return submits.
+  input.focus();
+  input.value = 'Ada L';
+  doc.dispatchEvent({ type: 'input', target: input });
+  assert.equal(actions.length, 1, 'the change waits for a pause');
+  assert.ok(fixture.tick(200));
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'draft', values: { form: 'profile', value: 'Ada L' } });
+  doc.dispatchEvent({ type: 'keydown', key: 'Enter', target: input });
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'save', values: { form: 'profile', value: 'Ada L' } });
+
+  slider.value = '0.75';
+  doc.dispatchEvent({ type: 'input', target: slider });
+  doc.dispatchEvent({ type: 'change', target: slider });
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'vol', values: { value: '0.75' } });
+
+  segments[2].click();
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'pick', values: { value: 'month' } });
+  assert.deepEqual(segments.map((b) => b.getAttribute('aria-checked')), ['false', 'false', 'true']);
+  doc.dispatchEvent({ type: 'keydown', key: 'ArrowRight', target: segments[2] });
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'pick', values: { value: 'day' } }, 'arrows wrap to the first option');
+  assert.equal(doc.activeElement, segments[0]);
+
+  select.value = 'l';
+  doc.dispatchEvent({ type: 'change', target: select });
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'size', values: { value: 'l' } });
+
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement });
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'close', values: {} }, 'Escape dismisses the open overlay');
+  scrim.click();
+  await settle();
+  assert.deepEqual(actions.at(-1), { action: 'close', values: {} }, 'a scrim click dismisses the overlay');
+
+  // set-value leaves text the person is still typing alone.
+  input.focus();
+  input.value = 'Ada Lovel';
+  doc.dispatchEvent({ type: 'input', target: input });
+  patches.push({ op: 'set-value', path: [0], value: 'Server', placeholder: 'Your name', maxLength: 40, changeAction: 'draft' });
+  segments[1].click();
+  await settle();
+  assert.strictEqual(byId('name'), input, 'set-value patches the field in place');
+  assert.equal(input.value, 'Ada Lovel', 'a focused field keeps unsent text');
+
+  // Once submitted, the next value from Go shows; the other controls patch in place.
+  doc.dispatchEvent({ type: 'keydown', key: 'Enter', target: input });
+  await settle();
+  patches.push([
+    { op: 'set-value', path: [0], value: 'Grace', placeholder: 'Your name', maxLength: 40, changeAction: 'draft' },
+    { op: 'set-slider', path: [1], sliderValue: 0.25, min: 0, max: 1, step: 0.25 },
+    { op: 'set-picker', path: [2], options: view.children[2].options, selected: 'day' },
+    { op: 'set-picker', path: [3], options: sizes, selected: 's' },
+    { op: 'set-image', path: [4], imageSource: 'asset:avatar.png', contentMode: 'fill' },
+  ]);
+  for (const timer of [...fixture.timers.keys()]) fixture.timers.delete(timer);
+  segments[0].click();
+  await settle();
+  assert.equal(input.value, 'Grace');
+  assert.strictEqual(byId('vol'), slider);
+  assert.equal(slider.value, '0.25');
+  assert.strictEqual(byId('range'), group);
+  assert.deepEqual(group.children.map((b) => b.getAttribute('aria-checked')), ['true', 'false', 'false']);
+  assert.strictEqual(byId('size'), select);
+  assert.equal(select.value, 's');
+  assert.deepEqual(select.children.map((o) => o.textContent), ['Small', 'Large']);
+  assert.strictEqual(byId('pic'), pic);
+  assert.equal(pic.getAttribute('data-gfw-image-fit'), 'fill');
+  assert.equal(pic.children[0].getAttribute('src'), 'assets/avatar.png');
+
+  // set-open closes the overlay in place and returns focus to what opened it.
+  const ok = byId('ok');
+  ok.focus();
+  patches.push({ op: 'set-open', path: [5], open: false, backdropHex: '#00000080', dismissAction: 'close' });
+  ok.click();
+  await settle();
+  assert.strictEqual(byId('sheet'), overlay, 'set-open keeps the overlay element');
+  assert.equal(overlay.hasAttribute('data-gfw-open'), false);
+  assert.ok(overlay.hasAttribute('inert'));
+  assert.equal(overlay.getAttribute('aria-hidden'), 'true');
+  assert.equal(doc.activeElement, opener, 'closing returns focus to the opener');
+  const sent = actions.length;
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement });
+  await settle();
+  assert.equal(actions.length, sent, 'Escape does nothing once the overlay is closed');
+  fixture.depart();
+});

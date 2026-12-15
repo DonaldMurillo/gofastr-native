@@ -36,6 +36,9 @@ func (h *viewHost) accElements(hostKey string, origin image.Point, focused bool)
 			continue
 		}
 		v := it.view
+		if h.concealed(it) {
+			continue
+		}
 		box := vis.m.bounds(it.frame.W, it.frame.H).intersect(vis.clip)
 		if box.empty() {
 			continue
@@ -44,6 +47,38 @@ func (h *viewHost) accElements(hostKey string, origin image.Point, focused bool)
 			Box: viewPixels(origin, box)}
 		name := strings.TrimSpace(v.AccessibilityLabel)
 		switch {
+		case viewIsControl(v):
+			element.Key = hostKey + viewAccSeparator + it.key
+			element.Name = firstNonEmpty(name, strings.TrimSpace(v.Label))
+			element.Focusable = h.targetable(it)
+			element.Focused = focused && h.focus == it.key
+			switch v.Kind {
+			case nativeui.ViewTextInput:
+				element.Role = accInputRole
+				if v.Multiline {
+					element.Role = accAreaRole
+				}
+				element.Value = v.Value
+				if state := h.states[it.key]; state != nil && state.edit != nil {
+					element.Value = state.edit.value
+				}
+				if v.Secure {
+					element.Password, element.Value = true, ""
+				}
+				if element.Name == "" {
+					element.Name = v.Placeholder
+				}
+			case nativeui.ViewSlider:
+				value := h.sliderValue(it)
+				element.Role, element.Min, element.Max, element.Step = accSliderRole, v.Min, v.Max, v.Step
+				element.RangeValue, element.Value = value, viewFormatNumber(value)
+			case nativeui.ViewPicker:
+				element.Role = accComboRole
+				if i := viewPickerIndex(v, h.pickerSelected(it)); i >= 0 {
+					element.Value = v.Options[i].Label
+				}
+				element.Expanded = h.menu == it.key
+			}
 		case h.targetable(it):
 			element.Key = hostKey + viewAccSeparator + it.key
 			element.Role = accButtonRole
@@ -65,7 +100,7 @@ func (h *viewHost) accElements(hostKey string, origin image.Point, focused bool)
 			element.Enabled = false
 		case name != "":
 			element.Role, element.Name = accTextRole, name
-			if v.Kind == nativeui.ViewVector {
+			if v.Kind == nativeui.ViewVector || v.Kind == nativeui.ViewImage {
 				element.Role = accImageRole
 			}
 		default:

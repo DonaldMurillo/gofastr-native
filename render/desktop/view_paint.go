@@ -17,6 +17,7 @@ const (
 	viewOpText                     // lines of text
 	viewOpVector                   // a vector icon
 	viewOpIcon                     // a nativeui icon on a button
+	viewOpImage                    // an image node's picture
 )
 
 // viewOp is one drawing step. m maps the op's own logical pixels, a w by h
@@ -32,6 +33,7 @@ type viewOp struct {
 	box    viewBoxSpec
 	text   viewTextOp
 	vector viewVectorSpec
+	image  viewImageSpec
 	icon   nativeui.Icon
 	ink    viewColor
 }
@@ -133,7 +135,8 @@ func (h *viewHost) decoration(it *viewItem) viewBoxSpec {
 		}
 	}
 	spec.shadow = st.Shadow
-	if v.Kind == nativeui.ViewButton && st.Background == nil && st.Blur == "" {
+	fielded := v.Kind == nativeui.ViewTextInput || v.Kind == nativeui.ViewPicker
+	if (v.Kind == nativeui.ViewButton || fielded) && st.Background == nil && st.Blur == "" {
 		fill, rim := h.defaultControl()
 		spec.fill = viewPaint{solid: fill}
 		if spec.borderWidth == 0 {
@@ -143,6 +146,47 @@ func (h *viewHost) decoration(it *viewItem) viewBoxSpec {
 			spec.radius = 8
 		}
 	}
+	spec.radius = viewClipRadius(st, spec.w, spec.h, spec.radius)
+	return spec
+}
+
+// panelDecoration is an overlay panel's box: the overlay's style, or a
+// plain sheet in the theme's colors.
+func (h *viewHost) panelDecoration(it *viewItem) viewBoxSpec {
+	v := it.view
+	st := viewStyleOf(v)
+	spec := viewBoxSpec{w: it.panel.W, h: it.panel.H}
+	switch v.OverlayStyle {
+	case "fullscreen":
+	case "popover":
+		spec.radius = 12
+	case "center":
+		spec.radius = 14
+	default:
+		spec.radius = 16
+	}
+	if st.Background != nil {
+		spec.fill = viewPaintOfFill(st.Background)
+	} else if st.Blur != "" {
+		spec.fill = viewPaint{solid: viewBlurTint(st.Blur)}
+	} else if h.isLight() {
+		spec.fill = viewPaint{solid: viewControlLight}
+	} else {
+		spec.fill = viewPaint{solid: viewRGB(28, 32, 39)}
+	}
+	if b := st.Border; b != nil {
+		spec.radius = b.Radius
+		if b.Width > 0 {
+			spec.borderWidth = b.Width
+			if b.Gradient != nil {
+				spec.border = viewPaint{gradient: b.Gradient}
+			} else if c, ok := parseViewColor(b.ColorHex); ok {
+				spec.border = viewPaint{solid: c}
+			}
+		}
+	}
+	spec.shadow = st.Shadow
+	spec.radius = viewClipRadius(st, spec.w, spec.h, spec.radius)
 	return spec
 }
 
@@ -200,11 +244,12 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 		}
 		v := it.view
 		alpha := vis.alpha
-		if v.Disabled && (v.Kind == nativeui.ViewButton || v.Kind == nativeui.ViewSwitch) {
+		if v.Disabled && (v.Kind == nativeui.ViewButton || v.Kind == nativeui.ViewSwitch || viewIsControl(v)) {
 			alpha *= viewDisabledAlpha
 		}
 		base := viewOp{key: it.key, m: vis.m, alpha: alpha, clip: vis.clip, w: it.frame.W, h: it.frame.H}
-		if v.Kind != nativeui.ViewSwitch {
+		if v.Kind != nativeui.ViewSwitch && v.Kind != nativeui.ViewOverlay &&
+			!(v.Kind == nativeui.ViewPicker && v.PickerStyle != "menu") {
 			if spec := h.decoration(it); spec.visible() {
 				op := base
 				op.kind, op.box = viewOpBox, spec
@@ -309,13 +354,16 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 					indicators = append(indicators, op)
 				}
 			}
+		case nativeui.ViewImage, nativeui.ViewTextInput, nativeui.ViewSlider, nativeui.ViewPicker, nativeui.ViewOverlay:
+			ops = append(ops, h.controlOps(it, base, vis, inside, focused)...)
 		}
 		radius := 0.0
 		if v.Style != nil && v.Style.Border != nil {
 			radius = v.Style.Border.Radius
-		} else if v.Kind == nativeui.ViewButton {
+		} else if v.Kind == nativeui.ViewButton || v.Kind == nativeui.ViewTextInput || v.Kind == nativeui.ViewPicker {
 			radius = 8
 		}
+		radius = viewClipRadius(viewStyleOf(v), it.frame.W, it.frame.H, radius)
 		wash := func(c viewColor) {
 			op := base
 			op.key = ""
@@ -337,7 +385,7 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 			}
 			wash(c)
 		}
-		if focused && h.focus == it.key {
+		if focused && h.focus == it.key && v.Kind != nativeui.ViewTextInput {
 			op := base
 			op.key = ""
 			op.alpha = 1
@@ -347,6 +395,7 @@ func (h *viewHost) paintOps(now time.Time, focused bool) []viewOp {
 	}
 	flush(len(h.order))
 	ops = append(ops, indicators...)
+	ops = append(ops, h.menuOps(visuals)...)
 	if press != nil && press.dragging {
 		ops = append(ops, h.dragPreview(press)...)
 	}

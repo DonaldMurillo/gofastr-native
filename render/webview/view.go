@@ -3,6 +3,7 @@ package webview
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
@@ -132,6 +133,23 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 		if node.Spacing > 0 {
 			styles = append(styles, fmt.Sprintf("gap:%.2fpx", node.Spacing))
 		}
+	case nativeui.ViewGrid:
+		styles = append(styles, cssGrid(node)...)
+	case nativeui.ViewImage:
+		if node.PlaceholderHex != "" {
+			styles = append(styles, "--gfw-image-placeholder:"+node.PlaceholderHex)
+		}
+		if node.TintHex != "" {
+			styles = append(styles, "--gfw-image-tint:"+node.TintHex)
+		}
+	case nativeui.ViewSlider, nativeui.ViewPicker:
+		if node.TintHex != "" {
+			styles = append(styles, "accent-color:"+node.TintHex, "--gfw-control-tint:"+node.TintHex)
+		}
+	case nativeui.ViewOverlay:
+		if node.BackdropHex != "" {
+			styles = append(styles, "--gfw-overlay-backdrop:"+node.BackdropHex)
+		}
 	case nativeui.ViewDivider:
 		t := node.Thickness
 		if t <= 0 {
@@ -253,6 +271,20 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 	}
 
 	switch node.Kind {
+	case nativeui.ViewImage:
+		return imageMarkup(node, attrs)
+	case nativeui.ViewTextInput:
+		return textInputMarkup(node, attrs)
+	case nativeui.ViewSlider:
+		return sliderMarkup(node, attrs)
+	case nativeui.ViewPicker:
+		return pickerMarkup(node, attrs)
+	case nativeui.ViewOverlay:
+		children := make([]render.HTML, 0, len(node.Children))
+		for _, child := range node.Children {
+			children = append(children, renderViewNode(child, comps, slotted))
+		}
+		return overlayMarkup(node, attrs, children)
 	case nativeui.ViewText:
 		return render.Tag("div", attrs, render.Text(node.Text))
 	case nativeui.ViewBadge:
@@ -356,7 +388,7 @@ func applyViewAccessibility(node nativeui.View, attrs map[string]string) {
 	if node.Gestures != nil {
 		g = *node.Gestures
 	}
-	control := node.Kind == nativeui.ViewButton || node.Kind == nativeui.ViewSwitch
+	control := viewOwnsControl(node.Kind)
 	primary := !control && (g.OnTap != nil || g.OnHold != nil)
 	extra := !control && ((g.OnTap != nil && g.OnHold != nil) || g.Draggable != nil || viewOffersSnaps(g.Motion))
 	gestured := g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil || g.DropTarget != nil
@@ -369,14 +401,14 @@ func applyViewAccessibility(node nativeui.View, attrs map[string]string) {
 	case primary:
 		role = "button"
 		attrs["tabindex"] = "0"
-	case node.Kind == nativeui.ViewVector && label != "":
+	case (node.Kind == nativeui.ViewVector || node.Kind == nativeui.ViewImage) && label != "":
 		role = "img"
 	}
 	if role != "" {
 		attrs["role"] = role
 	}
 	switch node.Kind {
-	case nativeui.ViewVector:
+	case nativeui.ViewVector, nativeui.ViewImage:
 		if label == "" && !gestured {
 			attrs["aria-hidden"] = "true"
 		}
@@ -399,7 +431,7 @@ func applyViewAccessibility(node nativeui.View, attrs map[string]string) {
 			attrs["data-gfw-vchecked"] = ""
 		}
 	}
-	if node.AccessibilityHint != "" && node.Kind != nativeui.ViewSwitch {
+	if node.AccessibilityHint != "" && node.Kind != nativeui.ViewSwitch && !control {
 		if role == "group" {
 			attrs["data-gfw-vhint"] = node.AccessibilityHint
 		} else {
@@ -413,7 +445,8 @@ func applyViewAccessibility(node nativeui.View, attrs map[string]string) {
 func viewHasNestedControl(node nativeui.View) bool {
 	for _, child := range node.Children {
 		switch child.Kind {
-		case nativeui.ViewButton, nativeui.ViewSwitch, nativeui.ViewSlot, nativeui.ViewScroll:
+		case nativeui.ViewButton, nativeui.ViewSwitch, nativeui.ViewSlot, nativeui.ViewScroll,
+			nativeui.ViewTextInput, nativeui.ViewSlider, nativeui.ViewPicker, nativeui.ViewOverlay:
 			return true
 		}
 		if g := child.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil) {
@@ -498,7 +531,305 @@ func cssViewStyle(s nativeui.ViewStyle) []string {
 	if s.ClipToBounds {
 		out = append(out, "overflow:hidden")
 	}
+	if s.AspectRatio > 0 {
+		out = append(out, fmt.Sprintf("aspect-ratio:%.4f", s.AspectRatio))
+	}
+	if s.WidthFraction > 0 {
+		out = append(out, fmt.Sprintf("width:%.3f%%", s.WidthFraction*100))
+	}
+	if s.HeightFraction > 0 {
+		out = append(out, fmt.Sprintf("height:%.3f%%", s.HeightFraction*100))
+	}
+	switch s.ClipShape {
+	case "circle":
+		out = append(out, "border-radius:50%", "overflow:hidden")
+	case "capsule":
+		out = append(out, "border-radius:9999px", "overflow:hidden")
+	case "rounded-rect":
+		radius := 12.0
+		if s.Border != nil && s.Border.Radius > 0 {
+			radius = s.Border.Radius
+		}
+		out = append(out, fmt.Sprintf("border-radius:%.2fpx", radius), "overflow:hidden")
+	}
 	return out
+}
+
+// viewOwnsControl reports whether a node kind is its own focusable control,
+// which names itself and keeps its own state for assistive technology.
+func viewOwnsControl(kind nativeui.ViewKind) bool {
+	switch kind {
+	case nativeui.ViewButton, nativeui.ViewSwitch, nativeui.ViewTextInput, nativeui.ViewSlider, nativeui.ViewPicker:
+		return true
+	}
+	return false
+}
+
+func cssGrid(node nativeui.View) []string {
+	out := []string{"display:grid"}
+	if node.Columns > 0 {
+		out = append(out, fmt.Sprintf("grid-template-columns:repeat(%d,minmax(0,1fr))", node.Columns))
+	} else {
+		out = append(out, fmt.Sprintf("grid-template-columns:repeat(auto-fill,minmax(min(%.2fpx,100%%),1fr))", node.MinItemWidth))
+	}
+	columnGap := node.ColumnSpacing
+	if columnGap == 0 {
+		columnGap = node.Spacing
+	}
+	if node.Spacing > 0 {
+		out = append(out, fmt.Sprintf("row-gap:%.2fpx", node.Spacing))
+	}
+	if columnGap > 0 {
+		out = append(out, fmt.Sprintf("column-gap:%.2fpx", columnGap))
+	}
+	return out
+}
+
+// viewImageURL is the URL an image node loads: its data or HTTPS source, or
+// the bundled asset's path relative to the page.
+func viewImageURL(source string) string {
+	if name, ok := strings.CutPrefix(source, "asset:"); ok {
+		return "assets/" + name
+	}
+	return source
+}
+
+func viewControlName(node nativeui.View) string {
+	if name := strings.TrimSpace(node.AccessibilityLabel); name != "" {
+		return name
+	}
+	return strings.TrimSpace(node.Label)
+}
+
+func viewValuesJSON(attrs map[string]string, key string, values map[string]string) {
+	if len(values) == 0 {
+		return
+	}
+	if raw, err := json.Marshal(values); err == nil {
+		attrs[key] = string(raw)
+	}
+}
+
+func imageMarkup(node nativeui.View, attrs map[string]string) render.HTML {
+	fit := node.ContentMode
+	if fit == "" {
+		fit = "contain"
+	}
+	attrs["data-gfw-image-fit"] = fit
+	if node.ImageSource == "" {
+		attrs["data-gfw-image-state"] = "empty"
+		return render.Tag("div", attrs)
+	}
+	attrs["data-gfw-image-state"] = "loading"
+	if node.TintHex != "" {
+		// A tinted image is a template: the picture masks a fill of the tint.
+		attrs["data-gfw-image-mask"] = viewImageURL(node.ImageSource)
+		return render.Tag("div", attrs, render.Tag("span", map[string]string{"class": "gfw-image-mask", "aria-hidden": "true"}))
+	}
+	img := map[string]string{"src": viewImageURL(node.ImageSource), "alt": "", "decoding": "async", "draggable": "false", "data-gfw-image": ""}
+	if !strings.HasPrefix(node.ImageSource, "data:") {
+		img["loading"] = "lazy"
+		img["referrerpolicy"] = "no-referrer"
+	}
+	return render.Tag("div", attrs, render.VoidTag("img", img))
+}
+
+func textInputMarkup(node nativeui.View, attrs map[string]string) render.HTML {
+	if name := viewControlName(node); name != "" {
+		attrs["aria-label"] = name
+	}
+	if node.AccessibilityHint != "" {
+		attrs["aria-description"] = node.AccessibilityHint
+	}
+	if node.Placeholder != "" {
+		attrs["placeholder"] = node.Placeholder
+	}
+	if node.MaxLength > 0 {
+		attrs["maxlength"] = fmt.Sprintf("%d", node.MaxLength)
+	}
+	if node.Disabled {
+		attrs["disabled"] = ""
+	}
+	attrs["data-gfw-view-input"] = node.Action
+	if node.ChangeAction != "" {
+		attrs["data-gfw-view-change"] = node.ChangeAction
+	}
+	viewValuesJSON(attrs, "data-gfw-view-values", node.Values)
+	attrs["autocomplete"] = "off"
+	switch node.Keyboard {
+	case "number":
+		attrs["inputmode"] = "numeric"
+	case "decimal":
+		attrs["inputmode"] = "decimal"
+	case "email":
+		attrs["inputmode"] = "email"
+	case "phone":
+		attrs["inputmode"] = "tel"
+	case "url":
+		attrs["inputmode"] = "url"
+	case "search":
+		attrs["inputmode"] = "search"
+		attrs["enterkeyhint"] = "search"
+	}
+	if node.Multiline {
+		attrs["rows"] = "3"
+		return render.Tag("textarea", attrs, render.Text(node.Value))
+	}
+	attrs["type"] = "text"
+	switch {
+	case node.Secure:
+		attrs["type"] = "password"
+		attrs["autocomplete"] = "current-password"
+	case node.Keyboard == "email":
+		attrs["type"] = "email"
+	case node.Keyboard == "phone":
+		attrs["type"] = "tel"
+	case node.Keyboard == "url":
+		attrs["type"] = "url"
+	case node.Keyboard == "search":
+		attrs["type"] = "search"
+	}
+	if node.Value != "" {
+		attrs["value"] = node.Value
+	}
+	return render.VoidTag("input", attrs)
+}
+
+func sliderMarkup(node nativeui.View, attrs map[string]string) render.HTML {
+	if name := viewControlName(node); name != "" {
+		attrs["aria-label"] = name
+	}
+	if node.AccessibilityHint != "" {
+		attrs["aria-description"] = node.AccessibilityHint
+	}
+	attrs["type"] = "range"
+	attrs["min"] = viewNumber(node.Min)
+	attrs["max"] = viewNumber(node.Max)
+	attrs["value"] = viewNumber(node.SliderValue)
+	if node.Step > 0 {
+		attrs["step"] = viewNumber(node.Step)
+	} else {
+		attrs["step"] = "any"
+	}
+	if node.Disabled {
+		attrs["disabled"] = ""
+	}
+	attrs["data-gfw-view-slider"] = node.Action
+	viewValuesJSON(attrs, "data-gfw-view-values", node.Values)
+	return render.VoidTag("input", attrs)
+}
+
+// viewNumber formats a slider number the way every renderer sends it.
+func viewNumber(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func pickerMarkup(node nativeui.View, attrs map[string]string) render.HTML {
+	name := viewControlName(node)
+	if node.PickerStyle == "menu" {
+		if name != "" {
+			attrs["aria-label"] = name
+		}
+		if node.AccessibilityHint != "" {
+			attrs["aria-description"] = node.AccessibilityHint
+		}
+		if node.Disabled {
+			attrs["disabled"] = ""
+		}
+		attrs["data-gfw-view-select"] = node.Action
+		viewValuesJSON(attrs, "data-gfw-view-values", node.Values)
+		options := make([]render.HTML, 0, len(node.Options)+1)
+		if node.Selected == "" {
+			options = append(options, render.Tag("option", map[string]string{"value": "", "selected": "", "disabled": ""}, render.Text("Choose…")))
+		}
+		for _, option := range node.Options {
+			optionAttrs := map[string]string{"value": option.Value}
+			if option.Value == node.Selected {
+				optionAttrs["selected"] = ""
+			}
+			options = append(options, render.Tag("option", optionAttrs, render.Text(option.Label)))
+		}
+		return render.Tag("select", attrs, options...)
+	}
+	attrs["role"] = "radiogroup"
+	if name != "" {
+		attrs["aria-label"] = name
+	}
+	if node.AccessibilityHint != "" {
+		attrs["aria-description"] = node.AccessibilityHint
+	}
+	if node.Disabled {
+		attrs["aria-disabled"] = "true"
+	}
+	attrs["data-gfw-view-picker"] = node.Action
+	viewValuesJSON(attrs, "data-gfw-view-values", node.Values)
+	focusable := node.Selected
+	if focusable == "" {
+		focusable = node.Options[0].Value
+	}
+	buttons := make([]render.HTML, 0, len(node.Options))
+	for _, option := range node.Options {
+		b := map[string]string{"type": "button", "role": "radio", "class": "gfw-v-segment", "data-gfw-pick-value": option.Value,
+			"aria-checked": "false", "tabindex": "-1"}
+		if option.Value == node.Selected {
+			b["aria-checked"] = "true"
+		}
+		if option.Value == focusable {
+			b["tabindex"] = "0"
+		}
+		if node.Disabled {
+			b["disabled"] = ""
+		}
+		buttons = append(buttons, render.Tag("button", b, render.Text(option.Label)))
+	}
+	return render.Tag("div", attrs, buttons...)
+}
+
+func overlayMarkup(node nativeui.View, attrs map[string]string, children []render.HTML) render.HTML {
+	style := node.OverlayStyle
+	if style == "" {
+		style = "sheet"
+	}
+	panel := map[string]string{"class": "gfw-overlay-panel", "data-gfw-overlay-panel": "", "role": "dialog", "aria-modal": "true", "tabindex": "-1"}
+	if name := viewControlName(node); name != "" {
+		panel["aria-label"] = name
+	}
+	delete(attrs, "aria-label")
+	if node.AccessibilityHint != "" {
+		panel["aria-description"] = node.AccessibilityHint
+	}
+	delete(attrs, "aria-description")
+	// The node's own style dresses the panel; the root keeps the backdrop.
+	var rootStyles, panelStyles []string
+	for _, decl := range strings.Split(attrs["data-gfw-vstyle"], ";") {
+		switch {
+		case decl == "":
+		case strings.HasPrefix(decl, "--gfw-overlay-backdrop:"):
+			rootStyles = append(rootStyles, decl)
+		default:
+			panelStyles = append(panelStyles, decl)
+		}
+	}
+	delete(attrs, "data-gfw-vstyle")
+	if len(rootStyles) > 0 {
+		attrs["data-gfw-vstyle"] = strings.Join(rootStyles, ";")
+	}
+	if len(panelStyles) > 0 {
+		panel["data-gfw-vstyle"] = strings.Join(panelStyles, ";")
+	}
+	attrs["data-gfw-overlay"] = style
+	if node.Open {
+		attrs["data-gfw-open"] = ""
+	} else {
+		attrs["inert"] = ""
+		attrs["aria-hidden"] = "true"
+	}
+	if node.DismissAction != "" {
+		attrs["data-gfw-overlay-dismiss"] = node.DismissAction
+		viewValuesJSON(attrs, "data-gfw-overlay-values", node.Values)
+	}
+	scrim := render.Tag("div", map[string]string{"class": "gfw-overlay-scrim", "data-gfw-overlay-scrim": "", "aria-hidden": "true"})
+	return render.Tag("div", attrs, scrim, render.Tag("div", panel, children...))
 }
 
 func cssTextStyle(t nativeui.TextStyle) []string {
