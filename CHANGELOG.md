@@ -7,6 +7,17 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Bring Android and WebView `view/v1` accessibility to the UIKit rules. Switches
+  are named by their label, `Disabled` nodes send no tap, hold, drag, or snap,
+  `Checked` and `AccessibilityHint` reach TalkBack and ARIA, and decorative
+  vectors, dividers, and spacers are hidden. Drop targets and snap points become
+  TalkBack custom actions on Android and keyboard-reachable buttons on WebView,
+  sending the same values as a finger or pointer. WebView no longer nests
+  controls inside a `role="button"` node.
+- Honor `ExcludeTargetID` and skip disabled drop targets during Android and
+  WebView drags, and tint the hovered target. Android restarts or stops
+  repeating `view/v1` animations when the animator scale changes on API 33 and
+  later. WebView's reduced-motion `fade-out` now waits for its delay.
 - Make UIKit `view/v1` nodes VoiceOver-ready: drop targets and snap points become
   custom actions, nodes with nested controls keep those controls reachable, labels
   follow text changes, `Disabled` nodes stop sending taps, and decorative layers
