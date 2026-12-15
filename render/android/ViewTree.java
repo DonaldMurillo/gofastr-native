@@ -641,7 +641,6 @@ final class ViewTree {
                 layer.mounted = mounted;
                 patchStackLayout(mounted, layer.content, node, LinearLayout.VERTICAL);
                 layer.configure(node);
-                layer.setOpen(node.optBoolean("open", false), false);
                 break;
             }
             default:
@@ -740,7 +739,6 @@ final class ViewTree {
                 if (m.overlay != null) {
                     patchStackLayout(m, m.overlay.content, next, LinearLayout.VERTICAL);
                     m.overlay.configure(next);
-                    m.overlay.setOpen(next.optBoolean("open", false), true);
                 }
                 break;
             default:
@@ -2684,7 +2682,7 @@ final class ViewTree {
             (int) Math.max(4L << 20, Math.min(64L << 20, Runtime.getRuntime().maxMemory() / 16))) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
-            return value.getByteCount();
+            return value.getByteCount() + key.length() * 2;
         }
     };
 
@@ -2746,7 +2744,7 @@ final class ViewTree {
      */
     private void loadImage(NodeImageView iv, String source) {
         if (source.isEmpty()) return;
-        final String key = source.length() + ":" + source.hashCode();
+        final String key = source;
         Bitmap cached = IMAGE_CACHE.get(key);
         if (cached != null) {
             iv.show(cached);
@@ -3025,7 +3023,7 @@ final class ViewTree {
             max = node.optDouble("max", 0);
             step = node.optDouble("step", 0);
             positions = step > 0 ? (int) Math.max(1, Math.min(100000, Math.round((max - min) / step))) : 1000;
-            double value = snapViewSlider(node.optDouble("sliderValue", min), min, max, step);
+            double value = snapViewSlider(node.optDouble("sliderValue", 0), min, max, step);
             lastSent = value;
             updating = true;
             try {
@@ -3317,13 +3315,17 @@ final class ViewTree {
      */
     private void syncOverlays() {
         Set<OverlayLayer> keep = new HashSet<>(mountedOverlays);
+        Set<OverlayLayer> previous = new HashSet<>(overlayLayers);
         for (OverlayLayer layer : overlayLayers) {
             if (!keep.contains(layer)) layer.detachFromHost();
         }
         overlayLayers.clear();
         overlayLayers.addAll(mountedOverlays);
         ViewGroup host = overlayHost();
+        Set<OverlayLayer> newlyMounted = new HashSet<>();
+        Set<OverlayLayer> newlyAttached = new HashSet<>();
         for (OverlayLayer layer : overlayLayers) {
+            if (!previous.contains(layer)) newlyMounted.add(layer);
             if (host == null) {
                 layer.detachFromHost();
                 continue;
@@ -3331,12 +3333,30 @@ final class ViewTree {
             if (layer.getParent() != host) {
                 if (layer.getParent() instanceof ViewGroup) ((ViewGroup) layer.getParent()).removeView(layer);
                 host.addView(layer, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                if (layer.open) layer.claimFocus();
+                newlyAttached.add(layer);
             } else {
                 layer.bringToFront();
             }
         }
+        syncOverlayVisibility(rootMounted, true, newlyMounted);
+        for (OverlayLayer layer : newlyAttached) {
+            if (layer.open) layer.claimFocus();
+        }
         updateModality();
+    }
+
+    /** Applies effective open state in tree order so closing a parent hides nested overlays. */
+    private void syncOverlayVisibility(MountedNode m, boolean ancestorsOpen, Set<OverlayLayer> newlyMounted) {
+        if (m == null) return;
+        boolean nextAncestorsOpen = ancestorsOpen;
+        if (m.overlay != null) {
+            boolean effectiveOpen = ancestorsOpen && m.node.optBoolean("open", false);
+            m.overlay.setOpen(effectiveOpen, !newlyMounted.contains(m.overlay));
+            nextAncestorsOpen = effectiveOpen;
+        }
+        for (MountedNode child : m.children) {
+            syncOverlayVisibility(child, nextAncestorsOpen, newlyMounted);
+        }
     }
 
     /** Hides everything under the top open overlay from TalkBack and keyboard focus. */

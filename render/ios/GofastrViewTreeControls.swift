@@ -397,7 +397,7 @@ final class MobileViewSlider: UISlider {
         if let hex = node.tintHex { minimumTrackTintColor = MobileViewTreeHost.color(hex: hex) }
         accessibilityLabel = label
         accessibilityHint = node.accessibilityHint
-        let value = mobileViewSnapSlider(node.sliderValue ?? lower, min: lower, max: upper, step: step)
+        let value = mobileViewSnapSlider(node.sliderValue ?? 0, min: lower, max: upper, step: step)
         lastSent = value
         if !isTracking && Double(self.value) != value {
             setValue(Float(value), animated: false)

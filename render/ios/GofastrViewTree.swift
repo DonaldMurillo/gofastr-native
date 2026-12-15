@@ -790,7 +790,6 @@ final class MobileViewTreeHost: UIView {
         if let layer = m.overlay {
             layer.configure(node)
             if prev == nil || prev?.style != node.style { layer.applyPanelStyle(node.style) }
-            layer.setOpen(node.open == true, animated: prev != nil)
         }
     }
 
@@ -822,8 +821,10 @@ final class MobileViewTreeHost: UIView {
         for layer in overlayLayers where !keep.contains(ObjectIdentifier(layer)) {
             layer.tearDown()
         }
+        var newlyMounted = Set<ObjectIdentifier>()
         for layer in mountedOverlays {
             if layer.superview !== self {
+                newlyMounted.insert(ObjectIdentifier(layer))
                 layer.translatesAutoresizingMaskIntoConstraints = false
                 insertSubview(layer, belowSubview: dragPuck)
                 NSLayoutConstraint.activate([
@@ -837,6 +838,23 @@ final class MobileViewTreeHost: UIView {
             }
         }
         overlayLayers = mountedOverlays
+        if let rootMounted {
+            syncOverlayVisibility(rootMounted, ancestorsOpen: true, newlyMounted: newlyMounted)
+        }
+    }
+
+    /// Applies each overlay's effective open state in tree order so closing an
+    /// ancestor overlay hides detached descendant overlay layers as well.
+    private func syncOverlayVisibility(_ m: MountedNode, ancestorsOpen: Bool, newlyMounted: Set<ObjectIdentifier>) {
+        var nextAncestorsOpen = ancestorsOpen
+        if let layer = m.overlay {
+            let effectiveOpen = ancestorsOpen && (m.node.open == true)
+            layer.setOpen(effectiveOpen, animated: !newlyMounted.contains(ObjectIdentifier(layer)))
+            nextAncestorsOpen = effectiveOpen
+        }
+        for child in m.children {
+            syncOverlayVisibility(child, ancestorsOpen: nextAncestorsOpen, newlyMounted: newlyMounted)
+        }
     }
 
     private func matchChildren(existing: [MountedNode], next: [MobileViewNode], componentsChanged: Bool) -> [MountedNode] {

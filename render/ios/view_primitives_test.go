@@ -274,6 +274,10 @@ enum ViewPrimitiveChecks {
         precondition(sent.last?.1 == ["value": "0.5"], "decrement = \(String(describing: sent.last))")
         precondition(host.applyPatch(patch(#"{"ops":[{"op":"set-slider","path":[5],"sliderValue":3,"min":0,"max":10,"step":1}]}"#), components: nil) &&
                      find("volume", MobileViewSlider.self, in: host) === volume && volume.value == 3 && volume.maximumValue == 10, "set-slider")
+        // Omitted sliderValue (Go zero with omitempty) must decode as 0, not min.
+        precondition(host.applyPatch(patch(#"{"ops":[{"op":"set-slider","path":[5],"min":-10,"max":10,"step":1}]}"#), components: nil) &&
+                     volume.minimumValue == -10 && volume.maximumValue == 10 && volume.value == 0,
+                     "omitted sliderValue must preserve zero, got \(volume.value)")
         precondition(mobileViewSnapSlider(0.37, min: 0, max: 1, step: 0.1) == 0.4 && mobileViewNumber(0.30000000000000004) == "0.30000000000000004" &&
                      mobileViewNumber(2) == "2", "slider number helpers")
 
@@ -330,6 +334,16 @@ enum ViewPrimitiveChecks {
         precondition(layer.keyCommands == nil, "a closed overlay ignores Escape")
         host.reconcile(node(tree(open: true)), components: [])
         precondition(!layer.isHidden, "reconcile can reopen the same layer")
+        // A nested open overlay inside a closed ancestor overlay must stay hidden until its ancestor opens.
+        let nestedClosed = #"{"kind":"vstack","children":[{"id":"outer","kind":"overlay","overlayStyle":"sheet","children":[{"id":"inner","kind":"overlay","open":true,"overlayStyle":"center","children":[{"kind":"text","text":"Inner"}]}]}]}"#
+        host.reconcile(node(nestedClosed), components: [])
+        let outerLayer = all(host).first { $0.accessibilityIdentifier == "outer" && !$0.isHidden }!.superview!
+        let innerLayer = all(host).first { $0.accessibilityIdentifier == "inner" && !$0.isHidden }!.superview!
+        precondition(outerLayer.isHidden && innerLayer.isHidden, "nested open overlay inside closed parent must stay hidden")
+        precondition(host.applyPatch(patch(#"{"ops":[{"op":"set-open","path":[0],"open":true}]}"#), components: nil) &&
+                     !outerLayer.isHidden && !innerLayer.isHidden, "opening parent reveals nested open overlay")
+        precondition(host.applyPatch(patch(#"{"ops":[{"op":"set-open","path":[0],"open":false}]}"#), components: nil) &&
+                     outerLayer.isHidden && innerLayer.isHidden, "closing parent hides nested open overlay")
         host.reconcile(node(#"{"kind":"vstack","children":[{"kind":"text","text":"gone"}]}"#), components: [])
         precondition(layer.superview == nil, "removing the overlay removes its layer")
         print("PASS: view/v1 primitives")
