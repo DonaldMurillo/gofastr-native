@@ -1,5 +1,13 @@
 # Status
 
+## Unreleased
+
+Compiled Android extensions can include Kotlin sources, and
+`gofastr-native extension gen --lang kotlin` generates Kotlin types from Go
+schemas. Swift and Kotlin adapters can use typed helpers, and Go apps can
+receive registered extension events through `AppEvents.SubscribeExtension`.
+See the [extension API](../extension-api.md).
+
 ## v0.6.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See

@@ -144,6 +144,25 @@ func javaSources(sources []string) []string {
 
 var kotlinStdlibJar = regexp.MustCompile(`^org\.jetbrains\.kotlin_kotlin-stdlib-[0-9][^/\\]*\.jar$`)
 
+// The Maven stdlib jar does not contain these texts. Keep them with the
+// rest of the Android build assets so both APK and AAB include them.
+func writeKotlinStdlibNotices(assets string) error {
+	dir := filepath.Join(assets, "kotlin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for _, name := range []string{"LICENSE.txt", "COPYRIGHT.txt"} {
+		content, err := templates.ReadFile("templates/android/kotlin/" + name)
+		if err != nil {
+			return err
+		}
+		if err := writeOwnerOnly(filepath.Join(dir, name), content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // withKotlinStdlib replaces any kotlin-stdlib a library set already brings
 // with the pinned one, so d8 sees one copy of each kotlin.* class. Newer
 // stdlib releases run code compiled against older ones.

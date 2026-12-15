@@ -46,6 +46,22 @@ func TestKotlinSourceHelpers(t *testing.T) {
 	}
 }
 
+func TestKotlinStdlibNoticesAreStagedForPackaging(t *testing.T) {
+	assets := t.TempDir()
+	if err := writeKotlinStdlibNotices(assets); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"LICENSE.txt":   "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+		"COPYRIGHT.txt": "JetBrains s.r.o. and Kotlin Programming Language contributors",
+	} {
+		got, err := os.ReadFile(filepath.Join(assets, "kotlin", name))
+		if err != nil || !bytes.Contains(got, []byte(want)) {
+			t.Errorf("missing Kotlin notice %s: %v", name, err)
+		}
+	}
+}
+
 func TestKotlinToolchainArgs(t *testing.T) {
 	toolchain := kotlintoolchain.Toolchain{Command: []string{"kotlinc"}, Stdlib: "stdlib.jar"}
 	args := toolchain.Args("out", []string{"A.kt", "B.java"}, kotlintoolchain.Options{Classpath: []string{"android.jar", "classes.jar"}, Android: true})

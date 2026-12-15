@@ -191,8 +191,9 @@ Gradle. Java is compiled by `javac --release 11`. When a selected library
 lists `.kt` sources, the build first runs `kotlinc` (JVM target 11) over the
 Kotlin with every Java source visible, then `javac` with the Kotlin classes
 on its classpath, so Kotlin and Java in one library can call each other.
-`kotlin-stdlib` 2.1.21 is compiled against and dexed into the app; a stdlib
-that Play Billing or push libraries bring is replaced by it.
+`kotlin-stdlib` 2.1.21 is compiled against and dexed into the app, replacing
+the stdlib that Play Billing brings. The CLI includes the pinned stdlib's
+Apache-2.0 license and copyright in `assets/kotlin/` in the APK or AAB.
 
 The compiler is the first of: `$GOFASTR_KOTLINC`, `kotlinc` on `PATH`, or
 the pinned Kotlin 2.1.21 compiler jars from Maven Central, run with the
