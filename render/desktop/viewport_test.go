@@ -36,20 +36,23 @@ func viewportScreensApp(t *testing.T) (nativeframe.App, func() []nativeui.Viewpo
 		t.Fatal(err)
 	}
 	var runtime *nativeui.Runtime
-	return nativeframe.App{Name: "Viewport", ID: "dev.example.viewport",
-			Start: func(string) error {
-				var err error
-				runtime, err = nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
-				return err
-			},
-			Stop:    func() error { return nil },
-			Root:    func() string { return "/" },
-			Command: func(payload string) (string, error) { return runtime.CommandJSON(context.Background(), payload) },
-		}, func() []nativeui.Viewport {
-			mu.Lock()
-			defer mu.Unlock()
-			return append([]nativeui.Viewport(nil), seen...)
-		}
+	appDef := nativeframe.App{
+		Name: "Viewport",
+		ID:   "dev.example.viewport",
+		Start: func(string) error {
+			var err error
+			runtime, err = nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+			return err
+		},
+		Stop:    func() error { return nil },
+		Root:    func() string { return "/" },
+		Command: func(payload string) (string, error) { return runtime.CommandJSON(context.Background(), payload) },
+	}
+	return appDef, func() []nativeui.Viewport {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]nativeui.Viewport(nil), seen...)
+	}
 }
 
 func TestScreensReportViewportAndRelayOnResize(t *testing.T) {
