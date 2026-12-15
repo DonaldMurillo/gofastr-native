@@ -293,6 +293,7 @@ class ViewTreeFrames {
     Frame current;
     final List<String> events = new ArrayList<>();
     void action(Frame frame, String name, Map<String,String> values) { events.add(name); }
+    void viewAction(Frame frame, String name, Map<String,String> values) { action(frame, name, values); }
     void navigate(String destination) { events.add(destination); }
 
     static class Tree {

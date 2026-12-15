@@ -419,7 +419,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (inPictureInPictureMode || pipOwner != null) {
             handlePictureInPictureModeChanged(false);
         }
-        if (current != null) { current.queuedViewActions.clear(); current.suspend(false); }
+        if (current != null) current.queuedViewActions.clear();
+        if (current != null) current.suspend(false);
         pdfPreviews.closeActive();
         services.stopped();
         if (events != null) events.visibility(false);
@@ -530,7 +531,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         releaseOrientation();
         services.brightness.invalidate();
         if (events != null) { events.audioVisibility(false); events.motionVisibility(false); }
-        stopWatch(); pdfPreviews.closeActive(); if(current!=null){current.queuedViewActions.clear();current.suspend();} checkpoint(current, null); services.pause();
+        stopWatch(); pdfPreviews.closeActive(); if(current!=null)current.queuedViewActions.clear(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
     }
