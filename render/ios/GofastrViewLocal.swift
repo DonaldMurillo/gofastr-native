@@ -303,15 +303,17 @@ final class MobileLocalStore {
     }
 }
 
-/// Replaces each {{key}} in template with lookup(key), leaving unknown
-/// tokens as written.
+/// Replaces each double-brace key token in template with lookup(key), leaving
+/// unknown tokens as written.
 func mobileExpandTemplate(_ template: String, lookup: (String) -> String?) -> String {
+    let openMark = "\u{7B}\u{7B}"
+    let closeMark = "\u{7D}\u{7D}"
     var out = ""
     var rest = template[...]
-    while let open = rest.range(of: "{{") {
+    while let open = rest.range(of: openMark) {
         out += rest[..<open.lowerBound]
         let after = rest[open.upperBound...]
-        guard let close = after.range(of: "}}") else {
+        guard let close = after.range(of: closeMark) else {
             out += rest[open.lowerBound...]
             return out
         }
@@ -323,7 +325,7 @@ func mobileExpandTemplate(_ template: String, lookup: (String) -> String?) -> St
             out += text
             rest = after[close.upperBound...]
         } else {
-            out += "{{"
+            out += openMark
             rest = after
         }
     }
