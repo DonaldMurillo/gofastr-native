@@ -5,36 +5,68 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## Unreleased
+## v0.6.0 (2026-12-15)
 
-- Add Go-authored `view/v1` layout trees, styled controls, animations, and compiled
-  component slots for UIKit, Android, and WebView. Gesture support varies by renderer.
+### Composable views and runtime
+
+- Add Go-authored `view/v1` layout trees, styled controls, animations, and
+  compiled component slots (`ViewSlot`) for UIKit, native Android, and WebView.
+  Gesture support varies by renderer.
 - Add `ViewVector` icons, corner alignment, and layout offsets to `view/v1`, and
   raise the tree limit from 512 to 1024 nodes. UIKit adds live watch for view
-  screens, safe-area layout, content-sized scroll regions, directional tap guards,
-  simultaneous holds, and drag feedback. UIKit, Android, and WebView support
-  press feedback, delayed fade-out, nested scroll-offset restoration, and text shadows.
+  screens, safe-area layout, content-sized scroll regions, directional tap
+  guards, simultaneous holds, and drag feedback. UIKit, Android, and WebView
+  support press feedback, delayed fade-out, nested scroll-offset restoration,
+  and text shadows.
 - Add keyed in-place `view/v1` reconciliation, Go-side incremental view-tree
-  diffing and `view-patch/v1` (`refresh-view`) patching, and UI-thread declarative
-  `ViewMotion` gesture-to-property bindings (`x`, `y`, `both`, `press`) with
-  bounds, rubber-banding, velocity-aware spring snap points, and cross-node
-  property bindings across UIKit, native Android, and WebView.
+  diffing and `view-patch/v1` (`refresh-view`) patching, and UI-thread
+  declarative `ViewMotion` gesture-to-property bindings (`x`, `y`, `both`,
+  `press`) with bounds, rubber-banding, velocity-aware spring snap points, and
+  cross-node property bindings across UIKit, native Android, and WebView.
 - Keep long-lived view screens responsive past 64 actions by reclaiming settled
-  receipts. Refuse recent duplicate request IDs even after their replies are reclaimed.
-- Queue view inputs made during settlement on UIKit and Android, and allow
+  plain action receipts in FIFO order while preserving unsettled, editor-commit,
+  and foreground-task caps. Refuse recent duplicate request IDs even after their
+  replies are reclaimed.
+- Queue view inputs made during settlement on UIKit and native Android (bounded
+  at 128 entries, fenced against lifecycle and navigation changes), and allow
   simultaneous touches on UIKit view content when `MultiTouch` is enabled.
-- Add `gofastr.canvas/v1` for layered vector scenes, animation, and hit regions.
-- Add canvas stroke dashes, text and opacity cycles, and animation timing controls
-  across UIKit, Android, and WebView.
-- Add `gofastr.haptics/v1` for impact, selection, and notification feedback.
-- Add `gofastr.qr/v1` for rendering Go-encoded QR codes.
+
+### Extensions and tooling
+
+- Add `gofastr.canvas/v1` (`extension/canvas`) for layered 2D vector scenes,
+  stroke dashes, text and opacity cycles, animation timing controls, and hit
+  regions across UIKit, native Android, and WebView.
+- Add `gofastr.haptics/v1` (`extension/haptics`) for impact, selection, and
+  notification feedback.
+- Add `gofastr.qr/v1` (`extension/qr`) for rendering Go-encoded QR codes.
 - Add an iOS Bonjour browsing and advertising adapter for `gofastr.nearby/v1`.
 - Merge extension `bonjourServices` and allowlisted `usageDescriptions` into
   generated iOS property lists. Apps can set `--ios-bonjour-services` and
   `--ios-local-network-usage`. Camera and microphone access remain controlled
   by the app's own purpose strings.
-- Add `gofastr-native extension gen` for Swift and Java types from Go schemas,
-  with `--check` to detect generated-file drift.
+- Add `gofastr-native extension gen` for generating Swift and Java types from
+  Go schemas, with `--check` to detect generated-file drift.
+
+### Terminal apps (`tui/v0.6.0`)
+
+The terminal library API and behavior are unchanged since `tui/v0.5.0`.
+
+### Devices and verification
+
+- iOS Simulator (UIKit), Android emulator (Pixel 5 API 34), and Chromium WebView
+  preview runs exercised `view/v1` layouts, animations, gestures, `gofastr.canvas/v1`,
+  keyed in-place reconciliation, `view-patch/v1` incremental refreshes, `ViewMotion`
+  bindings and snap points, and long-lived action receipt reclamation past 64 taps.
+  iOS Simulator (UIKit) and Android emulator runs also exercised queued view
+  actions during settlement.
+- Go unit, race, and contract tests, `internal/repocheck`, Swift UIKit compile
+  and contract checks, Android Java compilation/JVM checks, and WebView tests
+  passed in CI.
+- **NOT RUN** for v0.6.0 — physical Android phone acceptance, full Gallery and
+  Notes physical iPhone acceptance (the recorded [physical iPhone results](docs/ios-device-acceptance.md)
+  remain at **v0.4.0**), automated simultaneous multi-finger touch/hold checks
+  on iOS Simulator, iOS Bonjour discovery across two physical phones,
+  and VoiceOver/TalkBack accessibility audits on `view/v1` and `gofastr.canvas/v1`.
 
 ## v0.5.0 (2026-12-13)
 
