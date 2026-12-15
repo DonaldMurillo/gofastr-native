@@ -35,6 +35,8 @@ func newViewHarness(t *testing.T, root nativeui.View, w, h float64) *viewHarness
 	t.Helper()
 	vh := &viewHarness{t: t, clock: &viewClock{at: time.Unix(1_700_000_000, 0)}}
 	vh.host = newViewHost(vh.clock.now, approxViewText{})
+	// Tests do not follow this machine's Reduce Motion setting.
+	vh.host.reduceMotion = func() bool { return false }
 	vh.set(root, w, h)
 	return vh
 }
@@ -266,7 +268,7 @@ func TestViewKeysFollowIDsAndPositions(t *testing.T) {
 		nativeui.Box(nativeui.TextNode("a", nil)).WithID("card"),
 		nativeui.TextNode("b", nil),
 	)
-	_, order := buildViewItems(&root)
+	_, order := buildViewItems(&root, nil)
 	keys := make([]string, len(order))
 	for i, it := range order {
 		keys[i] = it.key

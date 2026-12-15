@@ -449,3 +449,34 @@ func TestWebViewPrimitiveMarkup(t *testing.T) {
 	shaped := nativeui.Box(nativeui.TextNode("A", nil)).WithStyle(nativeui.ViewStyle{AspectRatio: 1.5, WidthFraction: 0.5, ClipShape: "circle"})
 	expect("style", render(shaped), []string{`aspect-ratio:1.5000`, `width:50.000%`, `border-radius:50%`, `overflow:hidden`}, nil)
 }
+
+// TestWebViewFirstPaintResolvesLocalState checks that Go's markup shows
+// bindings with the declared local values, before the runtime takes them over.
+func TestWebViewFirstPaintResolvesLocalState(t *testing.T) {
+	root := nativeui.VStack(8,
+		nativeui.View{Kind: nativeui.ViewText, ID: "count", Bindings: &nativeui.ViewBindings{TextTemplate: "{{likes}} likes"}},
+		nativeui.TextNode("Secret", nil).WithID("secret").WithBindings(nativeui.ViewBindings{
+			Visible: &nativeui.LocalCondition{Key: "shown", Op: "truthy"},
+		}),
+		nativeui.OverlayNode(false, "sheet", "", nativeui.TextNode("Sheet body", nil)).WithID("sheet").
+			WithBindings(nativeui.ViewBindings{OpenKey: "open"}),
+		nativeui.Box(nativeui.TextNode("die", nil)).WithID("die").WithAnimation(nativeui.ViewAnimation{
+			Sequence: []nativeui.ViewAnimationStep{{Kind: "spin"}},
+		}),
+	).WithID("root").
+		WithLocalState("likes", nativeui.LocalNumber(12)).
+		WithLocalState("shown", nativeui.LocalBool(false)).
+		WithLocalState("open", nativeui.LocalBool(true))
+	html, _ := viewMarkup(nativeui.Screen{View: &root})
+	out := string(html)
+	for _, want := range []string{">12 likes<", `data-gfw-vid="sheet"`, "data-gfw-open"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("markup lacks %s:\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"Secret", "{{likes}}", "gfw-anim-"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("markup has %s:\n%s", unwanted, out)
+		}
+	}
+}
