@@ -45,6 +45,7 @@ var matrixGroups = []struct {
 		{nativeui.CapabilitySlider, "Slider", ""},
 		{nativeui.CapabilityStatusBar, "Status bar", ""},
 		{nativeui.CapabilityTable, "Tables", ""},
+		{nativeui.CapabilityViewport, "Viewport and orientation", ""},
 		{nativeui.CapabilityWidgetActions, "Widget actions", ""},
 		{nativeui.CapabilityWidgets, "Widgets", ""},
 	}},
