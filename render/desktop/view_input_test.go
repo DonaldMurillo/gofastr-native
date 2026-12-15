@@ -505,3 +505,83 @@ func TestViewPaintOpsDrawTheTree(t *testing.T) {
 		t.Fatal("the checked switch does not use the accent")
 	}
 }
+
+func TestViewPatchCancelsRetainedDragAndHoverWhenGesturesDisappear(t *testing.T) {
+	source := sized(nativeui.Box().WithID("src"), 80, 60).WithGestures(nativeui.ViewGestures{
+		Draggable: &nativeui.DragSource{Payload: "card", PreviewLabel: "Card"},
+	})
+	target := sized(nativeui.Box().WithID("dst"), 80, 60).WithGestures(nativeui.ViewGestures{
+		DropTarget: &nativeui.DropZone{Action: "drop", HighlightTintHex: "#FFAA00"},
+	})
+	root := nativeui.HStack(20, source, target)
+	root.Align = "top"
+	vh := newViewHarness(t, root, 300, 120)
+
+	// Start dragging #src over #dst.
+	from := vh.center("#src")
+	to := vh.center("#dst")
+	if !vh.host.pointerDown(from, false) {
+		t.Fatal("pointerDown did not start on draggable")
+	}
+	vh.host.pointerMove(to)
+	if vh.host.press == nil || !vh.host.press.dragging || vh.host.press.hover != "#dst" {
+		t.Fatalf("expected active drag hovering #dst, got %+v", vh.host.press)
+	}
+
+	// Patch 1: keep #dst's ID but remove its DropTarget gesture.
+	noDrop := nativeui.HStack(20, source, sized(nativeui.Box().WithID("dst"), 80, 60))
+	noDrop.Align = "top"
+	vh.set(noDrop, 300, 120)
+	if vh.host.press.hover != "" {
+		t.Fatalf("hover was retained after DropTarget removal: %q", vh.host.press.hover)
+	}
+	if !vh.host.press.dragging || vh.host.press.drag != "#src" {
+		t.Fatalf("drag should remain active while source still has Draggable: %+v", vh.host.press)
+	}
+	// Painting and moving must not panic when hover was cleared.
+	_ = vh.host.paintOps(vh.clock.now(), false)
+	vh.host.pointerMove(viewPoint{to.X + 2, to.Y})
+
+	// Patch 2: keep #src's ID but remove its Draggable gesture.
+	noDrag := nativeui.HStack(20, sized(nativeui.Box().WithID("src"), 80, 60), target)
+	noDrag.Align = "top"
+	vh.set(noDrag, 300, 120)
+	if vh.host.press.drag != "" || vh.host.press.dragging || vh.host.press.hover != "" {
+		t.Fatalf("drag was retained after Draggable removal: %+v", vh.host.press)
+	}
+	// Painting, moving, and releasing must not panic or dispatch a drop.
+	_ = vh.host.paintOps(vh.clock.now(), false)
+	vh.host.pointerMove(to)
+	if vh.host.pointerUp(to, true) {
+		t.Fatal("cancelled drag dispatched an action on release")
+	}
+	if len(vh.calls) != 0 {
+		t.Fatalf("unexpected calls after cancelled drag: %+v", vh.calls)
+	}
+}
+
+func TestViewPatchCancelsRetainedPressTargetsWhenDisabledOrRemoved(t *testing.T) {
+	holdNode := sized(nativeui.Box().WithID("hold"), 80, 60).WithGestures(nativeui.ViewGestures{
+		OnHold: &nativeui.HoldAction{Action: "hold", DelayMs: 100},
+		OnTap:  &nativeui.ViewAction{Action: "tap"},
+	})
+	root := nativeui.VStack(0, holdNode)
+	vh := newViewHarness(t, root, 200, 120)
+
+	p := vh.center("#hold")
+	vh.host.pointerDown(p, false)
+	if vh.host.press == nil || vh.host.press.hold != "#hold" || vh.host.press.tap != "#hold" {
+		t.Fatalf("expected hold and tap targets, got %+v", vh.host.press)
+	}
+	// Patch retains #hold ID but removes gestures.
+	plain := nativeui.VStack(0, sized(nativeui.Box().WithID("hold"), 80, 60))
+	vh.set(plain, 200, 120)
+	if vh.host.press.hold != "" || vh.host.press.tap != "" {
+		t.Fatalf("press retained removed hold/tap gestures: %+v", vh.host.press)
+	}
+	vh.clock.advance(200 * time.Millisecond)
+	acted, _ := vh.host.tick(vh.clock.now())
+	if acted || vh.host.pointerUp(p, true) || len(vh.calls) != 0 {
+		t.Fatalf("removed gestures still fired: acted=%v calls=%+v", acted, vh.calls)
+	}
+}

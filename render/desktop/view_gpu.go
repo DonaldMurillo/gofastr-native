@@ -283,6 +283,8 @@ func (w *gpuWindow) viewTick(now time.Time) {
 	}
 	if acted {
 		w.refresh()
+	} else if w.scene.dirty && w.scene.size != (image.Point{}) {
+		w.scene.layout(w.scene.size)
 	}
 	if animating != w.viewAnimating {
 		w.viewAnimating = animating

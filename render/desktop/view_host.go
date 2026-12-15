@@ -169,26 +169,56 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 		h.focus = ""
 	}
 	if p := h.press; p != nil {
-		// A press keeps going on the nodes that are still there.
-		for _, key := range []*string{&p.tap, &p.hold, &p.motion, &p.drag, &p.hover} {
-			if h.items[*key] == nil {
-				*key = ""
-			}
+		// Revalidate each retained target against the gesture it still needs.
+		if it := h.items[p.tap]; it == nil || !viewTappable(it.view) {
+			p.tap = ""
 		}
-		if p.drag == "" {
-			p.dragging = false
+		if it := h.items[p.hold]; it == nil || it.view.Disabled || it.view.Gestures == nil || it.view.Gestures.OnHold == nil {
+			p.hold = ""
+		}
+		if it := h.items[p.motion]; it == nil || it.view.Disabled || it.view.Gestures == nil || it.view.Gestures.Motion == nil {
+			if it != nil {
+				if st := h.states[it.key]; st != nil && st.motion != nil {
+					st.motion.pressed = false
+				}
+			}
+			p.motion, p.panning = "", false
+		}
+		source := h.items[p.drag]
+		if source == nil || source.view.Disabled || source.view.Gestures == nil || source.view.Gestures.Draggable == nil {
+			p.drag, p.dragging, p.hover = "", false, ""
+			p.count, p.swirlAngle, p.swirlHasLast, p.swirlHasPrev = 1, 0, false, false
+		} else {
+			drag := source.view.Gestures.Draggable
+			p.remove = p.remove && drag.MultiTouchRemove
+			target := h.items[p.hover]
+			if target == nil || target == source || target.view.Disabled ||
+				target.view.Gestures == nil || target.view.Gestures.DropTarget == nil ||
+				(drag.ExcludeTargetID != "" && target.view.ID == drag.ExcludeTargetID) {
+				p.hover, p.count, p.swirlAngle = "", 1, 0
+				p.swirlHasLast, p.swirlHasPrev = false, false
+			}
 		}
 	}
 }
 
-// slotFrames are the boxes of the tree's mounted slots, in host pixels,
-// with the visible part of each.
-func (h *viewHost) slotFrames(now time.Time) map[string][2]viewRect {
+// viewSlotFrame is a visible mounted slot's box, clip and inherited
+// opacity, in host pixels.
+type viewSlotFrame struct {
+	box   viewRect
+	clip  viewRect
+	alpha float64
+}
+
+// slotFrames are the boxes of the tree's visible mounted slots, in host
+// pixels, with each slot's visible clip and inherited opacity. Fully
+// hidden or clipped-away slots are omitted.
+func (h *viewHost) slotFrames(now time.Time) map[string]viewSlotFrame {
 	if len(h.content.slots) == 0 || len(h.order) == 0 {
 		return nil
 	}
 	visuals := h.visualsAt(now)
-	out := map[string][2]viewRect{}
+	out := map[string]viewSlotFrame{}
 	for _, it := range h.order {
 		if it.view.Kind != nativeui.ViewSlot {
 			continue
@@ -197,10 +227,13 @@ func (h *viewHost) slotFrames(now time.Time) map[string][2]viewRect {
 			continue
 		}
 		v := visuals[it.index]
+		if v.alpha <= 0.003 || v.clip.empty() {
+			continue
+		}
 		box := v.m.bounds(it.frame.W, it.frame.H)
 		top, leading, bottom, trailing := viewPaddingOf(it.view)
 		box = viewRect{box.X + leading, box.Y + top, max(0, box.W-leading-trailing), max(0, box.H-top-bottom)}
-		out[it.view.ComponentID] = [2]viewRect{box, v.clip}
+		out[it.view.ComponentID] = viewSlotFrame{box: box, clip: v.clip, alpha: v.alpha}
 	}
 	return out
 }

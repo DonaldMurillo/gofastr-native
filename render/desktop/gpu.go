@@ -79,6 +79,7 @@ type gpuWindow struct {
 	// wheel movement, for views.
 	viewText      *gpuViewText
 	viewTex       viewTextureCache
+	slotLayer     *ebiten.Image
 	viewAnimating bool
 	wheelX        float64
 }
@@ -406,6 +407,10 @@ func (w *gpuWindow) teardownResources() error {
 	w.accessibilityClose()
 	w.previews.releaseAll()
 	w.viewTex.release()
+	if w.slotLayer != nil {
+		w.slotLayer.Deallocate()
+		w.slotLayer = nil
+	}
 	return err
 }
 
@@ -444,6 +449,7 @@ func (w *gpuWindow) Update() (err error) {
 	w.pointer(w.deviceScale.logicalPoint(x, y))
 	w.keyboard()
 	w.viewTick(time.Now())
+	w.scene.layout(w.layoutSize)
 	if w.err == nil && w.notificationAreaUpdate() {
 		return ebiten.Termination
 	}
@@ -620,6 +626,9 @@ func (w *gpuWindow) button(point image.Point, pressed, justPressed bool) {
 func (w *gpuWindow) hit(point image.Point) (placedNode, bool) {
 	for i := len(w.scene.items) - 1; i >= 0; i-- {
 		item := w.scene.items[i]
+		if item.alpha > 0 && item.alpha <= 0.01 {
+			continue
+		}
 		if point.In(item.box) && item.state != nil && (item.scroll == "" || point.In(item.clip)) {
 			return item, true
 		}

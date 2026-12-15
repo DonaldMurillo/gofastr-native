@@ -75,16 +75,7 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 	p := gpuPainter{screen: screen, dpiScale: w.deviceScale}
 	screen.Fill(background)
 	for _, item := range w.scene.items {
-		if item.scroll == "" {
-			w.paintNode(p, item)
-			continue
-		}
-		// A node in a scroll area paints only inside the area's box.
-		if item.box.Overlaps(item.clip) {
-			clipped := p
-			clipped.screen = screen.SubImage(p.rect(item.clip)).(*ebiten.Image)
-			w.paintNode(clipped, item)
-		}
+		w.drawItem(p, item)
 	}
 	if item, ok := w.scene.find(w.openChoice); ok {
 		for i, option := range item.node.value.(Choice).Options {
@@ -109,6 +100,52 @@ func (w *gpuWindow) drewFrame() {
 		w.firstFrame = false
 		w.setAnimating(w.current.Animate || w.viewAnimating)
 	}
+}
+
+func (w *gpuWindow) drawItem(p gpuPainter, item placedNode) {
+	if item.alpha > 0 && item.alpha <= 0.003 {
+		return
+	}
+	bounds := p.screen.Bounds()
+	var dst image.Rectangle
+	if item.scroll != "" {
+		if !item.box.Overlaps(item.clip) {
+			return
+		}
+		dst = p.rect(item.clip).Intersect(bounds)
+		if dst.Empty() {
+			return
+		}
+	}
+	if item.alpha > 0 && item.alpha < 0.999 {
+		if item.scroll == "" {
+			dst = p.rect(item.box).Intersect(bounds)
+			if dst.Empty() {
+				return
+			}
+		}
+		if w.slotLayer == nil || w.slotLayer.Bounds() != bounds {
+			if w.slotLayer != nil {
+				w.slotLayer.Deallocate()
+			}
+			w.slotLayer = ebiten.NewImage(bounds.Dx(), bounds.Dy())
+		}
+		sub := w.slotLayer.SubImage(dst).(*ebiten.Image)
+		sub.Clear()
+		w.paintNode(gpuPainter{screen: sub, dpiScale: p.dpiScale}, item)
+		var opts ebiten.DrawImageOptions
+		opts.GeoM.Translate(float64(dst.Min.X), float64(dst.Min.Y))
+		opts.ColorScale.ScaleAlpha(float32(item.alpha))
+		p.screen.DrawImage(sub, &opts)
+		return
+	}
+	if item.scroll == "" {
+		w.paintNode(p, item)
+		return
+	}
+	clipped := p
+	clipped.screen = p.screen.SubImage(dst).(*ebiten.Image)
+	w.paintNode(clipped, item)
 }
 
 func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {

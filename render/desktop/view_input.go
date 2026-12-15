@@ -258,7 +258,7 @@ func (h *viewHost) pointerMove(p viewPoint) {
 		press.last, press.lastTime = p, now
 		return
 	}
-	if it := h.items[press.motion]; it != nil && it.view.Gestures != nil && it.view.Gestures.Motion != nil {
+	if it := h.items[press.motion]; it != nil && !it.view.Disabled && it.view.Gestures != nil && it.view.Gestures.Motion != nil {
 		m := it.view.Gestures.Motion
 		if m.Axis != "press" {
 			allowX, allowY := m.Axis == "x" || m.Axis == "both", m.Axis == "y" || m.Axis == "both"
@@ -292,7 +292,8 @@ func (h *viewHost) pointerMove(p viewPoint) {
 // dragOver finds the drop target under p and counts circling over it.
 func (h *viewHost) dragOver(press *viewPress, p viewPoint) {
 	source := h.items[press.drag]
-	if source == nil {
+	if source == nil || source.view.Disabled || source.view.Gestures == nil || source.view.Gestures.Draggable == nil {
+		press.drag, press.dragging, press.hover = "", false, ""
 		return
 	}
 	drag := source.view.Gestures.Draggable
@@ -360,7 +361,7 @@ func (h *viewHost) pointerUp(p viewPoint, commit bool) bool {
 		ms := h.motionState(it)
 		ms.pressed = false
 		h.moved = true
-		if press.panning {
+		if press.panning && !it.view.Disabled {
 			acted = h.settle(it, ms, press, commit, now)
 		}
 	}
@@ -384,7 +385,9 @@ func (h *viewHost) pointerUp(p viewPoint, commit bool) bool {
 // drop runs the hovered target's action for the dragged node.
 func (h *viewHost) drop(press *viewPress) bool {
 	target, source := h.items[press.hover], h.items[press.drag]
-	if target == nil || source == nil {
+	if target == nil || source == nil ||
+		target.view.Disabled || target.view.Gestures == nil || target.view.Gestures.DropTarget == nil ||
+		source.view.Disabled || source.view.Gestures == nil || source.view.Gestures.Draggable == nil {
 		return false
 	}
 	zone := target.view.Gestures.DropTarget
@@ -497,7 +500,7 @@ func (h *viewHost) activate(it *viewItem) bool {
 // over time, so the window keeps drawing frames.
 func (h *viewHost) tick(now time.Time) (acted, animating bool) {
 	if press := h.press; press != nil && press.hold != "" && !now.Before(press.holdAt) {
-		if it := h.items[press.hold]; it != nil && it.view.Gestures != nil && it.view.Gestures.OnHold != nil {
+		if it := h.items[press.hold]; it != nil && !it.view.Disabled && it.view.Gestures != nil && it.view.Gestures.OnHold != nil {
 			hold := it.view.Gestures.OnHold
 			acted = h.dispatch(hold.Action, hold.Values) || acted
 			press.holdFired, press.tap = true, ""
@@ -540,7 +543,11 @@ func (h *viewHost) tick(now time.Time) (acted, animating bool) {
 		}
 	}
 	h.flashes = kept
+	wasAnimating := h.animating
 	h.visualsAt(now)
+	if h.hasSlots() && (wasAnimating || h.animating) {
+		h.moved = true
+	}
 	press := h.press
 	animating = settling || len(h.flashes) > 0 || h.animating ||
 		press != nil && (press.hold != "" || press.dragging || press.panning)
