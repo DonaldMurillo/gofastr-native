@@ -16,6 +16,18 @@ This repository holds two Go modules, tagged separately:
   when the motion setting changes.
 - Render composable `view/v1` trees in the GPU desktop window, with incremental
   `view-patch/v1` updates and `ViewMotion` gestures.
+- Add `gofastr-native preview` (also `dev --platform preview`): a browser
+  preview on 127.0.0.1 with iPhone, Pixel and full-window frames, editable safe
+  areas and a light or dark switch. It rebuilds after a change, restarts the app
+  and reloads open pages, and shows compiler errors over the last working build.
+  It serves WebView bind packages, and native ones through an `InspectApp`
+  export, which `init` now generates under the `gofastr_inspect` build tag.
+- Cache gomobile and gobind per user, keyed by the Go toolchain and the module
+  versions they build from, so mobile and macOS builds stop rebuilding them.
+  `GOFASTR_NATIVE_TOOL_CACHE=off` turns the cache off.
+- Rewrite generated host sources only when their content changes, so unchanged
+  files keep their timestamps, and remove host sources a build no longer uses.
+- Add `webhost.Options.Origin` for serving a `nativeui` app on a custom origin.
 
 ## v0.6.0 (2026-12-15)
 

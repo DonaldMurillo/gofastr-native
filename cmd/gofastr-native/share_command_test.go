@@ -1165,10 +1165,14 @@ func TestShareFinishesDownloadsInProgress(t *testing.T) {
 // TestShareSurvivesAClosedPipe): writes to a closed pipe only kill a Go
 // program when they go to its real standard output.
 //
-// Builds in tests must not add to the developer's real build history.
+// Builds in tests must not add to the developer's real build history or
+// tool cache.
 func TestMain(m *testing.M) {
 	if os.Getenv(buildhistory.Env) == "" {
 		os.Setenv(buildhistory.Env, "off")
+	}
+	if os.Getenv(toolCacheEnv) == "" {
+		os.Setenv(toolCacheEnv, "off")
 	}
 	if args := os.Getenv("GOFASTR_TEST_RUN_ARGS"); args != "" {
 		os.Exit(runWithSignals(strings.Split(args, "\x1f"), os.Stdout, os.Stderr))

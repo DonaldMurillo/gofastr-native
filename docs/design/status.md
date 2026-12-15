@@ -44,6 +44,12 @@ cancellation and preservation of the original file under a persistent lock.
 
 The CLI can [rebuild on one Android phone](../developer-workflow.md#develop-on-an-android-phone)
 or [share a single build on the local network](../running-on-devices.md#share-builds-on-your-local-network).
+It can also [preview an app in a browser](../developer-workflow.md#preview-in-a-browser)
+on 127.0.0.1, rebuilding and reloading after each change. The preview draws
+screens with the WebView renderer, so it does not stand in for a UIKit or
+Android check. Mobile and macOS builds [reuse cached gomobile and gobind
+binaries](../developer-workflow.md#build-caching) and rewrite only host
+sources whose content changed.
 
 ## Composable views, reusable native primitives, and extension codegen
 
