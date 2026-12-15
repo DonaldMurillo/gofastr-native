@@ -96,7 +96,13 @@ final class ViewTree {
     private final Map<String, MountedNode> mountedById = new HashMap<>();
     private final List<MountedNode> motionNodes = new ArrayList<>();
     private MountedNode rootMounted = null;
+    /** The tree Go sent; the tree mounted has local state resolved into it. */
     private JSONObject currentTree = null;
+    private LocalStore localStore = null;
+    private final SeqRunner seqRunner = new SeqRunner();
+    private boolean seqTicking = false;
+    /** The clock sequences run on, in milliseconds; tests replace it. */
+    java.util.function.DoubleSupplier sequenceClock = () -> android.os.SystemClock.uptimeMillis();
     private JSONObject currentTheme = null;
     private String lastThemeSerialized = "";
     private String lastSerialized = "";
@@ -166,17 +172,19 @@ final class ViewTree {
         final float cancelPx;
         final String action;
         final Map<String, String> values;
+        final JSONObject local;
         final long repeatMs;
         boolean fired = false;
         Runnable startTask;
         Runnable repeatTask;
 
-        ActiveHold(float startRawX, float startRawY, float cancelPx, String action, Map<String, String> values, long repeatMs) {
+        ActiveHold(float startRawX, float startRawY, float cancelPx, String action, Map<String, String> values, JSONObject local, long repeatMs) {
             this.startRawX = startRawX;
             this.startRawY = startRawY;
             this.cancelPx = cancelPx;
             this.action = action;
             this.values = values;
+            this.local = local;
             this.repeatMs = repeatMs;
         }
     }
@@ -317,8 +325,16 @@ final class ViewTree {
                 root.removeAllViews();
                 rootMounted = null;
             } else {
+                JSONObject shown = viewNode;
+                if (usesLocal(viewNode)) {
+                    if (localStore == null) localStore = new LocalStore();
+                    localStore.sync(viewNode);
+                    shown = localStore.resolve(viewNode);
+                } else {
+                    localStore = null;
+                }
                 MountedNode oldRoot = rootMounted;
-                MountedNode nextRoot = reconcileNode(oldRoot, viewNode);
+                MountedNode nextRoot = reconcileNode(oldRoot, shown);
                 if (oldRoot == null || nextRoot.view != oldRoot.view) {
                     if (oldRoot != null) {
                         cancelSubtreeMotionAnimators(oldRoot);
@@ -353,9 +369,127 @@ final class ViewTree {
             }
             mountedOneShotAnims.keySet().retainAll(seenOneShotAnimIds);
             syncOverlays();
+            syncSequences();
         } finally {
             rebuilding = false;
         }
+    }
+
+    // MARK: - Local state and sequences
+
+    /**
+     * Runs a resolved LocalMutation, with a control's new value, and shows the result at once.
+     * It reports whether a value changed.
+     */
+    private boolean runLocal(JSONObject m, LocalValue control) {
+        if (m == null || localStore == null || !localStore.apply(m, control)) return false;
+        if (rebuilding) handler.post(this::showLocal);
+        else showLocal();
+        return true;
+    }
+
+    /** Mounts the current tree again with the store's values. */
+    private void showLocal() {
+        if (currentTree == null || localStore == null) return;
+        reconcileTree(currentTree, currentTheme, lastThemeSerialized, lastSerialized);
+    }
+
+    /** Runs a tap or hold's LocalMutation, then its action; reports whether either ran. */
+    private boolean fireAction(JSONObject a) {
+        if (a == null) return false;
+        boolean local = runLocal(a.optJSONObject("localMutation"), null);
+        String act = a.optString("action", "");
+        if (onAction == null || act.isEmpty()) return local;
+        onAction.accept(act, decodeValues(a.optJSONObject("values")));
+        return true;
+    }
+
+    private void collectSequences(MountedNode m, List<MountedNode> out) {
+        if (m == null) return;
+        if (hasSequence(m.node)) out.add(m);
+        for (MountedNode child : m.children) collectSequences(child, out);
+    }
+
+    private List<JSONObject> sequenceAnims(List<MountedNode> nodes) {
+        List<JSONObject> anims = new ArrayList<>();
+        for (MountedNode m : nodes) anims.add(m.node.optJSONObject("animation"));
+        return anims;
+    }
+
+    /** Starts sequences that appeared, changed or whose trigger moved, and shows each pose. */
+    private void syncSequences() {
+        List<MountedNode> nodes = new ArrayList<>();
+        collectSequences(rootMounted, nodes);
+        seqRunner.sync(sequenceAnims(nodes), sequenceClock.getAsDouble(), isReducedMotion());
+        double now = sequenceClock.getAsDouble();
+        for (MountedNode m : nodes) applySeqPose(m, now);
+        scheduleSequences();
+    }
+
+    private final Runnable seqTick = () -> {
+        seqTicking = false;
+        stepSequences();
+    };
+
+    private void scheduleSequences() {
+        if (seqTicking || !seqRunner.running()) return;
+        seqTicking = true;
+        handler.postDelayed(seqTick, 16L);
+    }
+
+    /**
+     * Moves running sequences to now and runs the completions due, in tree order: each step's
+     * OnComplete, then the animation's OnComplete and OnCompleteAction. With Reduce Motion every
+     * completion is due on the first frame after the start.
+     */
+    void stepSequences() {
+        double now = sequenceClock.getAsDouble();
+        List<SeqRunner.Due> due = seqRunner.step(now);
+        List<MountedNode> nodes = new ArrayList<>();
+        collectSequences(rootMounted, nodes);
+        for (MountedNode m : nodes) applySeqPose(m, now);
+        for (SeqRunner.Due d : due) {
+            // Each completion may change local state and mount the tree again, which can restart the run.
+            SeqRunner.Run run = seqRunner.current(d);
+            if (run == null) continue;
+            JSONArray steps = run.anim.optJSONArray("sequence");
+            int n = steps == null ? 0 : steps.length();
+            if (d.step < n) {
+                JSONObject step = steps.optJSONObject(d.step);
+                runLocal(step == null ? null : step.optJSONObject("onComplete"), null);
+                continue;
+            }
+            runLocal(run.anim.optJSONObject("onComplete"), null);
+            String act = run.anim.optString("onCompleteAction", "");
+            if (onAction != null && !act.isEmpty()) {
+                onAction.accept(act, decodeValues(run.anim.optJSONObject("onCompleteValues")));
+            }
+        }
+        scheduleSequences();
+    }
+
+    /** Draws a sequence's pose over the node's style: scale, a turn in the plane and about the vertical axis, and an offset. */
+    private void applySeqPose(MountedNode m, double now) {
+        JSONObject anim = m.node.optJSONObject("animation");
+        double[] pose = anim == null ? null : seqRunner.pose(anim.optString("runKey", ""), now);
+        if (pose == null) pose = new double[] { 1, 0, 0, 0, 0, 1 };
+        JSONObject style = m.node.optJSONObject("style");
+        float baseAlpha = style != null && style.has("opacity") ? (float) style.optDouble("opacity", 1.0) : 1f;
+        double sc = style == null ? 0 : style.optDouble("scale", 0);
+        float baseScale = sc > 0 ? (float) sc : 1f;
+        m.view.setAlpha(baseAlpha * (float) pose[5]);
+        m.view.setScaleX(baseScale * (float) pose[0]);
+        m.view.setScaleY(baseScale * (float) pose[0]);
+        m.view.setRotation((float) ((style == null ? 0 : style.optDouble("rotationDeg", 0)) + pose[1]));
+        if (pose[2] != 0) m.view.setCameraDistance(8000f * context.getResources().getDisplayMetrics().density);
+        m.view.setRotationY((float) pose[2]);
+        m.view.setTranslationX(dpFloat(m.motionBaseTX + m.motionTX + pose[3]));
+        m.view.setTranslationY(dpFloat(m.motionBaseTY + m.motionTY + pose[4]));
+    }
+
+    /** Whether a sequence still runs, for tests. */
+    boolean sequencesRunning() {
+        return seqRunner.running();
     }
 
     private void cancelAllAnimators() {
@@ -392,6 +526,10 @@ final class ViewTree {
             syncOverlays();
             rootMounted = null;
             currentTree = null;
+            localStore = null;
+            seqRunner.clear();
+            handler.removeCallbacks(seqTick);
+            seqTicking = false;
             currentTheme = null;
             lastThemeSerialized = "";
             root.removeAllViews();
@@ -411,15 +549,16 @@ final class ViewTree {
         clearLayout();
     }
 
-    private void beginHold(float startRawX, float startRawY, float cancelPx, long delayMs, long repeatMs, String action, Map<String, String> values) {
+    private void beginHold(float startRawX, float startRawY, float cancelPx, long delayMs, long repeatMs, String action, Map<String, String> values, JSONObject local) {
         cancelActiveHold(false);
-        final ActiveHold hold = new ActiveHold(startRawX, startRawY, cancelPx, action, values, repeatMs);
+        final ActiveHold hold = new ActiveHold(startRawX, startRawY, cancelPx, action, values, local, repeatMs);
         activeHold = hold;
         hold.repeatTask = () -> {
             if (activeHold != hold || dragActive) {
                 return;
             }
             root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            runLocal(hold.local, null);
             if (onAction != null && !hold.action.isEmpty()) {
                 onAction.accept(hold.action, new LinkedHashMap<>(hold.values));
             }
@@ -436,6 +575,7 @@ final class ViewTree {
                 root.getParent().requestDisallowInterceptTouchEvent(true);
             }
             root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            runLocal(hold.local, null);
             if (onAction != null && !hold.action.isEmpty()) {
                 onAction.accept(hold.action, new LinkedHashMap<>(hold.values));
             }
@@ -652,7 +792,7 @@ final class ViewTree {
         applyAccessibility(mounted, node);
         JSONObject anim = node.optJSONObject("animation");
         mounted.appliedAnimKey = anim == null ? "" : anim.toString();
-        applyAnimation(mounted.view, anim, node.optString("id", ""));
+        if (!hasSequence(node)) applyAnimation(mounted.view, anim, node.optString("id", ""));
         return mounted;
     }
 
@@ -752,7 +892,7 @@ final class ViewTree {
         String animKey = anim == null ? "" : anim.toString();
         if (!animKey.equals(m.appliedAnimKey)) {
             m.appliedAnimKey = animKey;
-            applyAnimation(m.view, anim, next.optString("id", ""));
+            if (!hasSequence(next)) applyAnimation(m.view, anim, next.optString("id", ""));
         }
     }
 
@@ -981,17 +1121,26 @@ final class ViewTree {
         btn.setText(node.optString("label", ""));
         btn.setEnabled(!node.optBoolean("disabled", false));
         applyTypography(btn, node.optJSONObject("typography"));
+        setButtonAction(btn, node);
+        return btn;
+    }
+
+    /** A button opens its destination, or runs its LocalMutation and then its action. */
+    private void setButtonAction(Button btn, JSONObject node) {
         String dest = node.optString("destination", "");
         String action = node.optString("action", "");
+        JSONObject local = node.optJSONObject("localMutation");
         Map<String, String> vals = decodeValues(node.optJSONObject("values"));
         btn.setOnClickListener(v -> {
             if (!dest.isEmpty() && onDestination != null) {
                 onDestination.accept(dest);
-            } else if (!action.isEmpty() && onAction != null) {
+                return;
+            }
+            runLocal(local, null);
+            if (!action.isEmpty() && onAction != null) {
                 onAction.accept(action, new LinkedHashMap<>(vals));
             }
         });
-        return btn;
     }
 
     private View buildBadge(JSONObject node) {
@@ -1004,16 +1153,7 @@ final class ViewTree {
         btn.setText(node.optString("label", ""));
         btn.setEnabled(!node.optBoolean("disabled", false));
         applyTypography(btn, node.optJSONObject("typography"));
-        String dest = node.optString("destination", "");
-        String action = node.optString("action", "");
-        Map<String, String> vals = decodeValues(node.optJSONObject("values"));
-        btn.setOnClickListener(v -> {
-            if (!dest.isEmpty() && onDestination != null) {
-                onDestination.accept(dest);
-            } else if (!action.isEmpty() && onAction != null) {
-                onAction.accept(action, new LinkedHashMap<>(vals));
-            }
-        });
+        setButtonAction(btn, node);
     }
 
     private void updateBadgeView(TextView tv, JSONObject node) {
@@ -1069,9 +1209,11 @@ final class ViewTree {
                 mounted.switchUpdating = false;
             }
             String action = node.optString("action", "");
+            JSONObject local = node.optJSONObject("localMutation");
             Map<String, String> vals = decodeValues(node.optJSONObject("values"));
             sw.setOnCheckedChangeListener((buttonView, isChecked) -> {
                 if (mounted.switchUpdating) return;
+                runLocal(local, new LocalValue("bool", isChecked, 0, ""));
                 if (!action.isEmpty() && onAction != null) {
                     Map<String, String> next = new LinkedHashMap<>(vals);
                     next.put("checked", isChecked ? "true" : "false");
@@ -1390,29 +1532,11 @@ final class ViewTree {
             view.setOnClickListener(v -> {
                 // Keyboard, TalkBack and Switch Access activation; a disabled node sends nothing.
                 if (!v.isEnabled()) return;
-                if (tap != null) {
-                    String tAct = tap.optString("action", "");
-                    if (onAction != null && !tAct.isEmpty()) {
-                        onAction.accept(tAct, decodeValues(tap.optJSONObject("values")));
-                    }
-                } else if (hold != null) {
-                    String hAct = hold.optString("action", "");
-                    if (onAction != null && !hAct.isEmpty()) {
-                        onAction.accept(hAct, decodeValues(hold.optJSONObject("values")));
-                    }
-                }
+                fireAction(tap != null ? tap : hold);
             });
             if (hold != null) {
                 view.setLongClickable(true);
-                view.setOnLongClickListener(v -> {
-                    if (!v.isEnabled()) return false;
-                    String hAct = hold.optString("action", "");
-                    if (onAction != null && !hAct.isEmpty()) {
-                        onAction.accept(hAct, decodeValues(hold.optJSONObject("values")));
-                        return true;
-                    }
-                    return false;
-                });
+                view.setOnLongClickListener(v -> v.isEnabled() && fireAction(hold));
             }
         }
 
@@ -1463,7 +1587,7 @@ final class ViewTree {
                         if (hold != null) {
                             String hAct = hold.optString("action", "");
                             Map<String, String> hVals = decodeValues(hold.optJSONObject("values"));
-                            beginHold(ev.getRawX(), ev.getRawY(), cancelPx, delayMs, repeatMs, hAct, hVals);
+                            beginHold(ev.getRawX(), ev.getRawY(), cancelPx, delayMs, repeatMs, hAct, hVals, hold.optJSONObject("localMutation"));
                         }
                         return true;
                     case MotionEvent.ACTION_MOVE:
@@ -1478,10 +1602,7 @@ final class ViewTree {
                         active = false;
                         if (fireTap) {
                             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                            String tAct = tap.optString("action", "");
-                            if (onAction != null && !tAct.isEmpty()) {
-                                onAction.accept(tAct, decodeValues(tap.optJSONObject("values")));
-                            }
+                            fireAction(tap);
                         }
                         return true;
                     case MotionEvent.ACTION_CANCEL:
@@ -2207,22 +2328,12 @@ final class ViewTree {
                 // Keyboard, TalkBack and Switch Access activation, matching tap and hold nodes.
                 view.setOnClickListener(v -> {
                     if (!v.isEnabled()) return;
-                    JSONObject primary = tap != null ? tap : hold;
-                    String act = primary.optString("action", "");
-                    if (onAction != null && !act.isEmpty()) {
-                        onAction.accept(act, decodeValues(primary.optJSONObject("values")));
-                    }
+                    fireAction(tap != null ? tap : hold);
                 });
                 view.setClickable(true);
             }
             if (hold != null) {
-                view.setOnLongClickListener(v -> {
-                    if (!v.isEnabled()) return false;
-                    String act = hold.optString("action", "");
-                    if (onAction == null || act.isEmpty()) return false;
-                    onAction.accept(act, decodeValues(hold.optJSONObject("values")));
-                    return true;
-                });
+                view.setOnLongClickListener(v -> v.isEnabled() && fireAction(hold));
                 view.setLongClickable(true);
             }
         }
@@ -2276,7 +2387,7 @@ final class ViewTree {
                         applyMotionTransformAndBindings(mounted, motion);
                         if (hold != null) {
                             beginHold(downRawX, downRawY, holdCancelPx, holdDelayMs, holdRepeatMs,
-                                    hold.optString("action", ""), decodeValues(hold.optJSONObject("values")));
+                                    hold.optString("action", ""), decodeValues(hold.optJSONObject("values")), hold.optJSONObject("localMutation"));
                         }
                         return true;
                     case MotionEvent.ACTION_MOVE:
@@ -2351,10 +2462,7 @@ final class ViewTree {
                         }
                         if (ev.getActionMasked() == MotionEvent.ACTION_UP && wasActive && !wasDragging && !holdFired && tap != null) {
                             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                            String tAct = tap.optString("action", "");
-                            if (onAction != null && !tAct.isEmpty()) {
-                                onAction.accept(tAct, decodeValues(tap.optJSONObject("values")));
-                            }
+                            fireAction(tap);
                         }
                         return true;
                     default:
@@ -3068,6 +3176,9 @@ final class ViewTree {
             double value = value();
             if (lastSent != null && lastSent == value) return;
             lastSent = value;
+            if (mounted != null && !mounted.node.optBoolean("disabled", false)) {
+                runLocal(mounted.node.optJSONObject("localMutation"), new LocalValue("number", false, value, ""));
+            }
             sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), formatViewNumber(value));
         }
     }
@@ -3194,6 +3305,9 @@ final class ViewTree {
         private void choose(String value) {
             if (value.equals(selected)) return;
             selected = value;
+            if (mounted != null && !mounted.node.optBoolean("disabled", false)) {
+                runLocal(mounted.node.optJSONObject("localMutation"), new LocalValue("string", false, 0, value));
+            }
             sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), value);
         }
     }
@@ -3494,7 +3608,7 @@ final class ViewTree {
 
         void configure(JSONObject node) {
             scrim.setBackgroundColor(parseHexColor(node.optString("backdropHex", "#00000066"), 0x66000000));
-            dismissible = !node.optString("dismissAction", "").isEmpty();
+            dismissible = !node.optString("dismissAction", "").isEmpty() || node.optJSONObject("dismissLocalMutation") != null;
             syncBack();
             scrim.setContentDescription(dismissible ? "Dismiss" : null);
             scrim.setImportantForAccessibility(dismissible ? View.IMPORTANT_FOR_ACCESSIBILITY_YES : View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -3673,8 +3787,13 @@ final class ViewTree {
         }
 
         boolean dismiss() {
-            if (!open || !dismissible || mounted == null || onAction == null) return false;
-            onAction.accept(mounted.node.optString("dismissAction", ""), new LinkedHashMap<>(decodeValues(mounted.node.optJSONObject("values"))));
+            if (!open || !dismissible || mounted == null) return false;
+            JSONObject node = mounted.node;
+            runLocal(node.optJSONObject("dismissLocalMutation"), null);
+            String action = node.optString("dismissAction", "");
+            if (onAction != null && !action.isEmpty()) {
+                onAction.accept(action, new LinkedHashMap<>(decodeValues(node.optJSONObject("values"))));
+            }
             return true;
         }
 
@@ -3753,6 +3872,577 @@ final class ViewTree {
         return best;
     }
 
+    // MARK: - Local state and animation sequences (pure, matching nativeui.LocalStore)
+
+    /** A local-state value. */
+    static final class LocalValue {
+        final String type;
+        final boolean bool;
+        final double number;
+        final String string;
+
+        LocalValue(String type, boolean bool, double number, String string) {
+            this.type = type;
+            this.bool = bool;
+            this.number = number;
+            this.string = string == null ? "" : string;
+        }
+
+        static LocalValue declared(JSONObject decl) {
+            return new LocalValue(decl.optString("type", ""), decl.optBoolean("bool", false), decl.optDouble("number", 0), decl.optString("string", ""));
+        }
+
+        boolean same(LocalValue o) {
+            return o != null && type.equals(o.type) && bool == o.bool && number == o.number && string.equals(o.string);
+        }
+
+        boolean truthy() {
+            switch (type) {
+                case "bool": return bool;
+                case "number": return number != 0;
+                case "string": return !string.isEmpty();
+                default: return false;
+            }
+        }
+
+        /** The value as a text template shows it, numbers as Go's FormatFloat(x, 'f', -1, 64). */
+        String text() {
+            switch (type) {
+                case "bool": return bool ? "true" : "false";
+                case "number": return formatViewNumber(number);
+                default: return string;
+            }
+        }
+    }
+
+    static boolean localConditionHolds(JSONObject c, LocalValue v) {
+        double n = c.optDouble("number", 0);
+        switch (c.optString("op", "")) {
+            case "truthy": return v.truthy();
+            case "falsy": return !v.truthy();
+            case "eq":
+            case "neq": {
+                boolean same = false;
+                if ("bool".equals(v.type)) same = v.bool == c.optBoolean("bool", false);
+                else if ("number".equals(v.type)) same = v.number == n;
+                else if ("string".equals(v.type)) same = v.string.equals(c.optString("string", ""));
+                return same == "eq".equals(c.optString("op", ""));
+            }
+            case "gt": return "number".equals(v.type) && v.number > n;
+            case "gte": return "number".equals(v.type) && v.number >= n;
+            case "lt": return "number".equals(v.type) && v.number < n;
+            case "lte": return "number".equals(v.type) && v.number <= n;
+            default: return false;
+        }
+    }
+
+    /** The value m makes of current, or null when m does not apply; control is a control's new value for "set". */
+    static LocalValue nextLocalValue(LocalValue current, JSONObject m, LocalValue control) {
+        switch (m.optString("op", "")) {
+            case "toggle":
+                if (!"bool".equals(current.type)) return null;
+                return new LocalValue(current.type, !current.bool, current.number, current.string);
+            case "set": {
+                LocalValue src = control != null ? control
+                        : new LocalValue(current.type, m.optBoolean("bool", false), m.optDouble("number", 0), m.optString("string", ""));
+                if (!src.type.equals(current.type)) return null;
+                return new LocalValue(current.type, src.bool, src.number, src.string);
+            }
+            case "increment":
+            case "decrement": {
+                if (!"number".equals(current.type)) return null;
+                double step = m.optDouble("number", 0);
+                if (step == 0) step = 1;
+                if ("decrement".equals(m.optString("op", ""))) step = -step;
+                return new LocalValue(current.type, current.bool, current.number + step, current.string);
+            }
+            case "cycle": {
+                JSONArray cycle = m.optJSONArray("cycle");
+                if (!"string".equals(current.type) || cycle == null || cycle.length() == 0) return null;
+                int at = -1;
+                for (int i = 0; i < cycle.length(); i++) {
+                    if (current.string.equals(cycle.optString(i, ""))) { at = i; break; }
+                }
+                return new LocalValue(current.type, current.bool, current.number, cycle.optString((at + 1) % cycle.length(), ""));
+            }
+            default:
+                return null;
+        }
+    }
+
+    static String localScopeKey(JSONObject node, String parent, int index) {
+        String id = node.optString("id", "");
+        if (!id.isEmpty()) return "#" + id;
+        if (parent.isEmpty()) return "/";
+        return "/".equals(parent) ? "/" + index : parent + "/" + index;
+    }
+
+    static boolean hasLocalState(JSONObject node) {
+        JSONObject state = node.optJSONObject("localState");
+        return state != null && state.keys().hasNext();
+    }
+
+    static boolean hasSequence(JSONObject node) {
+        JSONObject anim = node.optJSONObject("animation");
+        JSONArray seq = anim == null ? null : anim.optJSONArray("sequence");
+        return seq != null && seq.length() > 0;
+    }
+
+    /** Whether a tree declares local state or runs a sequence anywhere. */
+    static boolean usesLocal(JSONObject node) {
+        if (node == null) return false;
+        if (hasLocalState(node) || hasSequence(node)) return true;
+        JSONArray kids = node.optJSONArray("children");
+        for (int i = 0; kids != null && i < kids.length(); i++) {
+            if (usesLocal(kids.optJSONObject(i))) return true;
+        }
+        return false;
+    }
+
+    private static final java.util.regex.Pattern LOCAL_TEMPLATE_TOKEN = java.util.regex.Pattern.compile("\\{\\{([A-Za-z0-9_.:-]+)\\}\\}");
+
+    /** Keeps the local-state values of one mounted view tree. */
+    static final class LocalStore {
+        private static final class Entry {
+            JSONObject decl;
+            LocalValue value;
+            Entry(JSONObject decl, LocalValue value) { this.decl = decl; this.value = value; }
+        }
+
+        private final Map<String, Map<String, Entry>> scopes = new HashMap<>();
+
+        private static LocalValue clamp(LocalValue v, JSONObject decl) {
+            if (!"number".equals(v.type)) return v;
+            double n = Math.max(-1e9, Math.min(1e9, v.number));
+            if (decl.has("min")) n = Math.max(decl.optDouble("min", n), n);
+            if (decl.has("max")) n = Math.min(decl.optDouble("max", n), n);
+            return new LocalValue(v.type, v.bool, n, v.string);
+        }
+
+        /** Records root's declarations: new keys start at their value, "server" keys take a changed one, the rest keep theirs. */
+        void sync(JSONObject root) {
+            Set<String> seen = new HashSet<>();
+            if (root != null) syncNode(root, localScopeKey(root, "", 0), seen);
+            scopes.keySet().retainAll(seen);
+        }
+
+        private void syncNode(JSONObject node, String key, Set<String> seen) {
+            if (hasLocalState(node)) {
+                seen.add(key);
+                JSONObject state = node.optJSONObject("localState");
+                Map<String, Entry> vars = scopes.get(key);
+                if (vars == null) {
+                    vars = new HashMap<>();
+                    scopes.put(key, vars);
+                }
+                Set<String> names = new HashSet<>();
+                for (Iterator<String> it = state.keys(); it.hasNext(); ) names.add(it.next());
+                vars.keySet().retainAll(names);
+                for (String name : names) {
+                    JSONObject decl = state.optJSONObject(name);
+                    if (decl == null) continue;
+                    Entry e = vars.get(name);
+                    if (e == null || !e.decl.optString("type", "").equals(decl.optString("type", ""))) {
+                        vars.put(name, new Entry(decl, LocalValue.declared(decl)));
+                        continue;
+                    }
+                    if ("server".equals(decl.optString("reconcile", "")) && !LocalValue.declared(e.decl).same(LocalValue.declared(decl))) {
+                        e.value = LocalValue.declared(decl);
+                    }
+                    e.decl = decl;
+                    e.value = clamp(e.value, decl);
+                }
+            }
+            JSONArray kids = node.optJSONArray("children");
+            for (int i = 0; kids != null && i < kids.length(); i++) {
+                JSONObject child = kids.optJSONObject(i);
+                if (child != null) syncNode(child, localScopeKey(child, key, i), seen);
+            }
+        }
+
+        private String scopeOf(List<String> chain, String key) {
+            for (int i = chain.size() - 1; i >= 0; i--) {
+                Map<String, Entry> vars = scopes.get(chain.get(i));
+                if (vars != null && vars.containsKey(key)) return chain.get(i);
+            }
+            return "";
+        }
+
+        private LocalValue valueOf(List<String> chain, String key) {
+            String scope = scopeOf(chain, key);
+            Entry e = scope.isEmpty() ? null : scopes.get(scope).get(key);
+            return e == null ? null : e.value;
+        }
+
+        /** The value of key in scope, or null. */
+        LocalValue value(String scope, String key) {
+            Map<String, Entry> vars = scopes.get(scope);
+            Entry e = vars == null ? null : vars.get(key);
+            return e == null ? null : e.value;
+        }
+
+        /**
+         * The tree root shows: nodes whose visible condition fails are left out; text, checked,
+         * selected, open and active styles follow their bindings; mutations carry the scope that
+         * declares their key; sequences carry their node's key as runKey and their trigger value.
+         */
+        JSONObject resolve(JSONObject root) {
+            if (root == null) return null;
+            return resolveNode(root, localScopeKey(root, "", 0), new ArrayList<>());
+        }
+
+        private static JSONObject copy(JSONObject node) {
+            JSONObject out = new JSONObject();
+            for (Iterator<String> it = node.keys(); it.hasNext(); ) {
+                String k = it.next();
+                try {
+                    out.put(k, node.opt(k));
+                } catch (JSONException ignored) {
+                }
+            }
+            return out;
+        }
+
+        private JSONObject scoped(JSONObject m, List<String> chain) {
+            if (m == null) return null;
+            JSONObject out = copy(m);
+            try {
+                out.put("scope", scopeOf(chain, m.optString("key", "")));
+            } catch (JSONException ignored) {
+            }
+            return out;
+        }
+
+        private JSONObject resolveNode(JSONObject node, String key, List<String> parentChain) {
+            List<String> chain = parentChain;
+            if (hasLocalState(node)) {
+                chain = new ArrayList<>(parentChain);
+                chain.add(key);
+            }
+            JSONObject out = copy(node);
+            try {
+                JSONObject b = node.optJSONObject("bindings");
+                if (b != null) {
+                    JSONObject visible = b.optJSONObject("visible");
+                    if (visible != null) {
+                        LocalValue v = valueOf(chain, visible.optString("key", ""));
+                        if (v != null && !localConditionHolds(visible, v)) return null;
+                    }
+                    String template = b.optString("textTemplate", "");
+                    if (!template.isEmpty()) {
+                        java.util.regex.Matcher match = LOCAL_TEMPLATE_TOKEN.matcher(template);
+                        StringBuilder text = new StringBuilder();
+                        int last = 0;
+                        while (match.find()) {
+                            LocalValue v = valueOf(chain, match.group(1));
+                            text.append(template, last, match.start()).append(v == null ? match.group() : v.text());
+                            last = match.end();
+                        }
+                        text.append(template.substring(last));
+                        putOrRemoveString(out, "text".equals(node.optString("kind", "")) ? "text" : "label", text.toString());
+                    }
+                    LocalValue checked = bound(chain, b.optString("checkedKey", ""), "bool");
+                    if (checked != null) {
+                        if (checked.bool) out.put("checked", true); else out.remove("checked");
+                    }
+                    LocalValue selected = bound(chain, b.optString("selectedKey", ""), "string");
+                    if (selected != null) putOrRemoveString(out, "selected", selected.string);
+                    LocalValue open = bound(chain, b.optString("openKey", ""), "bool");
+                    if (open != null) {
+                        if (open.bool) out.put("open", true); else out.remove("open");
+                    }
+                    JSONObject when = b.optJSONObject("activeWhen");
+                    LocalValue whenValue = when == null ? null : valueOf(chain, when.optString("key", ""));
+                    if (whenValue != null && localConditionHolds(when, whenValue)) {
+                        out.put("style", merged(node.optJSONObject("style"), b.optJSONObject("activeStyle")));
+                        out.put("typography", merged(node.optJSONObject("typography"), b.optJSONObject("activeTypography")));
+                        if (out.optJSONObject("style") != null && !out.optJSONObject("style").keys().hasNext()) out.remove("style");
+                        if (out.optJSONObject("typography") != null && !out.optJSONObject("typography").keys().hasNext()) out.remove("typography");
+                    }
+                }
+                if (node.optJSONObject("localMutation") != null) out.put("localMutation", scoped(node.optJSONObject("localMutation"), chain));
+                if (node.optJSONObject("dismissLocalMutation") != null) out.put("dismissLocalMutation", scoped(node.optJSONObject("dismissLocalMutation"), chain));
+                JSONObject g = node.optJSONObject("gestures");
+                if (g != null) {
+                    JSONObject gc = copy(g);
+                    for (String name : new String[] { "onTap", "onHold" }) {
+                        JSONObject a = g.optJSONObject(name);
+                        if (a != null && a.optJSONObject("localMutation") != null) {
+                            JSONObject ac = copy(a);
+                            ac.put("localMutation", scoped(a.optJSONObject("localMutation"), chain));
+                            gc.put(name, ac);
+                        }
+                    }
+                    out.put("gestures", gc);
+                }
+                if (hasSequence(node)) {
+                    JSONObject a = node.optJSONObject("animation");
+                    JSONObject ac = copy(a);
+                    JSONArray steps = a.optJSONArray("sequence");
+                    JSONArray sc = new JSONArray();
+                    for (int i = 0; i < steps.length(); i++) {
+                        JSONObject step = steps.optJSONObject(i);
+                        if (step != null && step.optJSONObject("onComplete") != null) {
+                            JSONObject stc = copy(step);
+                            stc.put("onComplete", scoped(step.optJSONObject("onComplete"), chain));
+                            step = stc;
+                        }
+                        sc.put(step);
+                    }
+                    ac.put("sequence", sc);
+                    if (a.optJSONObject("onComplete") != null) ac.put("onComplete", scoped(a.optJSONObject("onComplete"), chain));
+                    ac.put("runKey", key);
+                    String trigger = a.optString("triggerKey", "");
+                    if (!trigger.isEmpty()) {
+                        LocalValue v = valueOf(chain, trigger);
+                        ac.put("triggerValue", v == null ? "" : v.type + ":" + v.text());
+                    }
+                    out.put("animation", ac);
+                }
+                JSONArray kids = node.optJSONArray("children");
+                if (kids != null) {
+                    JSONArray next = new JSONArray();
+                    for (int i = 0; i < kids.length(); i++) {
+                        JSONObject child = kids.optJSONObject(i);
+                        if (child == null) continue;
+                        JSONObject r = resolveNode(child, localScopeKey(child, key, i), chain);
+                        if (r != null) next.put(r);
+                    }
+                    if (next.length() == 0) out.remove("children"); else out.put("children", next);
+                }
+            } catch (JSONException ignored) {
+            }
+            return out;
+        }
+
+        private LocalValue bound(List<String> chain, String key, String type) {
+            if (key.isEmpty()) return null;
+            LocalValue v = valueOf(chain, key);
+            return v != null && type.equals(v.type) ? v : null;
+        }
+
+        private static JSONObject merged(JSONObject base, JSONObject over) {
+            JSONObject out = base == null ? new JSONObject() : copy(base);
+            if (over == null) return out;
+            for (Iterator<String> it = over.keys(); it.hasNext(); ) {
+                String k = it.next();
+                try {
+                    out.put(k, over.opt(k));
+                } catch (JSONException ignored) {
+                }
+            }
+            return out;
+        }
+
+        /** Runs m, annotated by resolve, with control as a control's new value; reports whether a value changed. */
+        boolean apply(JSONObject m, LocalValue control) {
+            if (m == null) return false;
+            Map<String, Entry> vars = scopes.get(m.optString("scope", ""));
+            Entry e = vars == null ? null : vars.get(m.optString("key", ""));
+            if (e == null) return false;
+            LocalValue next = nextLocalValue(e.value, m, control);
+            if (next == null) return false;
+            next = clamp(next, e.decl);
+            if (next.same(e.value)) return false;
+            e.value = next;
+            return true;
+        }
+    }
+
+    // Sequence poses: {scale, rotation, rotationY, x, y, opacity}.
+
+    static double seqStepMs(JSONObject step) {
+        double ms = step.optDouble("durationMs", 0);
+        return ms > 0 ? ms : 300;
+    }
+
+    static double seqSpring(double t, double damping) {
+        if (t <= 0) return 0;
+        if (t >= 1) return 1;
+        double zeta = Math.max(0.1, Math.min(1, damping == 0 ? 0.72 : damping));
+        double omega = Math.max(12, 6 / zeta);
+        if (zeta >= 0.999) return 1 - Math.exp(-omega * t) * (1 + omega * t);
+        double wd = omega * Math.sqrt(1 - zeta * zeta);
+        return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+    }
+
+    static double[] seqTarget(double[] from, JSONObject step) {
+        double[] to = from.clone();
+        double rot = step.optDouble("rotationDeg", 0);
+        switch (step.optString("kind", "")) {
+            case "fade-out":
+                to[5] = step.has("opacity") ? step.optDouble("opacity", 0) : 0;
+                break;
+            case "pulse":
+                break;
+            case "spin":
+                to[1] += rot == 0 ? 360 : rot;
+                break;
+            case "flip-y":
+                to[2] += rot == 0 ? 360 : rot;
+                break;
+            default: {
+                double scale = step.optDouble("scale", 0);
+                to = new double[] { scale == 0 ? 1 : scale, rot, from[2], step.optDouble("offsetX", 0), step.optDouble("offsetY", 0),
+                        step.has("opacity") ? step.optDouble("opacity", 1) : 1 };
+            }
+        }
+        return to;
+    }
+
+    static double[] seqSample(double[] from, double[] to, JSONObject step, double t) {
+        String kind = step.optString("kind", "");
+        if ("pulse".equals(kind)) {
+            double[] out = to.clone();
+            double scale = step.optDouble("scale", 0);
+            if (scale == 0) scale = 1.15;
+            out[0] = from[0] * (1 + (scale - 1) * Math.sin(Math.PI * t));
+            return out;
+        }
+        double e = t;
+        if ("spring".equals(kind)) e = seqSpring(t, step.optDouble("damping", 0));
+        else if ("ease-out".equals(kind) || "fade-out".equals(kind)) e = 1 - Math.pow(1 - t, 3);
+        else if ("ease-in-out".equals(kind) || "flip-y".equals(kind)) e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        double[] out = new double[6];
+        for (int i = 0; i < 6; i++) out[i] = from[i] + (to[i] - from[i]) * e;
+        out[0] = Math.max(0, out[0]);
+        out[5] = Math.max(0, Math.min(1, out[5]));
+        return out;
+    }
+
+    /** The pose of steps elapsedMs after they started, with the number of steps ended as element 6. */
+    static double[] seqPoseAt(JSONArray steps, double elapsedMs) {
+        double[] pose = { 1, 0, 0, 0, 0, 1 };
+        double at = 0;
+        int n = steps == null ? 0 : steps.length();
+        for (int i = 0; i < n; i++) {
+            JSONObject step = steps.optJSONObject(i);
+            if (step == null) continue;
+            double start = at + Math.max(0, step.optDouble("delayMs", 0));
+            double end = start + seqStepMs(step);
+            double[] to = seqTarget(pose, step);
+            if (elapsedMs < end) {
+                double[] shown = elapsedMs <= start ? pose : seqSample(pose, to, step, (elapsedMs - start) / (end - start));
+                return new double[] { shown[0], shown[1], shown[2], shown[3], shown[4], shown[5], i };
+            }
+            pose = to;
+            at = end;
+        }
+        return new double[] { pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], n };
+    }
+
+    /**
+     * Runs the sequences of one tree: starts each that appears, changes or whose trigger moves,
+     * holds final poses, and reports completions in order. Times are in milliseconds.
+     */
+    static final class SeqRunner {
+        static final class Run {
+            JSONObject anim;
+            String spec;
+            String trigger;
+            double start;
+            boolean running, ran, reduced;
+            int fired, run;
+        }
+
+        /** A completion owed: step index, or the sequence length for the animation's own. */
+        static final class Due {
+            final String key;
+            final int run, step;
+            Due(String key, int run, int step) { this.key = key; this.run = run; this.step = step; }
+        }
+
+        final Map<String, Run> runs = new LinkedHashMap<>();
+
+        private static void start(Run r, double now, boolean reduced) {
+            r.start = now;
+            r.running = true;
+            r.ran = true;
+            r.fired = 0;
+            r.run++;
+            r.reduced = reduced;
+        }
+
+        /** Takes the resolved animations of the mounted tree, in tree order, by runKey. */
+        void sync(List<JSONObject> anims, double now, boolean reduced) {
+            Set<String> seen = new HashSet<>();
+            for (JSONObject a : anims) {
+                String key = a.optString("runKey", "");
+                if (key.isEmpty()) continue;
+                seen.add(key);
+                JSONObject bare = LocalStore.copy(a);
+                bare.remove("triggerValue");
+                String spec = bare.toString();
+                String trigger = a.optString("triggerValue", "");
+                boolean waits = !a.optString("triggerKey", "").isEmpty();
+                Run r = runs.get(key);
+                if (r == null) {
+                    r = new Run();
+                    r.anim = a;
+                    r.spec = spec;
+                    r.trigger = trigger;
+                    runs.put(key, r);
+                    if (!waits) start(r, now, reduced);
+                    continue;
+                }
+                r.anim = a;
+                if (!r.spec.equals(spec)) {
+                    r.spec = spec;
+                    r.trigger = trigger;
+                    r.running = false;
+                    r.ran = false;
+                    r.run++;
+                    if (!waits) start(r, now, reduced);
+                } else if (waits && !r.trigger.equals(trigger)) {
+                    r.trigger = trigger;
+                    start(r, now, reduced);
+                }
+            }
+            runs.keySet().retainAll(seen);
+        }
+
+        /** The pose key's sequence holds now, or null for rest. */
+        double[] pose(String key, double now) {
+            Run r = runs.get(key);
+            if (r == null || !r.ran) return null;
+            JSONArray steps = r.anim.optJSONArray("sequence");
+            double[] fin = seqPoseAt(steps, Double.POSITIVE_INFINITY);
+            if (r.reduced) return new double[] { 1, 0, 0, 0, 0, fin[5], fin[6] };
+            return r.running ? seqPoseAt(steps, now - r.start) : fin;
+        }
+
+        /** Moves runs to now and returns the completions due, in order. */
+        List<Due> step(double now) {
+            List<Due> due = new ArrayList<>();
+            for (Map.Entry<String, Run> entry : runs.entrySet()) {
+                Run r = entry.getValue();
+                if (!r.running) continue;
+                JSONArray steps = r.anim.optJSONArray("sequence");
+                int n = steps == null ? 0 : steps.length();
+                int done = r.reduced ? n : (int) seqPoseAt(steps, now - r.start)[6];
+                int events = done == n ? n + 1 : done;
+                while (r.fired < events) due.add(new Due(entry.getKey(), r.run, r.fired++));
+                if (r.fired > n) r.running = false;
+            }
+            return due;
+        }
+
+        /** The run a completion belongs to, while it is still current. */
+        Run current(Due d) {
+            Run r = runs.get(d.key);
+            return r != null && r.run == d.run ? r : null;
+        }
+
+        boolean running() {
+            for (Run r : runs.values()) if (r.running) return true;
+            return false;
+        }
+
+        void clear() {
+            runs.clear();
+        }
+    }
+
     static JSONObject applyPatchToNode(JSONObject base, JSONObject patch) {
         if (base == null || patch == null) return null;
         try {
@@ -3819,6 +4509,7 @@ final class ViewTree {
                         putOrRemoveString(target, "action", op.optString("action", ""));
                         putOrRemoveObject(target, "values", op.optJSONObject("values"));
                         putOrRemoveString(target, "destination", op.optString("destination", ""));
+                        putOrRemoveObject(target, "localMutation", op.optJSONObject("localMutation"));
                         putOrRemoveObject(target, "gestures", op.optBoolean("clearGestures", false) ? null : op.optJSONObject("gestures"));
                         break;
                     case "set-animation":
@@ -3882,6 +4573,15 @@ final class ViewTree {
                         else target.remove("open");
                         putOrRemoveString(target, "backdropHex", op.optString("backdropHex", ""));
                         putOrRemoveString(target, "dismissAction", op.optString("dismissAction", ""));
+                        putOrRemoveObject(target, "dismissLocalMutation", op.optJSONObject("dismissLocalMutation"));
+                        break;
+                    case "set-local-state": {
+                        JSONObject state = op.optJSONObject("localState");
+                        putOrRemoveObject(target, "localState", state != null && state.keys().hasNext() ? state : null);
+                        break;
+                    }
+                    case "set-bindings":
+                        putOrRemoveObject(target, "bindings", op.optJSONObject("bindings"));
                         break;
                     case "remove": {
                         JSONArray children = target.optJSONArray("children");

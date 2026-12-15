@@ -212,7 +212,7 @@ func TestViewBuilderModifiersSetFields(t *testing.T) {
 		t.Fatalf("drop options: %+v", *drop)
 	}
 	anim := Box().Animate("spring", 400, AnimDelay(50), AnimDamping(0.7), AnimRepeat(3), AnimAutoReverse()).Animation
-	if *anim != (ViewAnimation{Kind: "spring", DurationMs: 400, DelayMs: 50, Damping: 0.7, RepeatCount: 3, AutoReverse: true}) {
+	if !reflect.DeepEqual(*anim, ViewAnimation{Kind: "spring", DurationMs: 400, DelayMs: 50, Damping: 0.7, RepeatCount: 3, AutoReverse: true}) {
 		t.Fatalf("animation options: %+v", *anim)
 	}
 	// Adding one gesture keeps the others.

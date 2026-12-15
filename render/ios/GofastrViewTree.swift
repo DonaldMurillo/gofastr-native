@@ -15,7 +15,16 @@ final class MobileViewTreeHost: UIView {
     var reducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
 
     private var active = true
+    /// The tree Go sent; currentTree is the tree shown, with local state
+    /// resolved into it.
+    private var serverTree: MobileViewNode?
     private var currentTree: MobileViewNode?
+    private var localStore: MobileLocalStore?
+    /// Sequence runs by their node's scope key.
+    private var seqRuns: [String: SeqRun] = [:]
+    private var seqLink: CADisplayLink?
+    /// The clock sequences run on; tests replace it.
+    var sequenceClock: () -> CFTimeInterval = { CACurrentMediaTime() }
     private var currentComponents: [String: MobileComponent] = [:]
     private var lastPatchedTree: MobileViewNode?
     private var lastPatchedComponents: [MobileComponent]?
@@ -67,6 +76,26 @@ final class MobileViewTreeHost: UIView {
             self.innerView = innerView
         }
     }
+    /// One node's animation sequence run, which keeps its pose between
+    /// frames and reconciles.
+    fileprivate final class SeqRun {
+        var spec: MobileViewAnimation
+        var trigger: String
+        var start: CFTimeInterval = 0
+        var running = false
+        var ran = false
+        var reduced = false
+        /// Completions fired: one per step, then the animation's own.
+        var fired = 0
+        /// Counts starts, so completions owed by a replaced run are dropped.
+        var run = 0
+
+        init(spec: MobileViewAnimation, trigger: String) {
+            self.spec = spec
+            self.trigger = trigger
+        }
+    }
+
     private struct MountedOneShotAnim {
         let kind: String
         let startedAt: CFTimeInterval
@@ -172,7 +201,7 @@ final class MobileViewTreeHost: UIView {
         guard active else { return }
         let compMap = Dictionary(uniqueKeysWithValues: components.map { ($0.id, $0) })
         let compsChanged = compMap != currentComponents
-        if tree == currentTree && rootRenderedView != nil {
+        if tree == serverTree && rootRenderedView != nil {
             guard compsChanged else { return }
             currentComponents = compMap
             for (compID, host) in slotHostsByID {
@@ -189,7 +218,7 @@ final class MobileViewTreeHost: UIView {
     }
 
     func applyPatch(_ patch: MobileViewPatch, components: [MobileComponent]?) -> Bool {
-        guard active, let base = currentTree, let nextTree = base.applying(patch) else {
+        guard active, let base = serverTree, let nextTree = base.applying(patch) else {
             return false
         }
         var compsChanged = false
@@ -204,7 +233,42 @@ final class MobileViewTreeHost: UIView {
         return true
     }
 
+    /// Shows a tree from Go: local state is synced to its declarations and
+    /// resolved into the tree mounted.
     private func reconcileTree(_ tree: MobileViewNode?, componentsChanged: Bool) {
+        serverTree = tree
+        guard let tree, Self.usesLocal(tree) else {
+            localStore = nil
+            mountTree(tree, componentsChanged: componentsChanged)
+            return
+        }
+        let store = localStore ?? MobileLocalStore()
+        localStore = store
+        store.sync(tree)
+        mountTree(store.resolve(tree), componentsChanged: componentsChanged)
+    }
+
+    /// Whether a tree declares local state or runs a sequence anywhere.
+    static func usesLocal(_ node: MobileViewNode) -> Bool {
+        if !(node.localState?.isEmpty ?? true) || !(node.animation?.sequence?.isEmpty ?? true) { return true }
+        return (node.children ?? []).contains(where: usesLocal)
+    }
+
+    /// Runs a resolved LocalMutation with a control's new value and shows
+    /// the result at once. It reports whether a value changed.
+    @discardableResult
+    func runLocal(_ m: MobileLocalMutation?, control: MobileLocalValue? = nil) -> Bool {
+        guard active, let m, let store = localStore, store.apply(m, control: control) else { return false }
+        mountTree(store.resolve(serverTree), componentsChanged: false)
+        return true
+    }
+
+    /// The value of a local-state key in a scope, for tests.
+    func localValue(_ key: String, scope: String) -> MobileLocalValue? {
+        localStore?.value(of: key, scope: scope)
+    }
+
+    private func mountTree(_ tree: MobileViewNode?, componentsChanged: Bool) {
         currentTree = tree
 
         // Preserve scroll offsets by node ID for any scroll view that gets replaced structurally.
@@ -279,10 +343,14 @@ final class MobileViewTreeHost: UIView {
             }
         }
         mountedOneShotAnims = mountedOneShotAnims.filter { seenOneShotAnimIDs.contains($0.key) }
+        syncSequences()
     }
 
     func dispose() {
         active = false
+        stopSequences()
+        localStore = nil
+        serverTree = nil
         cancelAllHolds(recordCooldownIfFired: false)
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         interactiveHoldViews.removeAll()
@@ -326,7 +394,7 @@ final class MobileViewTreeHost: UIView {
             }
             holdState.fired = true
             if let haptic = hold.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
-            self.onAction?(hold.action, hold.values ?? [:])
+            self.fireHold(hold)
             if repeatSec > 0 {
                 holdState.repeatTimer = Timer.scheduledTimer(withTimeInterval: repeatSec, repeats: true) { [weak self, weak holdState] _ in
                     guard let self, let holdState, self.active, self.activeHolds[key] === holdState, self.activeDragSource == nil else {
@@ -334,10 +402,16 @@ final class MobileViewTreeHost: UIView {
                         return
                     }
                     if let haptic = hold.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
-                    self.onAction?(hold.action, hold.values ?? [:])
+                    self.fireHold(hold)
                 }
             }
         }
+    }
+
+    /// Runs a hold's LocalMutation, then its action.
+    private func fireHold(_ hold: MobileViewHoldAction) {
+        runLocal(hold.localMutation)
+        if !hold.action.isEmpty { onAction?(hold.action, hold.values ?? [:]) }
     }
 
     @discardableResult
@@ -400,6 +474,12 @@ final class MobileViewTreeHost: UIView {
 
     // MARK: - Keyed In-Place Reconciliation & Node Builders
 
+    /// Whether a node draws in a MobileInteractiveNodeView: one with a
+    /// style, gestures or an animation sequence, which poses the wrapper.
+    private static func needsWrapper(_ node: MobileViewNode) -> Bool {
+        node.kind != "overlay" && (node.style != nil || node.gestures != nil || !(node.animation?.sequence?.isEmpty ?? true))
+    }
+
     private static func canPatchInPlace(_ prev: MobileViewNode, _ next: MobileViewNode) -> Bool {
         if prev.kind != next.kind || prev.id != next.id { return false }
         if prev.axis != next.axis || prev.spacing != next.spacing ||
@@ -411,9 +491,7 @@ final class MobileViewTreeHost: UIView {
             prev.overlayStyle != next.overlayStyle {
             return false
         }
-        let prevWrap = prev.kind != "overlay" && (prev.style != nil || prev.gestures != nil)
-        let nextWrap = next.kind != "overlay" && (next.style != nil || next.gestures != nil)
-        if prevWrap != nextWrap { return false }
+        if needsWrapper(prev) != needsWrapper(next) { return false }
         let prevSafe = prev.style?.safeArea == true
         let nextSafe = next.style?.safeArea == true
         if prevSafe != nextSafe { return false }
@@ -494,7 +572,7 @@ final class MobileViewTreeHost: UIView {
                 prev.text != next.text || prev.label != next.label {
                 applyAccessibility(existing.rootView, inner: existing.innerView, node: next)
             }
-            if prev.animation != next.animation, let anim = next.animation {
+            if prev.animation != next.animation, let anim = next.animation, anim.sequence?.isEmpty ?? true {
                 applyAnimation(anim, to: existing.rootView, nodeID: next.id)
             }
             registerMounted(existing, componentsChanged: false)
@@ -579,8 +657,7 @@ final class MobileViewTreeHost: UIView {
             inner = container; stackHost = stack; zStackHost = zHost; children = kids
         }
 
-        let needsWrapper = node.kind != "overlay" && (node.style != nil || node.gestures != nil)
-        let rootView: UIView = needsWrapper ? MobileInteractiveNodeView() : inner
+        let rootView: UIView = Self.needsWrapper(node) ? MobileInteractiveNodeView() : inner
         let mounted = MountedNode(node: node, rootView: rootView, innerView: inner)
         mounted.stackHost = stackHost
         mounted.zStackHost = zStackHost
@@ -610,7 +687,7 @@ final class MobileViewTreeHost: UIView {
         }
         configureControl(mounted, prev: nil)
         applyAccessibility(rootView, inner: inner, node: node)
-        if let anim = node.animation {
+        if let anim = node.animation, anim.sequence?.isEmpty ?? true {
             applyAnimation(anim, to: rootView, nodeID: node.id)
         }
         registerMounted(mounted, componentsChanged: false)
@@ -734,12 +811,14 @@ final class MobileViewTreeHost: UIView {
             }
         case let slider as MobileViewSlider:
             slider.onCommit = { [weak self, weak m] value in
-                guard let self, let node = m?.node else { return }
+                guard let self, let node = m?.node, node.disabled != true else { return }
+                self.runLocal(node.localMutation, control: MobileLocalValue(type: "number", number: value))
                 self.sendValue(node.action, node: node, value: mobileViewNumber(value))
             }
         case let picker as MobileViewPicker:
             picker.onPick = { [weak self, weak m] value in
-                guard let self, let node = m?.node else { return }
+                guard let self, let node = m?.node, node.disabled != true else { return }
+                self.runLocal(node.localMutation, control: MobileLocalValue(type: "string", string: value))
                 self.sendValue(node.action, node: node, value: value)
             }
         default:
@@ -748,9 +827,11 @@ final class MobileViewTreeHost: UIView {
         if let layer = m.overlay {
             layer.reducesMotion = { [weak self] in self?.reducesMotion() ?? false }
             layer.onDismiss = { [weak self, weak m] in
-                guard let self, self.active, let node = m?.node,
-                      let action = node.dismissAction, !action.isEmpty else { return false }
-                self.onAction?(action, node.values ?? [:])
+                guard let self, self.active, let node = m?.node else { return false }
+                let action = node.dismissAction ?? ""
+                guard !action.isEmpty || node.dismissLocalMutation != nil else { return false }
+                self.runLocal(node.dismissLocalMutation)
+                if !action.isEmpty { self.onAction?(action, node.values ?? [:]) }
                 return true
             }
         }
@@ -1132,7 +1213,11 @@ final class MobileViewTreeHost: UIView {
             }
             if let dest = node.destination, !dest.isEmpty {
                 self.onDestination?(dest)
-            } else if let act = node.action, !act.isEmpty {
+                return
+            }
+            // The local change shows first; the action follows.
+            self.runLocal(node.localMutation)
+            if let act = node.action, !act.isEmpty {
                 self.onAction?(act, node.values ?? [:])
             }
         }
@@ -1164,7 +1249,9 @@ final class MobileViewTreeHost: UIView {
 
     private func makeSwitchAction(_ node: MobileViewNode) -> (Bool) -> Void {
         return { [weak self] isOn in
-            guard let self, let act = node.action, !act.isEmpty else { return }
+            guard let self else { return }
+            self.runLocal(node.localMutation, control: MobileLocalValue(type: "bool", bool: isOn))
+            guard let act = node.action, !act.isEmpty else { return }
             var vals = node.values ?? [:]
             vals["checked"] = isOn ? "true" : "false"
             self.onAction?(act, vals)
@@ -1313,6 +1400,154 @@ final class MobileViewTreeHost: UIView {
             wrapper.transform = (abs(m.motionTX) > 0.01 || abs(m.motionTY) > 0.01)
                 ? CGAffineTransform(translationX: m.motionTX, y: m.motionTY) : .identity
         }
+        applySeqPose(m)
+    }
+
+    // MARK: - Animation sequences
+
+    /// The pose a node's sequence holds it in now.
+    private func seqPose(_ anim: MobileViewAnimation) -> MobileSeqPose {
+        guard let key = anim.runKey, let run = seqRuns[key], run.ran, let steps = run.spec.sequence else { return MobileSeqPose() }
+        if run.reduced { return MobileSeqPose(opacity: MobileSeq.finalPose(steps).opacity) }
+        if !run.running { return MobileSeq.finalPose(steps) }
+        return MobileSeq.pose(steps, at: sequenceClock() - run.start).pose
+    }
+
+    /// Draws a sequence's pose over the wrapper's style offset and opacity:
+    /// scale, a turn about the vertical axis in perspective, a turn in the
+    /// plane, then the offset.
+    private func applySeqPose(_ m: MountedNode) {
+        guard let wrapper = m.rootView as? MobileInteractiveNodeView,
+              let anim = m.node.animation, !(anim.sequence?.isEmpty ?? true) else { return }
+        let pose = seqPose(anim)
+        let style = m.node.style
+        wrapper.alpha = CGFloat((style?.opacity ?? 1) * pose.opacity)
+        let ox = CGFloat(style?.offsetX ?? 0) + m.motionTX + CGFloat(pose.x)
+        let oy = CGFloat(style?.offsetY ?? 0) + m.motionTY + CGFloat(pose.y)
+        var t = CATransform3DMakeScale(CGFloat(pose.scale), CGFloat(pose.scale), 1)
+        if abs(pose.rotY) > 0.001 {
+            var perspective = CATransform3DIdentity
+            perspective.m34 = -1.0 / 600
+            t = CATransform3DConcat(t, CATransform3DConcat(CATransform3DMakeRotation(CGFloat(pose.rotY * .pi / 180), 0, 1, 0), perspective))
+        }
+        if abs(pose.rot) > 0.001 {
+            t = CATransform3DConcat(t, CATransform3DMakeRotation(CGFloat(pose.rot * .pi / 180), 0, 0, 1))
+        }
+        wrapper.layer.transform = CATransform3DConcat(t, CATransform3DMakeTranslation(ox, oy, 0))
+    }
+
+    /// The mounted nodes that run a sequence, in tree order.
+    private func sequenceNodes() -> [MountedNode] {
+        var out: [MountedNode] = []
+        func walk(_ m: MountedNode) {
+            if let a = m.node.animation, a.runKey != nil, !(a.sequence?.isEmpty ?? true) { out.append(m) }
+            m.children.forEach(walk)
+        }
+        if let rootMounted { walk(rootMounted) }
+        return out
+    }
+
+    private func startSeq(_ run: SeqRun, at now: CFTimeInterval) {
+        run.start = now
+        run.running = true
+        run.ran = true
+        run.fired = 0
+        run.run += 1
+        run.reduced = reducesMotion()
+    }
+
+    /// Starts each sequence that appeared, changed or whose trigger moved,
+    /// and leaves the others where they are. A sequence with a TriggerKey
+    /// waits at rest for its trigger to change.
+    private func syncSequences() {
+        let now = sequenceClock()
+        var seen = Set<String>()
+        for m in sequenceNodes() {
+            guard let anim = m.node.animation, let key = anim.runKey else { continue }
+            seen.insert(key)
+            var spec = anim
+            spec.triggerValue = nil
+            let trigger = anim.triggerValue ?? ""
+            let waits = !(anim.triggerKey ?? "").isEmpty
+            if let run = seqRuns[key] {
+                if run.spec != spec {
+                    run.spec = spec
+                    run.trigger = trigger
+                    run.running = false
+                    run.ran = false
+                    run.run += 1
+                    if !waits { startSeq(run, at: now) }
+                } else if waits && run.trigger != trigger {
+                    run.trigger = trigger
+                    startSeq(run, at: now)
+                }
+            } else {
+                let run = SeqRun(spec: spec, trigger: trigger)
+                seqRuns[key] = run
+                if !waits { startSeq(run, at: now) }
+            }
+            applySeqPose(m)
+        }
+        for key in Array(seqRuns.keys) where !seen.contains(key) { seqRuns[key] = nil }
+        updateSeqLink()
+    }
+
+    /// Moves running sequences to now and runs the completions due, in
+    /// tree order: each step's OnComplete, then the animation's OnComplete
+    /// and OnCompleteAction. With Reduce Motion every completion is due on
+    /// the first frame after the start. Tests call it to step the clock.
+    func stepSequences() {
+        guard active else { return }
+        let now = sequenceClock()
+        var due: [(key: String, run: Int, step: Int)] = []
+        for m in sequenceNodes() {
+            guard let key = m.node.animation?.runKey, let run = seqRuns[key], run.running,
+                  let steps = run.spec.sequence else { continue }
+            let done = run.reduced ? steps.count : MobileSeq.pose(steps, at: now - run.start).done
+            let events = done == steps.count ? done + 1 : done
+            while run.fired < events {
+                due.append((key, run.run, run.fired))
+                run.fired += 1
+            }
+            if run.fired > steps.count { run.running = false }
+            applySeqPose(m)
+        }
+        for d in due {
+            // Each completion may change local state and mount the tree
+            // again, which can restart or replace the run.
+            guard active, let run = seqRuns[d.key], run.run == d.run, let steps = run.spec.sequence else { continue }
+            if d.step < steps.count {
+                runLocal(steps[d.step].onComplete)
+                continue
+            }
+            runLocal(run.spec.onComplete)
+            if let action = run.spec.onCompleteAction, !action.isEmpty {
+                onAction?(action, run.spec.onCompleteValues ?? [:])
+            }
+        }
+        updateSeqLink()
+    }
+
+    /// Whether a sequence still runs, for tests.
+    var sequencesRunning: Bool { seqRuns.values.contains { $0.running } }
+
+    private func updateSeqLink() {
+        if active && sequencesRunning {
+            if seqLink == nil {
+                let link = CADisplayLink(target: MobileSeqLinkTarget(self), selector: #selector(MobileSeqLinkTarget.frame))
+                link.add(to: .main, forMode: .common)
+                seqLink = link
+            }
+        } else {
+            seqLink?.invalidate()
+            seqLink = nil
+        }
+    }
+
+    private func stopSequences() {
+        seqLink?.invalidate()
+        seqLink = nil
+        seqRuns.removeAll()
     }
 
     private func applyWrapperGestures(_ m: MountedNode, wrapper: MobileInteractiveNodeView, nodeKey: String, style: MobileViewStyle?, gestures: MobileViewGestures?, isMount: Bool) {
@@ -1323,9 +1558,10 @@ final class MobileViewTreeHost: UIView {
             wrapper.onCancelHold = { [weak self] in
                 self?.cancelHold(for: nodeKey) ?? false
             }
-            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold) { [weak self] action, vals, haptic in
+            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold) { [weak self] action, vals, haptic, local in
                 if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
-                self?.onAction?(action, vals)
+                self?.runLocal(local)
+                if !action.isEmpty { self?.onAction?(action, vals) }
             }
         } else {
             wrapper.clearTouchActions()
@@ -1922,7 +2158,7 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func refreshRepeatingAnimations(_ m: MountedNode) {
-        if let anim = m.node.animation, Self.repeatingAnimationKeys[anim.kind] != nil {
+        if let anim = m.node.animation, anim.sequence?.isEmpty ?? true, Self.repeatingAnimationKeys[anim.kind] != nil {
             Self.repeatingAnimationKeys.values.forEach { m.rootView.layer.removeAnimation(forKey: $0) }
             if !reducesMotion() { applyAnimation(anim, to: m.rootView, nodeID: m.node.id) }
         }
@@ -2371,7 +2607,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     private var tapAction: MobileViewAction?
     private var holdAction: MobileViewHoldAction?
-    private var dispatch: ((String, [String: String], String?) -> Void)?
+    private var dispatch: ((String, [String: String], String?, MobileLocalMutation?) -> Void)?
     var onBeginHold: ((UITouch, MobileViewHoldAction) -> Void)?
     var onCancelHold: (() -> Bool)?
     private var touchStartPoint: CGPoint?
@@ -2548,7 +2784,7 @@ private final class MobileInteractiveNodeView: UIView {
         refreshAccessibility()
     }
 
-    func configureTouchActions(tap: MobileViewAction?, hold: MobileViewHoldAction?, dispatch: @escaping (String, [String: String], String?) -> Void) {
+    func configureTouchActions(tap: MobileViewAction?, hold: MobileViewHoldAction?, dispatch: @escaping (String, [String: String], String?, MobileLocalMutation?) -> Void) {
         self.tapAction = tap
         self.holdAction = hold
         self.dispatch = dispatch
@@ -2604,7 +2840,7 @@ private final class MobileInteractiveNodeView: UIView {
             if let hold = holdAction, tapAction != nil {
                 actions.append(UIAccessibilityCustomAction(name: "Hold") { [weak self] _ in
                     guard let self, !self.actionsDisabled else { return false }
-                    self.dispatch?(hold.action, hold.values ?? [:], hold.haptic)
+                    self.dispatch?(hold.action, hold.values ?? [:], hold.haptic, hold.localMutation)
                     return true
                 })
             }
@@ -2684,11 +2920,11 @@ private final class MobileInteractiveNodeView: UIView {
     override func accessibilityActivate() -> Bool {
         if actionsDisabled { return false }
         if let tap = tapAction {
-            dispatch?(tap.action, tap.values ?? [:], tap.haptic)
+            dispatch?(tap.action, tap.values ?? [:], tap.haptic, tap.localMutation)
             return true
         }
         if let hold = holdAction {
-            dispatch?(hold.action, hold.values ?? [:], hold.haptic)
+            dispatch?(hold.action, hold.values ?? [:], hold.haptic, hold.localMutation)
             return true
         }
         return super.accessibilityActivate()
@@ -2774,7 +3010,7 @@ private final class MobileInteractiveNodeView: UIView {
         let tap = tapAction
         cancelPendingTouch()
         if shouldFireTap, let tap {
-            dispatch?(tap.action, tap.values ?? [:], tap.haptic)
+            dispatch?(tap.action, tap.values ?? [:], tap.haptic, tap.localMutation)
         }
     }
 
@@ -3124,7 +3360,7 @@ private final class MobileViewOverlayLayer: UIView {
 
     func configure(_ node: MobileViewNode) {
         scrim.backgroundColor = MobileViewTreeHost.color(hex: node.backdropHex ?? "#00000066")
-        dismissible = !(node.dismissAction ?? "").isEmpty
+        dismissible = !(node.dismissAction ?? "").isEmpty || node.dismissLocalMutation != nil
         scrim.isAccessibilityElement = dismissible
         accessibilityElements = dismissible ? [panel, scrim] : [panel]
         panel.accessibilityIdentifier = node.accessibilityId ?? node.id
@@ -3282,3 +3518,16 @@ private final class MobileViewOverlayLayer: UIView {
     override func accessibilityPerformEscape() -> Bool { dismiss() }
 }
 #endif
+
+/// Forwards display-link frames to a view host without retaining it.
+private final class MobileSeqLinkTarget: NSObject {
+    private weak var host: MobileViewTreeHost?
+
+    init(_ host: MobileViewTreeHost) {
+        self.host = host
+    }
+
+    @objc func frame() {
+        host?.stepSequences()
+    }
+}
