@@ -513,6 +513,12 @@ func TapParam(key, value string) TapOption {
 	return TapParams(map[string]string{key: value})
 }
 
+// TapLocal applies m to client-side local state on tap before Action runs.
+// With a local mutation, Action may be empty.
+func TapLocal(m LocalMutation) TapOption {
+	return func(a *ViewAction) { a.LocalMutation = cloneLocalMutation(&m) }
+}
+
 // OnTap returns a copy of v that runs action when tapped.
 func (v View) OnTap(action string, opts ...TapOption) View {
 	tap := ViewAction{Action: action}
@@ -545,6 +551,12 @@ func HoldParams(values map[string]string) HoldOption {
 // HoldParam adds key=value to what the hold action sends.
 func HoldParam(key, value string) HoldOption {
 	return HoldParams(map[string]string{key: value})
+}
+
+// HoldLocal applies m to client-side local state each time the hold fires.
+// With a local mutation, Action may be empty.
+func HoldLocal(m LocalMutation) HoldOption {
+	return func(a *HoldAction) { a.LocalMutation = cloneLocalMutation(&m) }
 }
 
 // OnHold returns a copy of v that runs action on press and hold.
@@ -642,6 +654,27 @@ func AnimInfinite() AnimOption { return func(a *ViewAnimation) { a.RepeatCount =
 // AnimAutoReverse plays each repeat backwards after forwards.
 func AnimAutoReverse() AnimOption { return func(a *ViewAnimation) { a.AutoReverse = true } }
 
+// AnimOnComplete applies m to client-side local state when an animation
+// sequence finishes.
+func AnimOnComplete(m LocalMutation) AnimOption {
+	return func(a *ViewAnimation) { a.OnComplete = cloneLocalMutation(&m) }
+}
+
+// AnimOnCompleteAction sends action with values once when an animation
+// sequence finishes.
+func AnimOnCompleteAction(action string, values map[string]string) AnimOption {
+	return func(a *ViewAnimation) {
+		a.OnCompleteAction = action
+		a.OnCompleteValues = mergeValues(a.OnCompleteValues, values)
+	}
+}
+
+// AnimTriggerKey restarts an animation sequence each time the named enclosing
+// local-state key changes.
+func AnimTriggerKey(key string) AnimOption {
+	return func(a *ViewAnimation) { a.TriggerKey = key }
+}
+
 // Animate returns a copy of v with an animation: kind is "spring",
 // "ease-out", "fade-out", "pulse", "spin" or "flip-y".
 func (v View) Animate(kind string, durationMs int, opts ...AnimOption) View {
@@ -650,6 +683,28 @@ func (v View) Animate(kind string, durationMs int, opts ...AnimOption) View {
 		opt(&anim)
 	}
 	v.Animation = &anim
+	return v
+}
+
+// AnimateSequence returns a copy of v with a chained 1..16 step animation
+// sequence. Configure completion mutations, actions or trigger keys with
+// AnimOnComplete, AnimOnCompleteAction and AnimTriggerKey.
+func (v View) AnimateSequence(steps []ViewAnimationStep, opts ...AnimOption) View {
+	anim := ViewAnimation{
+		Kind:     "sequence",
+		Sequence: slices.Clone(steps),
+	}
+	for _, opt := range opts {
+		opt(&anim)
+	}
+	v.Animation = cloneViewAnimation(&anim)
+	return v
+}
+
+// WithDismissLocalMutation returns a copy of an overlay node that mutates
+// client-side local state when its scrim is tapped or Escape/Back is pressed.
+func (v View) WithDismissLocalMutation(m LocalMutation) View {
+	v.DismissLocalMutation = cloneLocalMutation(&m)
 	return v
 }
 
