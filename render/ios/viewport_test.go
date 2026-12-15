@@ -35,7 +35,7 @@ func TestViewportSwiftContract(t *testing.T) {
 		if !request.Viewport.IsZero() {
 			return nativeui.Screen{}, errors.New("legacy open received a viewport")
 		}
-		return nativeui.Screen{Title: "Legacy"}, nil
+		return nativeui.Screen{Title: "Legacy", Text: "Connected without viewport."}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)

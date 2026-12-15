@@ -108,9 +108,10 @@ const (
 const CapabilitySecondaryWindows Capability = "secondary-windows/v1"
 
 // CapabilityViewport identifies renderers that report the logical size and
-// layout class of the window showing their screens. Renderers send a
-// Viewport with hello and open, and a "viewport" command when the window is
-// resized or rotated.
+// layout class of the window showing their screens. Once negotiated, renderers
+// send a Viewport with open and open-collection, and a "viewport" command when
+// the window is resized or rotated. Hello.Viewport is retained for callers
+// that send an initial viewport with hello.
 const CapabilityViewport Capability = "viewport/v1"
 
 // CapabilityStoreReview hands off a review request for the running app to the OS or store.
