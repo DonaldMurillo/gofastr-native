@@ -351,7 +351,16 @@ func (h *viewHost) visualsAt(now time.Time) []viewVisual {
 			offY += ms.ty
 		}
 		scaleX := scale
-		if it.view.Animation != nil {
+		if a := it.view.Animation; a != nil && len(a.Sequence) > 0 {
+			pose := h.seqPose(it, now)
+			opacity *= pose.opacity
+			scale *= pose.scale
+			// A turn about the vertical axis draws as a horizontal squash.
+			scaleX = scale * math.Cos(pose.rotY*math.Pi/180)
+			rotation += pose.rot
+			offX += pose.x
+			offY += pose.y
+		} else if it.view.Animation != nil {
 			state := h.nodeState(it.key)
 			sample, running := sampleViewAnimation(it.view.Animation, now.Sub(state.animStart))
 			if running {
