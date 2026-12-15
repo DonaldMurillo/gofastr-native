@@ -38,7 +38,7 @@ request as `unsupported`.
 | `adapter.go` | Go | Typed API, `Definition()` and the authoritative policy. |
 | `gofastr-native.extension.json` | all | Identity, kind, capabilities, adapter API {{.API}} and asset paths. |
 | `Adapter.swift` | UIKit | `{{.Factory}}`, conforming to `MobileServiceExtensionFactory`. |
-| `{{.JavaFile}}` | native Android | `{{.JavaClass}}`, implementing `Extensions.ServiceFactory`. It uses only `dev.gofastr.nativeui.ExtensionHost`. |
+| `{{.JavaFile}}` | native Android ({{.AndroidLanguage}}) | `{{.JavaClass}}`, implementing `Extensions.ServiceFactory`. It uses only `dev.gofastr.nativeui.ExtensionHost`. |
 | `adapter.js` | WebView | Registers in `window.__gofastr_service_extension_definitions`. |
 
 The contracts for every renderer are in
@@ -55,9 +55,9 @@ gofastr-native extension check --pkg ./path/to/your/app/bind/package
 ```
 
 `go test` runs `extensiontest.Check`, which validates the manifest, the
-adapter API version, core capability use, the Swift and Java factory
+adapter API version, core capability use, the Swift and Android factory
 declarations and, when Node is installed, the WebView registration.
-`extension check --java` also compiles the Java against your Android SDK.
+`extension check --android` also compiles the {{.AndroidLanguage}} against your Android SDK.
 None of these run the adapters on a device. Build the app for each renderer
 (`go tool gofastr-native build --platform android-emu --renderer native --pkg ./yourapp`
 in an app made by `init`) and preview the WebView adapter with

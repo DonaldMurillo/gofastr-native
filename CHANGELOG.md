@@ -7,6 +7,34 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Accept Kotlin `.kt` sources in extension `android.sources`, mixed with Java
+  and without Gradle. Builds run `kotlinc`, then `javac`, and dex the pinned
+  `kotlin-stdlib` 2.1.21. The compiler is `$GOFASTR_KOTLINC`, `kotlinc` on
+  `PATH`, or the pinned Kotlin 2.1.21 jars, which builds download from Maven
+  Central and check by SHA-256. `gofastr-native kotlin-toolchain` fetches them
+  ahead of time. `extension init --android-lang kotlin` writes Kotlin adapters.
+- Add `extension check --android`, which compiles Java and Kotlin (`--java`
+  stays as the older name), and `extension check --swift`, which type-checks a
+  library's Swift against the UIKit renderer on macOS.
+- Generate Kotlin data classes with `extension gen --lang kotlin`. `--lang` now
+  takes comma lists and defaults to Swift plus the manifest's Android language.
+  All three languages now map `[]byte`, `uint`, `uint32`, `uint64`,
+  `json.RawMessage`, and string or integer types with constants (as enums).
+  Swift skeletons use `MobileAsyncServiceExtensionFactory` and
+  `MobileSwiftUIComponentView`.
+- Add Swift adapter helpers: `MobileAsyncServiceExtensionFactory` for async
+  services, `MobileSwiftUIComponentView` for SwiftUI components,
+  `MobileServiceExtensionResult.completed(encodable:)`, and
+  `MobileExtensionHost` for appearance, haptics, view identifiers and events.
+  On Android, add `Extensions.ServiceResults` and the `ExtensionHost` methods
+  `isPermissionGranted`, `launchForResult` and `emitExtensionEvent`.
+- Let compiled extensions send events to Go: `AppEvents.SubscribeExtension`
+  receives `ExtensionEvent` values that Swift and Android adapters emit.
+  Add `extension.TypedService` and `extension.TypedComponent`, which build a
+  library's Go callbacks from its request, result and props types.
+- Extend extension manifests with `ios.frameworks` and `ios.weakFrameworks`,
+  every iOS purpose-string key in `extension.IOSUsageKeys`, and
+  `android.queries` and `android.features`, which builds merge into the app.
 - Bring Android and WebView `view/v1` accessibility to the UIKit rules. Switches
   are named by their label, `Disabled` nodes send no tap, hold, drag, or snap,
   `Checked` and `AccessibilityHint` reach TalkBack and ARIA, and decorative

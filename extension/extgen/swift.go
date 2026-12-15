@@ -54,6 +54,18 @@ func swiftType(ref *typeRef, prefix string) string {
 		base = "Float"
 	case kFloat64:
 		base = "Double"
+	case kUint:
+		base = "UInt"
+	case kUint32:
+		base = "UInt32"
+	case kUint64:
+		base = "UInt64"
+	case kBytes:
+		base = "Data"
+	case kRaw:
+		base = prefix + "JSONValue"
+	case kEnum:
+		base = prefix + ref.name
 	case kList:
 		base = "[" + swiftType(ref.elem, prefix) + "]"
 	case kMap:
@@ -78,15 +90,20 @@ func swiftFieldType(f field, prefix string) string {
 	return swiftType(&ref, prefix)
 }
 
-// needsTolerantDecode reports whether the struct has a required slice or
-// map, which Go encodes as null when nil.
+// needsTolerantDecode reports whether the struct has a required slice, map
+// or []byte, which Go encodes as null when nil.
 func needsTolerantDecode(s *structType) bool {
 	for _, f := range s.fields {
-		if !f.optional && (f.ref.kind == kList || f.ref.kind == kMap) {
+		if !f.optional && (f.ref.kind == kList || f.ref.kind == kMap || f.ref.kind == kBytes) {
 			return true
 		}
 	}
 	return false
+}
+
+// swiftRawType is the raw value type of a Swift enum.
+func swiftRawType(enum *enumType) string {
+	return swiftType(&typeRef{kind: enum.base}, "")
 }
 
 func (g *generator) swift() []byte {
@@ -106,6 +123,20 @@ func (g *generator) swift() []byte {
 	b.WriteString("        encoder.outputFormatting = [.sortedKeys]\n")
 	b.WriteString("        return String(decoding: try encoder.encode(value), as: UTF8.self)\n")
 	b.WriteString("    }\n")
+	for _, enum := range g.pkg.enums {
+		fmt.Fprintf(&b, "\n    enum %s: %s, Codable, CaseIterable {\n", enum.name, swiftRawType(enum))
+		for _, value := range enum.values {
+			if enum.base == kString {
+				fmt.Fprintf(&b, "        case %s = %s\n", swiftCase(enum, value), swiftString(value.text))
+			} else {
+				fmt.Fprintf(&b, "        case %s = %d\n", swiftCase(enum, value), value.number)
+			}
+		}
+		b.WriteString("    }\n")
+	}
+	if g.pkg.uses(kRaw) {
+		b.WriteString(swiftJSONValue)
+	}
 	for _, s := range g.pkg.structs {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "    struct %s: Codable, Equatable {\n", s.name)
@@ -145,6 +176,8 @@ func (g *generator) swift() []byte {
 				fmt.Fprintf(&b, "        self.%s = try container.decodeIfPresent(%s.self, forKey: .%s) ?? []\n", name, qualified, name)
 			case f.ref.kind == kMap:
 				fmt.Fprintf(&b, "        self.%s = try container.decodeIfPresent(%s.self, forKey: .%s) ?? [:]\n", name, qualified, name)
+			case f.ref.kind == kBytes:
+				fmt.Fprintf(&b, "        self.%s = try container.decodeIfPresent(Data.self, forKey: .%s) ?? Data()\n", name, name)
 			default:
 				fmt.Fprintf(&b, "        self.%s = try container.decode(%s.self, forKey: .%s)\n", name, qualified, name)
 			}
@@ -153,3 +186,85 @@ func (g *generator) swift() []byte {
 	}
 	return b.Bytes()
 }
+
+// swiftString quotes text as a Swift string literal.
+func swiftString(text string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range text {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u{%x}`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+const swiftJSONValue = `
+    /// Any JSON value, for a Go json.RawMessage field.
+    enum JSONValue: Codable, Equatable {
+        case null
+        case bool(Bool)
+        case integer(Int64)
+        case number(Double)
+        case string(String)
+        case array([JSONValue])
+        case object([String: JSONValue])
+
+        /// Parses JSON text.
+        init(json: String) throws {
+            self = try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if container.decodeNil() {
+                self = .null
+            } else if let value = try? container.decode(Bool.self) {
+                self = .bool(value)
+            } else if let value = try? container.decode(Int64.self) {
+                self = .integer(value)
+            } else if let value = try? container.decode(Double.self) {
+                self = .number(value)
+            } else if let value = try? container.decode(String.self) {
+                self = .string(value)
+            } else if let value = try? container.decode([JSONValue].self) {
+                self = .array(value)
+            } else {
+                self = .object(try container.decode([String: JSONValue].self))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .null: try container.encodeNil()
+            case .bool(let value): try container.encode(value)
+            case .integer(let value): try container.encode(value)
+            case .number(let value): try container.encode(value)
+            case .string(let value): try container.encode(value)
+            case .array(let value): try container.encode(value)
+            case .object(let value): try container.encode(value)
+            }
+        }
+
+        /// The value as JSON text with sorted keys.
+        func json() throws -> String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return String(decoding: try encoder.encode(self), as: UTF8.self)
+        }
+    }
+`

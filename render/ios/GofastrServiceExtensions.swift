@@ -24,6 +24,49 @@ enum MobileServiceExtensionResult {
     case denied(String?)
     case unsupported(String?)
     case failed(String?)
+
+    /// A completed outcome whose JSON result is value encoded with sorted
+    /// keys, such as a type from gofastr-native extension gen.
+    static func completed<T: Encodable>(encodable value: T, encoder: JSONEncoder? = nil) throws -> MobileServiceExtensionResult {
+        let encoder = encoder ?? {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return encoder
+        }()
+        return .completed(String(decoding: try encoder.encode(value), as: UTF8.self))
+    }
+}
+
+/// An error an async service adapter throws to settle with a specific
+/// outcome instead of a generic failure.
+enum MobileServiceExtensionError: Error, Equatable {
+    case cancelled
+    case denied(String?)
+    case unsupported(String?)
+    case failed(String?)
+
+    /// The outcome the error settles with. CancellationError settles as
+    /// cancelled, a decoding error as an invalid request, a LocalizedError
+    /// with its description and anything else as a failure without a message.
+    static func outcome(for error: Error) -> MobileServiceExtensionResult {
+        switch error {
+        case let error as MobileServiceExtensionError:
+            switch error {
+            case .cancelled: return .cancelled
+            case .denied(let message): return .denied(message)
+            case .unsupported(let message): return .unsupported(message)
+            case .failed(let message): return .failed(message)
+            }
+        case is CancellationError:
+            return .cancelled
+        case is DecodingError:
+            return .failed("The request is not valid.")
+        case let error as LocalizedError:
+            return .failed(error.errorDescription)
+        default:
+            return .failed(nil)
+        }
+    }
 }
 
 /// Check on main immediately before presenting action-only UI. The host's
@@ -63,6 +106,71 @@ extension MobileServiceExtensionFactory {
     }
 
     static func cancel() {}
+}
+
+/// A service adapter written with Swift concurrency (adapter API 2). It
+/// supplies performAsync; the protocol supplies perform and cancel, so the
+/// type installs like any MobileServiceExtensionFactory.
+///
+/// performAsync runs on the main actor. Its returned outcome settles the
+/// request once. A thrown MobileServiceExtensionError settles with its own
+/// outcome, CancellationError (including from cancel()) settles as
+/// cancelled, a DecodingError fails as an invalid request, and any other
+/// error fails with its LocalizedError description, if any.
+protocol MobileAsyncServiceExtensionFactory: MobileServiceExtensionFactory {
+    @MainActor
+    static func performAsync(payload: String, presenter: UIViewController?,
+                             context: MobileServiceExtensionContext) async throws -> MobileServiceExtensionResult
+}
+
+/// The task each async service adapter is running, so cancel() can stop it.
+/// Main thread only, like the factory methods that use it.
+enum MobileAsyncServiceTasks {
+    private static var running: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+
+    static func start(_ name: String, operation: @escaping @MainActor () async -> MobileServiceExtensionResult,
+                      respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        precondition(Thread.isMainThread)
+        running[name]?.task.cancel()
+        let id = UUID()
+        let task = Task { @MainActor in
+            let outcome = await operation()
+            if running[name]?.id == id { running[name] = nil }
+            respond(outcome)
+        }
+        running[name] = (id, task)
+    }
+
+    static func cancel(_ name: String) {
+        precondition(Thread.isMainThread)
+        running[name]?.task.cancel()
+    }
+
+    static func isRunning(_ name: String) -> Bool {
+        precondition(Thread.isMainThread)
+        return running[name] != nil
+    }
+}
+
+extension MobileAsyncServiceExtensionFactory {
+    static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        perform(payload: payload, presenter: presenter, context: .unadmitted, respond: respond)
+    }
+
+    static func perform(payload: String, presenter: UIViewController?, context: MobileServiceExtensionContext,
+                        respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        MobileAsyncServiceTasks.start(name, operation: {
+            do {
+                return try await performAsync(payload: payload, presenter: presenter, context: context)
+            } catch {
+                return MobileServiceExtensionError.outcome(for: error)
+            }
+        }, respond: respond)
+    }
+
+    static func cancel() {
+        MobileAsyncServiceTasks.cancel(name)
+    }
 }
 
 /// Settles one extension request exactly once.

@@ -42,6 +42,7 @@
 {{with .AndroidUSBReceiverPermission}}    <permission android:name="{{xml .}}" android:protectionLevel="signature" />
     <uses-permission android:name="{{xml .}}" />
 {{end}}{{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
+{{end}}{{range .AndroidExtensionFeatures}}    <uses-feature android:name="{{xml .Name}}" android:required="{{.Required}}" />
 {{end}}{{.LibraryPermissions}}{{end}}
 
     <queries>
@@ -62,7 +63,9 @@
             <data android:scheme="market" android:host="details" />
         </intent>
 {{.LibraryQueries}}
-        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+{{range .AndroidExtensionQueries}}{{if .Package}}        <package android:name="{{xml .Package}}" />
+{{else}}        <intent><action android:name="{{xml .Action}}" /></intent>
+{{end}}{{end}}        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
         <intent>
             <action android:name="android.intent.action.SENDTO" />

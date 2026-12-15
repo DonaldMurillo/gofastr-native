@@ -1,0 +1,25 @@
+// Adapter skeleton from gofastr-native extension gen. Edit it freely: gen
+// writes it only when the file does not exist.
+
+package com.example.wire
+
+import dev.gofastr.nativeui.ExtensionHost
+import dev.gofastr.nativeui.Extensions
+import java.util.function.Consumer
+import org.json.JSONObject
+
+class WireFactory : Extensions.ServiceFactory {
+    override fun capabilities(host: ExtensionHost): Map<String, String> = mapOf(NAME to "available")
+
+    override fun perform(host: ExtensionHost, request: JSONObject, result: Consumer<JSONObject>) {
+        @Suppress("UNUSED_VARIABLE")
+        val typed = WireWire.Request.fromJSON(request)
+        // Do the device work, then deliver one result on the main thread, for example:
+        // result.accept(Extensions.ServiceResults.completed(WireWire.Result(...).toJSON()))
+        result.accept(Extensions.ServiceResults.unsupported("Not implemented yet."))
+    }
+
+    companion object {
+        const val NAME = "example.wire/v1"
+    }
+}

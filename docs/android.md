@@ -240,13 +240,15 @@ for reviewed imports, selected-note widgets, and protected text notes.
 
 Android native is a negotiated `android` renderer. A required extension without
 an Android adapter fails packaging. Optional manifest `android` metadata supplies
-`factory` and package-relative Java `sources`. Library Java lives in its own
-package, names its factory with a qualified class, and uses only
+`factory` and package-relative Java or Kotlin `sources`. Library code lives in its
+own package, names its factory with a qualified class, and uses only
 `dev.gofastr.nativeui.ExtensionHost` (adapter API 2; see
 [the extension API reference](extension-api.md)). The media and photo packages
 own their adapters. `extension init` creates Android scaffolds alongside Swift
-and WebView assets, and `extension check --java` compiles a library's Java
-against the SDK and renderer.
+and WebView assets (`--android-lang kotlin` for Kotlin), and
+`extension check --android` compiles a library's Java and Kotlin against the SDK
+and renderer. Kotlin needs no Gradle: the build runs `kotlinc`, then `javac`,
+then dexes the pinned `kotlin-stdlib` with the app.
 
 A library can also declare `bind`, Go packages gomobile binds beside the app so
 the library's Java can call its Go, plus `permissions` and `services` that are

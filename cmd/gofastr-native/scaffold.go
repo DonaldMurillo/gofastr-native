@@ -27,12 +27,14 @@ import (
 //go:embed scaffolds/*
 var extensionScaffolds embed.FS
 
-func scaffoldExtension(r *runner, name, kind, directory, pkg string) error {
+// scaffoldExtension writes a new extension library. androidLang is java or
+// kotlin.
+func scaffoldExtension(r *runner, name, kind, directory, pkg, androidLang string) error {
 	directory, module, pkg, err := libraryDirectory(directory, pkg)
 	if err != nil {
 		return err
 	}
-	files, err := scaffoldFiles(name, kind, pkg)
+	files, err := scaffoldFilesFor(name, kind, pkg, androidLang)
 	if err != nil {
 		return err
 	}
@@ -172,7 +174,9 @@ func init() {
 
 type scaffoldData struct {
 	Name, Identity, Kind, Package, Factory, JavaPackage, JavaClass, JavaFile string
-	API                                                                      int
+	// AndroidLanguage is Java or Kotlin, for the README.
+	AndroidLanguage string
+	API             int
 }
 
 // scaffoldNaming derives every generated identifier from the validated
@@ -232,9 +236,26 @@ func scaffoldNaming(name, kind, pkg string) (scaffoldData, error) {
 }
 
 func scaffoldFiles(name, kind, pkg string) (map[string][]byte, error) {
+	return scaffoldFilesFor(name, kind, pkg, "java")
+}
+
+// scaffoldFilesFor renders a library whose Android adapter is written in
+// androidLang: java or kotlin.
+func scaffoldFilesFor(name, kind, pkg, androidLang string) (map[string][]byte, error) {
 	data, err := scaffoldNaming(name, kind, pkg)
 	if err != nil {
 		return nil, err
+	}
+	androidTemplate := ".java.tmpl"
+	data.AndroidLanguage = "Java"
+	switch androidLang {
+	case "", "java":
+	case "kotlin":
+		androidTemplate = ".kt.tmpl"
+		data.AndroidLanguage = "Kotlin"
+		data.JavaFile = data.Factory + ".kt"
+	default:
+		return nil, fmt.Errorf("--android-lang must be java or kotlin, not %q", androidLang)
 	}
 	manifest := extension.Manifest{Name: name, API: extension.APIVersion, Kind: extension.Kind(kind), Capabilities: []string{name},
 		IOS: extension.IOS{Factory: data.Factory, Sources: []string{"Adapter.swift"}}, Android: &extension.Android{Factory: data.JavaClass, Sources: []string{data.JavaFile}}, WebView: extension.WebView{Script: "adapter.js"}}
@@ -248,7 +269,7 @@ func scaffoldFiles(name, kind, pkg string) (map[string][]byte, error) {
 	files := map[string][]byte{extension.ManifestName: append(content, '\n')}
 	for _, entry := range []struct{ source, target string }{
 		{".go.tmpl", "adapter.go"}, {".swift.tmpl", "Adapter.swift"}, {".js.tmpl", "adapter.js"}, {"_test.go.tmpl", "adapter_test.go"}, {"-readme.tmpl", "README.md"},
-		{".java.tmpl", data.JavaFile},
+		{androidTemplate, data.JavaFile},
 	} {
 		source := kind + entry.source
 		content, err := extensionScaffolds.ReadFile("scaffolds/" + source)

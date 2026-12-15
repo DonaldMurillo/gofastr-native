@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/extgen"
@@ -29,16 +30,12 @@ func extensionGen(flags extensionGenFlags, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg := extgen.Config{Dir: flags.pkg, Namespace: flags.namespace, JavaPackage: flags.javaPackage, Skeleton: flags.skeleton}
-	switch flags.lang {
-	case "", "all":
-	case "swift":
-		cfg.Languages = []extgen.Language{extgen.Swift}
-	case "java":
-		cfg.Languages = []extgen.Language{extgen.Java}
-	default:
-		fmt.Fprintf(stderr, "extension gen: --lang must be swift, java or all, not %q\n", flags.lang)
+	languages, err := parseExtGenLanguages(flags.lang)
+	if err != nil {
+		fmt.Fprintf(stderr, "extension gen: %v\n", err)
 		return 2
 	}
+	cfg.Languages = languages
 	for _, name := range strings.Split(flags.types, ",") {
 		if name = strings.TrimSpace(name); name != "" {
 			cfg.Types = append(cfg.Types, name)
@@ -120,4 +117,28 @@ func checkGenerated(out string, files []extgen.File, stdout io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "PASS: generated files are up to date")
 	return 0
+}
+
+// parseExtGenLanguages reads --lang: empty for the default (Swift plus the
+// manifest's Android language), all, or a comma list of swift, kotlin and
+// java.
+func parseExtGenLanguages(value string) ([]extgen.Language, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	if value == "all" {
+		return append([]extgen.Language(nil), extgen.Languages...), nil
+	}
+	var languages []extgen.Language
+	for _, name := range strings.Split(value, ",") {
+		language := extgen.Language(strings.TrimSpace(name))
+		if !slices.Contains(extgen.Languages, language) {
+			return nil, fmt.Errorf("--lang must be swift, kotlin, java, all or a comma list of them, not %q", value)
+		}
+		if !slices.Contains(languages, language) {
+			languages = append(languages, language)
+		}
+	}
+	return languages, nil
 }

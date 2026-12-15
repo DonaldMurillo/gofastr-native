@@ -4,25 +4,22 @@
 #if canImport(UIKit)
 import UIKit
 
-enum WireFactory: MobileServiceExtensionFactory {
+enum WireFactory: MobileAsyncServiceExtensionFactory {
     static let name = "example.wire/v1"
 
     static func capabilities() -> [String: String] {
         [name: "available"]
     }
 
-    static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void) {
-        let request: WireWire.Request
-        do {
-            request = try WireWire.decode(WireWire.Request.self, from: payload)
-        } catch {
-            respond(.failed("The request is not valid."))
-            return
-        }
+    /// Runs on the main actor. Throwing MobileServiceExtensionError settles with its
+    /// outcome; cancellation settles as cancelled; any other error fails the request.
+    static func performAsync(payload: String, presenter: UIViewController?,
+                             context: MobileServiceExtensionContext) async throws -> MobileServiceExtensionResult {
+        let request = try WireWire.decode(WireWire.Request.self, from: payload)
         _ = request
-        // Do the device work, then respond once with the result, for example:
-        // respond(.completed(try WireWire.encode(WireWire.Result(...))))
-        respond(.unsupported(nil))
+        // Do the device work, then return one outcome, for example:
+        // return try .completed(encodable: WireWire.Result(...))
+        return .unsupported("Not implemented yet.")
     }
 }
 #endif

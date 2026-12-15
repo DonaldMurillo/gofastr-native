@@ -340,8 +340,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err := r.do("clear old classes", func() error { return os.RemoveAll(classes) }); err != nil {
 		return "", err
 	}
-	javaArgs := []string{"--release", "11", "-encoding", "UTF-8", "-nowarn", "-classpath", strings.Join(classpath, string(os.PathListSeparator)), "-d", classes}
-	if err := r.run("compile the Java host", sdk.javac, append(javaArgs, sources...)...); err != nil {
+	compileErr := func(err error) error {
 		var origins []string
 		for index, definition := range a.Extensions {
 			if definition.manifest.Android != nil {
@@ -349,9 +348,26 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 			}
 		}
 		if len(origins) > 0 {
-			return "", fmt.Errorf("%w\nIf an error is in a file under work/android/extension-N/, that file is a copy from one of these libraries; fix the original:\n%s\nRun gofastr-native extension check --java --pkg %s to compile them on their own.", err, strings.Join(origins, "\n"), a.PkgPath)
+			return fmt.Errorf("%w\nIf an error is in a file under work/android/extension-N/, that file is a copy from one of these libraries; fix the original:\n%s\nRun gofastr-native extension check --android --pkg %s to compile them on their own.", err, strings.Join(origins, "\n"), a.PkgPath)
 		}
-		return "", err
+		return err
+	}
+	if len(splitKotlinSources(sources)) > 0 {
+		toolchain, err := resolveKotlin(r, "")
+		if err != nil {
+			return "", err
+		}
+		libraryJars = withKotlinStdlib(libraryJars, toolchain.Stdlib)
+		classpath = append([]string{sdk.androidJar, classesJar}, libraryJars...)
+		if err := compileKotlin(r, toolchain, classes, sources, classpath[:len(classpath)-1], true); err != nil {
+			return "", compileErr(err)
+		}
+		classpath = append(classpath, classes)
+		sources = javaSources(sources)
+	}
+	javaArgs := []string{"--release", "11", "-encoding", "UTF-8", "-nowarn", "-classpath", strings.Join(classpath, string(os.PathListSeparator)), "-d", classes}
+	if err := r.run("compile the Java host", sdk.javac, append(javaArgs, sources...)...); err != nil {
+		return "", compileErr(err)
 	}
 	classFiles := []string{filepath.Join(classes, "<class files>")}
 	if !r.dryRun {
@@ -384,7 +400,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		}
 		d8Args = []string{"@" + argsFile}
 	}
-	if err := r.run("convert the Java classes to dex", sdk.tool("d8"), d8Args...); err != nil {
+	if err := r.runFiltered("convert the Java classes to dex", d8KotlinMetadataNote, "d8 lines about Kotlin metadata newer than it reads, left out; those classes dex unchanged", sdk.tool("d8"), d8Args...); err != nil {
 		return "", err
 	}
 	base := filepath.Join(work, "android", "base.apk")
@@ -920,6 +936,14 @@ func highestPlatform(dir string) int {
 		}
 	}
 	return best
+}
+
+// d8KotlinMetadataNote matches the two lines d8 prints for each class whose
+// Kotlin metadata is newer than its own reader, as with kotlin-stdlib 2.1
+// and build-tools 35. d8 keeps that metadata as it is and dexes the class.
+func d8KotlinMetadataNote(line string) bool {
+	return strings.HasPrefix(line, "Info: Unexpected error while reading ") && strings.Contains(line, "kotlin.Metadata") ||
+		strings.HasPrefix(line, "Warning: An error occurred when parsing kotlin metadata.")
 }
 
 func jdkTool(name string) string {
