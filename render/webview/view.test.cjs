@@ -1257,3 +1257,221 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   assert.equal(actions.length, sent, 'Escape does nothing once the overlay is closed');
   fixture.depart();
 });
+
+// --- view/v1 client-side local state and animation sequences ---
+
+const localView = () => ({
+  kind: 'vstack', id: 'root',
+  localState: {
+    likes: { type: 'number', number: 5, reconcile: 'server', min: 0, max: 99 },
+    wifi: { type: 'bool' },
+    open: { type: 'bool' },
+    tab: { type: 'string', string: 'a' },
+    revealed: { type: 'bool' },
+    rolls: { type: 'number' },
+  },
+  children: [
+    { kind: 'button', id: 'plus', label: '+1', action: 'like', localMutation: { key: 'likes', op: 'increment' } },
+    { kind: 'text', id: 'count', bindings: { textTemplate: '{{likes}} likes' } },
+    { kind: 'switch', id: 'wifi', label: 'Wi-Fi', localMutation: { key: 'wifi', op: 'set' }, bindings: { checkedKey: 'wifi' } },
+    { kind: 'text', id: 'details', text: 'Details', bindings: { visible: { key: 'wifi', op: 'truthy' } } },
+    { kind: 'button', id: 'opener', label: 'Open', localMutation: { key: 'open', op: 'set', bool: true } },
+    { kind: 'overlay', id: 'sheet', bindings: { openKey: 'open' }, dismissLocalMutation: { key: 'open', op: 'set' },
+      children: [{ kind: 'text', id: 'sheet-body', text: 'Sheet' }] },
+    { kind: 'picker', id: 'tabs', label: 'Tab', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], selected: 'a',
+      localMutation: { key: 'tab', op: 'set' }, bindings: { selectedKey: 'tab' } },
+    { kind: 'badge', id: 'chip', label: 'B', bindings: { activeWhen: { key: 'tab', op: 'eq', string: 'b' },
+      activeStyle: { background: { solidHex: '#336699' } } } },
+    { kind: 'box', id: 'die', animation: {
+      sequence: [
+        { kind: 'spin', durationMs: 100, rotationDeg: 720 },
+        { kind: 'spring', durationMs: 100, scale: 1.2, onComplete: { key: 'revealed', op: 'set', bool: true } },
+      ],
+      onCompleteAction: 'rolled', onCompleteValues: { die: '1' }, triggerKey: 'rolls',
+    }, children: [{ kind: 'text', id: 'face', text: '?', bindings: { visible: { key: 'revealed', op: 'falsy' } } }] },
+    { kind: 'button', id: 'roll', label: 'Roll', localMutation: { key: 'rolls', op: 'increment' } },
+    { kind: 'box', id: 'hold', gestures: { onHold: { delayMs: 50, repeatMs: 50, localMutation: { key: 'likes', op: 'decrement' } } },
+      children: [{ kind: 'text', text: 'Hold' }] },
+  ],
+});
+
+const localFixture = async (handle, extra = {}) => {
+  const fixture = await connected(handle, {
+    config: { route: '/local', routes: [{ path: '/local', actions: ['like', 'rolled'] }] },
+    openScreen: { view: extra.view || localView() },
+    openReply: { viewRevision: 1 },
+    beforeRuntime: (f) => {
+      const viewRoot = f.document.createElement('div');
+      viewRoot.setAttribute('data-gfw-view', '');
+      f.root.append(viewRoot);
+      f.clock = 0;
+      f.context.performance = { now: () => f.clock };
+      if (extra.reduced) f.window.matchMedia = () => ({ matches: true });
+    },
+  });
+  fixture.byID = (id) => fixture.root.querySelector(`[data-gfw-vid="${id}"]`);
+  fixture.actions = () => fixture.commands.filter((c) => c.kind === 'action').map((c) => c.action);
+  return fixture;
+};
+
+const okAction = (cmd) => ({ version: 1, revision: cmd.revision, response: { version: 1 } });
+
+test('view/v1 local state toggles, opens overlays, selects tabs and styles chips without a Go round trip', async () => {
+  const fixture = await localFixture(async (cmd) => (cmd.kind === 'action' || cmd.kind === 'complete') ? okAction(cmd) : {});
+  assert.equal(fixture.byID('count')?.textContent, '5 likes', 'first render resolves the text template');
+  assert.equal(fixture.byID('details'), null, 'a falsy visible binding leaves the node out');
+  assert.equal(fixture.byID('face')?.textContent, '?');
+  const sheet = fixture.byID('sheet');
+  assert.ok(sheet && !sheet.hasAttribute('data-gfw-open'), 'openKey starts closed');
+
+  // A local switch checks itself and shows the bound node at once.
+  const input = fixture.byID('wifi').children.find((child) => child.tagName === 'INPUT');
+  input.checked = true;
+  fixture.document.dispatchEvent({ type: 'change', target: input });
+  assert.ok(fixture.byID('details'), 'details appear in the same turn');
+  assert.ok(fixture.byID('wifi').children.find((child) => child.tagName === 'INPUT').checked);
+
+  // A local-only button opens the sheet, and Escape closes it through dismissLocalMutation.
+  fixture.byID('opener').click();
+  assert.ok(fixture.byID('sheet').hasAttribute('data-gfw-open'), 'openKey opens the overlay');
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Escape', target: fixture.byID('sheet-body') });
+  assert.ok(!fixture.byID('sheet').hasAttribute('data-gfw-open'), 'dismissLocalMutation closes it');
+
+  // A segmented picker selects a tab, and the chip takes its active style.
+  const segment = fixture.byID('tabs').children.find((child) => child.dataset.gfwPickValue === 'b');
+  segment.click();
+  assert.equal(fixture.byID('tabs').children.find((child) => child.getAttribute('aria-checked') === 'true')?.dataset.gfwPickValue, 'b');
+  assert.match(fixture.byID('chip').getAttribute('data-gfw-vstyle') || '', /background:#336699/);
+  await flush();
+  assert.deepEqual(fixture.actions(), [], 'local-only controls send nothing to Go');
+  fixture.depart();
+});
+
+test('view/v1 optimistic counter shows at once, sends the action and reconciles to the server value', async () => {
+  let refreshes = 0;
+  const fixture = await localFixture(async (cmd) => {
+    if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+    if (cmd.kind === 'refresh-view') {
+      refreshes++;
+      const declared = refreshes === 1 ? 6 : 10;
+      return { changed: true, viewRevision: cmd.viewRevision + 1, viewPatch: { baseRevision: cmd.viewRevision, ops: [
+        { op: 'set-local-state', path: [], localState: { ...localView().localState,
+          likes: { type: 'number', number: declared, reconcile: 'server', min: 0, max: 99 } } },
+      ] } };
+    }
+    return {};
+  });
+  const plus = fixture.byID('plus');
+  // Turn the switch on first: a "preserve" key must survive the patches.
+  const input = fixture.byID('wifi').children.find((child) => child.tagName === 'INPUT');
+  input.checked = true;
+  fixture.document.dispatchEvent({ type: 'change', target: input });
+
+  plus.click();
+  assert.equal(fixture.byID('count').textContent, '6 likes', 'the count moves before Go answers');
+  await flush();
+  await flush();
+  assert.deepEqual(fixture.actions(), ['like']);
+  assert.equal(refreshes, 1);
+  assert.equal(fixture.byID('count').textContent, '6 likes', 'the server agreed');
+  assert.strictEqual(fixture.byID('plus'), plus, 'the patch keeps the button element');
+  assert.ok(fixture.byID('details'), 'a preserve key keeps its client value across the patch');
+
+  plus.click();
+  assert.equal(fixture.byID('count').textContent, '7 likes');
+  await flush();
+  await flush();
+  assert.equal(refreshes, 2);
+  assert.equal(fixture.byID('count').textContent, '10 likes', 'a changed server value wins');
+  fixture.depart();
+});
+
+test('view/v1 holds repeat local mutations', async () => {
+  const fixture = await localFixture(async () => ({}));
+  const hold = fixture.byID('hold');
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: hold, pointerId: 1, clientX: 5, clientY: 5, button: 0 });
+  assert.ok(fixture.tick(50), 'hold delay');
+  assert.equal(fixture.byID('count').textContent, '4 likes');
+  assert.ok(fixture.tick(50), 'hold repeat');
+  assert.equal(fixture.byID('count').textContent, '3 likes');
+  fixture.document.dispatchEvent({ type: 'pointerup', target: hold, pointerId: 1 });
+  assert.equal(fixture.tick(50), false, 'release stops the repeat');
+  fixture.depart();
+});
+
+const runFrames = (fixture, until) => {
+  for (let i = 0; i < 200 && fixture.clock < until; i++) {
+    fixture.clock += 16;
+    if (!fixture.tick(16)) break;
+  }
+};
+
+test('view/v1 sequences wait for their trigger, run their steps and fire onComplete and onCompleteAction', async () => {
+  const fixture = await localFixture(async (cmd) => (cmd.kind === 'action' || cmd.kind === 'complete') ? okAction(cmd) : {});
+  const die = fixture.byID('die');
+  assert.ok(die.hasAttribute('data-gfw-seq'), 'a sequence carries its spec');
+  assert.ok(!/gfw-anim-/.test(die.getAttribute('class') || ''), 'a sequence adds no CSS animation class');
+  assert.equal(fixture.tick(16), false, 'a triggered sequence waits for its trigger');
+
+  fixture.byID('roll').click();
+  fixture.clock = 50;
+  assert.ok(fixture.tick(16));
+  assert.match(die.style.rotate || '', /deg$/, 'the spin turns the die');
+  assert.ok(fixture.byID('face'), 'the face stays until the last step ends');
+  runFrames(fixture, 190);
+  assert.ok(fixture.byID('face'), 'still spinning up');
+  runFrames(fixture, 260);
+  assert.equal(fixture.byID('face'), null, 'the step onComplete hides the face');
+  await flush();
+  await flush();
+  assert.deepEqual(fixture.actions(), ['rolled']);
+  assert.equal(fixture.commands.find((c) => c.kind === 'action').values?.die, '1', 'onCompleteValues reach Go');
+  assert.equal(die.style.scale, '1.2000 1.2000', 'the final pose stays');
+  assert.equal(fixture.tick(16), false, 'the runner stops when the sequence ends');
+
+  // A re-render that keeps the trigger keeps the pose; a new trigger restarts it.
+  fixture.byID('plus').click();
+  assert.equal(die.style.scale, '1.2000 1.2000');
+  fixture.byID('roll').click();
+  assert.equal(die.style.scale || '', '', 'a retrigger starts from rest');
+  fixture.depart();
+});
+
+test('view/v1 sequences complete at once under reduced motion and still fire their completions', async () => {
+  const fixture = await localFixture(async (cmd) => (cmd.kind === 'action' || cmd.kind === 'complete') ? okAction(cmd) : {}, { reduced: true });
+  const die = fixture.byID('die');
+  fixture.byID('roll').click();
+  assert.equal(die.style.rotate || '', '', 'reduced motion skips the spin');
+  assert.ok(fixture.byID('face'), 'completions wait one turn');
+  assert.ok(fixture.tick(0), 'completions are queued');
+  assert.equal(fixture.byID('face'), null, 'the step onComplete still fires');
+  await flush();
+  await flush();
+  assert.deepEqual(fixture.actions(), ['rolled'], 'the completion action still reaches Go');
+  assert.equal(die.style.scale || '', '', 'no motion transform is left behind');
+  fixture.depart();
+});
+
+test('view/v1 applies set-local-state, set-bindings and local mutation patch ops', async () => {
+  const fixture = await localFixture(async (cmd) => {
+    if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+    if (cmd.kind === 'refresh-view') {
+      return { changed: true, viewRevision: 2, viewPatch: { baseRevision: 1, ops: [
+        { op: 'set-bindings', path: [1], bindings: { textTemplate: 'Likes: {{likes}}' } },
+        { op: 'set-gestures', path: [0], action: 'like', localMutation: { key: 'likes', op: 'increment', number: 10 } },
+        { op: 'set-open', path: [5], open: false },
+        { op: 'set-local-state', path: [], localState: { ...localView().localState, extra: { type: 'string', string: 'x' } } },
+      ] } };
+    }
+    return {};
+  });
+  fixture.byID('plus').click();
+  await flush();
+  await flush();
+  assert.equal(fixture.byID('count').textContent, 'Likes: 6', 'set-bindings changes the template; the client value stays');
+  fixture.byID('plus').click();
+  assert.equal(fixture.byID('count').textContent, 'Likes: 16', 'set-gestures carries the new local mutation');
+  fixture.byID('opener').click();
+  assert.ok(!fixture.byID('sheet').hasAttribute('data-gfw-dismiss-local'), 'set-open without dismissLocalMutation removes it');
+  fixture.depart();
+});
