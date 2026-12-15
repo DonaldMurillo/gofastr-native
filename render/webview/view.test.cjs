@@ -690,6 +690,10 @@ test('view/v1 group hosts expose keyboard actions for tap, hold, drop, remove an
     await flush();
     await flush();
   };
+  // A pointer click on the primary button must not start the host's drag.
+  for (const type of ['pointerdown', 'pointerup']) {
+    doc.dispatchEvent({ type, target: primary, pointerId: 1, button: 0, clientX: 10, clientY: 10, preventDefault() {} });
+  }
   await run(primary);
   await run(barButton(card, 'Hold'));
   await run(barButton(card, 'Drop on Seat A'));
@@ -750,7 +754,10 @@ test('disabled view/v1 nodes send no tap, hold, drag or snap from pointer, keybo
   const outer = el(doc, 'div', { role: 'button', tabindex: '0', 'data-gfw-view-action': 'outer' });
   const inner = el(doc, 'div', { role: 'button', tabindex: '0', 'aria-disabled': 'true', 'data-gfw-vdisabled': '', 'data-gfw-view-action': 'tap' }, 'Inner');
   const dropOnly = el(doc, 'div', { 'data-gfw-droptarget': 'seat', 'data-gfw-drop-id': 'seat', 'data-gfw-vdisabled': '' }, 'Closed seat');
-  outer.append(inner, dropOnly);
+  const dragOnly = el(doc, 'div', { 'data-gfw-draggable': 'locked', 'data-gfw-vdisabled': '' });
+  const dragLabel = el(doc, 'span', {}, 'Locked card');
+  dragOnly.append(dragLabel);
+  outer.append(inner, dropOnly, dragOnly);
   const seat = el(doc, 'div', { 'data-gfw-droptarget': 'seat', 'data-gfw-drop-id': 'open-seat' });
   seat.getBoundingClientRect = () => ({ left: 0, top: 400, right: 100, bottom: 460, width: 100, height: 60 });
   viewRoot.append(host, outer, seat);
@@ -765,6 +772,7 @@ test('disabled view/v1 nodes send no tap, hold, drag or snap from pointer, keybo
   fixture.document.dispatchEvent({ type: 'click', target: host, clientX: 50, clientY: 50, detail: 1, preventDefault() {} });
   fixture.document.dispatchEvent({ type: 'keydown', key: 'Enter', target: inner, preventDefault() {} });
   fixture.document.dispatchEvent({ type: 'click', target: inner, clientX: 50, clientY: 50, detail: 1, preventDefault() {} });
+  dragLabel.click();
   fixture.document.dispatchEvent({ type: 'pointerdown', target: host, pointerId: 1, button: 0, clientX: 50, clientY: 20, preventDefault() {} });
   assert.equal(fixture.tick(50), false, 'a disabled node must not start a hold');
   fixture.document.dispatchEvent({ type: 'pointermove', target: host, pointerId: 1, clientX: 50, clientY: 430, preventDefault() {} });
@@ -779,6 +787,35 @@ test('disabled view/v1 nodes send no tap, hold, drag or snap from pointer, keybo
   await flush();
   await flush();
   assert.deepEqual(actions, [{ action: 'outer', values: {} }]);
+  fixture.depart();
+});
+
+test('keyboard input on a focusable group descendant does not activate the group', async () => {
+  const actions = [];
+  const fixture = await connected(actionResponder(actions), {
+    config: { route: '/cards', routes: [{ path: '/cards', actions: ['tap'] }] },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const host = el(doc, 'div', {
+    'data-gfw-vid': 'card', role: 'group', 'data-gfw-a11y-host': '', 'data-gfw-view-action': 'tap',
+  });
+  const scroll = el(doc, 'div', { 'data-gfw-vkind': 'scroll', tabindex: '0' }, 'Scrollable');
+  host.append(scroll);
+  viewRoot.append(host);
+  fixture.root.append(viewRoot);
+  fixture.mutate();
+  await flush();
+  scroll.focus();
+  for (const key of ['Enter', ' ']) {
+    doc.dispatchEvent({ type: 'keydown', key, target: scroll, preventDefault() {} });
+    await flush();
+  }
+  assert.deepEqual(actions, []);
+  assert.strictEqual(doc.activeElement, scroll);
+  host.children[0].children[0].click();
+  await flush();
+  assert.deepEqual(actions, [{ action: 'tap', values: {} }]);
   fixture.depart();
 });
 
@@ -901,7 +938,9 @@ test('the JS view builder emits the same roles and ARIA state as the Go markup',
 test('reconciling a group host keeps its actions bar and updates its own text', async () => {
   const fixture = await connected(async (cmd) => {
     if (cmd.kind === 'refresh-view') {
-      return { changed: true, viewRevision: 2, viewPatch: { baseRevision: 1, ops: [{ op: 'set-text', path: [0], text: 'Eight' }] } };
+      return { changed: true, viewRevision: 2, viewPatch: { baseRevision: 1, ops: [
+        { op: 'set-text', path: [0, 0], text: 'Eight' },
+      ] } };
     }
     if (cmd.kind === 'action' || cmd.kind === 'complete') {
       return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Updated' } };
@@ -910,7 +949,8 @@ test('reconciling a group host keeps its actions bar and updates its own text', 
   }, {
     config: { route: '/count', routes: [{ path: '/count', actions: ['tap', 'hold'] }] },
     openScreen: { view: { kind: 'vstack', id: 'root', children: [
-      { kind: 'text', id: 'count', text: 'Seven', gestures: { onTap: { action: 'tap' }, onHold: { action: 'hold' } } },
+      { kind: 'box', id: 'count', gestures: { onTap: { action: 'tap' }, onHold: { action: 'hold' } },
+        children: [{ kind: 'text', id: 'label', text: 'Seven' }] },
     ] } },
     openReply: { viewRevision: 1 },
   });
@@ -918,11 +958,12 @@ test('reconciling a group host keeps its actions bar and updates its own text', 
   const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
   const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
   const count = el(doc, 'div', {
-    'data-gfw-vkind': 'text', 'data-gfw-vid': 'count', class: 'gfw-v gfw-v-text', role: 'group', 'data-gfw-a11y-host': '',
+    'data-gfw-vkind': 'box', 'data-gfw-vid': 'count', class: 'gfw-v gfw-v-box', role: 'group', 'data-gfw-a11y-host': '',
     'data-gfw-view-action': 'tap', 'data-gfw-hold-action': 'hold', 'data-gfw-hold-delay': '380', 'data-gfw-hold-cancel': '20.00',
     'data-gfw-vstyle': 'cursor:pointer;cursor:pointer',
   });
-  count.append('Seven');
+  const label = el(doc, 'div', { 'data-gfw-vkind': 'text', 'data-gfw-vid': 'label' }, 'Seven');
+  count.append(label);
   stack.append(count);
   viewRoot.append(stack);
   fixture.root.append(viewRoot);
@@ -931,15 +972,62 @@ test('reconciling a group host keeps its actions bar and updates its own text', 
   assert.deepEqual(barLabels(count), ['Seven', 'Hold']);
   const bar = count.children[0];
   const primary = bar.children[0];
+  let displacedBar = false;
+  const insertBefore = count.insertBefore.bind(count);
+  count.insertBefore = (child, reference) => {
+    if (reference === bar && child !== bar) displacedBar = true;
+    return insertBefore(child, reference);
+  };
   primary.focus();
   primary.click();
   await flush();
   await flush();
   assert.strictEqual(stack.children[0], count, 'keyed host should be reused');
   assert.strictEqual(count.children[0], bar, 'the actions bar should stay in place');
+  assert.equal(displacedBar, false, 'reconciliation must not move children ahead of the focused actions bar');
   assert.strictEqual(bar.children[0], primary, 'the focused primary button should be reused');
   assert.deepEqual(barLabels(count), ['Eight', 'Hold']);
-  assert.equal(count.childNodes.filter((node) => node.nodeType === 3).map((node) => node.textContent).join(''), 'Eight');
+  assert.strictEqual(count.children[1], label, 'the keyed text child should also be reused');
+  assert.equal(label.textContent, 'Eight');
   assert.strictEqual(fixture.document.activeElement, primary);
+  fixture.depart();
+});
+
+test('same-route navigation restores an actions bar button by its host and action keys', async () => {
+  const actions = [];
+  const fixture = await connected(actionResponder(actions), {
+    config: { route: '/cards', routes: [{ path: '/cards', actions: ['tap', 'hold'] }] },
+  });
+  const doc = fixture.document;
+  const makeView = (order) => {
+    const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+    for (const id of order) {
+      const host = el(doc, 'div', {
+        'data-gfw-vid': id, role: 'group', 'data-gfw-a11y-host': '',
+        'data-gfw-view-action': 'tap', 'data-gfw-hold-action': 'hold',
+      }, id);
+      viewRoot.append(host);
+    }
+    fixture.root.append(viewRoot);
+    return viewRoot;
+  };
+  const first = makeView(['target', 'other']);
+  fixture.mutate();
+  await flush();
+  const hold = barButton(first.children[0], 'Hold');
+  hold.focus();
+  hold.click();
+  await flush();
+  assert.deepEqual(actions, [{ action: 'hold', values: {} }]);
+  assert.ok(fixture.navigations.some(([route]) => route === '/cards'));
+
+  first.remove();
+  const second = makeView(['other', 'target']);
+  const main = el(doc, 'main');
+  doc.body.append(main);
+  main.focus();
+  fixture.window.dispatchEvent({ type: 'gofastr:navigate', detail: { prevPath: '/cards' } });
+  await flush();
+  assert.ok(doc.activeElement === barButton(second.children[1], 'Hold'), 'focus should return to Hold on the target host, even after it moves');
   fixture.depart();
 });
