@@ -120,17 +120,21 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   final cycle frame.
 
   Canvas accessibility: a scene with hit regions exposes its optional
-  `AccessibilityLabel` as an image, then one button per hit region in
-  declaration order, placed over the fitted region. UIKit uses `UIButton`
-  elements; Android uses focusable, clickable views reported as
+  `AccessibilityLabel` as an image, then one button per hit region placed over
+  the fitted region. UIKit uses `UIButton` elements wired to
+  `.primaryActionTriggered` and `accessibilityActivate()`, reuses them across
+  updates, keeps subviews in declaration z-order for overlapping touches, and
+  orders `accessibilityElements` in visual reading order (top-to-bottom,
+  leading-to-trailing) so VoiceOver and Full Keyboard Access Tab order agree;
+  Android uses focusable, clickable views in declaration order reported as
   `android.widget.Button` for TalkBack, Switch Access, and keyboards; WebView
-  uses native `<button>` elements with `aria-label`, so Tab, Enter, and Space
-  work. WebView keeps each region's button across updates, so keyboard focus
-  survives the re-render a tap causes, and draws the focus ring inside the
-  clipped stage. A scene without hit regions is one labeled image. Reduced
-  motion: UIKit reads Reduce Motion and redraws when it changes; Android reads
-  the system animator scale and, on API 33 and later, redraws when it changes;
-  WebView follows `prefers-reduced-motion`.
+  uses native `<button>` elements in declaration order with `aria-label`, so
+  Tab, Enter, and Space work. WebView keeps each region's button across updates,
+  so keyboard focus survives the re-render a tap causes, and draws the focus
+  ring inside the clipped stage. A scene without hit regions is one labeled
+  image. Reduced motion: UIKit reads Reduce Motion and redraws when it changes;
+  Android reads the system animator scale and, on API 33 and later, redraws
+  when it changes; WebView follows `prefers-reduced-motion`.
 
   Verification: `TestCanvasUIKitAccessibility` mounts the UIKit adapter on Mac
   Catalyst and checks elements, traits, frames after resize, activation, and
