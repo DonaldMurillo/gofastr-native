@@ -223,3 +223,139 @@ func TestWebViewMotionMarkup(t *testing.T) {
 		}
 	}
 }
+
+func TestWebViewViewAccessibilityMarkup(t *testing.T) {
+	tap := &nativeui.ViewAction{Action: "tap"}
+	render := func(node nativeui.View) string {
+		return string(renderViewNode(node, nil, map[string]bool{}))
+	}
+	openTag := func(html string) string {
+		end := strings.Index(html, ">")
+		if end < 0 {
+			t.Fatalf("no tag in %q", html)
+		}
+		return html[:end+1]
+	}
+	cases := []struct {
+		name      string
+		node      nativeui.View
+		want, not []string
+	}{
+		{
+			name: "tap node is one button",
+			node: func() nativeui.View {
+				n := nativeui.Box(nativeui.TextNode("Seat", nil)).WithGestures(nativeui.ViewGestures{OnTap: tap})
+				n.Checked = true
+				n.AccessibilityHint = "Opens the seat"
+				return n
+			}(),
+			want: []string{`role="button"`, `tabindex="0"`, `aria-pressed="true"`, `aria-description="Opens the seat"`},
+			not:  []string{`data-gfw-a11y-host`},
+		},
+		{
+			name: "tap node with a nested button is a group host",
+			node: func() nativeui.View {
+				n := nativeui.Box(nativeui.TextNode("Seven", nil), nativeui.ButtonNode("Reset", "reset", nil)).
+					WithGestures(nativeui.ViewGestures{OnTap: tap})
+				n.Checked = true
+				n.AccessibilityHint = "Counts"
+				return n
+			}(),
+			want: []string{`role="group"`, `data-gfw-a11y-host=""`, `data-gfw-vchecked=""`, `data-gfw-vhint="Counts"`},
+			not:  []string{`role="button"`, `tabindex=`, `aria-pressed`, `aria-description`},
+		},
+		{
+			name: "tap and hold node is a group host",
+			node: nativeui.TextNode("7", nil).WithGestures(nativeui.ViewGestures{OnTap: tap, OnHold: &nativeui.HoldAction{Action: "hold"}}),
+			want: []string{`role="group"`, `data-gfw-a11y-host=""`},
+		},
+		{
+			name: "disabled tap node",
+			node: func() nativeui.View {
+				n := nativeui.Box(nativeui.TextNode("Off", nil)).WithGestures(nativeui.ViewGestures{OnTap: tap})
+				n.Disabled = true
+				return n
+			}(),
+			want: []string{`role="button"`, `aria-disabled="true"`, `data-gfw-vdisabled=""`},
+		},
+		{
+			name: "drag source names its excluded target",
+			node: nativeui.TextNode("Chip", nil).WithGestures(nativeui.ViewGestures{Draggable: &nativeui.DragSource{
+				Payload: "chip", ExcludeTargetID: "bin", PreviewTintHex: "#112233",
+			}}),
+			want: []string{`role="group"`, `data-gfw-a11y-host=""`, `data-gfw-exclude-target="bin"`, `data-gfw-preview-tint="#112233"`},
+		},
+		{
+			name: "disabled drop target",
+			node: func() nativeui.View {
+				n := nativeui.Box().WithGestures(nativeui.ViewGestures{DropTarget: &nativeui.DropZone{Action: "seat", Banner: "Bin", HighlightTintHex: "#445566"}})
+				n.Disabled = true
+				return n
+			}(),
+			want: []string{`data-gfw-drop-banner="Bin"`, `data-gfw-drop-tint="#445566"`, `data-gfw-vdisabled=""`},
+			not:  []string{`aria-disabled`, `role=`},
+		},
+		{
+			name: "pan motion with snap points is a group host",
+			node: nativeui.Box(nativeui.TextNode("Row", nil)).WithMotion(nativeui.ViewMotion{
+				Axis: "x", MinX: -120, SnapPoints: []nativeui.MotionSnap{{ID: "open", X: -120}},
+			}),
+			want: []string{`role="group"`, `data-gfw-a11y-host=""`},
+		},
+		{
+			name: "press motion is not a host",
+			node: nativeui.Box(nativeui.TextNode("Row", nil)).WithMotion(nativeui.ViewMotion{Axis: "press"}),
+			not:  []string{`role=`, `data-gfw-a11y-host`},
+		},
+		{
+			name: "unlabeled vector is hidden",
+			node: nativeui.VectorNode("M0 0 L1 1", "#FFFFFF", 0, 24),
+			want: []string{`aria-hidden="true"`},
+			not:  []string{`role=`},
+		},
+		{
+			name: "labeled vector is an image",
+			node: func() nativeui.View {
+				n := nativeui.VectorNode("M0 0 L1 1", "#FFFFFF", 0, 24)
+				n.AccessibilityLabel = "Logo"
+				return n
+			}(),
+			want: []string{`role="img"`, `aria-label="Logo"`},
+			not:  []string{`aria-hidden`},
+		},
+		{
+			name: "divider is hidden",
+			node: nativeui.DividerNode("#FFFFFF", 1),
+			want: []string{`aria-hidden="true"`},
+		},
+	}
+	for _, c := range cases {
+		tag := openTag(render(c.node))
+		for _, want := range c.want {
+			if !strings.Contains(tag, want) {
+				t.Errorf("%s: %s is missing %s", c.name, tag, want)
+			}
+		}
+		for _, not := range c.not {
+			if strings.Contains(tag, not) {
+				t.Errorf("%s: %s should not contain %s", c.name, tag, not)
+			}
+		}
+	}
+
+	sw := nativeui.SwitchNode("Mute", true, "toggle", nil)
+	sw.AccessibilityLabel = "Mute sound"
+	sw.AccessibilityHint = "Silences alerts"
+	html := render(sw)
+	if wrapper := openTag(html); strings.Contains(wrapper, "aria-label") {
+		t.Errorf("switch wrapper should not carry the name: %s", wrapper)
+	}
+	for _, want := range []string{`<span aria-hidden="true">Mute</span>`, `role="switch"`, `aria-label="Mute sound"`, `aria-description="Silences alerts"`, `checked=""`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("switch markup is missing %s: %s", want, html)
+		}
+	}
+	if bare := render(nativeui.SwitchNode("Vibrate", false, "toggle", nil)); !strings.Contains(bare, `aria-label="Vibrate"`) {
+		t.Errorf("unlabeled switch should take its visible text as its name: %s", bare)
+	}
+}

@@ -488,6 +488,7 @@
         root.dataset.gfwConfig = next.dataset.gfwConfig;
         hydrateViewStyles(root);
         hydrateViewMotion(root);
+        hydrateViewAccessibility(root);
         if (focused && (!existingView || !existingView.contains(document.activeElement))) {
           Array.from(root.querySelectorAll('button, a, input, select, textarea')).find(item => focusKey(item) === focused)?.focus({ preventScroll: true });
         }
@@ -910,7 +911,8 @@
     }
   };
 
-  const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest]';
+  const viewFocusSelector = '[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-view-switch], [data-gfw-view-dest], [data-gfw-a11y-key]';
+  const viewFocusAction = (el) => el?.dataset?.gfwViewAction || el?.dataset?.gfwHoldAction || el?.dataset?.gfwViewSwitch || el?.dataset?.gfwViewDest || '';
 
   const captureViewFocus = (root, route, opener) => {
     if (!root || !opener || !route) return null;
@@ -918,10 +920,12 @@
     if (active !== opener && !(typeof opener.contains === 'function' && active && opener.contains(active))) return null;
     const all = Array.from(root.querySelectorAll(viewFocusSelector));
     const index = all.indexOf(opener);
-    const vid = opener.dataset?.gfwVid || '';
-    const action = opener.dataset?.gfwViewAction || opener.dataset?.gfwHoldAction || opener.dataset?.gfwViewSwitch || opener.dataset?.gfwViewDest || '';
-    if (!vid && index < 0 && !action) return null;
-    return { route, vid, action, index };
+    // Actions-bar buttons are found again by their key under the same host.
+    const a11yKey = opener.dataset?.gfwA11yKey || '';
+    const vid = opener.dataset?.gfwVid || opener.dataset?.gfwA11yFor || '';
+    const action = viewFocusAction(opener);
+    if (!vid && index < 0 && !action && !a11yKey) return null;
+    return { route, vid, action, index, a11yKey };
   };
 
   const restoreViewFocus = (root, state, committed) => {
@@ -933,16 +937,17 @@
     }
     const candidates = Array.from(root.querySelectorAll(viewFocusSelector)).filter(el => !el.disabled && !el.hasAttribute?.('disabled'));
     let target = null;
-    if (pending.vid) {
+    if (pending.a11yKey) {
+      target = candidates.find(el => el.dataset?.gfwA11yKey === pending.a11yKey && (el.dataset?.gfwA11yFor || '') === pending.vid) || null;
+    } else if (pending.vid) {
       target = candidates.find(el => el.dataset?.gfwVid === pending.vid) || null;
     }
     if (!target && pending.index >= 0 && pending.index < candidates.length) {
       const byIndex = candidates[pending.index];
-      const byIndexAction = byIndex.dataset?.gfwViewAction || byIndex.dataset?.gfwHoldAction || byIndex.dataset?.gfwViewSwitch || byIndex.dataset?.gfwViewDest || '';
-      if (!pending.action || byIndexAction === pending.action) target = byIndex;
+      if (!pending.action || viewFocusAction(byIndex) === pending.action) target = byIndex;
     }
     if (!target && pending.action) {
-      target = candidates.find(el => (el.dataset?.gfwViewAction || el.dataset?.gfwHoldAction || el.dataset?.gfwViewSwitch || el.dataset?.gfwViewDest || '') === pending.action) || null;
+      target = candidates.find(el => viewFocusAction(el) === pending.action) || null;
     }
     if (committed) pendingViewFocus = null;
     if (!target) return false;
@@ -1239,6 +1244,7 @@
     for (const root of document.querySelectorAll('[data-gfw-screen]')) {
       hydrateViewStyles(root);
       hydrateViewMotion(root);
+      hydrateViewAccessibility(root);
       const source = root.dataset.gfwConfig;
       const form = root.querySelector('[data-gfw-form]');
       const previous = initialized.get(root);
@@ -2387,6 +2393,53 @@
   const cssAlignFromModel = (a) => (a === 'leading' ? 'flex-start' : a === 'trailing' ? 'flex-end' : a === 'center' ? 'center' : a === 'stretch' ? 'stretch' : '');
   const cssJustifyFromModel = (j) => (j === 'start' ? 'flex-start' : j === 'center' ? 'center' : j === 'end' ? 'flex-end' : j === 'space-between' ? 'space-between' : '');
 
+  // Mirrors applyViewAccessibility in view.go. A tap or hold node with no nested
+  // controls and no other actions is one role="button"; one that also holds
+  // controls, or offers hold beside tap, drag and drop, or snap points, is a
+  // role="group" host that hydrateViewAccessibility gives an actions bar.
+  const viewHasNestedControl = (node) => (node.children || []).some((child) => {
+    if (['button', 'switch', 'slot', 'scroll'].includes(child.kind)) return true;
+    const g = child.gestures;
+    if (g && (g.onTap || g.onHold || g.draggable || g.motion)) return true;
+    return viewHasNestedControl(child);
+  });
+
+  const viewOffersSnaps = (motion) => !!motion && motion.axis !== 'press' && Array.isArray(motion.snapPoints) && motion.snapPoints.length > 0;
+
+  const applyViewAccessibilityAttrs = (node, kind, attrs) => {
+    const g = node.gestures || {};
+    const control = kind === 'button' || kind === 'switch';
+    const primary = !control && !!(g.onTap || g.onHold);
+    const extra = !control && !!((g.onTap && g.onHold) || g.draggable || viewOffersSnaps(g.motion));
+    const gestured = !!(g.onTap || g.onHold || g.draggable || g.motion || g.dropTarget);
+    const label = String(node.accessibilityLabel || '').trim();
+    let role = '';
+    if ((primary || extra) && (extra || viewHasNestedControl(node))) {
+      role = 'group';
+      attrs['data-gfw-a11y-host'] = '';
+    } else if (primary) {
+      role = 'button';
+      attrs.tabindex = '0';
+    } else if (kind === 'vector' && label) {
+      role = 'img';
+    }
+    if (role) attrs.role = role;
+    if (kind === 'vector' && !label && !gestured) attrs['aria-hidden'] = 'true';
+    if ((kind === 'divider' || kind === 'spacer') && !label) attrs['aria-hidden'] = 'true';
+    if (node.disabled && !control && gestured) {
+      attrs['data-gfw-vdisabled'] = '';
+      if (role === 'button' || role === 'group') attrs['aria-disabled'] = 'true';
+    }
+    if (node.checked && !control) {
+      if (role === 'button') attrs['aria-pressed'] = 'true';
+      else if (role === 'group') attrs['data-gfw-vchecked'] = '';
+    }
+    if (node.accessibilityHint && kind !== 'switch') {
+      if (role === 'group') attrs['data-gfw-vhint'] = node.accessibilityHint;
+      else attrs['aria-description'] = node.accessibilityHint;
+    }
+  };
+
   const buildViewElement = (doc, node, compsById) => {
     const kind = node.kind || 'box';
     const classes = ['gfw-v', `gfw-v-${kind}`];
@@ -2475,12 +2528,9 @@
       }
     }
 
+    applyViewAccessibilityAttrs(node, kind, attrs);
     if (node.gestures) {
       const g = node.gestures;
-      if ((g.onTap || g.onHold) && kind !== 'button' && kind !== 'switch') {
-        attrs.role = 'button';
-        attrs.tabindex = '0';
-      }
       if (g.onTap) {
         attrs['data-gfw-view-action'] = g.onTap.action;
         if (g.onTap.values && Object.keys(g.onTap.values).length) attrs['data-gfw-view-values'] = JSON.stringify(g.onTap.values);
@@ -2510,11 +2560,15 @@
           attrs['data-gfw-swirl-max'] = String(g.draggable.swirlMax > 0 ? g.draggable.swirlMax : 20);
         }
         if (g.draggable.multiTouchRemove) attrs['data-gfw-multi-remove'] = 'true';
+        if (g.draggable.excludeTargetId) attrs['data-gfw-exclude-target'] = g.draggable.excludeTargetId;
+        if (g.draggable.previewTintHex) attrs['data-gfw-preview-tint'] = g.draggable.previewTintHex;
       }
       if (g.dropTarget) {
         attrs['data-gfw-droptarget'] = g.dropTarget.action || '';
         if (node.id) attrs['data-gfw-drop-id'] = node.id;
         if (g.dropTarget.values && Object.keys(g.dropTarget.values).length) attrs['data-gfw-drop-values'] = JSON.stringify(g.dropTarget.values);
+        if (g.dropTarget.banner) attrs['data-gfw-drop-banner'] = g.dropTarget.banner;
+        if (g.dropTarget.highlightTintHex) attrs['data-gfw-drop-tint'] = g.dropTarget.highlightTintHex;
       }
       if (g.motion) {
         attrs['data-gfw-motion'] = JSON.stringify(g.motion);
@@ -2565,11 +2619,18 @@
       return btn;
     }
     if (kind === 'switch') {
+      delete attrs['aria-label'];
       const lbl = applyAttrs(doc.createElement('label'), attrs);
       const span = doc.createElement('span');
+      span.setAttribute('aria-hidden', 'true');
       span.textContent = node.label || '';
       const input = doc.createElement('input');
       input.setAttribute('type', 'checkbox');
+      // The input carries the name, so the visible text is read once with the state.
+      input.setAttribute('role', 'switch');
+      const switchName = String(node.accessibilityLabel || '').trim() || String(node.label || '').trim();
+      if (switchName) input.setAttribute('aria-label', switchName);
+      if (node.accessibilityHint) input.setAttribute('aria-description', node.accessibilityHint);
       if (node.checked) {
         input.setAttribute('checked', '');
         input.checked = true;
@@ -2623,6 +2684,7 @@
   };
 
   const viewNodeKey = (el) => el?.getAttribute?.('data-gfw-vid') || el?.dataset?.gfwVid || '';
+  const isViewA11yBar = (el) => !!el?.hasAttribute?.('data-gfw-a11y');
 
   const canReconcileViewEl = (cur, next) => {
     if (!cur || !next || cur.nodeType !== 1 || next.nodeType !== 1) return false;
@@ -2691,11 +2753,26 @@
     }
     syncElementAttributes(cur, next);
 
-    const curElems = Array.from(cur.children || []);
+    // The actions bar is runtime-owned: keep it first, in place, so a focused
+    // action button survives the update, and let hydrateViewAccessibility refresh it.
+    let bar = Array.from(cur.children || []).find(isViewA11yBar) || null;
+    if (bar && !next.hasAttribute?.('data-gfw-a11y-host')) {
+      bar.remove();
+      bar = null;
+    }
+    const curElems = Array.from(cur.children || []).filter(el => !isViewA11yBar(el));
     const nextElems = Array.from(next.children || []);
     if (curElems.length === 0 && nextElems.length === 0) {
       const nextText = next.textContent ?? '';
-      if ((cur.textContent ?? '') !== nextText) cur.textContent = nextText;
+      if (bar) {
+        const textNodes = Array.from(cur.childNodes || []).filter(n => n.nodeType === 3);
+        if (textNodes.map(n => n.textContent).join('') !== nextText) {
+          textNodes.forEach(n => n.remove());
+          if (nextText) cur.append(nextText);
+        }
+      } else if ((cur.textContent ?? '') !== nextText) {
+        cur.textContent = nextText;
+      }
       return cur;
     }
 
@@ -2729,9 +2806,11 @@
     for (const oldChild of curElems) {
       if (!retained.has(oldChild)) oldChild.remove();
     }
+    if (bar && cur.children[0] !== bar) cur.insertBefore(bar, cur.children[0] || null);
+    const offset = bar ? 1 : 0;
     for (let i = 0; i < matched.length; i++) {
       const desired = matched[i];
-      const currentAt = cur.children[i];
+      const currentAt = cur.children[i + offset];
       if (currentAt !== desired) {
         cur.insertBefore(desired, currentAt || null);
       }
@@ -2792,6 +2871,7 @@
     }
     hydrateViewStyles(viewRoot);
     hydrateViewMotion(viewRoot);
+    hydrateViewAccessibility(viewRoot);
     state.viewRevision = reply.viewRevision;
     return true;
   };
@@ -2931,6 +3011,200 @@
     };
     if (scope.hasAttribute?.('data-gfw-motion')) init(scope);
     for (const el of scope.querySelectorAll('[data-gfw-motion]')) init(el);
+  };
+
+  // --- Keyboard and screen-reader actions for view/v1 hosts (data-gfw-a11y-host) ---
+  //
+  // A group host gets a visually hidden actions bar, shown while it holds focus.
+  // Its buttons send the same values as the pointer paths: the primary button
+  // carries the tap (or hold) action, "Hold" the hold action, "Drop on" and
+  // "Remove from" a drop with a count of 1 or -1, and "Move to" a snap.
+
+  const viewA11ySpecs = new WeakMap();
+  const spokenViewToken = (token) => String(token || '').replace(/[_-]/g, ' ').trim();
+
+  const isViewDisabled = (el) => !!el && (!!el.disabled || !!el.hasAttribute?.('disabled') ||
+    el.getAttribute?.('aria-disabled') === 'true' || !!el.hasAttribute?.('data-gfw-vdisabled'));
+
+  // A disabled gestured node keeps its pointer input, so an actionable
+  // ancestor does not act on it either.
+  const viewActionBlocked = (target, el) => {
+    if (!el || isViewDisabled(el)) return true;
+    const disabled = target?.closest?.('[data-gfw-vdisabled], [disabled], [aria-disabled="true"]');
+    if (!disabled || !(disabled === el || el.contains?.(disabled))) return false;
+    return !!disabled.matches?.('[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-draggable], [data-gfw-motion]');
+  };
+
+  const isInteractiveViewEl = (el) => ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) ||
+    ['button', 'switch', 'slot', 'scroll'].includes(el.getAttribute?.('data-gfw-vkind') || '') ||
+    el.getAttribute?.('role') === 'button' ||
+    ['data-gfw-a11y-host', 'data-gfw-component', 'data-gfw-draggable', 'data-gfw-motion'].some(name => el.hasAttribute?.(name));
+
+  // Visible text of non-interactive descendants in reading order.
+  const viewVisibleText = (el) => {
+    const out = [];
+    const walk = (node) => {
+      const kids = Array.from(node.childNodes || []);
+      if (!kids.length) {
+        const text = String(node.textContent || '').trim();
+        if (text) out.push(text);
+        return;
+      }
+      for (const child of kids) {
+        if (child.nodeType === 3) {
+          const text = String(child.textContent || '').trim();
+          if (text) out.push(text);
+          continue;
+        }
+        if (child.nodeType !== 1 || isViewA11yBar(child) || child.getAttribute?.('aria-hidden') === 'true') continue;
+        if (isInteractiveViewEl(child)) continue;
+        const label = String(child.getAttribute?.('aria-label') || '').trim();
+        if (label) out.push(label);
+        else walk(child);
+      }
+    };
+    walk(el);
+    return out.join(' ');
+  };
+
+  const viewHostActionSpecs = (host) => {
+    const specs = [];
+    const name = String(host.getAttribute?.('aria-label') || '').trim() || viewVisibleText(host);
+    const tap = host.dataset?.gfwViewAction || '';
+    const hold = host.dataset?.gfwHoldAction || '';
+    if (tap || hold) specs.push({ key: 'primary', kind: 'primary', label: name || 'Activate' });
+    if (isViewDisabled(host)) return specs;
+    if (tap && hold) specs.push({ key: 'hold', kind: 'hold', label: 'Hold' });
+    if (host.hasAttribute?.('data-gfw-draggable')) {
+      const scope = host.closest?.('[data-gfw-view]') || host.closest?.('[data-gfw-screen]') || document;
+      const excluded = host.dataset?.gfwExcludeTarget || '';
+      const removable = host.dataset?.gfwMultiRemove === 'true';
+      Array.from(scope.querySelectorAll('[data-gfw-droptarget]')).forEach((target, index) => {
+        if (target === host || isViewDisabled(target)) return;
+        const id = target.dataset?.gfwDropId || target.dataset?.gfwVid || '';
+        if (excluded && id === excluded) return;
+        const targetName = String(target.dataset?.gfwDropBanner || '').trim() ||
+          String(target.getAttribute?.('aria-label') || '').trim() || spokenViewToken(id) ||
+          viewVisibleText(target) || `target ${index + 1}`;
+        const key = id || String(index);
+        specs.push({ key: `drop:${key}`, kind: 'drop', label: `Drop on ${targetName}`, target, remove: false });
+        if (removable) specs.push({ key: `remove:${key}`, kind: 'drop', label: `Remove from ${targetName}`, target, remove: true });
+      });
+    }
+    const motion = parseViewMotion(host);
+    if (motion && motion.axis !== 'press' && Array.isArray(motion.snapPoints)) {
+      for (const snap of motion.snapPoints) {
+        if (!snap?.id) continue;
+        specs.push({ key: `snap:${snap.id}`, kind: 'snap', label: `Move to ${spokenViewToken(snap.id)}`, snap });
+      }
+    }
+    return specs;
+  };
+
+  const setOrRemoveAttr = (el, name, value) => {
+    if (value === null || value === undefined || value === '') {
+      if (el.hasAttribute?.(name)) el.removeAttribute(name);
+    } else if (el.getAttribute?.(name) !== value) {
+      el.setAttribute(name, value);
+    }
+  };
+
+  const syncViewA11yBar = (host) => {
+    const doc = host.ownerDocument || document;
+    let bar = Array.from(host.children || []).find(isViewA11yBar) || null;
+    if (!bar) {
+      bar = doc.createElement('div');
+      bar.setAttribute('data-gfw-a11y', '');
+      bar.setAttribute('class', 'gfw-v-a11y');
+      host.insertBefore(bar, host.childNodes?.[0] || null);
+    } else if (host.children[0] !== bar) {
+      host.insertBefore(bar, host.children[0] || null);
+    }
+    const existing = new Map(Array.from(bar.children || []).map(b => [b.dataset?.gfwA11yKey || '', b]));
+    const vid = host.dataset?.gfwVid || '';
+    const disabled = isViewDisabled(host);
+    const buttons = viewHostActionSpecs(host).map((spec) => {
+      let button = existing.get(spec.key);
+      existing.delete(spec.key);
+      if (!button) {
+        button = doc.createElement('button');
+        button.setAttribute('type', 'button');
+        button.setAttribute('data-gfw-a11y-key', spec.key);
+      }
+      if (button.textContent !== spec.label) button.textContent = spec.label;
+      setOrRemoveAttr(button, 'data-gfw-a11y-for', vid);
+      if (spec.kind === 'primary') {
+        const tap = host.dataset?.gfwViewAction || '';
+        setOrRemoveAttr(button, 'data-gfw-view-action', tap || host.dataset?.gfwHoldAction || '');
+        setOrRemoveAttr(button, 'data-gfw-view-values', tap ? host.dataset?.gfwViewValues : host.dataset?.gfwHoldValues);
+        setOrRemoveAttr(button, 'aria-pressed', host.hasAttribute?.('data-gfw-vchecked') ? 'true' : '');
+        setOrRemoveAttr(button, 'aria-disabled', disabled ? 'true' : '');
+        setOrRemoveAttr(button, 'aria-description', host.dataset?.gfwVhint || '');
+      } else {
+        setOrRemoveAttr(button, 'data-gfw-a11y-action', spec.kind);
+      }
+      viewA11ySpecs.set(button, spec);
+      return button;
+    });
+    for (const stale of existing.values()) stale.remove();
+    buttons.forEach((button, index) => {
+      if (bar.children[index] !== button) bar.insertBefore(button, bar.children[index] || null);
+    });
+  };
+
+  const hydrateViewAccessibility = (scope) => {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    for (const bar of Array.from(scope.querySelectorAll('[data-gfw-a11y]'))) {
+      if (!bar.parentElement?.hasAttribute?.('data-gfw-a11y-host')) bar.remove();
+    }
+    const hosts = Array.from(scope.querySelectorAll('[data-gfw-a11y-host]'));
+    if (scope.hasAttribute?.('data-gfw-a11y-host')) hosts.unshift(scope);
+    hosts.forEach(syncViewA11yBar);
+  };
+
+  // Moves a motion node straight to a snap point and sends OnSnap with the
+  // values a pointer settle on that point sends.
+  const snapViewMotionTo = (el, state, snap, opener) => {
+    const motion = parseViewMotion(el);
+    if (!motion) return;
+    let st = motionStates.get(el);
+    if (!st) {
+      st = { tx: 0, ty: 0, pressed: false, rafId: 0 };
+      motionStates.set(el, st);
+    }
+    if (st.rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(st.rafId);
+    st.rafId = 0;
+    st.pressed = false;
+    st.tx = Number(snap.x || 0);
+    st.ty = Number(snap.y || 0);
+    applyMotionTransformAndBindings(el, motion, st.tx, st.ty, false);
+    if (!motion.onSnap?.action) return;
+    const vals = { ...(motion.onSnap.values || {}), snapId: snap.id, x: String(Math.round(st.tx)), y: String(Math.round(st.ty)) };
+    void dispatchViewAction(state.root, state, motion.onSnap.action, vals, opener);
+  };
+
+  const runViewA11yAction = (button) => {
+    const host = button.closest?.('[data-gfw-a11y-host]');
+    const spec = viewA11ySpecs.get(button);
+    const root = host?.closest?.('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!host || !spec || !state || !current(state) || isViewDisabled(host)) return;
+    if (spec.kind === 'hold') {
+      void dispatchViewAction(root, state, host.dataset.gfwHoldAction, parseViewValues(host.dataset.gfwHoldValues), button);
+    } else if (spec.kind === 'drop') {
+      const target = spec.target;
+      if (!target?.isConnected || isViewDisabled(target)) return;
+      const vals = {
+        ...parseViewValues(target.dataset.gfwDropValues),
+        dragPayload: host.dataset.gfwDraggable || '',
+        dropTarget: target.dataset.gfwDropId || target.dataset.gfwVid || '',
+        count: spec.remove ? '-1' : '1',
+        remove: spec.remove ? 'true' : 'false',
+      };
+      void dispatchViewAction(root, state, target.dataset.gfwDroptarget, vals, button);
+    } else if (spec.kind === 'snap') {
+      snapViewMotionTo(host, state, spec.snap, button);
+    }
   };
 
   const viewMotionCurrent = ({ el, state, navigationEpoch }) => current(state) && el.isConnected &&
@@ -3077,12 +3351,14 @@
     activeHold = null;
   };
 
-  const findDropTargetAt = (x, y) => {
+  // Hit-tests enabled drop targets, skipping the source's ExcludeTargetID.
+  const findDropTargetAt = (x, y, excludeId = '') => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     const zones = Array.from(document.querySelectorAll('[data-gfw-droptarget]'));
     for (let i = zones.length - 1; i >= 0; i--) {
       const el = zones[i];
-      if (typeof el.getBoundingClientRect !== 'function') continue;
+      if (typeof el.getBoundingClientRect !== 'function' || isViewDisabled(el)) continue;
+      if (excludeId && (el.dataset?.gfwDropId || el.dataset?.gfwVid || '') === excludeId) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
         return el;
@@ -3091,13 +3367,28 @@
     return null;
   };
 
+  // Outlines the hovered drop target through CSS only, so assistive tech never sees it.
+  const setDropHover = (drag, el) => {
+    if (drag.hoverEl === el) return;
+    if (drag.hoverEl) {
+      drag.hoverEl.removeAttribute?.('data-gfw-drop-hover');
+      drag.hoverEl.style?.removeProperty?.('--gfw-drop-tint');
+    }
+    drag.hoverEl = el || null;
+    if (!el) return;
+    el.setAttribute('data-gfw-drop-hover', drag.removeMode ? 'remove' : 'drop');
+    const tint = drag.removeMode ? '' : (drag.previewTint || el.dataset?.gfwDropTint || '');
+    if (tint) el.style?.setProperty?.('--gfw-drop-tint', tint);
+  };
+
   document.addEventListener('pointerdown', (event) => {
     const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
     if (!target) return;
     if (typeof event.button === 'number' && event.button !== 0) return;
+    if (target.closest('[data-gfw-a11y]')) return;
 
     const flashEl = target.closest('[data-gfw-flash-hex]');
-    if (flashEl && !flashEl.disabled && !flashEl.hasAttribute?.('disabled') && !inGuardMargin(flashEl, event.clientX, event.clientY, true)) {
+    if (flashEl && !viewActionBlocked(target, flashEl) && !inGuardMargin(flashEl, event.clientX, event.clientY, true)) {
       const hex = flashEl.dataset?.gfwFlashHex || '';
       if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex) && typeof document.createElement === 'function') {
         const wash = document.createElement('span');
@@ -3110,7 +3401,7 @@
     }
 
     const dragEl = target.closest('[data-gfw-draggable]');
-    if (dragEl && !dragEl.disabled && !dragEl.hasAttribute?.('disabled')) {
+    if (dragEl && !viewActionBlocked(target, dragEl)) {
       cancelHold();
       event.preventDefault?.();
       try { dragEl.setPointerCapture?.(event.pointerId); } catch (_) {}
@@ -3123,6 +3414,9 @@
         swirlMax: Math.max(1, parseInt(dragEl.dataset.gfwSwirlMax || '20', 10) || 20),
         multiRemove,
         removeMode: multiRemove && !!event.altKey,
+        excludeId: dragEl.dataset.gfwExcludeTarget || '',
+        previewTint: dragEl.dataset.gfwPreviewTint || '',
+        hoverEl: null,
         count: 1,
         hoveredId: null,
         lastX: 0,
@@ -3137,7 +3431,7 @@
     }
 
     const motionEl = target.closest('[data-gfw-motion]');
-    if (motionEl && !motionEl.disabled && !motionEl.hasAttribute?.('disabled')) {
+    if (motionEl && !viewActionBlocked(target, motionEl)) {
       const motion = parseViewMotion(motionEl);
       const screen = motionEl.closest('[data-gfw-screen]');
       const state = screen && initialized.get(screen);
@@ -3177,7 +3471,7 @@
     }
 
     const holdEl = target.closest('[data-gfw-hold-action]');
-    if (!holdEl || holdEl.disabled || holdEl.hasAttribute?.('disabled')) return;
+    if (!holdEl || viewActionBlocked(target, holdEl)) return;
     if (inGuardMargin(holdEl, event.clientX, event.clientY, Number.isFinite(event.clientX) && Number.isFinite(event.clientY))) return;
     cancelHold();
     const delayMs = Math.max(50, parseInt(holdEl.dataset.gfwHoldDelay || '380', 10) || 380);
@@ -3259,8 +3553,9 @@
     event.preventDefault?.();
     const x = event.clientX;
     const y = event.clientY;
-    const hit = findDropTargetAt(x, y);
+    const hit = findDropTargetAt(x, y, activeDrag.excludeId);
     const hitId = hit ? (hit.dataset.gfwDropId || hit.dataset.gfwVid || hit.dataset.gfwDroptarget) : null;
+    setDropHover(activeDrag, hit);
     if (hitId !== activeDrag.hoveredId) {
       activeDrag.hoveredId = hitId;
       activeDrag.count = 1;
@@ -3320,10 +3615,11 @@
     if (!activeDrag || (activeDrag.pointerId !== undefined && activeDrag.pointerId !== event.pointerId)) return;
     const drag = activeDrag;
     activeDrag = null;
+    setDropHover(drag, null);
     try { drag.el.releasePointerCapture?.(drag.pointerId); } catch (_) {}
     lastDragEndMs = Date.now();
     if (!commit) return;
-    const dropEl = findDropTargetAt(event.clientX, event.clientY);
+    const dropEl = findDropTargetAt(event.clientX, event.clientY, drag.excludeId);
     if (!dropEl) return;
     const root = dropEl.closest('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]');
     const state = root && initialized.get(root);
@@ -3345,6 +3641,12 @@
   document.addEventListener('click', (event) => {
     const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
     if (!target) return;
+    const a11yButton = target.closest('[data-gfw-a11y-action]');
+    if (a11yButton) {
+      event.preventDefault();
+      runViewA11yAction(a11yButton);
+      return;
+    }
     const destEl = target.closest('[data-gfw-view-dest]');
     if (destEl) {
       const root = destEl.closest('[data-gfw-screen]');
@@ -3357,7 +3659,11 @@
     }
     if (target.closest('[data-gfw-view-switch]')) return;
     const actionEl = target.closest('[data-gfw-view-action]');
-    if (!actionEl || actionEl.disabled || actionEl.hasAttribute?.('disabled')) return;
+    if (!actionEl) return;
+    if (viewActionBlocked(target, actionEl)) {
+      event.preventDefault();
+      return;
+    }
     if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240 || Date.now() - lastMotionDragEndMs < 240) {
       event.preventDefault();
       return;
@@ -3380,7 +3686,12 @@
     const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
     if (!target || target.tagName === 'BUTTON' || target.tagName === 'A' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
     const actionEl = target.closest('[data-gfw-view-action], [data-gfw-hold-action]');
-    if (!actionEl || actionEl.disabled || actionEl.hasAttribute?.('disabled')) return;
+    // A group host acts through its actions bar buttons, never through a key on a descendant.
+    if (!actionEl || actionEl.hasAttribute?.('data-gfw-a11y-host')) return;
+    if (viewActionBlocked(target, actionEl)) {
+      event.preventDefault();
+      return;
+    }
     const root = actionEl.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return;
