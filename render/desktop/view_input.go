@@ -3,6 +3,7 @@ package desktop
 import (
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -449,7 +450,8 @@ func (h *viewHost) settle(it *viewItem, ms *viewMotionState, press *viewPress, c
 // snapped reports a finished settle to the driver's OnSnap.
 func (h *viewHost) snapped(it *viewItem, ms *viewMotionState) bool {
 	m := it.view.Gestures.Motion
-	if !ms.commit || ms.snap == "" || m.OnSnap == nil {
+	if !ms.commit || ms.snap == "" || m.OnSnap == nil || it.view.Disabled ||
+		!slices.ContainsFunc(m.SnapPoints, func(point nativeui.MotionSnap) bool { return point.ID == ms.snap }) {
 		return false
 	}
 	values := maps.Clone(m.OnSnap.Values)

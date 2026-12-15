@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -124,12 +125,13 @@ func (h *viewHost) motionState(it *viewItem) *viewMotionState {
 
 // update takes the node's content and size and lays the tree out again
 // when the tree, the size or a mounted slot's height changed. Keyed state
-// follows the nodes that keep their keys; state of removed nodes goes.
+// follows nodes that keep their keys and kinds.
 func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[string]float64) {
 	h.content = content
 	if content.root == nil {
 		h.root, h.order, h.items, h.laidRoot = nil, nil, nil, nil
 		h.press, h.focus = nil, ""
+		h.flashes, h.visuals, h.animating = nil, nil, false
 		clear(h.states)
 		return
 	}
@@ -139,10 +141,14 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 	h.laidRoot, h.size, h.slotSizes = content.root, size, maps.Clone(slotSizes)
 	h.root, h.order = buildViewItems(content.root)
 	newViewLayouter(h.text, slotSizes).layout(h.root, size.W, size.H)
+	previous := h.items
 	h.items = make(map[string]*viewItem, len(h.order))
 	now := h.now()
 	for _, it := range h.order {
 		h.items[it.key] = it
+		if old := previous[it.key]; old != nil && old.view.Kind != it.view.Kind {
+			delete(h.states, it.key)
+		}
 		state := h.states[it.key]
 		if a := it.view.Animation; a != nil {
 			state = h.nodeState(it.key)
@@ -165,18 +171,26 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 		limitX, limitY := it.scrollLimit()
 		state.scrollX, state.scrollY = max(0, min(state.scrollX, limitX)), max(0, min(state.scrollY, limitY))
 	}
-	if h.focus != "" && !h.targetable(h.items[h.focus]) {
+	retained := func(key string) *viewItem {
+		old, current := previous[key], h.items[key]
+		if old == nil || current == nil || old.view.Kind != current.view.Kind {
+			return nil
+		}
+		return current
+	}
+	h.flashes = slices.DeleteFunc(h.flashes, func(flash viewFlash) bool { return retained(flash.key) == nil })
+	if h.focus != "" && !h.targetable(retained(h.focus)) {
 		h.focus = ""
 	}
 	if p := h.press; p != nil {
 		// Revalidate each retained target against the gesture it still needs.
-		if it := h.items[p.tap]; it == nil || !viewTappable(it.view) {
+		if it := retained(p.tap); it == nil || !viewTappable(it.view) {
 			p.tap = ""
 		}
-		if it := h.items[p.hold]; it == nil || it.view.Disabled || it.view.Gestures == nil || it.view.Gestures.OnHold == nil {
+		if it := retained(p.hold); it == nil || it.view.Disabled || it.view.Gestures == nil || it.view.Gestures.OnHold == nil {
 			p.hold = ""
 		}
-		if it := h.items[p.motion]; it == nil || it.view.Disabled || it.view.Gestures == nil || it.view.Gestures.Motion == nil {
+		if it := retained(p.motion); it == nil || it.view.Disabled || it.view.Gestures == nil || it.view.Gestures.Motion == nil {
 			if it != nil {
 				if st := h.states[it.key]; st != nil && st.motion != nil {
 					st.motion.pressed = false
@@ -184,14 +198,14 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 			}
 			p.motion, p.panning = "", false
 		}
-		source := h.items[p.drag]
+		source := retained(p.drag)
 		if source == nil || source.view.Disabled || source.view.Gestures == nil || source.view.Gestures.Draggable == nil {
 			p.drag, p.dragging, p.hover = "", false, ""
 			p.count, p.swirlAngle, p.swirlHasLast, p.swirlHasPrev = 1, 0, false, false
 		} else {
 			drag := source.view.Gestures.Draggable
 			p.remove = p.remove && drag.MultiTouchRemove
-			target := h.items[p.hover]
+			target := retained(p.hover)
 			if target == nil || target == source || target.view.Disabled ||
 				target.view.Gestures == nil || target.view.Gestures.DropTarget == nil ||
 				(drag.ExcludeTargetID != "" && target.view.ID == drag.ExcludeTargetID) {

@@ -1,6 +1,9 @@
 package desktop
 
 import (
+	"image"
+	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -583,6 +586,315 @@ func TestViewPatchCancelsRetainedPressTargetsWhenDisabledOrRemoved(t *testing.T)
 	acted, _ := vh.host.tick(vh.clock.now())
 	if acted || vh.host.pointerUp(p, true) || len(vh.calls) != 0 {
 		t.Fatalf("removed gestures still fired: acted=%v calls=%+v", acted, vh.calls)
+	}
+}
+
+func TestViewPatchReplacesStateWhenKindChangesUnderSameID(t *testing.T) {
+	motion := nativeui.ViewMotion{Axis: "x", MaxX: 200, InitialSnapID: "start",
+		SnapPoints: []nativeui.MotionSnap{{ID: "start", X: 20}}}
+	animation := nativeui.ViewAnimation{Kind: "ease-out", DurationMs: 400}
+	gesture := nativeui.ViewGestures{OnTap: &nativeui.ViewAction{Action: "tap", FlashHex: "#FFFFFF80"}, Motion: &motion}
+	makeNode := func(node nativeui.View) nativeui.View {
+		return sized(node.WithID("card"), 100, 60).WithGestures(gesture).WithAnimation(animation)
+	}
+	first := makeNode(nativeui.TextNode("Old", nil))
+	vh := newViewHarness(t, nativeui.ZStack(first), 300, 120)
+	vh.clock.advance(time.Second)
+	p := vh.center("#card")
+	vh.host.pointerDown(p, false)
+	vh.host.pointerMove(viewPoint{X: p.X + 50, Y: p.Y})
+	if old := vh.host.motionState(vh.item("#card")); old.tx != 70 || !old.pressed || len(vh.host.flashes) != 1 {
+		t.Fatalf("old node did not accumulate motion and press state: %+v", old)
+	}
+
+	second := makeNode(nativeui.Box(nativeui.TextNode("New", nil)))
+	vh.set(nativeui.ZStack(second), 300, 120)
+	if replacement := vh.host.motionState(vh.item("#card")); replacement.tx != 20 || replacement.pressed {
+		t.Fatalf("new kind inherited old motion: %+v", replacement)
+	}
+	visual := vh.host.visualsAt(vh.clock.now())[vh.item("#card").index]
+	if visual.alpha != 0 || vh.host.focus != "" || len(vh.host.flashes) != 0 || vh.host.press.panning {
+		t.Fatalf("new kind inherited animation, focus or press: alpha %v, focus %q, flashes %d, press %+v",
+			visual.alpha, vh.host.focus, len(vh.host.flashes), vh.host.press)
+	}
+	vh.clock.advance(time.Second)
+	vh.host.pointerUp(vh.center("#card"), true)
+	if len(vh.calls) != 0 {
+		t.Fatalf("release activated a replacement node: %+v", vh.calls)
+	}
+}
+
+func TestViewPatchClearsFocusAndMotionForUnavailableTargets(t *testing.T) {
+	motion := nativeui.ViewMotion{Axis: "x", MaxX: 200}
+	card := motionCard(motion)
+	card.Gestures.OnTap = &nativeui.ViewAction{Action: "tap"}
+	vh := newViewHarness(t, nativeui.ZStack(card), 300, 120)
+	p := vh.center("#card")
+	vh.host.pointerDown(p, false)
+	vh.host.pointerMove(viewPoint{X: p.X + 30, Y: p.Y})
+	state := vh.host.motionState(vh.item("#card"))
+	if !state.pressed || !vh.host.press.panning || vh.host.focus != "#card" {
+		t.Fatalf("did not start a focused pan: %+v", vh.host.press)
+	}
+	disabled := card
+	disabled.Disabled = true
+	vh.set(nativeui.ZStack(disabled), 300, 120)
+	if state.pressed || vh.host.press.motion != "" || vh.host.press.panning || vh.host.focus != "" {
+		t.Fatalf("disabled node kept focus or an active pan: %+v, focus %q", vh.host.press, vh.host.focus)
+	}
+	vh.host.pointerUp(p, true)
+
+	withoutMotion := card.WithGestures(nativeui.ViewGestures{OnTap: &nativeui.ViewAction{Action: "tap"}})
+	vh.set(nativeui.ZStack(withoutMotion), 300, 120)
+	if vh.host.nodeState("#card").motion != nil {
+		t.Fatal("a node still has motion state after its motion gesture was removed")
+	}
+	vh.host.update(viewContent{}, viewSize{W: 300, H: 120}, nil)
+	if len(vh.host.states) != 0 || len(vh.host.accElements("view", image.Point{}, true)) != 0 {
+		t.Fatal("clearing the tree kept state or accessibility elements")
+	}
+}
+
+func TestViewDisabledControlsAreInertAcrossInputPaths(t *testing.T) {
+	disabled := sized(nativeui.Box().WithID("disabled"), 100, 60).WithGestures(nativeui.ViewGestures{
+		OnHold: &nativeui.HoldAction{Action: "hold"},
+		OnTap:  &nativeui.ViewAction{Action: "tap"},
+		Motion: &nativeui.ViewMotion{Axis: "x", MaxX: 100},
+	})
+	disabled.Disabled = true
+	holdOnly := disabled.WithGestures(nativeui.ViewGestures{OnHold: &nativeui.HoldAction{Action: "hold"}})
+	vh := newViewHarness(t, nativeui.ZStack(holdOnly), 200, 100)
+	it := vh.item("#disabled")
+	if viewInteractive(it.view) || vh.host.targetable(it) || vh.host.focusEdge(false) || vh.host.pointerDown(vh.center("#disabled"), false) {
+		t.Fatal("disabled hold target took pointer or keyboard focus")
+	}
+	vh.set(nativeui.ZStack(disabled), 200, 100)
+	it = vh.item("#disabled")
+	if viewTappable(it.view) || vh.host.activate(it) || len(vh.calls) != 0 {
+		t.Fatal("direct activation dispatched a disabled action")
+	}
+
+	// An enabled child may take input, but it must not delegate that input to
+	// gestures on a disabled ancestor.
+	child := nativeui.ButtonNode("Child", "child", nil).WithID("child")
+	disabled.Children = []nativeui.View{child}
+	vh.set(nativeui.ZStack(disabled), 200, 100)
+	if !vh.host.pointerDown(vh.center("#child"), false) {
+		t.Fatal("enabled child did not take input")
+	}
+	if p := vh.host.press; p.hold != "" || p.motion != "" || p.tap != "#child" {
+		t.Fatalf("disabled ancestor owned a gesture: %+v", p)
+	}
+}
+
+func TestViewRejectsDisabledInFlightGestureTargets(t *testing.T) {
+	// Inject stale keys into the gesture paths directly to verify their own
+	// guards, independently of cancellation in update.
+	driver := motionCard(nativeui.ViewMotion{Axis: "x", MaxX: 100})
+	driver.Gestures.OnHold = &nativeui.HoldAction{Action: "hold"}
+	driver.Disabled = true
+	source := sized(nativeui.Box().WithID("source"), 60, 60).
+		WithGestures(nativeui.ViewGestures{Draggable: &nativeui.DragSource{Payload: "card"}})
+	target := sized(nativeui.Box().WithID("target"), 60, 60).
+		WithGestures(nativeui.ViewGestures{DropTarget: &nativeui.DropZone{Action: "drop"}})
+	root := nativeui.HStack(10, driver, source, target)
+	vh := newViewHarness(t, root, 300, 100)
+	p := vh.center("#card")
+	vh.host.press = &viewPress{hold: "#card", holdCancel: 100, motion: "#card", panning: true, start: p, last: p, lastTime: vh.clock.now()}
+	vh.host.pointerMove(viewPoint{X: p.X + 50, Y: p.Y})
+	ms := vh.host.motionState(vh.item("#card"))
+	if ms.tx != 0 {
+		t.Fatalf("a stale pan moved the disabled node to %v", ms.tx)
+	}
+	ms.tx = 120 // A cancelled release must also avoid starting a spring.
+	if acted, _ := vh.host.tick(vh.clock.now()); acted || len(vh.calls) != 0 {
+		t.Fatalf("a stale hold fired: %+v", vh.calls)
+	}
+	vh.host.pointerUp(p, true)
+	if ms.settling {
+		t.Fatal("a stale release settled a disabled motion driver")
+	}
+
+	for _, disabledKey := range []string{"source", "target"} {
+		t.Run(disabledKey, func(t *testing.T) {
+			patched := root
+			patched.Children = slices.Clone(root.Children)
+			for i := range patched.Children {
+				patched.Children[i].Disabled = patched.Children[i].ID == disabledKey
+			}
+			vh.set(patched, 300, 100)
+			press := &viewPress{drag: "#source", hover: "#target", dragging: true}
+			if vh.host.drop(press) {
+				t.Fatal("a stale drag dispatched with a disabled source or target")
+			}
+			vh.host.dragOver(press, vh.center("#target"))
+			if press.hover != "" || (disabledKey == "source" && press.dragging) {
+				t.Fatalf("disabled %s still participated in drag: %+v", disabledKey, press)
+			}
+		})
+	}
+}
+
+func TestViewHoldFiresOnceAndIgnoresCancelledTap(t *testing.T) {
+	hold := sized(nativeui.Box().WithID("hold"), 100, 60).WithGestures(nativeui.ViewGestures{
+		OnHold: &nativeui.HoldAction{Action: "hold", DelayMs: 1},
+		OnTap:  &nativeui.ViewAction{Action: "tap", GuardInset: 10},
+	})
+	vh := newViewHarness(t, nativeui.ZStack(hold), 200, 100)
+	box := vh.abs("#hold")
+	edge := viewPoint{X: box.X + 3, Y: box.Y + 20}
+	vh.host.pointerDown(edge, false)
+	vh.clock.advance(time.Second)
+	vh.host.tick(vh.clock.now())
+	vh.host.pointerUp(edge, true)
+	if len(vh.calls) != 0 {
+		t.Fatalf("hold in the guard margin ran: %+v", vh.calls)
+	}
+	p := vh.center("#hold")
+	vh.host.pointerDown(p, false)
+	vh.clock.advance(49 * time.Millisecond)
+	if acted, _ := vh.host.tick(vh.clock.now()); acted {
+		t.Fatal("the hold fired before its 50 ms floor")
+	}
+	vh.clock.advance(time.Millisecond)
+	if acted, _ := vh.host.tick(vh.clock.now()); !acted || vh.host.press.tap != "" {
+		t.Fatal("the hold did not fire and clear the pending tap")
+	}
+	vh.clock.advance(time.Second)
+	vh.host.tick(vh.clock.now())
+	vh.host.pointerUp(p, true)
+	vh.host.pointerDown(p, false)
+	vh.host.pointerUp(p, false)
+	if len(vh.calls) != 1 || vh.calls[0].action != "hold" {
+		t.Fatalf("repeated hold or cancelled tap dispatched: %+v", vh.calls)
+	}
+}
+
+func TestViewMotionDoesNotEmitCancelledOrRemovedSnap(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		commit bool
+		patch  func(*nativeui.View)
+	}{
+		{"cancelled pan", false, func(*nativeui.View) {}},
+		{"disabled driver", true, func(v *nativeui.View) { v.Disabled = true }},
+		{"removed snap point", true, func(v *nativeui.View) {
+			motion := *v.Gestures.Motion
+			motion.SnapPoints = motion.SnapPoints[:1]
+			*v = v.WithMotion(motion)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := motionCard(nativeui.ViewMotion{Axis: "x", MaxX: 100,
+				SnapPoints: []nativeui.MotionSnap{{ID: "closed"}, {ID: "open", X: 100}},
+				OnSnap:     &nativeui.ViewAction{Action: "snap"}})
+			vh := newViewHarness(t, nativeui.ZStack(card), 300, 120)
+			p := vh.center("#card")
+			vh.host.pointerDown(p, false)
+			p.X += 75
+			vh.clock.advance(time.Second)
+			vh.host.pointerMove(p)
+			vh.host.pointerUp(p, tc.commit)
+			state := vh.host.motionState(vh.item("#card"))
+			if !state.settling || state.snap != "open" {
+				t.Fatalf("pan did not spring toward an open snap: %+v", state)
+			}
+			tc.patch(&card)
+			vh.set(nativeui.ZStack(card), 300, 120)
+			vh.clock.advance(time.Second)
+			vh.host.tick(vh.clock.now())
+			if len(vh.calls) != 0 {
+				t.Fatalf("invalid snap emitted an action: %+v", vh.calls)
+			}
+		})
+	}
+}
+
+func TestViewPatchUpdatesDropRulesDuringDrag(t *testing.T) {
+	for _, exclude := range []bool{false, true} {
+		name := "removal no longer allowed"
+		if exclude {
+			name = "target newly excluded"
+		}
+		t.Run(name, func(t *testing.T) {
+			source := sized(nativeui.Box().WithID("source"), 80, 60).WithGestures(nativeui.ViewGestures{
+				Draggable: &nativeui.DragSource{Payload: "item", MultiTouchRemove: true},
+			})
+			target := sized(nativeui.Box().WithID("target"), 80, 60).WithGestures(nativeui.ViewGestures{
+				DropTarget: &nativeui.DropZone{Action: "drop"},
+			})
+			vh := newViewHarness(t, nativeui.HStack(20, source, target), 300, 120)
+			p := vh.center("#target")
+			vh.host.pointerDown(vh.center("#source"), true)
+			vh.host.pointerMove(p)
+			if press := vh.host.press; press.hover != "#target" || !press.remove {
+				t.Fatalf("expected a removal drag: %+v", press)
+			}
+			updated := *source.Gestures.Draggable
+			updated.MultiTouchRemove = false
+			if exclude {
+				updated.ExcludeTargetID = "target"
+			}
+			vh.set(nativeui.HStack(20, source.WithGestures(nativeui.ViewGestures{Draggable: &updated}), target), 300, 120)
+			vh.host.pointerUp(p, true)
+			if exclude {
+				if len(vh.calls) != 0 {
+					t.Fatalf("newly excluded target received %+v", vh.calls)
+				}
+			} else if len(vh.calls) != 1 || vh.calls[0].values["remove"] != "false" || vh.calls[0].values["count"] != "1" {
+				t.Fatalf("removed modifier persisted in %+v", vh.calls)
+			}
+		})
+	}
+}
+
+func TestViewDragTakesPriorityAndCapsSwirlCount(t *testing.T) {
+	source := sized(nativeui.Box().WithID("source"), 80, 60).WithGestures(nativeui.ViewGestures{
+		OnHold:    &nativeui.HoldAction{Action: "hold", DelayMs: 50},
+		Motion:    &nativeui.ViewMotion{Axis: "x", MaxX: 100},
+		Draggable: &nativeui.DragSource{Payload: "item", SwirlMultiply: true, SwirlMax: 2},
+	})
+	target := sized(nativeui.Box().WithID("target"), 120, 100).WithGestures(nativeui.ViewGestures{
+		DropTarget: &nativeui.DropZone{Action: "drop"},
+	})
+	vh := newViewHarness(t, nativeui.HStack(20, source, target), 300, 120)
+	vh.host.pointerDown(vh.center("#source"), false)
+	vh.clock.advance(time.Second)
+	if acted, _ := vh.host.tick(vh.clock.now()); acted || vh.host.press.motion != "" {
+		t.Fatalf("hold or motion preempted the drag: %+v", vh.host.press)
+	}
+	center := vh.center("#target")
+	for i := range 36 {
+		angle := float64(i) * math.Pi / 4
+		vh.host.pointerMove(viewPoint{X: center.X + 24*math.Cos(angle), Y: center.Y + 24*math.Sin(angle)})
+	}
+	if vh.host.press.count != 2 {
+		t.Fatalf("swirl count %d, want cap 2", vh.host.press.count)
+	}
+	vh.host.pointerUp(center, false)
+	if len(vh.calls) != 0 {
+		t.Fatalf("cancelled drop dispatched: %+v", vh.calls)
+	}
+}
+
+func TestViewAccessibilityOmitsHiddenClippedAndInertTargets(t *testing.T) {
+	zero := 0.0
+	hidden := nativeui.ButtonNode("Hidden", "hidden", nil).WithStyle(nativeui.ViewStyle{Opacity: &zero})
+	clipped := sized(nativeui.Box(nativeui.ButtonNode("Clipped", "clipped", nil).
+		WithStyle(nativeui.ViewStyle{OffsetX: 125})).WithStyle(nativeui.ViewStyle{ClipToBounds: true}), 100, 50)
+	inert := nativeui.ButtonNode("Inert", "", nil)
+	vh := newViewHarness(t, nativeui.VStack(0, hidden, clipped, inert), 220, 160)
+	elements := vh.host.accElements("view", image.Point{}, false)
+	for _, e := range elements {
+		if e.Name == "Hidden" || e.Name == "Clipped" {
+			t.Fatalf("invisible control exposed as %+v", e)
+		}
+		if e.Name == "Inert" && (e.Enabled || e.Focusable) {
+			t.Fatalf("inert control exposed as %+v", e)
+		}
+	}
+	if !slices.ContainsFunc(elements, func(e accElement) bool { return e.Name == "Inert" }) {
+		t.Fatal("inert button lost its accessible name")
 	}
 }
 

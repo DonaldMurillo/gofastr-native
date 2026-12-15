@@ -122,6 +122,7 @@ func TestGPUViewKeyboardAndAccessibility(t *testing.T) {
 		nativeui.ButtonNode("Save", "save", nil).WithID("save"),
 		nativeui.SwitchNode("Sync", false, "sync", nil).WithID("sync"),
 		nativeui.VectorNode("M 4 4 L 20 20", "#FFFFFF", 2, 24).WithID("mark"),
+		nativeui.View{Kind: nativeui.ViewButton, ID: "blocked", Label: "Blocked", Action: "save", Disabled: true},
 	)
 	root.Children[3].AccessibilityLabel = "Checkmark"
 	w, _, calls := viewWindow(t, root)
@@ -179,6 +180,12 @@ func TestGPUViewKeyboardAndAccessibility(t *testing.T) {
 	w.accDefaultActions().SetFocus(sync.Key)
 	if host.focus != "#sync" || w.scene.focus != "view" {
 		t.Fatalf("SetFocus: %q %q", host.focus, w.scene.focus)
+	}
+	blockedKey := "view" + viewAccSeparator + "#blocked"
+	w.accDefaultActions().SetFocus(blockedKey)
+	w.accDefaultActions().Invoke(blockedKey)
+	if host.focus != "#sync" || len(*calls) != 2 {
+		t.Fatalf("disabled accessibility target took focus or invoked: %q, calls %+v", host.focus, *calls)
 	}
 }
 
