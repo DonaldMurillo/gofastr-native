@@ -1,0 +1,637 @@
+import Foundation
+
+#if canImport(UIKit)
+import UIKit
+
+// MARK: - view/v1 images, text inputs, sliders, pickers and grids (UIKit)
+//
+// The host in GofastrViewTree.swift mounts these views and sends their
+// actions; each view keeps only the local state UIKit needs while the person
+// edits, drags or chooses, and takes the app's value back when it differs.
+
+/// Formats a number the way every renderer sends it: no exponent and no
+/// trailing ".0", as Go's strconv.FormatFloat(v, 'f', -1, 64) does.
+func mobileViewNumber(_ value: Double) -> String {
+    if value == value.rounded(), abs(value) < 1e15 {
+        return String(Int64(value))
+    }
+    let text = String(value)
+    guard text.contains("e") else { return text }
+    var fixed = String(format: "%.12f", value)
+    while fixed.hasSuffix("0") { fixed.removeLast() }
+    if fixed.hasSuffix(".") { fixed.removeLast() }
+    return fixed
+}
+
+/// Clamps a slider value to its range and step, rounding away the noise
+/// a step such as 0.1 leaves.
+func mobileViewSnapSlider(_ value: Double, min lower: Double, max upper: Double, step: Double) -> Double {
+    var v = Swift.max(lower, Swift.min(upper, value))
+    guard step > 0 else { return v }
+    v = lower + ((v - lower) / step).rounded() * step
+    v = Swift.max(lower, Swift.min(upper, v))
+    func places(_ x: Double) -> Int {
+        let text = mobileViewNumber(x)
+        guard let dot = text.firstIndex(of: ".") else { return 0 }
+        return text.distance(from: dot, to: text.endIndex) - 1
+    }
+    let digits = Swift.max(places(step), places(lower))
+    let scale = pow(10.0, Double(digits))
+    return (v * scale).rounded() / scale
+}
+
+// MARK: Images
+
+/// Loads view/v1 image sources: data images decode at once, assets come
+/// from the app bundle, and HTTPS images load in the background through a
+/// shared cache.
+final class MobileViewImageLoader {
+    static let shared = MobileViewImageLoader()
+    private let cache = NSCache<NSString, UIImage>()
+    private let session: URLSession
+
+    init() {
+        cache.countLimit = 64
+        let config = URLSessionConfiguration.default
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.timeoutIntervalForRequest = 20
+        session = URLSession(configuration: config)
+    }
+
+    /// The image for a data or asset source, or nil for one that loads later.
+    func immediate(_ source: String) -> UIImage? {
+        if let cached = cache.object(forKey: source as NSString) { return cached }
+        if source.hasPrefix("data:image/") {
+            guard let comma = source.range(of: ";base64,"),
+                  let data = Data(base64Encoded: String(source[comma.upperBound...])),
+                  let image = UIImage(data: data) else { return nil }
+            cache.setObject(image, forKey: source as NSString)
+            return image
+        }
+        if source.hasPrefix("asset:") {
+            return UIImage(named: String(source.dropFirst("asset:".count)))
+        }
+        return nil
+    }
+
+    /// Whether a source is a remote image, which only loads over HTTPS.
+    static func isRemote(_ source: String) -> Bool {
+        URL(string: source)?.scheme?.lowercased() == "https"
+    }
+
+    /// Loads an HTTPS source and calls done on the main queue.
+    func load(_ source: String, done: @escaping (UIImage?) -> Void) {
+        guard Self.isRemote(source), let url = URL(string: source) else {
+            done(nil)
+            return
+        }
+        session.dataTask(with: url) { [weak self] data, response, _ in
+            var image: UIImage?
+            if let data, let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               data.count <= 8 * 1024 * 1024 {
+                image = UIImage(data: data)
+            }
+            if let image { self?.cache.setObject(image, forKey: source as NSString) }
+            DispatchQueue.main.async { done(image) }
+        }.resume()
+    }
+}
+
+final class MobileViewImageView: UIImageView {
+    private var source = ""
+    private var generation = 0
+    private var placeholderColor: UIColor?
+    private var tint: UIColor?
+
+    func update(_ node: MobileViewNode) {
+        switch node.contentMode {
+        case "cover": contentMode = .scaleAspectFill
+        case "fill": contentMode = .scaleToFill
+        case "center": contentMode = .center
+        default: contentMode = .scaleAspectFit
+        }
+        clipsToBounds = true
+        placeholderColor = node.placeholderHex.map(MobileViewTreeHost.color(hex:))
+        tint = node.tintHex.map(MobileViewTreeHost.color(hex:))
+        if let tint { tintColor = tint }
+        let next = node.imageSource ?? ""
+        if next != source {
+            source = next
+            generation += 1
+            show(nil)
+            if let image = MobileViewImageLoader.shared.immediate(next) {
+                show(image)
+            } else if MobileViewImageLoader.isRemote(next) {
+                let expected = generation
+                MobileViewImageLoader.shared.load(next) { [weak self] image in
+                    // A newer source replaced this one while it loaded.
+                    guard let self, self.generation == expected else { return }
+                    self.show(image)
+                }
+            }
+        } else {
+            show(currentImage)
+        }
+    }
+
+    private var currentImage: UIImage?
+
+    private func show(_ image: UIImage?) {
+        currentImage = image
+        if let image {
+            self.image = tint != nil ? image.withRenderingMode(.alwaysTemplate) : image
+            backgroundColor = .clear
+        } else {
+            self.image = nil
+            backgroundColor = placeholderColor ?? UIColor.secondarySystemFill
+        }
+        invalidateIntrinsicContentSize()
+    }
+}
+
+// MARK: Text inputs
+
+/// A single-line UITextField or, for a multiline node, a UITextView with a
+/// placeholder. Return submits a single line; Command-Return submits either.
+/// Typing sends the change action after a short pause, and a value from the
+/// app does not replace text the person is still typing.
+final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate {
+    static let changeDelay: TimeInterval = 0.15
+
+    let field: UITextField?
+    let area: UITextView?
+    private let placeholderLabel = UILabel()
+    private var maxLength = 0
+    private var dirty = false
+    private var changeTimer: Timer?
+    private(set) var hasChangeAction = false
+    var onSubmit: ((String) -> Void)?
+    var onChange: ((String) -> Void)?
+
+    init(multiline: Bool) {
+        if multiline {
+            let view = UITextView()
+            view.isScrollEnabled = false
+            view.backgroundColor = .secondarySystemBackground
+            view.layer.cornerRadius = 8
+            view.layer.cornerCurve = .continuous
+            view.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
+            view.font = .preferredFont(forTextStyle: .body)
+            view.adjustsFontForContentSizeCategory = true
+            area = view
+            field = nil
+        } else {
+            let view = UITextField()
+            view.borderStyle = .roundedRect
+            view.font = .preferredFont(forTextStyle: .body)
+            view.adjustsFontForContentSizeCategory = true
+            view.clearButtonMode = .whileEditing
+            field = view
+            area = nil
+        }
+        super.init(frame: .zero)
+        let control: UIView = field ?? area!
+        control.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(control)
+        NSLayoutConstraint.activate([
+            control.topAnchor.constraint(equalTo: topAnchor),
+            control.leadingAnchor.constraint(equalTo: leadingAnchor),
+            control.trailingAnchor.constraint(equalTo: trailingAnchor),
+            control.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        if let field {
+            field.delegate = self
+            field.addTarget(self, action: #selector(textChanged), for: .editingChanged)
+            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+        }
+        if let area {
+            area.delegate = self
+            placeholderLabel.textColor = .placeholderText
+            placeholderLabel.font = area.font
+            placeholderLabel.numberOfLines = 0
+            placeholderLabel.isAccessibilityElement = false
+            placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+            area.addSubview(placeholderLabel)
+            NSLayoutConstraint.activate([
+                placeholderLabel.topAnchor.constraint(equalTo: area.topAnchor, constant: 8),
+                placeholderLabel.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 11),
+                placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: area.widthAnchor, constant: -22),
+                // About three lines of body text.
+                area.heightAnchor.constraint(greaterThanOrEqualToConstant: 88),
+            ])
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var text: String { field?.text ?? area?.text ?? "" }
+
+    var isMultiline: Bool { area != nil }
+
+    func configure(_ node: MobileViewNode, label: String?) {
+        maxLength = node.maxLength ?? 0
+        hasChangeAction = !(node.changeAction ?? "").isEmpty
+        let enabled = node.disabled != true
+        let keyboard: UIKeyboardType
+        var contentType: UITextContentType?
+        var capitalization: UITextAutocapitalizationType = .sentences
+        var correction: UITextAutocorrectionType = .default
+        switch node.keyboard {
+        case "email":
+            keyboard = .emailAddress; contentType = .emailAddress; capitalization = .none; correction = .no
+        case "number": keyboard = .numberPad
+        case "decimal": keyboard = .decimalPad
+        case "phone": keyboard = .phonePad; contentType = .telephoneNumber
+        case "url":
+            keyboard = .URL; contentType = .URL; capitalization = .none; correction = .no
+        case "search": keyboard = .webSearch
+        default: keyboard = .default
+        }
+        if let field {
+            field.placeholder = node.placeholder
+            field.isSecureTextEntry = node.secure == true
+            field.keyboardType = keyboard
+            field.textContentType = node.secure == true ? .password : contentType
+            field.autocapitalizationType = node.secure == true ? .none : capitalization
+            field.autocorrectionType = node.secure == true ? .no : correction
+            field.returnKeyType = node.keyboard == "search" ? .search : .done
+            field.isEnabled = enabled
+            field.accessibilityLabel = label
+            field.accessibilityHint = node.accessibilityHint
+            if let hex = node.typography?.colorHex { field.textColor = MobileViewTreeHost.color(hex: hex) }
+        }
+        if let area {
+            area.keyboardType = keyboard
+            area.textContentType = contentType
+            area.autocapitalizationType = capitalization
+            area.autocorrectionType = correction
+            area.isEditable = enabled
+            area.isSelectable = enabled
+            area.alpha = enabled ? 1 : 0.5
+            area.accessibilityLabel = label
+            area.accessibilityHint = node.accessibilityHint
+            if let hex = node.typography?.colorHex { area.textColor = MobileViewTreeHost.color(hex: hex) }
+            placeholderLabel.text = node.placeholder
+            placeholderLabel.isHidden = !area.text.isEmpty
+        }
+    }
+
+    /// Shows the app's value. Equal text keeps the caret; while the person
+    /// edits, unsent text stays.
+    func setValue(_ value: String) {
+        if text == value {
+            dirty = false
+            return
+        }
+        let editing = field?.isFirstResponder == true || area?.isFirstResponder == true
+        if editing && dirty { return }
+        if let field {
+            let caret = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.start) }
+            field.text = value
+            if editing, let caret, let position = field.position(from: field.beginningOfDocument, offset: Swift.min(caret, value.count)) {
+                field.selectedTextRange = field.textRange(from: position, to: position)
+            }
+        }
+        if let area {
+            let range = area.selectedRange
+            area.text = value
+            if editing {
+                area.selectedRange = NSRange(location: Swift.min(range.location, (value as NSString).length), length: 0)
+            }
+            placeholderLabel.isHidden = !value.isEmpty
+        }
+        dirty = false
+    }
+
+    /// Marks the text edited and restarts the change action's pause.
+    @objc func textChanged() {
+        dirty = true
+        placeholderLabel.isHidden = !(area?.text.isEmpty ?? true)
+        guard hasChangeAction else { return }
+        changeTimer?.invalidate()
+        changeTimer = Timer.scheduledTimer(withTimeInterval: Self.changeDelay, repeats: false) { [weak self] _ in
+            self?.sendChange()
+        }
+    }
+
+    /// Sends a pending change now, as leaving the field does.
+    func sendChange() {
+        guard let timer = changeTimer else { return }
+        timer.invalidate()
+        changeTimer = nil
+        dirty = false
+        onChange?(text)
+    }
+
+    @objc func submit() {
+        changeTimer?.invalidate()
+        changeTimer = nil
+        dirty = false
+        onSubmit?(text)
+    }
+
+    func cancelPending() {
+        changeTimer?.invalidate()
+        changeTimer = nil
+    }
+
+    private func allows(_ current: String, replacing range: NSRange, with string: String) -> Bool {
+        guard maxLength > 0, let swiftRange = Range(range, in: current) else { return true }
+        // Go counts maxLength in runes, which are Unicode scalars here.
+        let next = current.replacingCharacters(in: swiftRange, with: string)
+        let count = next.unicodeScalars.count
+        return count <= maxLength || count < current.unicodeScalars.count
+    }
+
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+        allows(textField.text ?? "", replacing: range, with: string)
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        submit()
+        return false
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) { sendChange() }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        allows(textView.text, replacing: range, with: text)
+    }
+
+    func textViewDidChange(_ textView: UITextView) { textChanged() }
+
+    func textViewDidEndEditing(_ textView: UITextView) { sendChange() }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let command = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(submit))
+        command.discoverabilityTitle = "Submit"
+        return [command]
+    }
+}
+
+// MARK: Sliders
+
+/// A UISlider that snaps to its step, sends its value when the drag ends
+/// and moves by one step for VoiceOver's adjust gestures.
+final class MobileViewSlider: UISlider {
+    var step: Double = 0
+    var onCommit: ((Double) -> Void)?
+    private var lastSent: Double?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isContinuous = true
+        addTarget(self, action: #selector(moved), for: .valueChanged)
+        addTarget(self, action: #selector(released), for: [.touchUpInside, .touchUpOutside])
+        addTarget(self, action: #selector(cancelled), for: .touchCancel)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ node: MobileViewNode, label: String?) {
+        let lower = node.min ?? 0, upper = node.max ?? 0
+        step = node.step ?? 0
+        minimumValue = Float(lower)
+        maximumValue = Float(upper)
+        isEnabled = node.disabled != true
+        if let hex = node.tintHex { minimumTrackTintColor = MobileViewTreeHost.color(hex: hex) }
+        accessibilityLabel = label
+        accessibilityHint = node.accessibilityHint
+        let value = mobileViewSnapSlider(node.sliderValue ?? lower, min: lower, max: upper, step: step)
+        lastSent = value
+        if !isTracking && Double(self.value) != value {
+            setValue(Float(value), animated: false)
+        }
+    }
+
+    private var snapped: Double {
+        mobileViewSnapSlider(Double(value), min: Double(minimumValue), max: Double(maximumValue), step: step)
+    }
+
+    @objc private func moved() {
+        if step > 0 { value = Float(snapped) }
+    }
+
+    @objc private func released() { commit() }
+
+    @objc private func cancelled() {
+        if let lastSent { setValue(Float(lastSent), animated: true) }
+    }
+
+    private func commit() {
+        let value = snapped
+        guard value != lastSent else { return }
+        lastSent = value
+        onCommit?(value)
+    }
+
+    private func adjust(by direction: Double) {
+        guard isEnabled else { return }
+        let span = Double(maximumValue - minimumValue)
+        let delta = step > 0 ? step : span / 10
+        setValue(Float(Double(value) + direction * delta), animated: true)
+        moved()
+        commit()
+    }
+
+    override func accessibilityIncrement() { adjust(by: 1) }
+    override func accessibilityDecrement() { adjust(by: -1) }
+
+    override var accessibilityValue: String? {
+        get { mobileViewNumber(snapped) }
+        set { super.accessibilityValue = newValue }
+    }
+}
+
+// MARK: Pickers
+
+/// A segmented control, or a menu button that lists the options, choosing
+/// one sends its value.
+final class MobileViewPicker: UIView {
+    let segments: UISegmentedControl?
+    let menuButton: UIButton?
+    private var options: [MobileViewPickerOption] = []
+    private var selected: String?
+    var onPick: ((String) -> Void)?
+
+    init(menu: Bool) {
+        if menu {
+            var config = UIButton.Configuration.gray()
+            config.image = UIImage(systemName: "chevron.up.chevron.down")
+            config.imagePlacement = .trailing
+            config.imagePadding = 6
+            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(scale: .small)
+            let button = UIButton(configuration: config)
+            button.showsMenuAsPrimaryAction = true
+            button.contentHorizontalAlignment = .leading
+            menuButton = button
+            segments = nil
+        } else {
+            segments = UISegmentedControl()
+            menuButton = nil
+        }
+        super.init(frame: .zero)
+        let control: UIView = segments ?? menuButton!
+        control.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(control)
+        NSLayoutConstraint.activate([
+            control.topAnchor.constraint(equalTo: topAnchor),
+            control.leadingAnchor.constraint(equalTo: leadingAnchor),
+            control.trailingAnchor.constraint(equalTo: trailingAnchor),
+            control.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        segments?.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ node: MobileViewNode, label: String?) {
+        let nextOptions = node.options ?? []
+        let enabled = node.disabled != true
+        if let segments {
+            if nextOptions != options {
+                segments.removeAllSegments()
+                for (i, option) in nextOptions.enumerated() {
+                    segments.insertSegment(withTitle: option.label, at: i, animated: false)
+                }
+            }
+            segments.selectedSegmentIndex = nextOptions.firstIndex { $0.value == node.selected } ?? UISegmentedControl.noSegment
+            segments.isEnabled = enabled
+            if let hex = node.tintHex { segments.selectedSegmentTintColor = MobileViewTreeHost.color(hex: hex) }
+            segments.accessibilityLabel = label
+            segments.accessibilityHint = node.accessibilityHint
+        }
+        options = nextOptions
+        selected = node.selected
+        if let menuButton {
+            var config = menuButton.configuration ?? .gray()
+            config.title = nextOptions.first { $0.value == node.selected }?.label ?? "Choose…"
+            if let hex = node.tintHex { config.baseForegroundColor = MobileViewTreeHost.color(hex: hex) }
+            menuButton.configuration = config
+            menuButton.isEnabled = enabled
+            menuButton.menu = UIMenu(title: label ?? "", children: nextOptions.map { option in
+                UIAction(title: option.label, state: option.value == node.selected ? .on : .off) { [weak self] _ in
+                    self?.choose(option.value)
+                }
+            })
+            menuButton.accessibilityLabel = label
+            menuButton.accessibilityValue = config.title
+            menuButton.accessibilityHint = node.accessibilityHint
+        }
+    }
+
+    @objc private func segmentChanged() {
+        guard let segments, segments.selectedSegmentIndex >= 0, segments.selectedSegmentIndex < options.count else { return }
+        choose(options[segments.selectedSegmentIndex].value)
+    }
+
+    private func choose(_ value: String) {
+        guard value != selected else { return }
+        selected = value
+        onPick?(value)
+    }
+}
+
+// MARK: Grids
+
+/// Lays its children out in rows of equal columns: a fixed count, or as
+/// many columns of at least minItemWidth as fit. Rows are horizontal stacks
+/// that fill equally inside a vertical stack, so each row is as tall as its
+/// tallest child and Auto Layout sizes every cell. An adaptive grid
+/// regroups its rows when its width changes the column count.
+final class MobileViewGridView: UIView {
+    private(set) var columns = 0
+    private(set) var minItemWidth: CGFloat = 0
+    private(set) var columnSpacing: CGFloat = 0
+    private(set) var items: [UIView] = []
+    private(set) var shownColumns = 0
+    private let rows = UIStackView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        rows.axis = .vertical
+        rows.alignment = .fill
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rows)
+        NSLayoutConstraint.activate([
+            rows.topAnchor.constraint(equalTo: topAnchor),
+            rows.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rows.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rows.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ node: MobileViewNode) {
+        let nextColumns = node.columns ?? 0
+        let nextMin = CGFloat(node.minItemWidth ?? 0)
+        let nextColumnSpacing = CGFloat(node.columnSpacing ?? node.spacing ?? 0)
+        rows.spacing = CGFloat(node.spacing ?? 0)
+        if nextColumns != columns || nextMin != minItemWidth || nextColumnSpacing != columnSpacing {
+            columns = nextColumns
+            minItemWidth = nextMin
+            columnSpacing = nextColumnSpacing
+            regroup()
+        }
+    }
+
+    /// Shows views as the grid's cells, in order.
+    func setItems(_ views: [UIView]) {
+        guard views.count != items.count || zip(views, items).contains(where: { $0 !== $1 }) else { return }
+        items = views
+        regroup()
+    }
+
+    func columnCount(for width: CGFloat) -> Int {
+        if columns > 0 { return columns }
+        guard minItemWidth > 0, width > 0 else { return Swift.max(1, items.count) }
+        return Swift.max(1, Int((width + columnSpacing) / (minItemWidth + columnSpacing)))
+    }
+
+    private func regroup() {
+        let cols = columnCount(for: bounds.width)
+        shownColumns = cols
+        for row in rows.arrangedSubviews {
+            rows.removeArrangedSubview(row)
+            row.removeFromSuperview()
+        }
+        var index = 0
+        while index < items.count {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.alignment = .fill
+            row.distribution = .fillEqually
+            row.spacing = columnSpacing
+            for slot in 0..<cols {
+                if index + slot < items.count {
+                    let item = items[index + slot]
+                    item.translatesAutoresizingMaskIntoConstraints = false
+                    row.addArrangedSubview(item)
+                } else {
+                    // Keeps the last row's cells the same width as the others.
+                    let filler = UIView()
+                    filler.isAccessibilityElement = false
+                    filler.isUserInteractionEnabled = false
+                    row.addArrangedSubview(filler)
+                }
+            }
+            if columns <= 0, minItemWidth > 0, let first = row.arrangedSubviews.first {
+                let least = first.widthAnchor.constraint(greaterThanOrEqualToConstant: minItemWidth)
+                least.priority = .defaultHigh
+                least.isActive = true
+            }
+            rows.addArrangedSubview(row)
+            index += cols
+        }
+        invalidateIntrinsicContentSize()
+    }
+
+    override func layoutSubviews() {
+        if columns <= 0, columnCount(for: bounds.width) != shownColumns {
+            regroup()
+        }
+        super.layoutSubviews()
+    }
+}
+#endif

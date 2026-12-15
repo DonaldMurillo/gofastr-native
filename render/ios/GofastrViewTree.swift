@@ -30,6 +30,9 @@ final class MobileViewTreeHost: UIView {
     private var accessibleWrappers: [MountedNode] = []
     private var scrollViewsByID: [String: UIScrollView] = [:]
     private var savedScrollOffsets: [String: CGPoint] = [:]
+    /// Overlay layers in tree order, mounted above the root view.
+    private var overlayLayers: [MobileViewOverlayLayer] = []
+    private var mountedOverlays: [MobileViewOverlayLayer] = []
 
     fileprivate final class MountedNode {
         var node: MobileViewNode
@@ -54,6 +57,8 @@ final class MobileViewTreeHost: UIView {
         var motionBaseTX: CGFloat = 0
         var motionBaseTY: CGFloat = 0
         var motionPressActive: Bool = false
+        /// An overlay's top-level layer; its rootView is an empty hidden anchor.
+        var overlay: MobileViewOverlayLayer?
 
         init(node: MobileViewNode, rootView: UIView, innerView: UIView) {
             self.node = node
@@ -215,6 +220,7 @@ final class MobileViewTreeHost: UIView {
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
         accessibleWrappers.removeAll()
+        mountedOverlays.removeAll()
 
         if let tree {
             let oldRoot = rootMounted
@@ -255,11 +261,13 @@ final class MobileViewTreeHost: UIView {
                     }
                 }
             }
+            syncOverlayLayers()
             refreshAccessibility()
         } else {
             rootMounted?.rootView.removeFromSuperview()
             rootMounted = nil
             rootRenderedView = nil
+            syncOverlayLayers()
         }
 
         // Dispose only component slots no longer mounted in the updated view tree.
@@ -286,6 +294,9 @@ final class MobileViewTreeHost: UIView {
         motionNodes.removeAll()
         dropZones.removeAll()
         accessibleWrappers.removeAll()
+        mountedOverlays.removeAll()
+        overlayLayers.forEach { $0.tearDown() }
+        overlayLayers.removeAll()
         disposeSlots()
         rootMounted?.rootView.removeFromSuperview()
         rootMounted = nil
@@ -396,8 +407,12 @@ final class MobileViewTreeHost: UIView {
             prev.icon != next.icon || prev.componentId != next.componentId {
             return false
         }
-        let prevWrap = prev.style != nil || prev.gestures != nil
-        let nextWrap = next.style != nil || next.gestures != nil
+        if prev.multiline != next.multiline || prev.pickerStyle != next.pickerStyle ||
+            prev.overlayStyle != next.overlayStyle {
+            return false
+        }
+        let prevWrap = prev.kind != "overlay" && (prev.style != nil || prev.gestures != nil)
+        let nextWrap = next.kind != "overlay" && (next.style != nil || next.gestures != nil)
         if prevWrap != nextWrap { return false }
         let prevSafe = prev.style?.safeArea == true
         let nextSafe = next.style?.safeArea == true
@@ -449,6 +464,9 @@ final class MobileViewTreeHost: UIView {
         if node.gestures?.motion != nil {
             motionNodes.append(m)
         }
+        if let layer = m.overlay {
+            mountedOverlays.append(layer)
+        }
     }
 
     private func registerSubtree(_ m: MountedNode, componentsChanged: Bool) {
@@ -493,6 +511,7 @@ final class MobileViewTreeHost: UIView {
         var children: [MountedNode] = []
         var buttonAction: (() -> Void)?
         var switchAction: ((Bool) -> Void)?
+        var overlayLayer: MobileViewOverlayLayer?
 
         switch node.kind {
         case "vstack":
@@ -535,12 +554,32 @@ final class MobileViewTreeHost: UIView {
             inner = buildVector(node)
         case "slot":
             inner = buildSlot(node)
+        case "image":
+            inner = MobileViewImageView()
+        case "text-input":
+            inner = MobileViewTextInput(multiline: node.multiline == true)
+        case "slider":
+            inner = MobileViewSlider()
+        case "picker":
+            inner = MobileViewPicker(menu: node.pickerStyle == "menu")
+        case "grid":
+            let grid = MobileViewGridView()
+            grid.configure(node)
+            for child in node.children ?? [] {
+                children.append(buildMountedNode(child))
+            }
+            grid.setItems(children.map(\.rootView))
+            inner = grid
+        case "overlay":
+            let (layer, stack, kids) = buildOverlayMounted(node)
+            inner = layer.anchor; stackHost = stack; children = kids
+            overlayLayer = layer
         default: // "box"
             let (container, stack, zHost, kids) = buildBoxMounted(node)
             inner = container; stackHost = stack; zStackHost = zHost; children = kids
         }
 
-        let needsWrapper = node.style != nil || node.gestures != nil
+        let needsWrapper = node.kind != "overlay" && (node.style != nil || node.gestures != nil)
         let rootView: UIView = needsWrapper ? MobileInteractiveNodeView() : inner
         let mounted = MountedNode(node: node, rootView: rootView, innerView: inner)
         mounted.stackHost = stackHost
@@ -549,6 +588,8 @@ final class MobileViewTreeHost: UIView {
         mounted.dividerHeight = dividerHeight
         mounted.buttonAction = buttonAction
         mounted.switchAction = switchAction
+        mounted.overlay = overlayLayer
+        wireControl(mounted)
 
         if let btn = inner as? UIButton {
             btn.addAction(UIAction { [weak mounted] _ in
@@ -567,6 +608,7 @@ final class MobileViewTreeHost: UIView {
         if let wrapper = rootView as? MobileInteractiveNodeView {
             setupWrapper(mounted, wrapper: wrapper, inner: inner, node: node)
         }
+        configureControl(mounted, prev: nil)
         applyAccessibility(rootView, inner: inner, node: node)
         if let anim = node.animation {
             applyAnimation(anim, to: rootView, nodeID: node.id)
@@ -654,6 +696,18 @@ final class MobileViewTreeHost: UIView {
             }
         case "spacer":
             break
+        case "image", "text-input", "slider", "picker":
+            configureControl(m, prev: prev)
+        case "grid":
+            if let grid = m.innerView as? MobileViewGridView {
+                grid.configure(next)
+                reconcileGridChildren(m, grid: grid, nextChildren: next.children ?? [], componentsChanged: componentsChanged)
+            }
+        case "overlay":
+            if let stack = m.stackHost {
+                reconcileStackChildren(m, stack: stack, nextChildren: next.children ?? [], componentsChanged: componentsChanged)
+            }
+            configureControl(m, prev: prev)
         default: // "box"
             if let stack = m.stackHost {
                 reconcileStackChildren(m, stack: stack, nextChildren: next.children ?? [], componentsChanged: componentsChanged)
@@ -661,6 +715,128 @@ final class MobileViewTreeHost: UIView {
                 reconcileZStackChildren(m, container: container, align: "fill", nextChildren: next.children ?? [], componentsChanged: componentsChanged)
             }
         }
+    }
+
+    // MARK: - Images, text inputs, sliders, pickers, grids and overlays
+
+    /// Connects a control's callbacks once. Each reads the mounted node when
+    /// it fires, so an in-place update changes the action without rewiring.
+    private func wireControl(_ m: MountedNode) {
+        switch m.innerView {
+        case let input as MobileViewTextInput:
+            input.onSubmit = { [weak self, weak m] text in
+                guard let self, let node = m?.node else { return }
+                self.sendValue(node.action, node: node, value: text)
+            }
+            input.onChange = { [weak self, weak m] text in
+                guard let self, let node = m?.node else { return }
+                self.sendValue(node.changeAction, node: node, value: text)
+            }
+        case let slider as MobileViewSlider:
+            slider.onCommit = { [weak self, weak m] value in
+                guard let self, let node = m?.node else { return }
+                self.sendValue(node.action, node: node, value: mobileViewNumber(value))
+            }
+        case let picker as MobileViewPicker:
+            picker.onPick = { [weak self, weak m] value in
+                guard let self, let node = m?.node else { return }
+                self.sendValue(node.action, node: node, value: value)
+            }
+        default:
+            break
+        }
+        if let layer = m.overlay {
+            layer.reducesMotion = { [weak self] in self?.reducesMotion() ?? false }
+            layer.onDismiss = { [weak self, weak m] in
+                guard let self, self.active, let node = m?.node,
+                      let action = node.dismissAction, !action.isEmpty else { return false }
+                self.onAction?(action, node.values ?? [:])
+                return true
+            }
+        }
+    }
+
+    /// Sends a control's action with its value merged into the node's values.
+    private func sendValue(_ action: String?, node: MobileViewNode, value: String) {
+        guard active, let action, !action.isEmpty, node.disabled != true else { return }
+        var values = node.values ?? [:]
+        values["value"] = value
+        onAction?(action, values)
+    }
+
+    /// Shows a control's node: on mount (prev is nil) and after each in-place update.
+    private func configureControl(_ m: MountedNode, prev: MobileViewNode?) {
+        let node = m.node
+        let label = Self.spokenName(node.accessibilityLabel) ?? Self.spokenName(node.label)
+        let identifier = node.accessibilityId ?? node.id
+        switch m.innerView {
+        case let image as MobileViewImageView:
+            image.update(node)
+            image.accessibilityIdentifier = identifier
+        case let input as MobileViewTextInput:
+            input.configure(node, label: label)
+            // An unchanged value leaves the text and caret alone.
+            if prev == nil || prev?.value != node.value { input.setValue(node.value ?? "") }
+            (input.field ?? input.area)?.accessibilityIdentifier = identifier
+        case let slider as MobileViewSlider:
+            slider.configure(node, label: label)
+            slider.accessibilityIdentifier = identifier
+        case let picker as MobileViewPicker:
+            picker.configure(node, label: label)
+            (picker.segments ?? picker.menuButton)?.accessibilityIdentifier = identifier
+        default:
+            break
+        }
+        if let layer = m.overlay {
+            layer.configure(node)
+            if prev == nil || prev?.style != node.style { layer.applyPanelStyle(node.style) }
+            layer.setOpen(node.open == true, animated: prev != nil)
+        }
+    }
+
+    private func buildOverlayMounted(_ node: MobileViewNode) -> (MobileViewOverlayLayer, UIStackView, [MountedNode]) {
+        let layer = MobileViewOverlayLayer(style: node.overlayStyle ?? "")
+        let stack = layer.stack
+        stack.spacing = CGFloat(node.spacing ?? 0)
+        stack.alignment = stackAlignment(node.align)
+        var kids: [MountedNode] = []
+        for child in node.children ?? [] {
+            let m = buildMountedNode(child)
+            stack.addArrangedSubview(m.rootView)
+            kids.append(m)
+        }
+        return (layer, stack, kids)
+    }
+
+    private func reconcileGridChildren(_ m: MountedNode, grid: MobileViewGridView, nextChildren: [MobileViewNode], componentsChanged: Bool) {
+        let nextMounted = matchChildren(existing: m.children, next: nextChildren, componentsChanged: componentsChanged)
+        grid.setItems(nextMounted.map(\.rootView))
+        m.children = nextMounted
+    }
+
+    /// Mounts each overlay's layer above the root view in tree order, so a
+    /// later overlay covers an earlier one, and removes layers whose overlay
+    /// left the tree.
+    private func syncOverlayLayers() {
+        let keep = Set(mountedOverlays.map { ObjectIdentifier($0) })
+        for layer in overlayLayers where !keep.contains(ObjectIdentifier(layer)) {
+            layer.tearDown()
+        }
+        for layer in mountedOverlays {
+            if layer.superview !== self {
+                layer.translatesAutoresizingMaskIntoConstraints = false
+                insertSubview(layer, belowSubview: dragPuck)
+                NSLayoutConstraint.activate([
+                    layer.topAnchor.constraint(equalTo: topAnchor),
+                    layer.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    layer.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    layer.bottomAnchor.constraint(equalTo: bottomAnchor),
+                ])
+            } else {
+                insertSubview(layer, belowSubview: dragPuck)
+            }
+        }
+        overlayLayers = mountedOverlays
     }
 
     private func matchChildren(existing: [MountedNode], next: [MobileViewNode], componentsChanged: Bool) -> [MountedNode] {
@@ -1093,7 +1269,13 @@ final class MobileViewTreeHost: UIView {
             if let mh = s.minHeight, mh > 0 { m.sizeConstraints.append(wrapper.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(mh))) }
             if let xw = s.maxWidth, xw > 0 { m.sizeConstraints.append(wrapper.widthAnchor.constraint(lessThanOrEqualToConstant: CGFloat(xw))) }
             if let xh = s.maxHeight, xh > 0 { m.sizeConstraints.append(wrapper.heightAnchor.constraint(lessThanOrEqualToConstant: CGFloat(xh))) }
+            if let ratio = s.aspectRatio, ratio > 0 {
+                let aspect = wrapper.widthAnchor.constraint(equalTo: wrapper.heightAnchor, multiplier: CGFloat(ratio))
+                aspect.priority = UILayoutPriority(999)
+                m.sizeConstraints.append(aspect)
+            }
             NSLayoutConstraint.activate(m.sizeConstraints)
+            wrapper.sizeFractions = (s.widthFraction.map { CGFloat($0) }, s.heightFraction.map { CGFloat($0) })
             wrapper.alpha = CGFloat(s.opacity ?? 1.0)
             var contentTransform = CGAffineTransform.identity
             if let deg = s.rotationDeg, abs(deg) > 0.01 {
@@ -1107,6 +1289,7 @@ final class MobileViewTreeHost: UIView {
             let oy = CGFloat(s.offsetY ?? 0) + m.motionTY
             wrapper.transform = (abs(ox) > 0.01 || abs(oy) > 0.01) ? CGAffineTransform(translationX: ox, y: oy) : .identity
         } else {
+            wrapper.sizeFractions = (nil, nil)
             wrapper.alpha = 1.0
             wrapper.contentHolder.transform = .identity
             wrapper.transform = (abs(m.motionTX) > 0.01 || abs(m.motionTY) > 0.01)
@@ -1647,7 +1830,7 @@ final class MobileViewTreeHost: UIView {
         for m in accessibleWrappers {
             guard let wrapper = m.rootView as? MobileInteractiveNodeView else { continue }
             let node = m.node
-            let ownsState = node.kind != "button" && node.kind != "switch"
+            let ownsState = !["button", "switch", "text-input", "slider", "picker"].contains(node.kind)
             wrapper.actionsDisabled = ownsState && node.disabled == true
             wrapper.accessibilitySelectedState = ownsState && node.checked == true
             var actions: [UIAccessibilityCustomAction] = []
@@ -1833,7 +2016,9 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func applyAccessibility(_ view: UIView, inner: UIView, node: MobileViewNode) {
-        let label = Self.spokenName(node.accessibilityLabel)
+        // A slider, text input or picker is named by its visible label.
+        let named = node.kind == "slider" || node.kind == "text-input" || node.kind == "picker"
+        let label = Self.spokenName(node.accessibilityLabel) ?? (named ? Self.spokenName(node.label) : nil)
         // A wrapper keeps an explicit label and otherwise reads its visible
         // text children when VoiceOver asks, so later text changes stay current.
         view.accessibilityLabel = label
@@ -1843,6 +2028,13 @@ final class MobileViewTreeHost: UIView {
             // A styled button or text is wrapped; the control itself is what VoiceOver focuses.
             inner.accessibilityLabel = label
             inner.accessibilityHint = view.accessibilityHint
+        }
+        if let image = inner as? MobileViewImageView {
+            // A labeled image is an image; an unlabeled one is decoration.
+            image.isAccessibilityElement = label != nil
+            image.accessibilityElementsHidden = label == nil
+            image.accessibilityLabel = label
+            image.accessibilityTraits = label == nil ? [] : .image
         }
         if let vector = inner as? MobileVectorIconView {
             // A labeled vector is an image; an unlabeled one is decoration.
@@ -2126,6 +2318,38 @@ private final class MobileInteractiveNodeView: UIView {
     private var hasShadow = false
     private var contentPinConstraints: [NSLayoutConstraint] = []
     private var sidewaysEnabled = false
+    private var clipShape: String?
+    private var fractionConstraints: [NSLayoutConstraint] = []
+    /// Sizes this node to a share of its parent's width and height. The
+    /// parent is known only once the node is mounted, so the constraints
+    /// follow it in didMoveToSuperview.
+    var sizeFractions: (width: CGFloat?, height: CGFloat?) = (nil, nil) {
+        didSet { installFractionConstraints() }
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        installFractionConstraints()
+    }
+
+    private func installFractionConstraints() {
+        NSLayoutConstraint.deactivate(fractionConstraints)
+        fractionConstraints.removeAll()
+        guard let parent = superview else { return }
+        // Below required, so a stack that fills its cross axis or a fixed
+        // size keeps priority over the share.
+        if let f = sizeFractions.width, f > 0 {
+            let c = widthAnchor.constraint(equalTo: parent.widthAnchor, multiplier: f)
+            c.priority = UILayoutPriority(999)
+            fractionConstraints.append(c)
+        }
+        if let f = sizeFractions.height, f > 0 {
+            let c = heightAnchor.constraint(equalTo: parent.heightAnchor, multiplier: f)
+            c.priority = UILayoutPriority(999)
+            fractionConstraints.append(c)
+        }
+        NSLayoutConstraint.activate(fractionConstraints)
+    }
 
     private var tapAction: MobileViewAction?
     private var holdAction: MobileViewHoldAction?
@@ -2184,6 +2408,7 @@ private final class MobileInteractiveNodeView: UIView {
         layer.shadowPath = nil
         borderRadius = 0
         borderWidth = 0
+        clipShape = nil
     }
 
     func applyStyle(_ s: MobileViewStyle) {
@@ -2194,6 +2419,10 @@ private final class MobileInteractiveNodeView: UIView {
         contentHolder.layer.cornerRadius = borderRadius
         contentHolder.layer.cornerCurve = .continuous
         contentHolder.clipsToBounds = s.clipToBounds == true || (s.clipToBounds == nil && borderRadius > 0)
+        if let shape = s.clipShape, !shape.isEmpty {
+            clipShape = shape
+            contentHolder.clipsToBounds = true
+        }
 
         if let blur = s.blur, !blur.isEmpty {
             let effectStyle: UIBlurEffect.Style
@@ -2271,6 +2500,14 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if clipShape == "circle" || clipShape == "capsule" {
+            // Half the shorter side: a circle when square, a capsule otherwise.
+            borderRadius = min(bounds.width, bounds.height) / 2
+            layer.cornerRadius = borderRadius
+            contentHolder.layer.cornerRadius = borderRadius
+            blurView?.layer.cornerRadius = borderRadius
+            gradientBgLayer?.cornerRadius = borderRadius
+        }
         blurView?.frame = bounds
         gradientBgLayer?.frame = bounds
         if let bgl = borderGradientLayer, let mask = borderMaskLayer {
@@ -2747,5 +2984,283 @@ private final class MobileVectorIconView: UIView {
         }
         return path
     }
+}
+
+// MARK: - Overlay layer
+
+/// A view/v1 overlay shown above the whole view tree: a scrim and a panel
+/// that slides up as a sheet, appears centered or at the top trailing
+/// corner as a popover, or fills the screen. The overlay's place in the
+/// tree holds only the hidden anchor. While open the layer is modal for
+/// VoiceOver, and the scrim, Escape and VoiceOver's escape gesture send the
+/// dismiss action when the overlay has one.
+private final class MobileViewOverlayLayer: UIView {
+    let anchor = UIView()
+    let scrim = UIControl()
+    let panel = MobileInteractiveNodeView()
+    let scroll = UIScrollView()
+    let stack = UIStackView()
+    let style: String
+    private(set) var isOpen = false
+    private var transition = 0
+    private var dismissible = false
+    private var stackInsets: [NSLayoutConstraint] = []
+    var onDismiss: (() -> Bool)?
+    var reducesMotion: () -> Bool = { false }
+
+    init(style: String) {
+        self.style = ["sheet", "center", "popover", "fullscreen"].contains(style) ? style : "sheet"
+        super.init(frame: .zero)
+        anchor.isHidden = true
+        anchor.isUserInteractionEnabled = false
+        anchor.accessibilityElementsHidden = true
+        isHidden = true
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        accessibilityViewIsModal = true
+
+        scrim.translatesAutoresizingMaskIntoConstraints = false
+        scrim.accessibilityLabel = "Dismiss"
+        scrim.accessibilityTraits = .button
+        scrim.addTarget(self, action: #selector(scrimTapped), for: .touchUpInside)
+        addSubview(scrim)
+
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panel)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.alwaysBounceVertical = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        panel.contentHolder.addSubview(scroll)
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+
+        let safe = safeAreaLayoutGuide
+        let panelSafe = panel.safeAreaLayoutGuide
+        let hug = scroll.heightAnchor.constraint(equalTo: scroll.contentLayoutGuide.heightAnchor)
+        hug.priority = UILayoutPriority(999)
+        stackInsets = [
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            scroll.contentLayoutGuide.trailingAnchor.constraint(equalTo: stack.trailingAnchor),
+            scroll.contentLayoutGuide.bottomAnchor.constraint(equalTo: stack.bottomAnchor),
+            scroll.frameLayoutGuide.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ]
+        var constraints: [NSLayoutConstraint] = [
+            scrim.topAnchor.constraint(equalTo: topAnchor),
+            scrim.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrim.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrim.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: panelSafe.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: panelSafe.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: panelSafe.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: panelSafe.bottomAnchor),
+            hug,
+        ] + stackInsets
+        func preferred(_ c: NSLayoutConstraint) -> NSLayoutConstraint {
+            c.priority = UILayoutPriority(999)
+            return c
+        }
+        switch self.style {
+        case "center":
+            constraints += [
+                panel.centerXAnchor.constraint(equalTo: centerXAnchor),
+                panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+                panel.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+                preferred(panel.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)),
+                panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
+                panel.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 16),
+                panel.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -16),
+            ]
+        case "popover":
+            constraints += [
+                panel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+                panel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+                preferred(panel.widthAnchor.constraint(equalToConstant: 320)),
+                panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8),
+                panel.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8),
+            ]
+        case "fullscreen":
+            constraints += [
+                panel.topAnchor.constraint(equalTo: topAnchor),
+                panel.leadingAnchor.constraint(equalTo: leadingAnchor),
+                panel.trailingAnchor.constraint(equalTo: trailingAnchor),
+                panel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ]
+        default: // "sheet"
+            constraints += [
+                panel.bottomAnchor.constraint(equalTo: bottomAnchor),
+                panel.centerXAnchor.constraint(equalTo: centerXAnchor),
+                panel.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+                panel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+                preferred(panel.widthAnchor.constraint(equalTo: widthAnchor)),
+                panel.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, multiplier: 0.9),
+                panel.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 8),
+            ]
+        }
+        NSLayoutConstraint.activate(constraints)
+        applyPanelStyle(nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ node: MobileViewNode) {
+        scrim.backgroundColor = MobileViewTreeHost.color(hex: node.backdropHex ?? "#00000066")
+        dismissible = !(node.dismissAction ?? "").isEmpty
+        scrim.isAccessibilityElement = dismissible
+        accessibilityElements = dismissible ? [panel, scrim] : [panel]
+        panel.accessibilityIdentifier = node.accessibilityId ?? node.id
+    }
+
+    /// Styles the panel: the node's style when it has one, a rounded system
+    /// background otherwise. Padding defaults to 16 points.
+    func applyPanelStyle(_ style: MobileViewStyle?) {
+        panel.resetStyle()
+        if let style { panel.applyStyle(style) }
+        if style?.background == nil { panel.backgroundColor = .systemBackground }
+        // The panel takes every touch inside it, so a tap between its
+        // controls never reaches the scrim.
+        panel.hasVisualBackground = true
+        if style?.border?.radius == nil && style?.clipShape == nil {
+            let radius: CGFloat = self.style == "fullscreen" ? 0 : 14
+            panel.layer.cornerRadius = radius
+            panel.contentHolder.layer.cornerRadius = radius
+            panel.contentHolder.clipsToBounds = radius > 0
+        }
+        let corners: CACornerMask = self.style == "sheet"
+            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        panel.layer.maskedCorners = corners
+        panel.contentHolder.layer.maskedCorners = corners
+        if style?.shadow == nil && (self.style == "center" || self.style == "popover") {
+            panel.layer.shadowColor = UIColor.black.cgColor
+            panel.layer.shadowOpacity = 0.18
+            panel.layer.shadowRadius = 18
+            panel.layer.shadowOffset = CGSize(width: 0, height: 6)
+        }
+        panel.alpha = 1
+        let pad = style?.padding
+        let top = CGFloat(pad?.top ?? 16), leading = CGFloat(pad?.leading ?? 16)
+        let bottom = CGFloat(pad?.bottom ?? 16), trailing = CGFloat(pad?.trailing ?? 16)
+        stackInsets[0].constant = top
+        stackInsets[1].constant = leading
+        stackInsets[2].constant = trailing
+        stackInsets[3].constant = bottom
+        stackInsets[4].constant = leading + trailing
+    }
+
+    /// Opens or closes the overlay, animating from where it is. Reduce
+    /// Motion replaces the slide and scale with a short fade.
+    func setOpen(_ open: Bool, animated: Bool) {
+        guard open != isOpen else { return }
+        isOpen = open
+        transition += 1
+        let token = transition
+        let motionless = reducesMotion()
+        let slides = style == "sheet" || style == "fullscreen"
+        isUserInteractionEnabled = open
+        accessibilityElementsHidden = !open
+        let animate = animated && window != nil
+        if open {
+            isHidden = false
+            if animate {
+                layoutIfNeeded()
+                scrim.alpha = 0
+                panel.alpha = slides && !motionless ? 1 : 0
+                panel.transform = motionless ? .identity : closedTransform()
+                let changes = {
+                    self.scrim.alpha = 1
+                    self.panel.alpha = 1
+                    self.panel.transform = .identity
+                }
+                if motionless {
+                    UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
+                } else {
+                    UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0,
+                                   options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
+                }
+            } else {
+                scrim.alpha = 1
+                panel.alpha = 1
+                panel.transform = .identity
+            }
+            claimFocus()
+        } else {
+            if isFirstResponder || containsFirstResponder(self) { endEditing(true); resignFirstResponder() }
+            let changes = {
+                self.scrim.alpha = 0
+                if motionless || !slides { self.panel.alpha = 0 }
+                if !motionless { self.panel.transform = self.closedTransform() }
+            }
+            let done = { (_: Bool) in
+                guard self.transition == token, !self.isOpen else { return }
+                self.isHidden = true
+                self.panel.transform = .identity
+                self.panel.alpha = 1
+            }
+            if animate {
+                UIView.animate(withDuration: motionless ? 0.2 : 0.26, delay: 0, options: [.beginFromCurrentState, .curveEaseIn],
+                               animations: changes, completion: done)
+            } else {
+                changes()
+                done(true)
+            }
+            if window != nil { UIAccessibility.post(notification: .screenChanged, argument: nil) }
+        }
+    }
+
+    private func closedTransform() -> CGAffineTransform {
+        if style == "sheet" || style == "fullscreen" {
+            let distance = max(panel.bounds.height, bounds.height * 0.3) + safeAreaInsets.bottom
+            return CGAffineTransform(translationX: 0, y: distance)
+        }
+        return CGAffineTransform(scaleX: 0.94, y: 0.94)
+    }
+
+    private func containsFirstResponder(_ view: UIView) -> Bool {
+        if view.isFirstResponder { return true }
+        return view.subviews.contains { containsFirstResponder($0) }
+    }
+
+    /// Takes keyboard focus so Escape reaches the overlay, and moves
+    /// VoiceOver into the panel.
+    private func claimFocus() {
+        guard window != nil, isOpen else { return }
+        if !containsFirstResponder(self) { becomeFirstResponder() }
+        UIAccessibility.post(notification: .screenChanged, argument: panel)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        claimFocus()
+    }
+
+    func tearDown() {
+        if containsFirstResponder(self) { endEditing(true); resignFirstResponder() }
+        let wasOpen = isOpen && window != nil
+        removeFromSuperview()
+        if wasOpen { UIAccessibility.post(notification: .screenChanged, argument: nil) }
+    }
+
+    override var canBecomeFirstResponder: Bool { isOpen }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard isOpen else { return nil }
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escapePressed))
+        escape.discoverabilityTitle = "Dismiss"
+        return [escape]
+    }
+
+    @discardableResult
+    func dismiss() -> Bool {
+        guard isOpen else { return false }
+        return onDismiss?() ?? false
+    }
+
+    @objc private func scrimTapped() { dismiss() }
+
+    @objc private func escapePressed() { dismiss() }
+
+    override func accessibilityPerformEscape() -> Bool { dismiss() }
 }
 #endif

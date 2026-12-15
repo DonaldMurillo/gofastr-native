@@ -1171,6 +1171,15 @@ struct MobileViewStyle: Decodable, Equatable {
     let showsIndicator: Bool?
     let clipToBounds: Bool?
     let multiTouch: Bool?
+    var aspectRatio: Double? = nil
+    var widthFraction: Double? = nil
+    var heightFraction: Double? = nil
+    var clipShape: String? = nil
+}
+
+struct MobileViewPickerOption: Decodable, Equatable {
+    let value: String
+    let label: String
 }
 
 struct MobileViewTextStyle: Decodable, Equatable {
@@ -1299,6 +1308,36 @@ struct MobileViewNode: Decodable, Equatable {
     var accessibilityHint: String?
     var accessibilityId: String?
     var children: [MobileViewNode]?
+    // image
+    var imageSource: String?
+    var contentMode: String?
+    var placeholderHex: String?
+    // text-input
+    var value: String?
+    var placeholder: String?
+    var secure: Bool?
+    var multiline: Bool?
+    var keyboard: String?
+    var maxLength: Int?
+    var changeAction: String?
+    // slider
+    var sliderValue: Double?
+    var min: Double?
+    var max: Double?
+    var step: Double?
+    // picker
+    var options: [MobileViewPickerOption]?
+    var selected: String?
+    var pickerStyle: String?
+    // grid
+    var columns: Int?
+    var minItemWidth: Double?
+    var columnSpacing: Double?
+    // overlay
+    var open: Bool?
+    var overlayStyle: String?
+    var backdropHex: String?
+    var dismissAction: String?
 
     func applying(_ patch: MobileViewPatch) -> MobileViewNode? {
         var root = self
@@ -1353,6 +1392,33 @@ struct MobileViewNode: Decodable, Equatable {
             accessibilityLabel = op.accessibilityLabel
             accessibilityHint = op.accessibilityHint
             accessibilityId = op.accessibilityId
+        case "set-image":
+            imageSource = op.imageSource
+            contentMode = op.contentMode
+            placeholderHex = op.placeholderHex
+        case "set-value":
+            value = op.value
+            placeholder = op.placeholder
+            secure = op.secure == true ? true : nil
+            keyboard = op.keyboard
+            maxLength = op.maxLength
+            changeAction = op.changeAction
+        case "set-slider":
+            for number in [op.sliderValue, op.min, op.max, op.step] {
+                if let number, !number.isFinite { return false }
+            }
+            sliderValue = op.sliderValue
+            min = op.min
+            max = op.max
+            step = op.step
+        case "set-picker":
+            options = op.options
+            selected = op.selected
+        case "set-open":
+            guard let v = op.open else { return false }
+            open = v ? true : nil
+            backdropHex = op.backdropHex
+            dismissAction = op.dismissAction
         case "replace":
             guard let node = op.node else { return false }
             self = node
@@ -1416,6 +1482,24 @@ struct MobileViewPatchOp: Decodable, Equatable {
     let accessibilityLabel: String?
     let accessibilityHint: String?
     let accessibilityId: String?
+    var imageSource: String? = nil
+    var contentMode: String? = nil
+    var placeholderHex: String? = nil
+    var value: String? = nil
+    var placeholder: String? = nil
+    var secure: Bool? = nil
+    var keyboard: String? = nil
+    var maxLength: Int? = nil
+    var changeAction: String? = nil
+    var sliderValue: Double? = nil
+    var min: Double? = nil
+    var max: Double? = nil
+    var step: Double? = nil
+    var options: [MobileViewPickerOption]? = nil
+    var selected: String? = nil
+    var open: Bool? = nil
+    var backdropHex: String? = nil
+    var dismissAction: String? = nil
 }
 
 struct MobileSwirlTracker {
