@@ -102,6 +102,9 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			}
 		},
 		Invoke: func(key string) {
+			if w.viewAccAct(key) {
+				return
+			}
 			item, ok := w.accessibleControl(key)
 			if !ok {
 				return
@@ -158,6 +161,9 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			}
 		},
 		Toggle: func(key string) {
+			if w.viewAccAct(key) {
+				return
+			}
 			if item, ok := w.accessibleControl(key); ok {
 				w.pressToggle(item)
 			}
@@ -231,6 +237,15 @@ func (w *gpuWindow) accDefaultActions() accActions {
 		},
 		SetFocus: func(key string) {
 			w.confirmInput()
+			if item, it, ok := w.viewAccessible(key); ok {
+				if item.state.view.targetable(it) {
+					item.state.view.focus = it.key
+					item.state.view.reveal(it)
+					w.viewMoved(item.state.view)
+					w.scene.request(item.node.key)
+				}
+				return
+			}
 			if item, ok := w.accessibleControl(key); ok && item.focusable() {
 				if key != w.openMenu {
 					w.openMenu = ""

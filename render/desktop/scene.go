@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"time"
 )
 
 type controlState struct {
@@ -14,6 +15,9 @@ type controlState struct {
 	choice   int
 	menu     int
 	edit     *textBuffer
+	// view is a view host node's laid-out tree and the state it keeps by
+	// node.
+	view *viewHost
 	// A scroll area's position: offset is how far the content is scrolled,
 	// extent the content's height and page the area's, in logical pixels.
 	offset, extent, page int
@@ -33,7 +37,10 @@ type placedNode struct {
 	// scroll area.
 	scroll string
 	clip   image.Rectangle
-	grid   *placedGridTile
+	// alpha is the inherited opacity for nodes mounted inside a view slot;
+	// 0 means fully opaque.
+	alpha float64
+	grid  *placedGridTile
 }
 
 type scene struct {
@@ -49,7 +56,14 @@ type scene struct {
 	// inScroll and scrollClip describe the scroll area being placed.
 	inScroll   string
 	scrollClip image.Rectangle
-	fileDrops  []fileDropArea
+	// inOpacity is the inherited opacity for nodes mounted inside a view
+	// slot; 0 means fully opaque.
+	inOpacity float64
+	fileDrops []fileDropArea
+	// viewText measures view text, and viewClock tells view hosts the
+	// time; nil uses estimated widths and time.Now.
+	viewText  viewTextMeasurer
+	viewClock func() time.Time
 }
 
 // set reconciles control state by key. Reordering a node keeps its state.
@@ -65,7 +79,7 @@ func (s *scene) set(root Node) error {
 			scrolled = true
 		}
 		switch node.kind {
-		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode, scrollNode, mediaNode, progressNode:
+		case splitNode, buttonNode, choiceNode, tableNode, detailNode, inputNode, areaNode, checkboxNode, switchNode, tabsNode, menuNode, dialogNode, surfaceNode, sliderNode, scrollNode, mediaNode, progressNode, viewNode:
 			if node.key == "" {
 				return fmt.Errorf("desktop: interactive nodes require a key")
 			}
@@ -296,7 +310,7 @@ func (s *scene) place(node Node, box image.Rectangle) {
 	if box.Empty() && node.kind != dialogNode {
 		return
 	}
-	item := placedNode{node: node, box: box, state: s.states[node.key], dialog: s.inDialog, scroll: s.inScroll, clip: s.scrollClip}
+	item := placedNode{node: node, box: box, state: s.states[node.key], dialog: s.inDialog, scroll: s.inScroll, clip: s.scrollClip, alpha: s.inOpacity}
 	switch node.kind {
 	case horizontalNode, verticalNode:
 		s.placeStack(node, box)
@@ -324,6 +338,8 @@ func (s *scene) place(node Node, box image.Rectangle) {
 		s.place(node.children[0], box)
 		item.dialog = node.key
 		s.dialogs = append(s.dialogs, item)
+	case viewNode:
+		s.placeView(item)
 	default:
 		if node.kind == tableNode {
 			rows, _ := item.tableBounds()
@@ -555,6 +571,9 @@ func (p placedNode) copyBox() image.Rectangle {
 }
 
 func (p placedNode) focusable() bool {
+	if p.alpha > 0 && p.alpha <= 0.01 {
+		return false
+	}
 	switch p.node.kind {
 	case buttonNode:
 		b := p.node.value.(Button)
@@ -581,6 +600,8 @@ func (p placedNode) focusable() bool {
 	case sliderNode:
 		r := p.node.value.(Range)
 		return r.Change != nil && !r.Disabled && r.Max > r.Min && !math.IsInf(r.Min, 0) && !math.IsInf(r.Max, 0)
+	case viewNode:
+		return p.state != nil && p.state.view != nil && p.state.view.hasTargets()
 	}
 	return false
 }

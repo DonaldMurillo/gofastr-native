@@ -37,6 +37,8 @@ var screensRenderer = nativeframe.Renderer{Name: ScreensRenderer, Label: "GPU", 
 	nativeui.CapabilityPresentation: nativeui.SupportAvailable,
 	nativeui.CapabilitySheets:       nativeui.SupportAvailable,
 	nativeui.CapabilityLive:         nativeui.SupportAvailable,
+	nativeui.CapabilityView:         nativeui.SupportAvailable,
+	nativeui.CapabilityViewPatch:    nativeui.SupportAvailable,
 }}
 
 // MainScreens runs RunScreens until the window closes and returns the
@@ -769,8 +771,51 @@ func (w *screens) paneNode(p nativeframe.PaneView, narrow bool) Node {
 		body = []Node{Scroll(scrollKey, VStack(8, body...))}
 	}
 	pane := VStack(8, append(rows, body...)...).Padding(12)
+	if p.View != nil && p.Theme != nil && p.Theme.FullBleed {
+		// A full-bleed view fills the pane edge to edge, with a toolbar
+		// only when it has Back or actions to offer.
+		if !p.CanGoBack && len(w.actionNodes(p)) == 0 {
+			rows = nil
+		}
+		pane = VStack(0, append(rows, body...)...)
+	}
 	pane.dropFile = w.dropFile(p)
 	return pane
+}
+
+// viewNode shows a screen's composable view. Its actions and button
+// destinations go to the controller for the screen's level; components
+// with a shared media renderer are mounted in the slots that name them.
+func (w *screens) viewNode(p nativeframe.PaneView, sheet bool) Node {
+	level := p.Level
+	content := viewContent{root: p.View, theme: p.Theme, label: p.Heading,
+		dispatch: func(action string, values map[string]string) { w.controller.ViewAction(level, action, values) },
+		navigate: func(destination string) { w.controller.ViewNavigate(level, destination) },
+	}
+	groups := map[string]nativeframe.MediaView{}
+	for _, group := range p.Media {
+		groups[group.Key] = group
+	}
+	var slots []Node
+	for _, id := range viewSlotIDs(p.View) {
+		group, ok := groups["component/"+id]
+		if _, mounted := content.slots[id]; !ok || mounted {
+			continue
+		}
+		if nodes := w.mediaGroupNodes(p, group); len(nodes) > 0 {
+			if content.slots == nil {
+				content.slots = map[string]int{}
+			}
+			content.slots[id] = len(slots)
+			slots = append(slots, viewSlotNode(nodes))
+		}
+	}
+	node := viewHostNode(paneKey(p)+"-view:"+p.Key, content, slots...)
+	if sheet {
+		// A dialog sizes to its content; the view scrolls inside this.
+		node = node.Height(360)
+	}
+	return node
 }
 
 func (w *screens) dropFile(pane nativeframe.PaneView) func(string) {
@@ -885,6 +930,9 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 		}
 		nodes = append(nodes, text)
 	}
+	if p.View != nil {
+		nodes = append(nodes, w.viewNode(p, sheet))
+	}
 	if p.List != nil {
 		nodes = append(nodes, w.listNodes(p, sheet, narrow)...)
 	}
@@ -906,7 +954,7 @@ func (w *screens) bodyNodes(p nativeframe.PaneView, sheet, narrow bool) []Node {
 	// Without a table, a lone note field or a paragraph to fill the
 	// height, an empty node takes the rest of it.
 	fills := p.Table != nil || (p.List != nil && (p.List.Grid != nil || len(p.List.Rows) > 0 && !p.List.Multiple && p.List.Key == "")) ||
-		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil) || p.RichText != nil
+		(p.Form != nil && multilines(p.Form) == 1) || (p.Text != "" && p.List == nil && p.Form == nil) || p.RichText != nil || p.View != nil
 	if !sheet && !fills {
 		nodes = append(nodes, Node{})
 	}
