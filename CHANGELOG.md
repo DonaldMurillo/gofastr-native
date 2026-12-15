@@ -7,6 +7,22 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Add client-side local state to `view/v1`. A node declares typed values in
+  `LocalState`; buttons, switches, pickers, sliders, taps, holds and overlay
+  dismissal change them with a `LocalMutation` (toggle, set, increment,
+  decrement, cycle), alone or before their Go action; and `Bindings` show
+  them as visibility, text templates, checked, selected and open state, and
+  active styles. A `"server"` value follows Go when its declared value
+  changes; others keep local edits across patches. UIKit, Android, WebView
+  and the desktop window resolve the same scopes and keys, and
+  `view-patch/v1` adds `set-local-state` and `set-bindings`.
+- Add sequenced `view/v1` animations: `ViewAnimation.Sequence` chains up to 16
+  steps of scale, rotation, flip, offset and opacity, each with its own curve,
+  delay and `OnComplete` mutation, then runs the animation's `OnComplete` and
+  `OnCompleteAction`. A `TriggerKey` reruns it when a local value changes.
+  With Reduce Motion a sequence ends at once and still runs every completion
+  in order. `ViewAnimation` now holds a slice and a map, so compare values
+  with `reflect.DeepEqual` instead of `==`.
 - Accept Kotlin `.kt` sources in extension `android.sources`, mixed with Java
   and without Gradle. Builds run `kotlinc`, then `javac`, and dex the pinned
   `kotlin-stdlib` 2.1.21. The compiler is `$GOFASTR_KOTLINC`, `kotlinc` on

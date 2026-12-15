@@ -26,8 +26,8 @@ type ViewPatchOp struct {
 	// Op selects "set-text", "set-label", "set-checked", "set-disabled",
 	// "set-style", "set-typography", "set-vector", "set-gestures",
 	// "set-animation", "set-accessibility", "set-image", "set-value",
-	// "set-slider", "set-picker", "set-open", "replace", "insert", "remove",
-	// or "reorder".
+	// "set-slider", "set-picker", "set-open", "set-local-state",
+	// "set-bindings", "replace", "insert", "remove", or "reorder".
 	Op    string `json:"op"`
 	Path  []int  `json:"path,omitempty"`
 	Index *int   `json:"index,omitempty"`
@@ -76,9 +76,18 @@ type ViewPatchOp struct {
 	Options  []ViewPickerOption `json:"options,omitempty"`
 	Selected string             `json:"selected,omitempty"`
 	// set-open
-	Open          *bool  `json:"open,omitempty"`
-	BackdropHex   string `json:"backdropHex,omitempty"`
-	DismissAction string `json:"dismissAction,omitempty"`
+	Open                 *bool          `json:"open,omitempty"`
+	BackdropHex          string         `json:"backdropHex,omitempty"`
+	DismissAction        string         `json:"dismissAction,omitempty"`
+	DismissLocalMutation *LocalMutation `json:"dismissLocalMutation,omitempty"`
+	// set-gestures also carries the node's LocalMutation.
+	LocalMutation *LocalMutation `json:"localMutation,omitempty"`
+	// set-local-state replaces the node's LocalState declarations; an empty
+	// map removes them. The renderer keeps client values by the rules of
+	// each key's Reconcile.
+	LocalState map[string]LocalStateVar `json:"localState,omitempty"`
+	// set-bindings replaces the node's Bindings; nil removes them.
+	Bindings *ViewBindings `json:"bindings,omitempty"`
 }
 
 // DiffView computes an incremental ViewPatch transforming prev into next.
@@ -224,13 +233,15 @@ func diffViewNode(prev, next View, path []int, ops *[]ViewPatchOp, tooLarge *boo
 		})
 	}
 	if !reflect.DeepEqual(prev.Gestures, next.Gestures) || prev.Action != next.Action ||
-		prev.Destination != next.Destination || !maps.Equal(prev.Values, next.Values) {
+		prev.Destination != next.Destination || !maps.Equal(prev.Values, next.Values) ||
+		!reflect.DeepEqual(prev.LocalMutation, next.LocalMutation) {
 		op := ViewPatchOp{
-			Op:          "set-gestures",
-			Path:        clonePath(path),
-			Action:      next.Action,
-			Values:      maps.Clone(next.Values),
-			Destination: next.Destination,
+			Op:            "set-gestures",
+			Path:          clonePath(path),
+			Action:        next.Action,
+			Values:        maps.Clone(next.Values),
+			Destination:   next.Destination,
+			LocalMutation: cloneLocalMutation(next.LocalMutation),
 		}
 		if next.Gestures == nil {
 			op.ClearGestures = true
@@ -245,10 +256,15 @@ func diffViewNode(prev, next View, path []int, ops *[]ViewPatchOp, tooLarge *boo
 		if next.Animation == nil {
 			op.ClearAnimation = true
 		} else {
-			cp := *next.Animation
-			op.Animation = &cp
+			op.Animation = cloneViewAnimation(next.Animation)
 		}
 		*ops = append(*ops, op)
+	}
+	if !reflect.DeepEqual(prev.LocalState, next.LocalState) {
+		*ops = append(*ops, ViewPatchOp{Op: "set-local-state", Path: clonePath(path), LocalState: cloneLocalState(next.LocalState)})
+	}
+	if !reflect.DeepEqual(prev.Bindings, next.Bindings) {
+		*ops = append(*ops, ViewPatchOp{Op: "set-bindings", Path: clonePath(path), Bindings: cloneViewBindings(next.Bindings)})
 	}
 	if prev.AccessibilityLabel != next.AccessibilityLabel ||
 		prev.AccessibilityHint != next.AccessibilityHint ||
@@ -302,14 +318,16 @@ func diffViewNode(prev, next View, path []int, ops *[]ViewPatchOp, tooLarge *boo
 			Selected: next.Selected,
 		})
 	}
-	if prev.Open != next.Open || prev.BackdropHex != next.BackdropHex || prev.DismissAction != next.DismissAction {
+	if prev.Open != next.Open || prev.BackdropHex != next.BackdropHex || prev.DismissAction != next.DismissAction ||
+		!reflect.DeepEqual(prev.DismissLocalMutation, next.DismissLocalMutation) {
 		open := next.Open
 		*ops = append(*ops, ViewPatchOp{
-			Op:            "set-open",
-			Path:          clonePath(path),
-			Open:          &open,
-			BackdropHex:   next.BackdropHex,
-			DismissAction: next.DismissAction,
+			Op:                   "set-open",
+			Path:                 clonePath(path),
+			Open:                 &open,
+			BackdropHex:          next.BackdropHex,
+			DismissAction:        next.DismissAction,
+			DismissLocalMutation: cloneLocalMutation(next.DismissLocalMutation),
 		})
 	}
 
@@ -481,6 +499,7 @@ func ApplyViewPatch(base *View, patch *ViewPatch) (*View, error) {
 			target.Action = op.Action
 			target.Values = maps.Clone(op.Values)
 			target.Destination = op.Destination
+			target.LocalMutation = cloneLocalMutation(op.LocalMutation)
 			if op.ClearGestures || op.Gestures == nil {
 				target.Gestures = nil
 			} else {
@@ -491,9 +510,15 @@ func ApplyViewPatch(base *View, patch *ViewPatch) (*View, error) {
 			if op.ClearAnimation || op.Animation == nil {
 				target.Animation = nil
 			} else {
-				cp := *op.Animation
-				target.Animation = &cp
+				target.Animation = cloneViewAnimation(op.Animation)
 			}
+		case "set-local-state":
+			target.LocalState = nil
+			if len(op.LocalState) > 0 {
+				target.LocalState = cloneLocalState(op.LocalState)
+			}
+		case "set-bindings":
+			target.Bindings = cloneViewBindings(op.Bindings)
 		case "set-accessibility":
 			target.AccessibilityLabel = op.AccessibilityLabel
 			target.AccessibilityHint = op.AccessibilityHint
@@ -524,6 +549,7 @@ func ApplyViewPatch(base *View, patch *ViewPatch) (*View, error) {
 			target.Open = *op.Open
 			target.BackdropHex = op.BackdropHex
 			target.DismissAction = op.DismissAction
+			target.DismissLocalMutation = cloneLocalMutation(op.DismissLocalMutation)
 		case "replace":
 			if op.Node == nil {
 				return nil, fmt.Errorf("nativeui: patch op %d replace missing node", i)
@@ -588,10 +614,11 @@ func cloneView(v View) View {
 		cp := cloneViewGestures(*v.Gestures)
 		out.Gestures = &cp
 	}
-	if v.Animation != nil {
-		cp := *v.Animation
-		out.Animation = &cp
-	}
+	out.Animation = cloneViewAnimation(v.Animation)
+	out.LocalState = cloneLocalState(v.LocalState)
+	out.LocalMutation = cloneLocalMutation(v.LocalMutation)
+	out.DismissLocalMutation = cloneLocalMutation(v.DismissLocalMutation)
+	out.Bindings = cloneViewBindings(v.Bindings)
 	if len(v.Children) > 0 {
 		out.Children = make([]View, len(v.Children))
 		for i, c := range v.Children {
@@ -661,6 +688,7 @@ func cloneViewGestures(g ViewGestures) ViewGestures {
 	if g.OnTap != nil {
 		cp := *g.OnTap
 		cp.Values = maps.Clone(g.OnTap.Values)
+		cp.LocalMutation = cloneLocalMutation(g.OnTap.LocalMutation)
 		if g.OnTap.GuardInsets != nil {
 			gi := *g.OnTap.GuardInsets
 			cp.GuardInsets = &gi
@@ -670,6 +698,7 @@ func cloneViewGestures(g ViewGestures) ViewGestures {
 	if g.OnHold != nil {
 		cp := *g.OnHold
 		cp.Values = maps.Clone(g.OnHold.Values)
+		cp.LocalMutation = cloneLocalMutation(g.OnHold.LocalMutation)
 		out.OnHold = &cp
 	}
 	if g.Draggable != nil {

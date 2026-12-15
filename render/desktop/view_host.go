@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"time"
 
@@ -58,6 +59,8 @@ type viewNodeState struct {
 	// the key that had the focus when it opened.
 	wasOpen bool
 	opener  string
+	// seq is the node's animation sequence run.
+	seq *viewSeqState
 }
 
 // viewMotionState is a ViewMotion driver's translation and its settling.
@@ -93,6 +96,12 @@ type viewHost struct {
 	animating bool
 
 	states map[string]*viewNodeState
+	// store keeps the local state of a tree that declares any; the tree
+	// laid out is the one it resolves from laidRoot. Nil otherwise.
+	store *nativeui.LocalStore
+	// reduceMotion reports the system's Reduce Motion setting when a
+	// sequence starts.
+	reduceMotion func() bool
 
 	focus string // key of the focused target, or ""
 	// menu is the key of the menu picker whose list is open, with the
@@ -116,7 +125,7 @@ func newViewHost(now func() time.Time, text viewTextMeasurer) *viewHost {
 	if text == nil {
 		text = approxViewText{}
 	}
-	return &viewHost{now: now, text: text, states: map[string]*viewNodeState{}}
+	return &viewHost{now: now, text: text, states: map[string]*viewNodeState{}, reduceMotion: platformReduceMotion}
 }
 
 func (h *viewHost) nodeState(key string) *viewNodeState {
@@ -152,15 +161,38 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 		h.root, h.order, h.items, h.laidRoot = nil, nil, nil, nil
 		h.press, h.focus, h.menu = nil, "", ""
 		h.flashes, h.visuals, h.animating = nil, nil, false
+		h.store = nil
 		clear(h.states)
 		return
 	}
 	if content.root == h.laidRoot && size == h.size && maps.Equal(slotSizes, h.slotSizes) {
 		return
 	}
+	if content.root != h.laidRoot {
+		switch {
+		case viewDeclaresLocal(content.root):
+			if h.store == nil {
+				h.store = nativeui.NewLocalStore()
+			}
+			h.store.Sync(content.root)
+		default:
+			h.store = nil
+		}
+	}
 	h.laidRoot, h.size, h.slotSizes = content.root, size, maps.Clone(slotSizes)
-	h.root, h.order = buildViewItems(content.root)
-	newViewLayouter(h.text, slotSizes).layout(h.root, size.W, size.H)
+	h.relayout()
+}
+
+// relayout lays out the tree the store resolves from laidRoot, or laidRoot
+// itself, again, after a new tree or a local-state change.
+func (h *viewHost) relayout() {
+	tree, keyOf := h.laidRoot, (func(*nativeui.View) (string, bool))(nil)
+	if h.store != nil {
+		tree, keyOf = h.store.Resolve(h.laidRoot), h.store.Key
+	}
+	size := h.size
+	h.root, h.order = buildViewItems(tree, keyOf)
+	newViewLayouter(h.text, h.slotSizes).layout(h.root, size.W, size.H)
 	previous := h.items
 	h.items = make(map[string]*viewItem, len(h.order))
 	now := h.now()
@@ -170,9 +202,9 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 			delete(h.states, it.key)
 		}
 		state := h.states[it.key]
-		if a := it.view.Animation; a != nil {
+		if a := it.view.Animation; a != nil && len(a.Sequence) == 0 {
 			state = h.nodeState(it.key)
-			if !state.hasAnim || state.animSpec != *a {
+			if !state.hasAnim || !reflect.DeepEqual(state.animSpec, *a) {
 				state.animStart, state.animSpec, state.hasAnim = now, *a, true
 			}
 		} else if state != nil {
@@ -248,6 +280,7 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 		}
 	}
 	h.syncControls(before)
+	h.syncSequences(now)
 }
 
 // viewSlotFrame is a visible mounted slot's box, clip and inherited
