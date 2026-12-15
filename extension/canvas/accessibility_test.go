@@ -65,11 +65,12 @@ enum CanvasAccessibilityChecks {
         host.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
         host.layoutIfNeeded()
 
-        // A summary image, then one button per hit region in declaration order.
+        // A summary image, then one button per hit region in visual reading order
+        // (matching Full Keyboard Access Tab order: badge at (10,10) precedes details at (20,20)).
         precondition(!host.isAccessibilityElement, "a scene with hit regions must be a container")
         guard let elements = host.accessibilityElements, elements.count == 3,
               let summary = elements[0] as? UIAccessibilityElement,
-              let details = elements[1] as? UIButton, let badge = elements[2] as? UIButton else {
+              let badge = elements[1] as? UIButton, let details = elements[2] as? UIButton else {
             fatalError("elements = \(String(describing: host.accessibilityElements))")
         }
         precondition(summary.accessibilityLabel == "Speed 72 percent" && summary.accessibilityTraits == .image, "summary image")
@@ -77,10 +78,23 @@ enum CanvasAccessibilityChecks {
         precondition(details.isAccessibilityElement && details.accessibilityTraits.contains(.button), "region traits")
         precondition(details.accessibilityLabel == "Open speed details" && badge.accessibilityLabel == "Live status", "region labels")
         precondition(details.accessibilityIdentifier == "native.canvas.region.details", "region id")
+        precondition(badge.accessibilityIdentifier == "native.canvas.region.badge", "badge id")
         precondition(details.frame == CGRect(x: 20, y: 20, width: 160, height: 160), "details frame = \(details.frame)")
         precondition(badge.frame == CGRect(x: 10, y: 10, width: 48, height: 24), "badge frame = \(badge.frame)")
-        details.sendActions(for: .touchUpInside)
-        precondition(emitted == ["details"], "activation must emit the region key, got \(emitted)")
+        // Subviews stay in declaration z-order so the later badge sits above details for touches.
+        precondition(host.subviews.last === badge, "later overlapping region must stay on top in z-order")
+        // Full Keyboard Access (Space/Return) sends .primaryActionTriggered; VoiceOver calls accessibilityActivate().
+        details.sendActions(for: .primaryActionTriggered)
+        precondition(emitted == ["details"], "primaryActionTriggered must emit the region key, got \(emitted)")
+        precondition(badge.accessibilityActivate() && emitted == ["details", "badge"], "accessibilityActivate must emit the region key, got \(emitted)")
+
+        // Updating with the same region keys reuses the UIButton instances so keyboard focus survives.
+        try canvas.update(payload: fixture["interactive"]!, emit: { emitted.append($0) })
+        guard let updatedElements = host.accessibilityElements, updatedElements.count == 3,
+              let updatedBadge = updatedElements[1] as? UIButton, let updatedDetails = updatedElements[2] as? UIButton else {
+            fatalError("updated elements = \(String(describing: host.accessibilityElements))")
+        }
+        precondition(updatedBadge === badge && updatedDetails === details, "region buttons must be reused across updates")
 
         // Region frames follow the fitted scene when the view resizes.
         host.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
@@ -98,8 +112,9 @@ enum CanvasAccessibilityChecks {
         precondition(!animated(host.layer), "animations must stop when Reduce Motion turns on")
 
         canvas.dispose()
-        details.sendActions(for: .touchUpInside)
-        precondition(emitted == ["details"] && host.accessibilityElements == nil, "a disposed canvas must not emit")
+        details.sendActions(for: .primaryActionTriggered)
+        _ = details.accessibilityActivate()
+        precondition(emitted == ["details", "badge"] && host.accessibilityElements == nil, "a disposed canvas must not emit")
         NotificationCenter.default.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
 
         // A static scene is one labeled image.
@@ -209,6 +224,8 @@ func TestCanvasAccessibilitySourceContracts(t *testing.T) {
 		"UIAccessibility.reduceMotionStatusDidChangeNotification",
 		"NotificationCenter.default.removeObserver(self, name: UIAccessibility.reduceMotionStatusDidChangeNotification",
 		"button.accessibilityTraits = .button",
+		".primaryActionTriggered",
+		"override func accessibilityActivate() -> Bool",
 	)
 	js := read("canvas.js")
 	require("canvas.js", js,

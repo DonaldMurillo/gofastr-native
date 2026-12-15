@@ -553,7 +553,7 @@ final class MobileViewTreeHost: UIView {
         if let btn = inner as? UIButton {
             btn.addAction(UIAction { [weak mounted] _ in
                 mounted?.buttonAction?()
-            }, for: .touchUpInside)
+            }, for: .primaryActionTriggered)
         } else if node.kind == "switch", let row = inner as? UIStackView,
                   let toggle = row.arrangedSubviews.last as? UISwitch {
             toggle.addAction(UIAction { [weak mounted] action in
