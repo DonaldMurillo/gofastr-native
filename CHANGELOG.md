@@ -40,6 +40,7 @@ This repository holds two Go modules, tagged separately:
 - Queue view inputs made during settlement on UIKit and native Android (bounded
   at 128 entries, fenced against lifecycle and navigation changes), and allow
   simultaneous touches on UIKit view content when `MultiTouch` is enabled.
+
 ### Extensions and tooling
 
 - Add `gofastr.canvas/v1` (`extension/canvas`) for layered 2D vector scenes,

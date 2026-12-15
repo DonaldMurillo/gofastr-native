@@ -105,10 +105,10 @@ enum CanvasAccessibilityChecks {
         // Animations follow the Reduce Motion setting as it changes.
         precondition(!animated(host.layer), "no animation may run under Reduce Motion")
         reduced = false
-        canvas.reduceMotionStatusDidChange()
+        NotificationCenter.default.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         precondition(animated(host.layer), "animations must resume when Reduce Motion turns off")
         reduced = true
-        canvas.reduceMotionStatusDidChange()
+        NotificationCenter.default.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         precondition(!animated(host.layer), "animations must stop when Reduce Motion turns on")
 
         canvas.dispose()
@@ -216,16 +216,24 @@ func TestCanvasAccessibilitySourceContracts(t *testing.T) {
 		"ValueAnimator.registerDurationScaleChangeListener",
 		"ValueAnimator.unregisterDurationScaleChangeListener",
 	)
+	require("GofastrCanvas.java animator scale lifecycle", strings.Join(strings.Fields(java), " "),
+		"void dispose() { disposed = true; unwatchAnimatorScale();",
+		"void onAttachedToWindow() { super.onAttachedToWindow(); watchAnimatorScale();",
+		"void onDetachedFromWindow() { unwatchAnimatorScale();",
+		"listener = scale -> post(() -> { if (disposed) return; if (!suspended) play(); invalidate();",
+	)
 	swift := read("GofastrCanvas.swift")
 	if got := strings.Count(swift, "UIAccessibility.isReduceMotionEnabled"); got != 1 {
 		t.Errorf("GofastrCanvas.swift must read Reduce Motion only through reducesMotion, found %d direct reads", got)
 	}
 	require("GofastrCanvas.swift", swift,
-		"UIAccessibility.reduceMotionStatusDidChangeNotification",
 		"NotificationCenter.default.removeObserver(self, name: UIAccessibility.reduceMotionStatusDidChangeNotification",
 		"button.accessibilityTraits = .button",
 		".primaryActionTriggered",
 		"override func accessibilityActivate() -> Bool",
+	)
+	require("GofastrCanvas.swift Reduce Motion observer", strings.Join(strings.Fields(swift), " "),
+		"NotificationCenter.default.addObserver(self, selector: #selector(reduceMotionStatusDidChange), name: UIAccessibility.reduceMotionStatusDidChangeNotification",
 	)
 	js := read("canvas.js")
 	require("canvas.js", js,

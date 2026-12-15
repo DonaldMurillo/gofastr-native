@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const vm = require('node:vm');
 const [script, fixture] = process.argv.slice(2);
-const { first, second, third, reduced } = JSON.parse(fs.readFileSync(fixture, 'utf8'));
+const { first, second, third, reduced, duplicates } = JSON.parse(fs.readFileSync(fixture, 'utf8'));
 
 const calls = {};
 const reducedText = [];
@@ -110,6 +110,30 @@ const afterThird = regionButtons();
 const focusAfterThird = document.activeElement === buttons[1];
 const surfaceUnlabeled = { role: stage.children[0].attributes.role ?? null, hidden: stage.children[0].attributes['aria-hidden'] };
 instance.dispose();
+const duplicateOpened = [];
+const duplicateContainer = element('div');
+const duplicateInstance = definition.mount(duplicateContainer, duplicates[0], { open: key => duplicateOpened.push(key) });
+const duplicateButtons = () => duplicateContainer.children[0].children.filter(child => child.tag === 'button');
+const [firstShortcut, secondShortcut, details] = duplicateButtons();
+const initialLeft = secondShortcut.style.left;
+const counts = [duplicateButtons().length];
+secondShortcut.focus();
+duplicateInstance.update(duplicates[1]);
+counts.push(duplicateButtons().length);
+duplicateInstance.update(duplicates[1]);
+const reordered = duplicateButtons();
+counts.push(reordered.length);
+const focused = document.activeElement === secondShortcut;
+const moved = secondShortcut.style.left !== initialLeft;
+for (const button of reordered.filter(button => button.getAttribute('data-gfw-canvas-region') === 'badge')) {
+  button.listeners.click.forEach(listener => listener());
+}
+const labels = reordered.map(button => button.getAttribute('aria-label'));
+duplicateInstance.update(third);
+const remaining = duplicateButtons();
+counts.push(remaining.length);
+const removed = remaining[0] === firstShortcut && secondShortcut.parentNode === null && details.parentNode === null;
+duplicateInstance.dispose();
 frames = [];
 reducedMotion = true;
 const still = definition.mount(element('div'), reduced, { open() {} });
@@ -123,6 +147,8 @@ console.log(JSON.stringify({
   keptOnUpdate, surfaceLabeled, surfaceUnlabeled,
   third: { labels: afterThird.map(button => button.attributes['aria-label']), sameNode: afterThird[0] === buttons[1],
     removed: buttons[0].parent === null, focused: focusAfterThird },
+  duplicates: { counts, labels, reused: reordered[0] === details && reordered[1] === firstShortcut && reordered[2] === secondShortcut,
+    focused, moved, removed, opened: duplicateOpened },
   aspect: stage.style.aspectRatio, detached: container.children.length === 0,
   backing: [stage.children[0]?.width, stage.children[0]?.height],
 }));
