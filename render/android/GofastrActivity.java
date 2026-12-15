@@ -419,7 +419,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (inPictureInPictureMode || pipOwner != null) {
             handlePictureInPictureModeChanged(false);
         }
-        if (current != null) current.queuedViewActions.clear();
         if (current != null) current.suspend(false);
         pdfPreviews.closeActive();
         services.stopped();
@@ -531,7 +530,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         releaseOrientation();
         services.brightness.invalidate();
         if (events != null) { events.audioVisibility(false); events.motionVisibility(false); }
-        stopWatch(); pdfPreviews.closeActive(); if(current!=null)current.queuedViewActions.clear(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
+        stopWatch(); pdfPreviews.closeActive(); if(current!=null)current.suspend(); checkpoint(current, null); services.pause();
         lockProtectedFrames();
         super.onPause();
     }
@@ -1316,7 +1315,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 current.exitPictureInPictureLayout(current.video);
             }
             services.brightness.invalidate();
-            services.ownerLost(current);current.queuedViewActions.clear();current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend(false);
+            services.ownerLost(current);current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend(false);
             ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0);
         }
         // An in-place refresh keeps the live scroll position and control focus.
@@ -1547,27 +1546,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean canAct(Frame f) {
         return f==current && !f.busy && !f.uncertain && !navigationPending && presentation==null && !services.busy();
     }
-    private static final int MAX_QUEUED_VIEW_ACTIONS = 128;
-    private static final class QueuedViewAction {
-        final String action;
-        final Map<String, String> extra;
-        QueuedViewAction(String action, Map<String, String> extra) {
-            this.action = action;
-            this.extra = extra == null ? null : new LinkedHashMap<>(extra);
-        }
-    }
-    private void viewAction(Frame f, String action, Map<String, String> extra) {
-        if (f == current && f.busy && f.screen != null && f.screen.has("view") && !f.screen.has("form")
-                && !f.retired && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
-            if (f.queuedViewActions.size() < MAX_QUEUED_VIEW_ACTIONS) {
-                f.queuedViewActions.addLast(new QueuedViewAction(action, extra));
-            } else {
-                Log.w("gofastr-native", "Dropped view action " + action + ": action queue full (" + MAX_QUEUED_VIEW_ACTIONS + ")");
-            }
-            return;
-        }
-        action(f, action, extra, null);
-    }
     private void action(Frame f,String action,Map<String,String> extra) {
         action(f,action,extra,null);
     }
@@ -1756,16 +1734,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     settleService(f,reply.optString("serviceId"),result,lease));
             } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
-        if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("screen") && !response.has("presentation") && !response.has("files") && !response.has("service")) {
-            if (!f.queuedViewActions.isEmpty() && f.screen.has("view") && canAct(f)) {
-                QueuedViewAction next = f.queuedViewActions.removeFirst();
-                action(f, next.action, next.extra, null);
-                return;
-            }
-            refresh(f);
-        } else {
+        if(orientationReceipt || nav!=null || f.screen.has("form") || response.has("screen") || response.has("presentation") || response.has("files") || response.has("service")) {
             f.queuedViewActions.clear();
+        } else if (drainQueuedViewAction(f)) {
+            return;
         }
+        if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("screen") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void applyMutation(Frame frame, JSONObject response, JSONObject reply, JSONObject sent, long actionGeneration, long generation,
             boolean brightnessResult, KeepAwake.Scope scope, ClipboardAccess.Owner clipboardOwner, long orientationLease, boolean orientationReceipt) {
@@ -1878,6 +1852,46 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; f.status(err.optString("message","The action failed.")); JSONObject fields=err.optJSONObject("fields");
             if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) for(String key:f.controls.keySet()){View control=f.controls.get(key);String message=fields.optString(key);FormControls.FieldControl fieldControl=f.fieldControls.get(key);if(fieldControl!=null)fieldControl.setError(message);else if(control instanceof EditText)((EditText)control).setError(message.isEmpty()?null:message);if(!message.isEmpty() && f.detailsPanel!=null){for(android.view.ViewParent parent=control.getParent();parent!=null;parent=parent.getParent())if(parent==f.detailsPanel)f.detailsPanel.setVisibility(View.VISIBLE);}}
         }else failure(err.optString("message"),null);
+        return true;
+    }
+    private static final int MAX_QUEUED_VIEW_ACTIONS = 128;
+    private static final class QueuedViewAction {
+        final String action;
+        final Map<String, String> extra;
+        final long generation;
+        final String instance;
+        QueuedViewAction(String action, Map<String, String> extra, long generation, String instance) {
+            this.action = action;
+            this.extra = extra == null ? null : new LinkedHashMap<>(extra);
+            this.generation = generation;
+            this.instance = instance == null ? "" : instance;
+        }
+    }
+    private void viewAction(Frame f, String action, Map<String, String> extra) {
+        if (f == current && f.busy && f.screen != null && f.screen.has("view") && !f.screen.has("form")
+                && !f.retired && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
+            if (f.queuedViewActions.size() < MAX_QUEUED_VIEW_ACTIONS) {
+                f.queuedViewActions.addLast(new QueuedViewAction(action, extra, foregroundGeneration, f.instance));
+            } else {
+                Log.w("gofastr-native", "Dropped view action " + action + ": action queue full (" + MAX_QUEUED_VIEW_ACTIONS + ")");
+            }
+            return;
+        }
+        action(f, action, extra, null);
+    }
+    private boolean drainQueuedViewAction(Frame f) {
+        if (f.queuedViewActions.isEmpty()) return false;
+        if (!f.screen.has("view") || f.screen.has("form") || !canAct(f)) {
+            f.queuedViewActions.clear();
+            return false;
+        }
+        QueuedViewAction next = f.queuedViewActions.peekFirst();
+        if (next == null || next.generation != foregroundGeneration || !next.instance.equals(f.instance)) {
+            f.queuedViewActions.clear();
+            return false;
+        }
+        f.queuedViewActions.removeFirst();
+        action(f, next.action, next.extra, null);
         return true;
     }
     private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {
