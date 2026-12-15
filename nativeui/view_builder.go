@@ -655,13 +655,15 @@ func AnimInfinite() AnimOption { return func(a *ViewAnimation) { a.RepeatCount =
 func AnimAutoReverse() AnimOption { return func(a *ViewAnimation) { a.AutoReverse = true } }
 
 // AnimOnComplete applies m to client-side local state when an animation
-// sequence finishes.
+// sequence finishes. Sequence-only (rejected by validation on non-sequence
+// Animate calls).
 func AnimOnComplete(m LocalMutation) AnimOption {
 	return func(a *ViewAnimation) { a.OnComplete = cloneLocalMutation(&m) }
 }
 
 // AnimOnCompleteAction sends action with values once when an animation
-// sequence finishes.
+// sequence finishes. Sequence-only (rejected by validation on non-sequence
+// Animate calls).
 func AnimOnCompleteAction(action string, values map[string]string) AnimOption {
 	return func(a *ViewAnimation) {
 		a.OnCompleteAction = action
@@ -670,7 +672,8 @@ func AnimOnCompleteAction(action string, values map[string]string) AnimOption {
 }
 
 // AnimTriggerKey restarts an animation sequence each time the named enclosing
-// local-state key changes.
+// local-state key changes. Sequence-only (rejected by validation on
+// non-sequence Animate calls).
 func AnimTriggerKey(key string) AnimOption {
 	return func(a *ViewAnimation) { a.TriggerKey = key }
 }
@@ -692,7 +695,7 @@ func (v View) Animate(kind string, durationMs int, opts ...AnimOption) View {
 func (v View) AnimateSequence(steps []ViewAnimationStep, opts ...AnimOption) View {
 	anim := ViewAnimation{
 		Kind:     "sequence",
-		Sequence: slices.Clone(steps),
+		Sequence: steps,
 	}
 	for _, opt := range opts {
 		opt(&anim)
