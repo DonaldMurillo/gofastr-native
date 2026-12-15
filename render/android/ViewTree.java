@@ -10,6 +10,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -20,6 +22,7 @@ import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.LinearInterpolator;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -77,6 +80,10 @@ final class ViewTree {
     private ActiveHold activeHold = null;
     private long lastHoldEndMs = 0L;
     private boolean rebuilding = false;
+    private Object animatorScaleListener = null;
+    private boolean lastReducedMotion = false;
+    /** TalkBack custom action ids: outside the standard action bits and android.R.id ranges. */
+    private static final int A11Y_ACTION_BASE = 0x7E5A0000;
 
     private static final class MountedNode {
         JSONObject node;
@@ -98,6 +105,10 @@ final class ViewTree {
         boolean motionPressActive = false;
         ValueAnimator motionAnimator = null;
         String appliedAnimKey = "";
+        /** A disabled gestured node keeps its touches but sends no action from touch, keys or TalkBack. */
+        boolean actionsDisabled = false;
+        String hint = "";
+        NodeAccessibilityDelegate accessibilityDelegate;
 
         MountedNode(JSONObject node, String serialized, View view) {
             this.node = node;
@@ -147,10 +158,14 @@ final class ViewTree {
         final String id;
         final View view;
         final JSONObject zone;
-        DropEntry(String id, View view, JSONObject zone) {
+        final boolean disabled;
+        final String label;
+        DropEntry(String id, View view, JSONObject zone, boolean disabled, String label) {
             this.id = id;
             this.view = view;
             this.zone = zone;
+            this.disabled = disabled;
+            this.label = label;
         }
     }
 
@@ -198,6 +213,7 @@ final class ViewTree {
         this.onAction = onAction;
         this.onDestination = onDestination;
         this.onMountComponent = onMountComponent;
+        watchAnimatorScale();
         JSONObject viewNode = screen == null ? null : screen.optJSONObject("view");
         JSONObject theme = screen == null ? null : screen.optJSONObject("theme");
         String themeSer = theme == null ? "" : theme.toString();
@@ -341,6 +357,7 @@ final class ViewTree {
 
     void clear() {
         cancelActiveHold(false);
+        unwatchAnimatorScale();
         mountedOneShotAnims.clear();
         seenOneShotAnimIds.clear();
         savedScrollOffsets.clear();
@@ -439,7 +456,8 @@ final class ViewTree {
             JSONObject drop = gestures.optJSONObject("dropTarget");
             if (drop != null) {
                 String dropId = !id.isEmpty() ? id : "drop-" + dropZones.size();
-                dropZones.add(new DropEntry(dropId, m.view, drop));
+                dropZones.add(new DropEntry(dropId, m.view, drop, node.optBoolean("disabled", false),
+                        node.optString("accessibilityLabel", "").trim()));
             }
             if (gestures.optJSONObject("motion") != null) {
                 motionNodes.add(m);
@@ -520,7 +538,7 @@ final class ViewTree {
         }
         registerMounted(mounted);
         applyStyleAndGestures(mounted, node);
-        applyAccessibility(mounted.view, node);
+        applyAccessibility(mounted, node);
         JSONObject anim = node.optJSONObject("animation");
         mounted.appliedAnimKey = anim == null ? "" : anim.toString();
         applyAnimation(mounted.view, anim, node.optString("id", ""));
@@ -594,7 +612,7 @@ final class ViewTree {
         }
         registerMounted(m);
         applyStyleAndGestures(m, next);
-        applyAccessibility(m.view, next);
+        applyAccessibility(m, next);
         JSONObject anim = next.optJSONObject("animation");
         String animKey = anim == null ? "" : anim.toString();
         if (!animKey.equals(m.appliedAnimKey)) {
@@ -894,11 +912,17 @@ final class ViewTree {
     private void updateSwitchNode(MountedNode mounted, JSONObject node) {
         TextView lbl = mounted.switchLabel;
         Switch sw = mounted.switchControl;
+        String visible = node.optString("label", "");
         if (lbl != null) {
-            lbl.setText(node.optString("label", ""));
+            lbl.setText(visible);
             applyTypography(lbl, node.optJSONObject("typography"));
+            // The switch carries this text as its name, so TalkBack reads it once with the state.
+            lbl.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
         if (sw != null) {
+            String name = spokenName(node.optString("accessibilityLabel", ""));
+            if (name.isEmpty()) name = spokenName(visible);
+            sw.setContentDescription(name.isEmpty() ? null : name);
             mounted.switchUpdating = true;
             try {
                 boolean desired = node.optBoolean("checked", false);
@@ -1136,33 +1160,46 @@ final class ViewTree {
         }
 
         JSONObject gestures = node.optJSONObject("gestures");
-        if (gestures == null) {
-            if (!(view instanceof Button)) {
-                view.setOnTouchListener(null);
-                view.setOnClickListener(null);
-                view.setOnLongClickListener(null);
-                view.setClickable(false);
-                view.setLongClickable(false);
-            }
-            return;
-        }
-        JSONObject tap = gestures.optJSONObject("onTap");
-        JSONObject hold = gestures.optJSONObject("onHold");
-        JSONObject drag = gestures.optJSONObject("draggable");
-        JSONObject motion = gestures.optJSONObject("motion");
-
-        if (drag != null) {
-            attachDragGesture(view, drag);
-        } else if (motion != null) {
-            attachMotionGesture(mounted, motion, tap, hold);
-        } else if (tap != null || hold != null) {
-            attachTapHoldGesture(view, tap, hold);
-        } else if (!(view instanceof Button)) {
+        JSONObject tap = gestures == null ? null : gestures.optJSONObject("onTap");
+        JSONObject hold = gestures == null ? null : gestures.optJSONObject("onHold");
+        JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
+        JSONObject motion = gestures == null ? null : gestures.optJSONObject("motion");
+        boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind);
+        mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
+                && (tap != null || hold != null || drag != null || motion != null);
+        if (!(view instanceof Button)) {
             view.setOnTouchListener(null);
             view.setOnClickListener(null);
             view.setOnLongClickListener(null);
             view.setClickable(false);
             view.setLongClickable(false);
+            if (!"scroll".equals(mounted.kind)) {
+                view.setFocusable(false);
+            }
+            if (!ownsControl) {
+                view.setEnabled(true);
+            }
+        }
+        if (gestures == null) {
+            return;
+        }
+
+        if (drag != null) {
+            attachDragGesture(view, drag);
+            if (!(view instanceof Button)) {
+                // Keyboard and TalkBack reach the "Drop on" actions from here.
+                view.setFocusable(true);
+            }
+        } else if (motion != null) {
+            attachMotionGesture(mounted, motion, tap, hold);
+        } else if (tap != null || hold != null) {
+            attachTapHoldGesture(view, tap, hold);
+        }
+        if (mounted.actionsDisabled && !(view instanceof Button)) {
+            // A disabled view still consumes its touches, so a tappable parent does not act
+            // on them, and TalkBack reads it as disabled and offers no actions.
+            view.setEnabled(false);
+            view.setClickable(true);
         }
     }
 
@@ -1182,6 +1219,8 @@ final class ViewTree {
             view.setFocusable(true);
             view.setClickable(true);
             view.setOnClickListener(v -> {
+                // Keyboard, TalkBack and Switch Access activation; a disabled node sends nothing.
+                if (!v.isEnabled()) return;
                 if (tap != null) {
                     String tAct = tap.optString("action", "");
                     if (onAction != null && !tAct.isEmpty()) {
@@ -1197,6 +1236,7 @@ final class ViewTree {
             if (hold != null) {
                 view.setLongClickable(true);
                 view.setOnLongClickListener(v -> {
+                    if (!v.isEnabled()) return false;
                     String hAct = hold.optString("action", "");
                     if (onAction != null && !hAct.isEmpty()) {
                         onAction.accept(hAct, decodeValues(hold.optJSONObject("values")));
@@ -1293,6 +1333,8 @@ final class ViewTree {
         final boolean multiRemove = drag.optBoolean("multiTouchRemove", false);
         final boolean swirlEnabled = drag.optBoolean("swirlMultiply", false);
         final int swirlMax = Math.max(1, drag.optInt("swirlMax", 20));
+        final String excludeId = drag.optString("excludeTargetId", "");
+        final String previewTint = drag.optString("previewTintHex", "");
 
         view.setOnTouchListener(new View.OnTouchListener() {
             boolean removeMode = false;
@@ -1300,6 +1342,28 @@ final class ViewTree {
             String hoveredId = null;
             double lastX, lastY, prevVx, prevVy, accAngle;
             boolean hasLast = false, hasPrevVec = false;
+            View highlightedView = null;
+            ColorDrawable highlight = null;
+
+            /** Tints the hovered drop target through its overlay, which TalkBack never sees. */
+            void showHighlight(DropEntry target) {
+                clearHighlight();
+                if (target == null || target.view.getWidth() <= 0 || target.view.getHeight() <= 0) return;
+                String hex = !previewTint.isEmpty() ? previewTint : target.zone.optString("highlightTintHex", "#7AE038");
+                int base = removeMode ? Color.rgb(0xE5, 0x39, 0x35) : parseHexColor(hex, Color.rgb(0x7A, 0xE0, 0x38));
+                highlight = new ColorDrawable(Color.argb(56, Color.red(base), Color.green(base), Color.blue(base)));
+                highlight.setBounds(0, 0, target.view.getWidth(), target.view.getHeight());
+                target.view.getOverlay().add(highlight);
+                highlightedView = target.view;
+            }
+
+            void clearHighlight() {
+                if (highlightedView != null && highlight != null) {
+                    highlightedView.getOverlay().remove(highlight);
+                }
+                highlightedView = null;
+                highlight = null;
+            }
 
             void resetSwirl() {
                 count = 1;
@@ -1332,11 +1396,12 @@ final class ViewTree {
                             v.getParent().requestDisallowInterceptTouchEvent(true);
                         }
                         if (multiRemove && ev.getPointerCount() >= 2) removeMode = true;
-                        DropEntry hit = findDropZone(rawX, rawY);
+                        DropEntry hit = findDropZone(rawX, rawY, excludeId);
                         String hitId = hit == null ? null : hit.id;
                         if ((hitId == null && hoveredId != null) || (hitId != null && !hitId.equals(hoveredId))) {
                             hoveredId = hitId;
                             resetSwirl();
+                            showHighlight(hit);
                         }
                         if (swirlEnabled && hitId != null) {
                             if (!hasLast) {
@@ -1370,23 +1435,16 @@ final class ViewTree {
                             v.getParent().requestDisallowInterceptTouchEvent(false);
                         }
                         boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
-                        DropEntry target = commit ? findDropZone(rawX, rawY) : null;
+                        DropEntry target = commit ? findDropZone(rawX, rawY, excludeId) : null;
                         int finalCount = Math.max(1, count);
                         boolean wasRemove = removeMode;
                         dragActive = false;
                         lastDragEndMs = System.currentTimeMillis();
                         hoveredId = null;
                         resetSwirl();
-                        if (target != null && onAction != null) {
-                            String act = target.zone.optString("action", "");
-                            if (!act.isEmpty()) {
-                                Map<String, String> vals = decodeValues(target.zone.optJSONObject("values"));
-                                vals.put("dragPayload", payload);
-                                vals.put("dropTarget", target.id);
-                                vals.put("count", String.valueOf(wasRemove ? -finalCount : finalCount));
-                                vals.put("remove", wasRemove ? "true" : "false");
-                                onAction.accept(act, vals);
-                            }
+                        clearHighlight();
+                        if (target != null) {
+                            dispatchDrop(target, payload, finalCount, wasRemove);
                         }
                         return true;
                     default:
@@ -1396,9 +1454,24 @@ final class ViewTree {
         });
     }
 
-    private DropEntry findDropZone(float rawX, float rawY) {
+    /** Sends a drop with the values the finger path and TalkBack actions share. */
+    private void dispatchDrop(DropEntry target, String payload, int count, boolean remove) {
+        if (target == null || target.disabled || onAction == null) return;
+        String act = target.zone.optString("action", "");
+        if (act.isEmpty()) return;
+        Map<String, String> vals = decodeValues(target.zone.optJSONObject("values"));
+        vals.put("dragPayload", payload);
+        vals.put("dropTarget", target.id);
+        vals.put("count", String.valueOf(remove ? -count : count));
+        vals.put("remove", remove ? "true" : "false");
+        onAction.accept(act, vals);
+    }
+
+    /** Hit-tests enabled drop targets, skipping the source's ExcludeTargetID. */
+    private DropEntry findDropZone(float rawX, float rawY, String excludeId) {
         int[] loc = new int[2];
         for (DropEntry entry : dropZones) {
+            if (entry.disabled || (!excludeId.isEmpty() && excludeId.equals(entry.id))) continue;
             entry.view.getLocationOnScreen(loc);
             if (rawX >= loc[0] && rawX <= loc[0] + entry.view.getWidth()
                     && rawY >= loc[1] && rawY <= loc[1] + entry.view.getHeight()) {
@@ -1608,11 +1681,219 @@ final class ViewTree {
         }
     }
 
-    private void applyAccessibility(View view, JSONObject node) {
-        String label = node.optString("accessibilityLabel", "");
-        if (!label.isEmpty()) view.setContentDescription(label);
+    private void applyAccessibility(MountedNode m, JSONObject node) {
+        View view = m.view;
+        String label = spokenName(node.optString("accessibilityLabel", ""));
+        m.hint = spokenName(node.optString("accessibilityHint", ""));
+        if ("switch".equals(m.kind)) {
+            // updateSwitchNode names the Switch itself; the row stays a plain container.
+            view.setContentDescription(null);
+        } else {
+            // An explicit label replaces the text TalkBack reads; removing it restores the text.
+            view.setContentDescription(label.isEmpty() ? null : label);
+        }
+        switch (m.kind) {
+            case "vector": {
+                // A labeled or actionable vector is an image; an unlabeled one is decoration.
+                boolean decorative = label.isEmpty() && !hasPrimaryGesture(node);
+                view.setImportantForAccessibility(decorative
+                        ? View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        : View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+                break;
+            }
+            case "divider":
+            case "spacer":
+                view.setImportantForAccessibility(label.isEmpty()
+                        ? View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+                break;
+            default:
+                break;
+        }
+        if (m.accessibilityDelegate == null) {
+            m.accessibilityDelegate = new NodeAccessibilityDelegate(m);
+        }
+        view.setAccessibilityDelegate(m.accessibilityDelegate);
+        if (m.switchControl != null) {
+            m.switchControl.setAccessibilityDelegate(m.accessibilityDelegate);
+        }
         String id = node.optString("accessibilityId", node.optString("id", ""));
         if (!id.isEmpty()) GofastrActivity.identify(view, id);
+    }
+
+    private static boolean hasPrimaryGesture(JSONObject node) {
+        JSONObject g = node.optJSONObject("gestures");
+        return g != null && (g.optJSONObject("onTap") != null || g.optJSONObject("onHold") != null
+                || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null);
+    }
+
+    static String spokenName(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    /** Turns a wire token such as "seat_2" or "half-open" into spoken words. */
+    static String spokenToken(String token) {
+        return token == null ? "" : token.replace('_', ' ').replace('-', ' ');
+    }
+
+    /** One TalkBack, Switch Access or keyboard action: a title and what it sends. */
+    private static final class NodeAction {
+        final String title;
+        final Runnable run;
+        NodeAction(String title, Runnable run) {
+            this.title = title;
+            this.run = run;
+        }
+    }
+
+    /**
+     * TalkBack semantics for a view/v1 node: the Button role for tap and hold nodes, an image
+     * role for labeled vectors, the selected state for checked nodes, the hint, and custom
+     * actions so hold, drag and snap gestures need no finger path. Nested controls stay their
+     * own focus stops because this delegate never hides descendants.
+     */
+    private final class NodeAccessibilityDelegate extends View.AccessibilityDelegate {
+        final MountedNode m;
+
+        NodeAccessibilityDelegate(MountedNode m) {
+            this.m = m;
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(host, info);
+            boolean switchRow = "switch".equals(m.kind) && host != m.switchControl;
+            if (!m.hint.isEmpty() && !switchRow && Build.VERSION.SDK_INT >= 26) {
+                info.setHintText(m.hint);
+            }
+            if (switchRow || host == m.switchControl || "button".equals(m.kind)) {
+                return;
+            }
+            JSONObject g = m.node.optJSONObject("gestures");
+            JSONObject tap = g == null ? null : g.optJSONObject("onTap");
+            JSONObject hold = g == null ? null : g.optJSONObject("onHold");
+            if (tap != null || hold != null) {
+                info.setClassName(Button.class.getName());
+            } else if ("vector".equals(m.kind) && host.getContentDescription() != null) {
+                info.setClassName("android.widget.ImageView");
+            }
+            if (m.node.optBoolean("checked", false)) {
+                info.setSelected(true);
+            }
+            if (m.actionsDisabled) {
+                info.setEnabled(false);
+                return;
+            }
+            if (tap != null && hold != null) {
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "Hold"));
+            }
+            int index = 0;
+            for (NodeAction action : accessibilityActions(m)) {
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(A11Y_ACTION_BASE + index, action.title));
+                index++;
+            }
+        }
+
+        @Override
+        public boolean performAccessibilityAction(View host, int action, Bundle args) {
+            if (action >= A11Y_ACTION_BASE && host == m.view) {
+                if (m.actionsDisabled) return false;
+                List<NodeAction> actions = accessibilityActions(m);
+                int index = action - A11Y_ACTION_BASE;
+                if (index < actions.size()) {
+                    actions.get(index).run.run();
+                    return true;
+                }
+                return false;
+            }
+            return super.performAccessibilityAction(host, action, args);
+        }
+    }
+
+    /**
+     * "Drop on" (and "Remove from" when the source allows two-finger removal) for each
+     * enabled drop target other than the source and its ExcludeTargetID, then "Move to"
+     * for each snap point of a pan motion. They send the finger path's values with a count
+     * of 1 or -1, or snap at once and send OnSnap.
+     */
+    private List<NodeAction> accessibilityActions(MountedNode m) {
+        List<NodeAction> out = new ArrayList<>();
+        JSONObject g = m.node.optJSONObject("gestures");
+        if (g == null || m.actionsDisabled) return out;
+        JSONObject drag = g.optJSONObject("draggable");
+        if (drag != null) {
+            String payload = drag.optString("payload", "");
+            String excludeId = drag.optString("excludeTargetId", "");
+            boolean multiRemove = drag.optBoolean("multiTouchRemove", false);
+            for (DropEntry dz : dropZones) {
+                if (dz.view == m.view || dz.disabled) continue;
+                if (!excludeId.isEmpty() && excludeId.equals(dz.id)) continue;
+                String name = spokenName(dz.zone.optString("banner", ""));
+                if (name.isEmpty()) name = dz.label;
+                if (name.isEmpty()) name = spokenToken(dz.id);
+                final DropEntry target = dz;
+                out.add(new NodeAction("Drop on " + name, () -> dispatchDrop(target, payload, 1, false)));
+                if (multiRemove) {
+                    out.add(new NodeAction("Remove from " + name, () -> dispatchDrop(target, payload, 1, true)));
+                }
+            }
+        }
+        JSONObject motion = g.optJSONObject("motion");
+        JSONArray snaps = motion == null ? null : motion.optJSONArray("snapPoints");
+        if (snaps != null && !"press".equals(motion.optString("axis", "x"))) {
+            for (int i = 0; i < snaps.length(); i++) {
+                final JSONObject snap = snaps.optJSONObject(i);
+                if (snap == null || snap.optString("id", "").isEmpty()) continue;
+                out.add(new NodeAction("Move to " + spokenToken(snap.optString("id", "")), () -> snapMotionTo(m, motion, snap)));
+            }
+        }
+        return out;
+    }
+
+    // MARK: - Reduce Motion
+
+    /** Stops or restarts repeating animations when the system animator scale changes (API 33+). */
+    private void watchAnimatorScale() {
+        lastReducedMotion = isReducedMotion();
+        if (Build.VERSION.SDK_INT < 33 || animatorScaleListener != null) return;
+        ValueAnimator.DurationScaleChangeListener listener = scale -> handler.post(() -> {
+            boolean reduced = isReducedMotion();
+            if (reduced == lastReducedMotion) return;
+            lastReducedMotion = reduced;
+            if (rootMounted != null) refreshRepeatingAnimations(rootMounted);
+        });
+        if (ValueAnimator.registerDurationScaleChangeListener(listener)) {
+            animatorScaleListener = listener;
+        }
+    }
+
+    private void unwatchAnimatorScale() {
+        if (Build.VERSION.SDK_INT < 33 || animatorScaleListener == null) return;
+        ValueAnimator.unregisterDurationScaleChangeListener((ValueAnimator.DurationScaleChangeListener) animatorScaleListener);
+        animatorScaleListener = null;
+    }
+
+    private void refreshRepeatingAnimations(MountedNode m) {
+        JSONObject anim = m.node.optJSONObject("animation");
+        String kind = anim == null ? "" : anim.optString("kind", "");
+        if ("spin".equals(kind) || "flip-y".equals(kind) || "pulse".equals(kind)) {
+            Iterator<ValueAnimator> it = animators.iterator();
+            while (it.hasNext()) {
+                ValueAnimator a = it.next();
+                if (a instanceof ObjectAnimator && ((ObjectAnimator) a).getTarget() == m.view) {
+                    a.cancel();
+                    it.remove();
+                }
+            }
+            JSONObject style = m.node.optJSONObject("style");
+            m.view.setRotation(style == null ? 0f : (float) style.optDouble("rotationDeg", 0));
+            m.view.setRotationY(0f);
+            m.view.setAlpha(style != null && style.has("opacity") ? (float) style.optDouble("opacity", 1.0) : 1f);
+            applyAnimation(m.view, anim, m.node.optString("id", ""));
+        }
+        for (MountedNode child : m.children) {
+            refreshRepeatingAnimations(child);
+        }
     }
 
     private void applyExplicitSize(ViewGroup.LayoutParams lp, JSONObject style) {
@@ -1719,15 +2000,29 @@ final class ViewTree {
         applyMotionTransformAndBindings(mounted, motion);
 
         if (!(view instanceof Button)) {
-            view.setFocusable(true);
-            view.setClickable(true);
-            if (tap != null) {
+            boolean offersSnaps = !"press".equals(axis) && snapPoints != null && snapPoints.length() > 0;
+            view.setFocusable(tap != null || hold != null || offersSnaps);
+            if (tap != null || hold != null) {
+                // Keyboard, TalkBack and Switch Access activation, matching tap and hold nodes.
                 view.setOnClickListener(v -> {
-                    String tAct = tap.optString("action", "");
-                    if (onAction != null && !tAct.isEmpty()) {
-                        onAction.accept(tAct, decodeValues(tap.optJSONObject("values")));
+                    if (!v.isEnabled()) return;
+                    JSONObject primary = tap != null ? tap : hold;
+                    String act = primary.optString("action", "");
+                    if (onAction != null && !act.isEmpty()) {
+                        onAction.accept(act, decodeValues(primary.optJSONObject("values")));
                     }
                 });
+                view.setClickable(true);
+            }
+            if (hold != null) {
+                view.setOnLongClickListener(v -> {
+                    if (!v.isEnabled()) return false;
+                    String act = hold.optString("action", "");
+                    if (onAction == null || act.isEmpty()) return false;
+                    onAction.accept(act, decodeValues(hold.optJSONObject("values")));
+                    return true;
+                });
+                view.setLongClickable(true);
             }
         }
 
@@ -1972,24 +2267,7 @@ final class ViewTree {
         final float toX = (float) targetX;
         final float toY = (float) targetY;
         final String snapId = chosenSnapId;
-        final JSONObject onSnap = motion.optJSONObject("onSnap");
-
-        Runnable dispatchSnap = () -> {
-            if (snapId != null && !snapId.isEmpty() && onSnap != null && onAction != null) {
-                String act = onSnap.optString("action", "");
-                if (!act.isEmpty()) {
-                    String haptic = onSnap.optString("haptic", "");
-                    if (!haptic.isEmpty()) {
-                        mounted.view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                    }
-                    Map<String, String> vals = decodeValues(onSnap.optJSONObject("values"));
-                    vals.put("snapId", snapId);
-                    vals.put("x", String.valueOf(Math.round(toX)));
-                    vals.put("y", String.valueOf(Math.round(toY)));
-                    onAction.accept(act, vals);
-                }
-            }
-        };
+        Runnable dispatchSnap = () -> dispatchMotionSnap(mounted, motion, snapId, toX, toY);
 
         if (isReducedMotion() || (Math.abs(toX - fromX) < 0.25f && Math.abs(toY - fromY) < 0.25f)) {
             mounted.motionTX = toX;
@@ -2034,6 +2312,37 @@ final class ViewTree {
         });
         mounted.motionAnimator = anim;
         anim.start();
+    }
+
+    /** Sends OnSnap with the values the finger path and TalkBack "Move to" actions share. */
+    private void dispatchMotionSnap(MountedNode mounted, JSONObject motion, String snapId, float toX, float toY) {
+        JSONObject onSnap = motion.optJSONObject("onSnap");
+        if (snapId == null || snapId.isEmpty() || onSnap == null || onAction == null) return;
+        String act = onSnap.optString("action", "");
+        if (act.isEmpty()) return;
+        if (!onSnap.optString("haptic", "").isEmpty()) {
+            mounted.view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        }
+        Map<String, String> vals = decodeValues(onSnap.optJSONObject("values"));
+        vals.put("snapId", snapId);
+        vals.put("x", String.valueOf(Math.round(toX)));
+        vals.put("y", String.valueOf(Math.round(toY)));
+        onAction.accept(act, vals);
+    }
+
+    /** Moves a motion node straight to a snap point, as a TalkBack or keyboard action does. */
+    private void snapMotionTo(MountedNode mounted, JSONObject motion, JSONObject snap) {
+        if (mounted.motionAnimator != null) {
+            mounted.motionAnimator.cancel();
+            mounted.motionAnimator = null;
+        }
+        float toX = (float) snap.optDouble("x", 0.0);
+        float toY = (float) snap.optDouble("y", 0.0);
+        mounted.motionTX = toX;
+        mounted.motionTY = toY;
+        mounted.motionPressActive = false;
+        applyMotionTransformAndBindings(mounted, motion);
+        dispatchMotionSnap(mounted, motion, snap.optString("id", ""), toX, toY);
     }
 
     private static TimeInterpolator springInterpolator(double damping) {

@@ -67,7 +67,10 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   | `GuardInset`, `GuardInsets`, tap, hold, and drag and drop | Touch | Touch | Pointer |
   | Concurrent holds on separate touches | Supported | Single active hold | Single active hold |
   | `FlashHex` press wash | Supported | Supported | Supported |
-  | `DropBanner`, `RemoveBanner`, `ExcludeTargetID` | Supported | Ignored | Ignored |
+  | `ExcludeTargetID` | Supported | Supported | Supported |
+  | Disabled drop targets | Skipped by accessibility actions | Skipped by touch and TalkBack | Skipped by pointer and keyboard |
+  | Drop target highlight | Supported | Overlay tint from `PreviewTintHex` or `HighlightTintHex` | Outline in the same tint |
+  | `DropBanner`, `RemoveBanner` | Supported | Ignored | Ignored |
   | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | Ignored | Ignored |
   | `ShowsIndicator` | Supported | Supported | Browser scrollbar behavior |
   | Nested scroll offsets | Preserved in place on retained scroll views; restored when replaced | Preserved in place on retained scroll views; restored when replaced | Preserved in place on reconciled DOM; restored on full replacement |
@@ -75,9 +78,9 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
 
-  UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. On Android
-  and WebView, moving items by drag and drop requires touch or a pointer; UIKit also offers the VoiceOver
-  actions described below. Renderers acknowledge the mounted
+  UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Each
+  renderer also offers drag and drop and snap points as accessibility actions (VoiceOver and TalkBack
+  custom actions, WebView buttons), described below. Renderers acknowledge the mounted
   view revision on refresh. A missing or stale revision triggers a full snapshot instead of an incremental
   patch. A WebView snap action stays tied to the screen that started the gesture. Verification for `view-patch/v1`,
   keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
@@ -109,6 +112,65 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   elements, labels, traits, custom actions, the values they send, and Reduce Motion changes.
   `TestUIKitViewAccessibilitySourceContracts` pins the decoration and Reduce Motion rules. VoiceOver runs
   on a simulator or device are **NOT RUN**.
+
+  Android TalkBack, Switch Access, and keyboard behavior for `view/v1` (`render/android/ViewTree.java`):
+  - A switch takes its `AccessibilityLabel`, or else its visible label, as the `Switch` content
+    description. The label text is hidden from TalkBack, so the name and the on or off state are read
+    once.
+  - Tap and hold nodes report the `Button` class. A labeled vector reports `ImageView`; an unlabeled
+    vector, a divider, and a spacer are not important for accessibility. The press flash and the drop
+    highlight are view overlays, which TalkBack never reads. An explicit label replaces the text TalkBack
+    reads, and removing it in a patch restores the text. `AccessibilityHint` becomes the hint text on
+    API 26 and later; API 24 and 25 read no hint.
+  - A `Disabled` node with a gesture is a disabled view: it keeps its touches, so a tappable parent does
+    not act on them, and it sends no tap, hold, drag, or snap from touch, keys, TalkBack, or Switch
+    Access. A `Checked` node is reported as selected.
+  - Nodes with nested buttons, switches, slots, or scroll views never hide their descendants, so each
+    nested control stays its own TalkBack and keyboard stop. Drag sources and pan motions with snap
+    points are focusable even without a tap.
+  - Actions: a node with both tap and hold relabels the long-click action **Hold**; a hold-only node sends
+    its hold on click. Drag sources get **Drop on** *target* for each enabled drop target other than
+    itself and its `ExcludeTargetID`, plus **Remove from** *target* when `MultiTouchRemove` is set. Names
+    come from the target's `Banner`, then its `AccessibilityLabel`, then its ID with `_` and `-` read as
+    spaces. These send `dragPayload`, `dropTarget`, `count` (1 or −1), and `remove` through the same code
+    as a finger drop. Pan motions get **Move to** *snap point*, which moves at once and sends `OnSnap`
+    with the finger path's `snapId`, `x`, and `y`.
+  - Reduce Motion: with the animator duration scale at 0, `spin`, `flip-y`, and `pulse` do not start and
+    snap settles are instant. On API 33 and later, a change to the scale stops or restarts the repeating
+    animations of the mounted tree.
+
+  WebView screen-reader and keyboard behavior for `view/v1` (`render/webview/view.go`,
+  `render/webview/webview.js`):
+  - A tap or hold node with no nested controls and no other actions is one `role="button"` with
+    `tabindex="0"`, `aria-pressed="true"` when `Checked`, and `aria-description` from
+    `AccessibilityHint`. A node that holds buttons, switches, slots, scroll regions, or other gestured
+    nodes, or that offers hold beside tap, a drag source, or snap points, is a `role="group"` host
+    instead, so no control nests inside a `role="button"`. The runtime gives each host an actions bar of
+    real buttons as its first child. The bar is visually hidden until it holds focus. Its buttons are
+    the node's own action (named by its label or its visible text), **Hold**, **Drop on**, **Remove
+    from**, and **Move to**, with the same skipping rules, names, and values as Android; a drop target with no
+    banner, label, or ID is named by its visible text. Nested controls
+    keep their own Tab stops after the bar. Keyed updates keep the bar and a focused button in place.
+  - A switch is an `<input type="checkbox" role="switch">` named by its `AccessibilityLabel` or visible
+    label; the visible text is `aria-hidden`. An unlabeled vector, divider, and spacer are
+    `aria-hidden`; a labeled vector is `role="img"`. The press wash is `aria-hidden` and the drop
+    highlight is CSS only.
+  - A `Disabled` node with a gesture has `aria-disabled="true"` on its button or group and sends no tap,
+    hold, drag, or snap from pointer, keyboard, or its actions bar; it keeps its pointer input, so an
+    actionable parent does not act on it. A disabled drop target only drops out of drag and drop.
+  - `prefers-reduced-motion: reduce` stops `spin`, `pulse`, `flip-y`, `ease-out`, and `spring`, hides a
+    `fade-out` node after its delay without a transition, and makes `ViewMotion` snap settles instant.
+    The press wash stays a short opacity fade.
+
+  Verification: `TestAndroidViewTreeAccessibilityActions` runs the Android drop and snap actions on the
+  JVM against Go-built JSON and checks titles, skipped targets, and every value they send;
+  `TestAndroidViewTreeAccessibilitySourceContracts` pins the switch naming, disabled handling, roles,
+  hint, focusability, and animator-scale listener; `TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`
+  compiles the renderer against `android-35`. `TestWebViewViewAccessibilityMarkup` checks the Go markup,
+  and Node DOM tests in `render/webview/view.test.cjs` check the JavaScript builder's ARIA output, actions
+  bar labels and values, disabled blocking, `ExcludeTargetID`, focus retention across a keyed patch, and
+  reduced-motion snaps. TalkBack, Switch Access, and hardware keyboard runs on an emulator or device, and
+  VoiceOver, NVDA, Narrator, and Orca runs against WebView, are **NOT RUN**.
 - **Composable views in the GPU desktop window (`view/v1`, `view-patch/v1`)**:
   `render/desktop` advertises both capabilities on Windows, macOS and Linux
   and draws a screen's view tree in one view host node (`render/desktop/view_*.go`),

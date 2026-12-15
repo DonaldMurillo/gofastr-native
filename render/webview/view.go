@@ -150,11 +150,8 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 	if node.Typography != nil {
 		styles = append(styles, cssTextStyle(*node.Typography)...)
 	}
+	applyViewAccessibility(node, attrs)
 	if node.Gestures != nil {
-		if (node.Gestures.OnTap != nil || node.Gestures.OnHold != nil) && node.Kind != nativeui.ViewButton && node.Kind != nativeui.ViewSwitch {
-			attrs["role"] = "button"
-			attrs["tabindex"] = "0"
-		}
 		if node.Gestures.OnTap != nil {
 			attrs["data-gfw-view-action"] = node.Gestures.OnTap.Action
 			if len(node.Gestures.OnTap.Values) > 0 {
@@ -209,6 +206,12 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			if node.Gestures.Draggable.MultiTouchRemove {
 				attrs["data-gfw-multi-remove"] = "true"
 			}
+			if node.Gestures.Draggable.ExcludeTargetID != "" {
+				attrs["data-gfw-exclude-target"] = node.Gestures.Draggable.ExcludeTargetID
+			}
+			if node.Gestures.Draggable.PreviewTintHex != "" {
+				attrs["data-gfw-preview-tint"] = node.Gestures.Draggable.PreviewTintHex
+			}
 		}
 		if node.Gestures.DropTarget != nil {
 			attrs["data-gfw-droptarget"] = node.Gestures.DropTarget.Action
@@ -219,6 +222,12 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 				if raw, err := json.Marshal(node.Gestures.DropTarget.Values); err == nil {
 					attrs["data-gfw-drop-values"] = string(raw)
 				}
+			}
+			if node.Gestures.DropTarget.Banner != "" {
+				attrs["data-gfw-drop-banner"] = node.Gestures.DropTarget.Banner
+			}
+			if node.Gestures.DropTarget.HighlightTintHex != "" {
+				attrs["data-gfw-drop-tint"] = node.Gestures.DropTarget.HighlightTintHex
 			}
 		}
 		if node.Gestures.Motion != nil {
@@ -270,7 +279,17 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 		}
 		return render.Tag("button", attrs, render.Text(node.Label))
 	case nativeui.ViewSwitch:
-		inputAttrs := map[string]string{"type": "checkbox"}
+		// The input carries the name, so the visible text is read once with the state.
+		inputAttrs := map[string]string{"type": "checkbox", "role": "switch"}
+		if name := strings.TrimSpace(node.AccessibilityLabel); name != "" {
+			inputAttrs["aria-label"] = name
+		} else if name := strings.TrimSpace(node.Label); name != "" {
+			inputAttrs["aria-label"] = name
+		}
+		if node.AccessibilityHint != "" {
+			inputAttrs["aria-description"] = node.AccessibilityHint
+		}
+		delete(attrs, "aria-label")
 		if node.Checked {
 			inputAttrs["checked"] = ""
 		}
@@ -285,7 +304,7 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 				}
 			}
 		}
-		return render.Tag("label", attrs, render.Tag("span", nil, render.Text(node.Label)), render.Tag("input", inputAttrs))
+		return render.Tag("label", attrs, render.Tag("span", map[string]string{"aria-hidden": "true"}, render.Text(node.Label)), render.Tag("input", inputAttrs))
 	case nativeui.ViewVector:
 		tint := node.TintHex
 		if tint == "" {
@@ -323,6 +342,92 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 		}
 		return render.Tag("div", attrs, children...)
 	}
+}
+
+// applyViewAccessibility sets a node's role and ARIA state.
+//
+// A tap or hold node with no nested controls and no other actions is one
+// role="button". A node that also holds controls, or offers hold beside tap,
+// drag and drop, or snap points, is a role="group" host: the runtime adds an
+// actions bar of real buttons inside it, so no button nests inside a button
+// and each nested control keeps its own focus stop.
+func applyViewAccessibility(node nativeui.View, attrs map[string]string) {
+	var g nativeui.ViewGestures
+	if node.Gestures != nil {
+		g = *node.Gestures
+	}
+	control := node.Kind == nativeui.ViewButton || node.Kind == nativeui.ViewSwitch
+	primary := !control && (g.OnTap != nil || g.OnHold != nil)
+	extra := !control && ((g.OnTap != nil && g.OnHold != nil) || g.Draggable != nil || viewOffersSnaps(g.Motion))
+	gestured := g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil || g.DropTarget != nil
+	label := strings.TrimSpace(node.AccessibilityLabel)
+	role := ""
+	switch {
+	case (primary || extra) && (extra || viewHasNestedControl(node)):
+		role = "group"
+		attrs["data-gfw-a11y-host"] = ""
+	case primary:
+		role = "button"
+		attrs["tabindex"] = "0"
+	case node.Kind == nativeui.ViewVector && label != "":
+		role = "img"
+	}
+	if role != "" {
+		attrs["role"] = role
+	}
+	switch node.Kind {
+	case nativeui.ViewVector:
+		if label == "" && !gestured {
+			attrs["aria-hidden"] = "true"
+		}
+	case nativeui.ViewDivider, nativeui.ViewSpacer:
+		if label == "" {
+			attrs["aria-hidden"] = "true"
+		}
+	}
+	if node.Disabled && !control && gestured {
+		attrs["data-gfw-vdisabled"] = ""
+		if role == "button" || role == "group" {
+			attrs["aria-disabled"] = "true"
+		}
+	}
+	if node.Checked && !control {
+		switch role {
+		case "button":
+			attrs["aria-pressed"] = "true"
+		case "group":
+			attrs["data-gfw-vchecked"] = ""
+		}
+	}
+	if node.AccessibilityHint != "" && node.Kind != nativeui.ViewSwitch {
+		if role == "group" {
+			attrs["data-gfw-vhint"] = node.AccessibilityHint
+		} else {
+			attrs["aria-description"] = node.AccessibilityHint
+		}
+	}
+}
+
+// viewHasNestedControl reports whether a descendant is its own focus stop: a
+// button, switch, slot, scroll region, or node with its own gestures.
+func viewHasNestedControl(node nativeui.View) bool {
+	for _, child := range node.Children {
+		switch child.Kind {
+		case nativeui.ViewButton, nativeui.ViewSwitch, nativeui.ViewSlot, nativeui.ViewScroll:
+			return true
+		}
+		if g := child.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil) {
+			return true
+		}
+		if viewHasNestedControl(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func viewOffersSnaps(m *nativeui.ViewMotion) bool {
+	return m != nil && m.Axis != "press" && len(m.SnapPoints) > 0
 }
 
 func cssViewStyle(s nativeui.ViewStyle) []string {
