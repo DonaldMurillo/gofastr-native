@@ -4,7 +4,8 @@
 //
 //	gofastr-native doctor [--platform ios-sim|android-emu|android-device|ios-device] [--devices]
 //	gofastr-native init --out ../myapp
-//	gofastr-native dev --platform android-emu|android-device|ios-sim|go --pkg <bind package>
+//	gofastr-native dev --platform android-emu|android-device|ios-sim|go|preview --pkg <bind package>
+//	gofastr-native preview --pkg <bind package> [--port 0] [--frame iphone|pixel|responsive]
 //	gofastr-native build  --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg ./examples/notes/notesmobile [--profile release ...]
 //	gofastr-native run    --platform ios-sim|android-emu|android-device|ios-device|macos|windows|linux --pkg ./examples/notes/notesmobile [--screenshot shot.png]
 //	gofastr-native share  --platform android-device --out dist/mobile/android-device
@@ -35,6 +36,10 @@ Usage:
   gofastr-native dev    --platform android-emu|android-device|ios-sim|go --pkg <bind package> [app flags]
                        [--test] [--no-checkpoint] [--poll 500ms] [--settle 400ms] [--dry-run]
                        [--device <serial>] [--logs] [--screenshot <png> [--wait 8s]] (see dev --help)
+  gofastr-native preview --pkg <bind package> [--port 0] [--frame iphone|pixel|responsive]
+                       [--appearance system|light|dark] [--safe-top <px>] [--safe-bottom <px>]
+                       (browser preview on 127.0.0.1 that reloads after each change;
+                       also dev --platform preview; see preview --help)
   gofastr-native extension check --pkg <Go package> [--java] [--dry-run]
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
                                 [--package <go-package>] [--dry-run]
@@ -213,7 +218,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "play-billing-libraries":
 		return playBillingLibrariesCommand(ctx, rest, stdout, stderr)
 	case "dev":
+		if previewArgs, ok := devPreviewArgs(rest); ok {
+			return previewCommand(ctx, previewArgs, stdout, stderr)
+		}
 		return devCommand(ctx, rest, stdout, stderr)
+	case "preview":
+		return previewCommand(ctx, rest, stdout, stderr)
 	case "inspect":
 		return inspectCommand(ctx, rest, stdout, stderr)
 	case "share":

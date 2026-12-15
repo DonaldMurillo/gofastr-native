@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Name}} preview</title>
+<link rel="stylesheet" href="/__gofastr/preview.css">
+<script type="application/json" id="gofastr-preview-config">{{.Config}}</script>
+<script src="/__gofastr/preview.js" defer></script>
+</head>
+<body>
+<header class="toolbar" aria-label="Preview controls">
+  <strong class="title">{{.Name}}</strong>
+  <label>Device
+    <select id="frame">
+      {{- range .Frames}}
+      <option value="{{.ID}}"{{if eq .ID $.Frame}} selected{{end}}>{{.Label}}</option>
+      {{- end}}
+    </select>
+  </label>
+  <label>Appearance
+    <select id="appearance">
+      <option value="system"{{if eq .Appearance "system"}} selected{{end}}>System</option>
+      <option value="light"{{if eq .Appearance "light"}} selected{{end}}>Light</option>
+      <option value="dark"{{if eq .Appearance "dark"}} selected{{end}}>Dark</option>
+    </select>
+  </label>
+  <label>Safe top <input id="safe-top" type="number" min="0" max="200" step="1" value="{{.SafeTop}}"></label>
+  <label>Safe bottom <input id="safe-bottom" type="number" min="0" max="200" step="1" value="{{.SafeBottom}}"></label>
+  <button id="reload" type="button">Reload</button>
+  <span id="status" class="status" role="status" aria-live="polite">{{.StatusText}}</span>
+</header>
+<main class="stage">
+  <div id="device" class="device">
+    <div class="inset inset-top" aria-hidden="true"></div>
+    <iframe id="app" title="{{.Name}}" src="{{.Start}}"></iframe>
+    <div class="inset inset-bottom" aria-hidden="true"><span class="home-indicator"></span></div>
+  </div>
+</main>
+<section id="error" class="error"{{if not .Error}} hidden{{end}} aria-labelledby="error-title">
+  <h2 id="error-title">Build failed</h2>
+  <p>The preview still shows the last build that worked. Save a fix to rebuild.</p>
+  <pre id="error-text">{{.Error}}</pre>
+</section>
+</body>
+</html>

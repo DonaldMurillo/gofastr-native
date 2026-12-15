@@ -15,6 +15,7 @@ use `go tool gofastr-native` instead of `go run ./cmd/gofastr-native`.
 | Check Android prerequisites | `go run ./cmd/gofastr-native doctor --platform android` |
 | Create an app in a new directory | `go run ./cmd/gofastr-native init --out ../hello` |
 | Watch Go changes without a device | `go run ./cmd/gofastr-native dev --platform go --renderer native --pkg ./examples/starter/starter --test` |
+| Preview in a browser with live reload | `go run ./cmd/gofastr-native preview --pkg ./examples/starter/starter` ([details](#preview-in-a-browser)) |
 | Rebuild and restart on Android | [Emulator](getting-started.md#check-the-toolchain) or [physical phone](#develop-on-an-android-phone) |
 | Try controls in Chromium | `go run ./examples/gallery/cmd/gallery-sim --platform android` |
 | Inspect synthetic renderer support | `go run ./cmd/gofastr-native inspect --pkg ./examples/gallery/gallerynative --profile all` |
@@ -47,6 +48,110 @@ listener. It does not establish native UIKit or Android behavior.
 reports suppress app content and use opaque screen IDs. Registered route
 patterns require an opt-in `InspectApp` export. Tracing is disabled by default;
 apps must supply an observer hook for `--debug-trace` to produce events.
+
+## Preview in a browser
+
+`preview` serves the app's pages through the WebView renderer on
+`http://127.0.0.1:<port>/__gofastr/preview` and reloads the open page after
+each change. `dev --platform preview` runs the same command.
+
+```sh
+go run ./cmd/gofastr-native preview --pkg ./examples/starter/starter
+go run ./cmd/gofastr-native preview --pkg ./examples/notes/notesmobile --frame pixel --appearance dark --port 8790
+```
+
+`--pkg` takes either kind of bind package:
+
+- a WebView package exporting `Start(dataDir, origin string) error`,
+  `Stop`, `Open` and `Bridge`, such as `examples/notes/notesmobile`;
+- a native package exporting `Start(dataDir string) error`, `Stop` and
+  `InspectApp() *nativeui.App`. `InspectApp` may sit behind the
+  `gofastr_inspect` build tag, which `preview` sets. Apps from `init`
+  include it in `<package>/inspect.go`; gomobile never binds it. Its screens
+  are drawn by the WebView renderer with the `--style ios` or `android`
+  presentation.
+
+The page puts the app in a same-origin frame. The toolbar picks an iPhone
+(393 × 852), Pixel (412 × 915) or full-window frame, edits the top and
+bottom safe areas, and switches between system, light and dark appearance
+by setting `data-color-scheme` on the app's root element. `--frame`,
+`--appearance`, `--safe-top` and `--safe-bottom` set the starting values.
+The frame draws the safe areas around the page; `env(safe-area-inset-*)`
+still reads 0 inside it.
+
+The app runs in its own process, built from a generated main package with
+`go build -overlay` (nothing is written to the app's source tree). Its data
+stays in `<out>/data` (default `dist/preview/data`) across rebuilds. The
+preview watches the same files as `dev`: the local packages `--pkg` imports
+and their embedded files, skipping hidden directories such as `.git` and
+`.gofastr-native`, `dist`, `node_modules`, `vendor`, `testdata` and the
+output directory. Rapid saves are combined into one rebuild.
+
+After a successful build the old process stops, the new one starts, and
+open pages reload at the route they were on. The app restarts with fresh
+in-memory state. When `go build` fails, the running app keeps serving and
+the page shows the compiler output over it as text; the next successful
+build removes it. Ctrl+C or SIGTERM stops the app process and the server.
+The app process also exits when its standard input closes, so it does not
+outlive a preview that is killed.
+
+Security: the server binds 127.0.0.1 only and refuses any `Host` other
+than `127.0.0.1:<port>` (a `localhost` GET is redirected), which blocks DNS
+rebinding. The event stream and the bridge relay refuse other `Origin`
+values and cross-site `Sec-Fetch-Site` requests; the bridge requires
+`Origin`. State-changing app requests from another origin are refused. The
+app's `frame-ancestors 'none'` and `X-Frame-Options: DENY` become `'self'`
+and `SAMEORIGIN` so the shell can frame it, and `Strict-Transport-Security`
+is dropped. The shell's own policy allows only same-origin scripts and
+styles.
+
+It is a browser preview, not WKWebView, Android WebView, UIKit or Android
+Views. Native-only services, extensions' native adapters and device
+hardware are unavailable, and native `view/v1` rendering can differ.
+
+## Build caching
+
+Every iOS, Android and macOS build needs gomobile and gobind. The CLI keeps
+them in a per-user cache (`gofastr-native/tools` under the user cache
+directory) keyed by the Go version, `GOOS`, `GOARCH`, `GOFLAGS`,
+`GOEXPERIMENT`, `CGO_ENABLED`, and the version and checksum of every module
+the two commands import. A build with the same key copies them into
+`<out>/work/bin` instead of building them; a new key builds and stores a
+new entry. A `golang.org/x/mobile` replaced by a local directory has no
+checksum, so the tools are rebuilt every time, as before. Set
+`GOFASTR_NATIVE_TOOL_CACHE` to another directory, or to `off` to build the
+tools into `<out>/work/bin` on every build.
+
+Generated and copied host sources (Swift, Java, `Info.plist`,
+`AndroidManifest.xml`, entitlements, the WebView service adapters and the
+extension catalogs) are compared with what is on disk and rewritten only
+when their bytes differ, so unchanged files keep their modification times.
+After copying, files that no longer belong in `work/ios/renderer`,
+`work/ios/host` or the Android `src`, `renderer`, `health`, `webview` and
+`extension-N` directories are removed, for example after removing an
+extension or changing the application ID. The build still compiles every
+host source with `swiftc` or `javac` and clears the Android class and dex
+output; there is no Xcode project or Gradle build to keep incremental
+state.
+
+### Preview and cache checks
+
+Checked on macOS on December 15, 2026, with Go 1.27.4 and Xcode 27.2.
+
+| Check | Result |
+| --- | --- |
+| `preview` of `examples/starter/starter` (native, `InspectApp`) and `examples/notes/notesmobile` (WebView) | PASS, pages served through the frame; bridge requests from the framed page answered 200 |
+| Headless Chromium: frame, safe areas, light and dark appearance, build-error panel | PASS; compiler output containing `</pre><script>` displayed as text, no element created |
+| Starter edit to reload, build and restart only | 1.4 to 2.8 seconds, plus the 500 ms poll and 400 ms settle |
+| Failed build keeps the previous app; the next fix recovers | PASS |
+| SIGTERM stops the app process and server; `kill -9` of the CLI ends the app process through closed stdin | PASS |
+| Two `build --platform ios-sim` runs of the starter | PASS; the second reused the cached tools and rewrote 0 of 54 Swift sources |
+| Android builds with the tool cache, Windows and Linux previews, Safari and Firefox | NOT RUN |
+
+With a warm Go build cache, building gomobile and gobind takes 0.2 to
+0.5 seconds, so the tool cache saves little per build; it saves more when
+the Go build cache is cold. A simulator build of the starter took about
+70 seconds either way, most of it `gomobile bind` and `swiftc`.
 
 ## Develop on an Android phone
 

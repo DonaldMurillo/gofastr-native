@@ -312,23 +312,15 @@ func writeRendered(tmpl, dst string, a app) error {
 }
 
 // writeOwnerOnly writes b to path as 0600 even when path already exists
-// with a wider mode (os.WriteFile's mode applies only at create).
-// It copies gofastr's internal/fileperm.WriteOwnerOnly, which a module
-// outside github.com/DonaldMurillo/gofastr cannot import.
+// with a wider mode (os.WriteFile's mode applies only at create). A file
+// that already holds b is left in place with its modification time, so
+// regenerated host sources that did not change look unchanged to tools
+// that compare timestamps. It follows gofastr's
+// internal/fileperm.WriteOwnerOnly, which a module outside
+// github.com/DonaldMurillo/gofastr cannot import.
 func writeOwnerOnly(path string, b []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	_, err := writeFileIfChanged(path, b, 0o600)
+	return err
 }
 
 // resolvePkg asks the go tool which package --pkg names, so a relative
@@ -417,22 +409,6 @@ func checkBindExports(r *runner, pkg, renderer, hostTemplate, goos string) error
 		return fmt.Errorf("%s. It exports the %s renderer's API (%s): pass --renderer %s", message, other, strings.Join(bindExports[other], ", "), other)
 	}
 	return fmt.Errorf("%s. See the --pkg description in gofastr-native help", message)
-}
-
-// bootstrapGomobile builds the gomobile and gobind the module pins (the
-// go.mod tool directive) into bin and puts bin first on PATH, so nothing
-// is installed globally and every run uses the same version.
-func bootstrapGomobile(r *runner, bin string) error {
-	if err := r.do("create the tools directory", func() error { return os.MkdirAll(bin, 0o700) }); err != nil {
-		return err
-	}
-	for _, tool := range []string{"gomobile", "gobind"} {
-		if err := r.run("build "+tool+" at the version go.mod pins", "go", "build", "-o", filepath.Join(bin, executableName(tool)), "golang.org/x/mobile/cmd/"+tool); err != nil {
-			return fmt.Errorf("%w\n    (the module running gofastr-native must require golang.org/x/mobile: go get -tool golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind)", err)
-		}
-	}
-	r.env = append(r.env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return nil
 }
 
 var errUsage = errors.New("usage")

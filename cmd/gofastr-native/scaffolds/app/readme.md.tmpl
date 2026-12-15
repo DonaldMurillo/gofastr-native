@@ -9,6 +9,8 @@ renderers draw them; there is no Swift, Java, Xcode project, or Gradle build.
 - `cmd/preview` shows the same screens through the WebView renderer in a
   phone-shaped Chromium window. It previews extensions' WebView adapters; it
   is not a device run.
+- `<%.Package%>/inspect.go` exports `InspectApp` under the `gofastr_inspect`
+  build tag for `gofastr-native preview` and `inspect`. gomobile never binds it.
 
 Module: `<%.Module%>`. <%.NativeNote%>
 
@@ -23,6 +25,7 @@ go tool gofastr-native doctor --platform android-emu
 go tool gofastr-native run --platform android-emu --renderer native --pkg ./<%.Package%><%.IdentityFlags%>
 go tool gofastr-native dev --platform android-emu --renderer native --pkg ./<%.Package%><%.IdentityFlags%>
 go tool gofastr-native dev --platform go --pkg ./<%.Package%> --test
+go tool gofastr-native preview --pkg ./<%.Package%>
 go run ./cmd/preview
 go run ./cmd/preview --headless --screenshot preview.png
 ```

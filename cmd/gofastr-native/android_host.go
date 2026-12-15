@@ -164,6 +164,17 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	return append(sources, catalog), nil
 }
 
+// androidHostSourceRoots are the directories under dir that only
+// prepareAndroidHost writes: the generated activity and catalog, the copied
+// renderers and the compiled extensions' Java adapters.
+func androidHostSourceRoots(dir string) []string {
+	roots := []string{filepath.Join(dir, "src"), filepath.Join(dir, "renderer"), filepath.Join(dir, "health"), filepath.Join(dir, "webview")}
+	if extensions, err := filepath.Glob(filepath.Join(dir, "extension-*")); err == nil {
+		roots = append(roots, extensions...)
+	}
+	return roots
+}
+
 func prepareAndroidRenderer(r *runner, dir string) ([]string, error) {
 	entries, err := renderandroid.Sources.ReadDir(".")
 	if err != nil {
