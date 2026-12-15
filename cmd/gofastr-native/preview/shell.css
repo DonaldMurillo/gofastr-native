@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bar: #f2f2f5;
+  --line: #d0d0d7;
+  --stage: #e6e6ea;
+  --bezel: #1c1c1e;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bar: #1f1f22; --line: #3a3a40; --stage: #121214; --bezel: #3a3a3c; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; background: var(--stage); }
+.toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 8px 16px; background: var(--bar); border-bottom: 1px solid var(--line);
+}
+.toolbar label { display: inline-flex; align-items: center; gap: 6px; }
+.toolbar input[type=number] { width: 4.5em; }
+.title { margin-right: auto; }
+.status { min-width: 9em; text-align: end; font-variant-numeric: tabular-nums; }
+.status[data-state=failed] { color: #c62828; font-weight: 600; }
+.status[data-state=building] { color: #8a6d00; }
+.stage { flex: 1; display: flex; justify-content: center; align-items: flex-start; overflow: auto; padding: 24px; }
+.device {
+  --safe-top: 0px; --safe-bottom: 0px;
+  display: flex; flex-direction: column; flex: none;
+  border: 12px solid var(--bezel); border-radius: 48px; overflow: hidden;
+  background: var(--bezel); box-shadow: 0 12px 40px rgb(0 0 0 / 0.25);
+}
+.device.responsive { border: 0; border-radius: 0; box-shadow: none; width: 100% !important; height: 100% !important; }
+.stage:has(.device.responsive) { padding: 0; align-items: stretch; }
+.inset { flex: none; background: #000; display: flex; justify-content: center; align-items: center; }
+.inset-top { height: var(--safe-top); }
+.inset-bottom { height: var(--safe-bottom); }
+.home-indicator { width: 36%; height: 5px; border-radius: 3px; background: #f2f2f2; opacity: 0.8; }
+.device[data-frame=pixel] .home-indicator { width: 28%; height: 4px; }
+.device.responsive .home-indicator { display: none; }
+#app { flex: 1; width: 100%; border: 0; background: Canvas; display: block; }
+.error {
+  position: fixed; inset: auto 16px 16px 16px; max-height: 45vh; overflow: auto;
+  padding: 12px 16px; border-radius: 10px; background: #2b0b0b; color: #ffdede;
+  box-shadow: 0 8px 30px rgb(0 0 0 / 0.4);
+}
+.error h2 { margin: 0 0 4px; font-size: 16px; }
+.error p { margin: 0 0 8px; }
+.error pre { margin: 0; white-space: pre-wrap; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }

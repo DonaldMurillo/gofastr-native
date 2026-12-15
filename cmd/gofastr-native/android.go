@@ -274,6 +274,12 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err != nil {
 		return "", err
 	}
+	// Unchanged copies keep their timestamps. Files a removed extension, an
+	// earlier renderer or an earlier application ID left behind are
+	// deleted, so the copied directories hold exactly what javac compiles.
+	if err := pruneGeneratedSources(r, androidHostSourceRoots(androidWork), sources); err != nil {
+		return "", err
+	}
 	var webViewJars []string
 	if a.Renderer != "native" && a.HostTemplate == "" {
 		if webViewJars, err = prepareAndroidWebViewLibraries(r, androidWork); err != nil {
